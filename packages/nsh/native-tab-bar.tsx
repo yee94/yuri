@@ -1,4 +1,4 @@
-import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View } from 'nsh';
+import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
@@ -12,7 +12,7 @@ export interface NativeTabItem { title: string; icon: string; glyph: Parameters<
 const avatarSize = 23;
 const floatingAvatarSize = avatarSize * nativeControlScale;
 const eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
-const TabAvatarImage = nativeComponent<{ index: number; png: string; title: string }>('yuri.tabAvatar', { props: ['index', 'png', 'title'] });
+const TabAvatarImage = nativeComponent<{ index: number; png: string; title: string; deselected?: boolean }>('yuri.tabAvatar', { props: ['index', 'png', 'title', 'deselected'] });
 
 async function avatarPng(seed: string, eyes: ReturnType<typeof eyeColor>) {
   const recipe = resolveAssistantAvatar(seed);
@@ -45,7 +45,7 @@ async function avatarPng(seed: string, eyes: ReturnType<typeof eyeColor>) {
   return btoa(String.fromCharCode(...new Uint8Array(await png.arrayBuffer())));
 }
 
-function SystemTabAvatar(props: { seed?: string; index: number; title: string }) {
+function SystemTabAvatar(props: { seed?: string; index: number; title: string; deselected?: boolean }) {
   const source = signal<{ seed: string; eyes: ReturnType<typeof eyeColor>; png: string }>();
   effect(() => {
     const seed = props.seed, eyes = eyeColor();
@@ -58,24 +58,33 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string })
     const image = source();
     return image && image.seed === props.seed && image.eyes === eyeColor() ? image.png : '';
   };
-  return <TabAvatarImage index={props.index} title={props.title} png={png()} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, pointerEvents: 'none' }} accessible={false} />;
+  return <TabAvatarImage index={props.index} title={props.title} png={png()} deselected={props.deselected === true} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, pointerEvents: 'none' }} accessible={false} />;
 }
 
 /** iOS uses its system TabBar. Android uses a floating pill with a solid theme fill. */
-export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void }) {
+export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element }) {
   if (platform.os === 'ios') {
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
     const avatarIndex = () => props.avatar?.index ?? -1;
-    return <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, pointerEvents: 'box-none' }}>
-      <TabBar testID={props.testID} style={{ backgroundColor: 'transparent' }}
-        onLayout={event => props.onHeight(event.bounds.size.height)}
-        selectedIndex={props.selectedIndex} onChange={e => props.onChange(e.index)} items={items()} />
-      <SystemTabAvatar index={avatarIndex()} title={props.items[avatarIndex()]?.title ?? ''} seed={props.avatar?.seed} />
+    const isDetachedTab = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
+    const trailingBottom = () => Math.max(12, safeArea().bottom - 13);
+    return <View class="flex-row items-end" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, pointerEvents: 'box-none' }}>
+      <View class="flex-1 min-w-0" style={{ marginRight: props.trailing ? -12 : 0, pointerEvents: 'box-none' }}>
+        <TabBar testID={props.testID} style={{ backgroundColor: 'transparent' }}
+          onLayout={event => props.onHeight(event.bounds.size.height)}
+          selectedIndex={isDetachedTab() ? -1 : props.selectedIndex} onChange={e => props.onChange(e.index)} items={items()} />
+        <SystemTabAvatar index={avatarIndex()} title={props.items[avatarIndex()]?.title ?? ''} seed={props.avatar?.seed} deselected={isDetachedTab()} />
+      </View>
+      <If when={!!props.trailing}>{() => (
+        <View class="shrink-0" style={{ paddingRight: 20, paddingBottom: trailingBottom(), pointerEvents: 'box-none' }}>
+          {props.trailing}
+        </View>
+      )}</If>
     </View>;
   }
-  return <View testID={props.testID} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: safeArea().bottom + 8, pointerEvents: 'box-none' }}
+  return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: safeArea().bottom + 8, gap: 10, pointerEvents: 'box-none' }}
     onLayout={event => props.onHeight(event.bounds.size.height)}>
-    <View class="flex-row items-center" style={{ height: 64 * nativeControlScale, borderRadius: 32 * nativeControlScale, padding: 6 * nativeControlScale, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
+    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: 64 * nativeControlScale, borderRadius: 32 * nativeControlScale, padding: 6 * nativeControlScale, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
       {props.items.map((item, index) => {
         const selected = () => index === props.selectedIndex;
         const avatar = computed(() => {
@@ -92,5 +101,6 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
         </Button>;
       })}
     </View>
+    <If when={!!props.trailing}>{() => props.trailing}</If>
   </View>;
 }

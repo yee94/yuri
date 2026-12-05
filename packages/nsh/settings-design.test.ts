@@ -6,11 +6,14 @@ import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner
 
 test('Settings keeps fixed mobile insets and scales the row minimum only', () => {
   for (const padding of [50, 100, 200]) {
-    const { page, group, groupMaterial, row, control } = nativeLayoutDensity(padding).settings;
-    expect(page).toEqual({ paddingHorizontal: 18, paddingTop: 12, paddingBottom: 24, gap: 20 });
-    expect(group).toEqual({ gap: 8 });
-    expect(groupMaterial).toEqual({ borderRadius: 16, borderWidth: 1 });
-    expect(row).toMatchObject({ minHeight: 52 * Math.sqrt(padding / 100), paddingHorizontal: 14, paddingVertical: 11 });
+    const { page, group, groupMaterial, row, control, dividerWidth, dividerInset, navigationDividerInset } = nativeLayoutDensity(padding).settings;
+    expect(page).toEqual({ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24, gap: 20 });
+    expect(group).toEqual({ gap: 7 });
+    expect(groupMaterial).toEqual({ borderRadius: 26, borderWidth: 0.5 });
+    expect(dividerWidth).toBe(0.5);
+    expect(dividerInset).toBe(16);
+    expect(navigationDividerInset).toBe(58);
+    expect(row).toMatchObject({ minHeight: 52 * Math.sqrt(padding / 100), paddingHorizontal: 15, paddingVertical: 11 });
     expect(control).toMatchObject({ minHeight: 36, paddingHorizontal: 8, borderRadius: 10 });
   }
 });
@@ -24,11 +27,11 @@ test('the native Settings fixture lays out at mobile width and adopts only new O
     'const row = app.layout("id:fixture-setting-row");',
     'const off = app.layout("id:fixture-style-toggle-off");',
     'const on = app.layout("id:fixture-style-toggle-on");',
-    'expect(group.x).toBe(18);',
-    'expect(group.width).toBe(314);',
+    'expect(group.x).toBe(16);',
+    'expect(group.width).toBe(318);',
     'expect(app.layout("id:fixture-actions").y).toBe(12);',
     'expect(group.y).toBe(app.layout("id:fixture-actions").y + app.layout("id:fixture-actions").height + 20);',
-    'expect(row.x).toBe(19);',
+    'expect(Math.abs(row.x - 16.5) <= 0.5).toBe(true);',
     'expect(row.height).toBe(58);',
     'expect(app.layout("id:fixture-value-row").height).toBe(52);',
     'expect(app.spanStyle("text:Behavior").lineHeight).toBe(16);',
@@ -37,11 +40,11 @@ test('the native Settings fixture lays out at mobile width and adopts only new O
     'const model = app.layout("id:fixture-model");',
     'expect(model.width).toBe(160);',
     'expect(model.height).toBe(36);',
-    'expect(model.x + model.width).toBe(group.x + group.width - 15);',
+    'expect(Math.abs((model.x + model.width) - (group.x + group.width - 15.5)) <= 0.5).toBe(true);',
     'expect(off.width).toBe(on.width);',
     'expect(off.height).toBe(36);',
     'expect(off.x + off.width + 2).toBe(on.x);',
-    'expect(on.x + on.width + 3).toBe(group.x + group.width - 15);',
+    'expect(Math.abs((on.x + on.width + 3) - (group.x + group.width - 15.5)) <= 0.5).toBe(true);',
     'expect(app.accessibility("id:fixture-style-toggle-off").label).toBe("Off");',
     'expect(app.accessibility("id:fixture-style-toggle-off").checked).toBe("true");',
     'expect(app.accessibility("id:fixture-style-toggle-on").label).toBe("On");',

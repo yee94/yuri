@@ -223,6 +223,8 @@ export function createHost(initial = {}) {
         writes.push({ path, directory: actual, body: clone(input.body) });
         return ok({ success: true, requiresReload: false, application: 'watch' });
       }
+      if (path === '/api/usage/analytics') { route.expect('GET', ['range', 'groupBy', 'tzOffsetMinutes']); return ok({ summary: { costUsd: 0, totalTokens: 0, cacheHitRate: 0 }, buckets: [], heatmap: [], providers: [], meta: { emptyReason: 'no_opencode_db' } }); }
+      if (path === '/api/quota/providers') { route.expect('GET'); return ok({ providers: [] }); }
       throw new Error('Unexpected settings navigation request: ' + method + ' ' + input.path);
     } catch (error) {
       rejected.push({ name, resource: typeof input?.path === 'string' ? input.path : null, message: error instanceof Error ? error.message : String(error) });

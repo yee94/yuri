@@ -26,8 +26,8 @@ export function createOuterHeaderCollapse() {
 export type OuterHeaderCollapse = ReturnType<typeof createOuterHeaderCollapse>;
 
 /** Page-background fade: `maskImage` on iOS/web; Android ignores it, so the same stops are painted as a gradient. */
-export function headerFadeStyle(total: number, safeTop = 0): ViewStyle {
-  const color = String(token('background'));
+export function headerFadeStyle(total: number, safeTop = 0, fadeColor?: string): ViewStyle {
+  const color = fadeColor ?? String(token('background'));
   return platform.os === 'android' ? { backgroundImage: headerFadeGradient(color, total, safeTop) } : { backgroundColor: color, maskImage: headerFadeMask(total, safeTop) };
 }
 
@@ -157,7 +157,7 @@ function OuterHeaderTitleMenu(props: { title: string; menu: HeaderMenu }) {
  * scroll container, never inside it. The title and the action cluster shrink as the page scrolls.
  * The scroll container overlaps the full header height and uses outerHeaderContentTop for its initial padding.
  */
-export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; fadeColor?: string; children?: JSX.Element }) {
   const motion = computed(() => mobileTabHeaderMotion(props.collapse.progress(), reduceMotion()));
   const topInset = () => props.topInset ?? 0;
   const fadeHeight = () => topInset() + mobileTabHeader.fadeHeight;
@@ -165,7 +165,7 @@ export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; coll
     <View testID="outer-header-fade" accessible={false} accessibilityElementsHidden style={{
       position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none',
       opacity: motion().progress,
-      ...headerFadeStyle(fadeHeight(), topInset()),
+      ...headerFadeStyle(fadeHeight(), topInset(), props.fadeColor),
     }} />
     <View testID="outer-header-row" class="flex-row items-center" style={{ height: outerHeaderActionSize, transform: [{ translateY: motion().translateY }], paddingHorizontal: mobileTabHeader.inlinePadding, gap: mobileTabHeader.titleGap, pointerEvents: 'box-none' }}>
       <View testID="outer-header-title" class="flex-1 min-w-0 flex-col items-start" style={{ transform: [{ scale: motion().titleScale }], transformOrigin: 'left center' }}>

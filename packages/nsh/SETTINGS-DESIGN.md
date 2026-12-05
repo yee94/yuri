@@ -2,15 +2,16 @@
 
 布局数值归 `native-density.ts` 的 `settings`；展示归 `settings-controls.tsx`，主题、UI 字体和字号沿用根 `appearance`。页内不另设圆角、卡片 padding/gap、分隔线、说明字号或固定输入宽度。目录/清单保留各自的列表交互，代码编辑器保留字体、编辑、焦点与权限；只共用外层布局。
 
-| 移动 Web 对照 | NSH 调用基线（100% density） |
+| 移动 Web / iOS 26 对照 | NSH 调用基线（100% density） |
 | --- | --- |
-| `MobileSettingsTab` → `SettingsView`：滚动层横向 gutter 18、正文顶部 12、尾部 dock 高度 + 24 | `contentStyle={settingsPageContent()}`，正文只加一次 gutter；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
+| `MobileSettingsTab` → `SettingsView`：iOS 26 分组画布 `#F2F2F7` / `#000000`，滚动层横向 gutter 16、正文顶部 12、尾部 dock 高度 + 24 | `settingsCanvasStyle()` + `contentStyle={settingsPageContent()}`；顶栏渐隐使用 `fadeColor={settingsPalette().canvas}` 避免白/灰接缝；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
 | `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区；Android 统一隐藏原生 `Toolbar` 并叠放透明渐变遮罩 + 悬浮圆按钮（`overlayContent` 让滚动内容穿过顶部遮罩，`settingsPageContent()` 与 `createSettingsTargetNavigation` 自动加上顶栏高度）。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
-| `settings.css`：组间 20、标题与卡片 8、标题及外部说明横向 inset 8；卡片半径 16、1pt 淡边框、无阴影 | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions` |
-| 行最小 52、横向 14、纵向 11；宽度可增高、单条 1pt 分隔线；紧凑列间距 10 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`）。移动基线下，行最小高度按 Host 间距调整，并保留 36pt 下限 |
-| 移动字段/值 13/22，说明 12/16，组标题 12/16（纯拉丁 13/16），常规字重 | `SettingsRow`/`SettingsValue` 使用统一样式；13pt UI 字号随现有 Host 字号百分比，12pt 和行高是 Web 固定值 |
+| iOS 26 inset-grouped 卡片：组间 20、标题与卡片 7、标题及外部说明横向 inset 16；卡片半径 26（iOS `continuous` 连续圆角）、`0.5pt` 细边、浅色 `#FFFFFF` / 深色 `#1C1C1E` | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions`。Android 跳过 `borderCurve: 'continuous'` 与模糊 `boxShadow`，使用 `0.5pt` 静态细边 |
+| 行最小 52、横向 15、纵向 11；内缩 `0.5pt` 细分隔线（普通行 `left: 16`，带图标导航行 `left: 58` 不切断图标列）；紧凑列间距 12 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`），可选 `dividerInset`。移动基线下，行最小高度按 Host 间距调整，并保留 36pt 下限 |
+| 设置首页头卡与底部独立圆形用量 Tab：设置首页顶部保留原生搜索框与当前连接实例头卡（`52pt` 渐变 Squircle + 在线状态点与连接方式胶囊），不再在设置页重复展示用量入口；其余分组使用 `30pt` 渐变 Squircle `SettingsIconTile`、行尾真实状态值与右箭头 | 底部导航右侧独立放置 `62×62` 圆形液态玻璃 Tab 按钮 `UsageDockBar`（iOS 26+ 通过 `ios/UsageOrbGlass.swift` 挂载原生交互式 `UIGlassEffect(style: .regular)` + `isInteractive = true`，按今日花费温度自动切换 5 档色温并平滑动画过渡 `tintColor`，由 UIKit 原生提供按压流光、折射形变与弹性回弹；配合弹簧入场、三柱阶梯生长、数据跳变微动效与选中内环绽放，全部尊重 `reduceMotion()`）。点击直接切换到独立一级 Tab `4` 展示完整高密度 `UsageInsightsPage`（带同步弹簧入场）而非推入二级页，同时 `TabAvatar.swift` 清除左侧 `UITabBar` 选中态；Android 侧使用 `androidFloatingSurface()` 实底与分级色边降级 |
+| 移动字段/值 13/22，说明 12/16，组标题 12.5/16（纯拉丁 13/16，600 字重） | `SettingsRow`/`SettingsValue` 使用统一样式；13pt UI 字号随现有 Host 字号百分比，12pt 和行高是固定值 |
 | 右侧内容宽度上限 60%、320pt；紧凑控件 36pt、圆角 10、横向 8；静止透明，聚焦用交互填充 | 行内列以 NSH 行内容区计算 60% 并另限 320pt；用 `SettingsTextInput` / `SettingsSelect` / `SettingsValue numeric`。短输入使用 Web 的 160pt 默认宽度并允许收缩；堆叠输入可用 `fullWidth`，不用本地定宽 |
-| Boolean 为同宽 Off／On，各最小 44×36，轨道 padding 3、gap 2；显示当前值且重选无操作 | `SettingsToggleRow` 负责左侧行操作。iOS 用同名 AX 容器内两个独立的 radio 触控区域；其他平台用原生 RadioGroup，在支持的桌面和 Web 平台保留方向键与单一 Tab 入口。单独 `SettingsSwitch` 可用于分组 actions |
+| Boolean 为同宽 Off／On，各最小 44×36，轨道圆角 12 / padding 3 / gap 2，滑块圆角 9；显示当前值且重选无操作 | `SettingsToggleRow` 负责左侧行操作。iOS 用同名 AX 容器内两个独立的 radio 触控区域；其他平台用原生 RadioGroup，在支持的桌面和 Web 平台保留方向键与单一 Tab 入口。单独 `SettingsSwitch` 可用于分组 actions |
 
 iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 倍移动基线计算。行最小高度以 `52 × sqrt(padding / 100)` 计算，iOS 再乘 1.06。
 

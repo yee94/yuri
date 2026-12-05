@@ -10,7 +10,7 @@ describe('canonical padding geometry', () => {
   it('enlarges both mobile platforms while preserving insets and touch floors', () => {
     const android = nativeLayoutDensity(100, 'android');
     const ios = nativeLayoutDensity(100, 'ios');
-    expect(android.settings.page.paddingHorizontal).toBe(18);
+    expect(android.settings.page.paddingHorizontal).toBe(16);
     expect(android.settings.page.gap).toBeCloseTo(21.2);
     expect(ios.settings.page).toEqual(android.settings.page);
     expect(android.settings.row.minHeight).toBe(52);

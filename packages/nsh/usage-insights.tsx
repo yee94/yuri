@@ -6,6 +6,8 @@ import { Icon } from './Icon';
 import { HeaderProviderLogo } from './chat-header-provider-logo';
 import { NativeSelect } from './native-select';
 import { navigationIconActionClass } from './navigation-actions';
+import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, outerHeaderOverlap } from './outer-header';
+import { outerHeaderContentTop } from './outer-header-core';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { UsageAnalyticsBucket, UsageAnalyticsGroupBy, UsageAnalyticsHeatmapCell, UsageAnalyticsRange, UsageAnalyticsSeriesItem } from '../ui/src/types/usageAnalytics';
 import type { UsageWindow } from '../ui/src/types/quota';
@@ -147,7 +149,6 @@ const INSIGHTS_DARK: InsightsPalette = {
   series: ['#3b9eff', '#ff9a4d', '#4ade80', '#b86dff', '#ffc73d', '#8b93a8'],
 };
 
-const isAndroid = platform.os === 'android';
 const formatInt = (value: number): string => Math.round(value).toLocaleString();
 
 function seriesColor(palette: InsightsPalette, index: number, key?: string): string {
@@ -679,9 +680,11 @@ function NativeUsageBarPlot(props: {
 }
 
 /** Standalone mobile Usage & Limits insights page in NSH, matching the eficy / mobile webview design 1:1. */
-export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean }) {
+export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; showTitle?: boolean; topInset?: number; bottomInset?: number }) {
   const lifetime = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active');
   const initialOp = lifetime.operation();
+  const isRootTab = () => props.showTitle === true;
+  const headerCollapse = createOuterHeaderCollapse();
 
   const defaultCurrency = /^zh\b/i.test(intlLocale()) ? 'CNY' : 'USD';
   const owner = createUsageInsightsController({
@@ -802,52 +805,84 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     ...(magpieCount() > 0 ? [{ id: 'magpie' as const, label: 'Magpie', count: magpieCount() }] : []),
   ]);
 
+  const hasIos26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const cardSurface = (radius: number, urgent = false) => ({
     backgroundColor: u().card,
-    borderWidth: 1,
+    borderWidth: urgent ? 1 : 0.5,
     borderColor: urgent ? u().cardUrgentBd : u().cardBd,
     borderRadius: radius,
-    boxShadow: isAndroid ? undefined : u().cardShadow,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+        borderCurve: 'continuous' as const,
+        boxShadow: u().cardShadow,
+      }),
   });
 
   const scrollPadding = () => {
     const base = settingsPageContent();
     return {
-      paddingTop: Math.max(8, base.paddingTop),
-      paddingBottom: Math.max(32, base.paddingBottom),
+      paddingTop: isRootTab() ? outerHeaderContentTop(props.topInset) : Math.max(8, base.paddingTop),
+      paddingBottom: isRootTab() ? Math.max(32, (props.bottomInset ?? 0) + 40) : Math.max(32, base.paddingBottom),
       paddingHorizontal: wide() ? 26 : 12,
       gap: wide() ? 14 : 10,
     };
   };
 
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
-    <SettingsPageActions register={props.registerHeader}>
-      <View class="flex-row items-center gap-2">
-        <SettingsConfirmButton
-          inNavigationBar={!!props.registerHeader}
+    <If when={isRootTab()} else={
+      <SettingsPageActions register={props.registerHeader}>
+        <View class="flex-row items-center gap-2">
+          <SettingsConfirmButton
+            inNavigationBar={!!props.registerHeader}
+            testID="usage-insights-refresh"
+            icon="refresh"
+            label={t('usageInsights.actions.refresh')}
+            onPress={() => {
+              triggerEntrance();
+              void owner.refreshAll();
+            }}
+          />
+          <Button
+            testID="usage-insights-settings"
+            accessibilityLabel={t('usageInsights.actions.settings')}
+            class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
+            onPress={() => props.onOpen({ page: 'usage', directory: props.directory })}
+          >
+            <Icon name="settings-3" size={18} />
+          </Button>
+        </View>
+      </SettingsPageActions>
+    }>
+      <OuterHeader title={t('usageInsights.title')} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg}>
+        <OuterHeaderAction
           testID="usage-insights-refresh"
-          icon="refresh"
-          label={t('usageInsights.actions.refresh')}
+          accessibilityLabel={t('usageInsights.actions.refresh')}
           onPress={() => {
             triggerEntrance();
             void owner.refreshAll();
           }}
-        />
-        <Button
+        >
+          <Icon name="refresh" size={18} />
+        </OuterHeaderAction>
+        <OuterHeaderAction
           testID="usage-insights-settings"
           accessibilityLabel={t('usageInsights.actions.settings')}
-          class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
           onPress={() => props.onOpen({ page: 'usage', directory: props.directory })}
         >
           <Icon name="settings-3" size={18} />
-        </Button>
-      </View>
-    </SettingsPageActions>
+        </OuterHeaderAction>
+      </OuterHeader>
+    </If>
 
     <Scroll
       testID="usage-insights-scroll"
       ref={scroll}
+      scrollsToTop={props.active !== false}
       class="flex-1"
+      style={isRootTab() ? outerHeaderOverlap(props.topInset) : undefined}
+      onScroll={isRootTab() ? headerCollapse.onScroll : undefined}
+      scrollEventThrottle={16}
       contentStyle={scrollPadding()}
       onScrollDragEnd={settingsPullToRefresh(() => {
         triggerEntrance();
@@ -855,17 +890,31 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       })}
     >
       <View
-        style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', gap: wide() ? 14 : 10 }}
+        style={{
+          width: '100%',
+          maxWidth: 1180,
+          alignSelf: 'center',
+          gap: wide() ? 14 : 10,
+          opacity: entranceProgress() >= 1 ? 1 : 0.45,
+          transform: [{ translateY: entranceProgress() >= 1 ? 0 : 14 }],
+          ...(reduceMotion()
+            ? {}
+            : {
+              transitionProperty: 'opacity, transform',
+              transitionTimingFunction: 'spring(320, 26)',
+            }),
+        }}
         onLayout={(event) => contentWidth.set(event.bounds.size.width)}
       >
-        {/* iOS-style Segmented Control (.us-seg.us-seg-ios) */}
+        {/* iOS 26 Liquid Glass Segmented Control (.us-seg.us-seg-ios) */}
         <View
           class="flex-row"
           style={{
-            height: 34,
-            borderRadius: 17,
+            height: 36,
+            borderRadius: 18,
             padding: 3,
-            backgroundColor: u().segBg,
+            backgroundColor: hasIos26Glass ? 'transparent' : u().segBg,
+            ...(hasIos26Glass ? { glassEffect: 'regular' as const } : {}),
           }}
         >
           <Each of={segments} key={seg => seg}>{(seg) => {
@@ -874,13 +923,13 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               testID={`usage-insights-tab-${seg()}`}
               class="flex-1 flex-row items-center justify-center"
               style={{
-                height: 28,
-                borderRadius: 14,
+                height: 30,
+                borderRadius: 15,
                 gap: 5,
                 backgroundColor: active() ? u().segThumb : 'transparent',
                 borderWidth: active() ? 0.5 : 0,
                 borderColor: active() ? u().segThumbBd : 'transparent',
-                boxShadow: active() && !isAndroid ? u().segThumbShadow : undefined,
+                ...(platform.os === 'android' ? {} : { boxShadow: active() ? u().segThumbShadow : undefined }),
               }}
               accessibilityState={{ selected: active() }}
               onPress={() => switchSegment(seg())}
@@ -926,7 +975,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                         paddingHorizontal: 8,
                         borderRadius: 6,
                         backgroundColor: selected() ? u().segThumb : 'transparent',
-                        boxShadow: selected() && !isAndroid ? u().chipThumbShadow : undefined,
+                        ...(platform.os === 'android' ? {} : { boxShadow: selected() ? u().chipThumbShadow : undefined }),
                       }}
                       accessibilityState={{ selected: selected() }}
                       onPress={() => {
@@ -963,7 +1012,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                             paddingHorizontal: 8,
                             borderRadius: 6,
                             backgroundColor: selected() ? u().segThumb : 'transparent',
-                            boxShadow: selected() && !isAndroid ? u().chipThumbShadow : undefined,
+                            ...(platform.os === 'android' ? {} : { boxShadow: selected() ? u().chipThumbShadow : undefined }),
                           }}
                           accessibilityState={{ selected: selected() }}
                           onPress={() => {
@@ -1166,7 +1215,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             <If when={state().analytics?.meta.emptyReason === 'no_opencode_db'}>
               <View
                 class="items-center justify-center"
-                style={{ ...cardSurface(wide() ? 16 : 22), paddingVertical: 56, paddingHorizontal: 24, gap: 8 }}
+                style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 56, paddingHorizontal: 24, gap: 8 }}
               >
                 <View class="items-center justify-center" style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: u().fill2 }}>
                   <Icon name="database-2" size={20} color={u().l2} />
@@ -1184,7 +1233,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               {/* Measure Card 1: Spend & Tokens */}
               <View
                 style={{
-                  ...cardSurface(wide() ? 16 : 22),
+                  ...cardSurface(wide() ? 16 : 26),
                   paddingTop: wide() ? 18 : 13,
                   paddingHorizontal: wide() ? 20 : 14,
                   paddingBottom: wide() ? 16 : 12,
@@ -1282,7 +1331,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               {/* Measure Card 2: Sessions & Turns */}
               <View
                 style={{
-                  ...cardSurface(wide() ? 16 : 22),
+                  ...cardSurface(wide() ? 16 : 26),
                   paddingTop: wide() ? 18 : 13,
                   paddingHorizontal: wide() ? 20 : 14,
                   paddingBottom: wide() ? 16 : 12,
@@ -1380,7 +1429,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 {/* Top Models */}
                 <View
                   style={{
-                    ...cardSurface(wide() ? 16 : 22),
+                    ...cardSurface(wide() ? 16 : 26),
                     width: splitWide() ? '49%' : '100%',
                     paddingTop: wide() ? 16 : 13,
                     paddingHorizontal: wide() ? 18 : 12,
@@ -1486,7 +1535,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 {/* Top Projects */}
                 <View
                   style={{
-                    ...cardSurface(wide() ? 16 : 22),
+                    ...cardSurface(wide() ? 16 : 26),
                     width: splitWide() ? '49%' : '100%',
                     paddingTop: wide() ? 16 : 13,
                     paddingHorizontal: wide() ? 18 : 12,
@@ -1588,7 +1637,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               {/* Activity Heatmap (.us-card.us-heatmap-card) */}
               <View
                 style={{
-                  ...cardSurface(wide() ? 16 : 22),
+                  ...cardSurface(wide() ? 16 : 26),
                   paddingTop: wide() ? 22 : 15,
                   paddingHorizontal: wide() ? 26 : 15,
                   paddingBottom: wide() ? 18 : 13,
@@ -1713,7 +1762,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                           borderRadius: 6,
                           gap: 4,
                           backgroundColor: selected() ? u().segThumb : 'transparent',
-                          boxShadow: selected() && !isAndroid ? u().chipThumbShadow : undefined,
+                          ...(platform.os === 'android' ? {} : { boxShadow: selected() ? u().chipThumbShadow : undefined }),
                         }}
                         accessibilityState={{ selected: selected() }}
                         onPress={() => owner.setLimitsFilter(item().id)}
@@ -1771,7 +1820,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       paddingHorizontal: wide() ? 9 : 8,
                       borderRadius: 6,
                       backgroundColor: selected() ? u().segThumb : 'transparent',
-                      boxShadow: selected() && !isAndroid ? u().chipThumbShadow : undefined,
+                      ...(platform.os === 'android' ? {} : { boxShadow: selected() ? u().chipThumbShadow : undefined }),
                     }}
                     accessibilityState={{ selected: selected() }}
                     onPress={() => owner.setLimitsDisplayMode(mode())}
@@ -1797,7 +1846,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             <If when={!state().usage.refreshing && quotaCards().length === 0}>
               <View
                 class="items-center justify-center"
-                style={{ ...cardSurface(wide() ? 16 : 22), paddingVertical: 56, paddingHorizontal: 24, gap: 8 }}
+                style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 56, paddingHorizontal: 24, gap: 8 }}
               >
                 <View class="items-center justify-center" style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: u().fill2 }}>
                   <Icon name="pulse" size={20} color={u().l2} />
@@ -1831,7 +1880,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             <If when={quotaCards().length > 0 && visibleQuotaCards().length === 0}>
               <View
                 class="items-center justify-center"
-                style={{ ...cardSurface(wide() ? 16 : 22), paddingVertical: 40, paddingHorizontal: 24 }}
+                style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 40, paddingHorizontal: 24 }}
               >
                 <Text style={{ fontSize: 12, color: u().l2 }}>{t('usageInsights.limits.filterEmpty')}</Text>
               </View>
