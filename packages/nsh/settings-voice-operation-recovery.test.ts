@@ -98,7 +98,10 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    'nsh/updater': { runningPackage: () => null, shellInfo: () => null },
+    './settings-projects-workspace': { ProjectWorkspaceFields: 'ProjectWorkspaceFields' },
+    './settings-projects-workspace-core': Object.fromEntries(['listWorkspaceDirectory', 'patchProjectWorkspace', 'readProjectWorkspace', 'sameWorkspacePaths'].map(name => [name, () => { throw new Error('Project setup must not edit workspace paths: ' + name); }]).concat([['projectWorkspacePaths', () => null]])),
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Progress', 'Radio', 'RadioGroup', 'TextView', 'Sheet', 'NavPage'].map(key => [key, key])),
     './navigation-page': { NavPage: 'NavPage' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
@@ -119,7 +122,9 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-collection-directory': { SettingsCollectionDirectory: 'SettingsCollectionDirectory' },
     './settings-projects-core': projectCore, './settings-voice-models-core': voiceModels,
     './Icon': { Icon: 'Icon' }, './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
+    './connection-surface': { pendingPasswordTarget: () => null, scanWelcomeConnection: async () => undefined, welcomeSharedProps: { error: () => null } },
+    './mobile-init-model': { connectErrorKey: () => 'error' }, './mobile-welcome': { createWelcomeUiController: () => { throw new Error('Voice settings must not create the instance welcome controller'); }, WelcomeOptionsSheet: 'WelcomeOptionsSheet' },
     './settings-skill-files': { SettingsSkillFiles: 'SettingsSkillFiles' }, './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' },
     './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' }, './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
     './settings-providers': { SettingsProviders: 'SettingsProviders' }, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },
@@ -129,7 +134,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-quota-credentials': { SettingsQuotaCredentials: 'SettingsQuotaCredentials' }, './settings-quota-credentials-core': { quotaCredentialProviderFor: () => null },
     './settings-integration': { SettingsIntegration: 'SettingsIntegration' },
     './settings-collections': { SettingsCollection: 'SettingsCollection' }, './settings-git': { SettingsGit: 'SettingsGit' },
-    './settings-usage': { SettingsUsage: 'SettingsUsage' }, './settings-archive': { SettingsArchive: 'SettingsArchive' },
+    './settings-usage': { SettingsUsage: 'SettingsUsage' }, './usage-insights': { UsageInsightsPage: 'UsageInsightsPage' }, './settings-archive': { SettingsArchive: 'SettingsArchive' },
     './settings-magic-prompts': { SettingsMagicPrompts: 'SettingsMagicPrompts' }, './settings-projects': { SettingsProjectsPage: 'SettingsProjectsPage' },
     '../ui/src/lib/voice/speechSettings': { speechDefaults },
     './settings-search-core': { prepareCollectionSearchTarget, createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },
@@ -382,7 +387,9 @@ describe('retained Voice editor operation recovery (pure production callbacks)',
 });
 
 const press = (page: Awaited<ReturnType<typeof fixture>>, label: string) => {
-  const node = page.nodes().find(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label)));
+  // Text pills, icon-only navigation actions (accessibilityLabel) and round SettingsConfirmButton (label) are all production actions.
+  const node = page.nodes().find(node => typeof node.props.onPress === 'function' && (node.props.label === label || node.props.accessibilityLabel === label
+    || node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label))));
   if (!node) throw new Error('Missing production action ' + label);
   (node.props.onPress as () => void)();
 };

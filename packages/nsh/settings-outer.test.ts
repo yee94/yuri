@@ -445,9 +445,9 @@ test('Archived sessions opens the project and preview, then retries restore by v
     'await app.waitFor("text:Archived fixture session");',
     'await app.press("text:Preview");',
     'await app.waitFor("text:Archived fixture transcript");',
-    'await app.press("text:Restore");',
+    'await app.press("id:archived-session-restore");',
     'await app.waitFor("text:Failed to restore session");',
-    'await app.press("text:Restore");',
+    'await app.press("id:archived-session-restore");',
     'await app.waitFor("text:Back to projects");',
     'expect(app.shows("text:Archived fixture transcript")).toBe(false);',
   ]);

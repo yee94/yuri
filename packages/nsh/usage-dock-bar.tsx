@@ -5,6 +5,7 @@ import { t } from './i18n';
 import { nativeControlScale } from './native-density';
 import { app, captureHostOperation, epoch } from './state';
 import { loadUsageCurrencyPreference, usageDisplayCurrency } from './usage-currency';
+import { loadUsageInsightsCache, readCachedUsageAnalytics, writeCachedUsageAnalytics } from './usage-insights-cache';
 import {
   buildUsageAnalyticsRequestPath,
   formatInsightsCompactOrbCurrency,
@@ -238,6 +239,11 @@ const ORB_PALETTES: Record<UsageOrbTone, { light: OrbVisualPalette; dark: OrbVis
 
 const EQUALIZER_BAR_HEIGHTS = [8, 15, 11] as const;
 
+/** Same request the Usage page makes for its default 24h view, so both share one cached answer. */
+const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({
+  range: '24h', groupBy: 'provider', provider: null, model: null, project: null,
+});
+
 /**
  * Detached bottom-right circular Liquid Glass Usage Tab orb sitting beside the Home TabBar.
  * Acts as an independent 5th root tab (never pushes a subpage), pairing a chromatic 3-bar glyph
@@ -268,6 +274,18 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   cleanup(subscribeUsageHeroSummary(next => {
     if (next.identityKey === untracked(hostIdentityKey)) summary.set(next);
   }));
+
+  // Warms the Usage page's durable cache at launch and lets the orb show the last known spend at once.
+  effect(() => {
+    const identityKey = hostIdentityKey();
+    if (!identityKey) return;
+    void loadUsageInsightsCache(identityKey).then(() => {
+      if (readCachedUsageHeroSummary(identityKey)) return;
+      // fetchedAt 0 keeps the remembered spend stale, so the next visible pass still revalidates it.
+      const remembered = summarizeUsageHero(identityKey, readCachedUsageAnalytics(identityKey, HERO_ANALYTICS_PATH()), 0);
+      if (remembered) publishUsageHeroSummary(remembered);
+    });
+  });
 
   // Entrance choreography: pop in as HomeReveal opens down to the bottom dock.
   effect(() => {
@@ -306,12 +324,11 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
       const ticket = ++fetchToken;
       void (async () => {
         try {
-          const analyticsPath = buildUsageAnalyticsRequestPath({
-            range: '24h', groupBy: 'provider', provider: null, model: null, project: null,
-          });
+          const analyticsPath = HERO_ANALYTICS_PATH();
           const payload = await op.request(analyticsPath);
           if (ticket !== fetchToken || !op.current() || untracked(hostIdentityKey) !== identityKey) return;
           if (!isUsageAnalyticsResponse(payload)) return;
+          writeCachedUsageAnalytics(identityKey, analyticsPath, payload);
           const next = summarizeUsageHero(identityKey, payload);
           if (next) publishUsageHeroSummary(next);
         } catch {

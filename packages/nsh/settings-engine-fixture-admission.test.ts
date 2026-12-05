@@ -92,7 +92,7 @@ for (const [kind, create, resource] of scenarios) {
     const root = path.dirname(fileURLToPath(import.meta.url));
     const source = ts.transpileModule(readFileSync(path.join(root, 'settings-controls.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const modules: Record<string, unknown> = { nsh, 'nsh/base': {}, './native-select': {}, './native-switch': {}, './i18n': { t: (key: string) => key }, './state': state, './settings-protocol': protocol,
-      './appearance': { nativeDensity: () => nativeLayoutDensity() }, './Icon': { Icon: 'Icon' }, './navigation-actions': { navigationIconActionClass: () => '' }, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 } };
+      './appearance': { nativeDensity: () => nativeLayoutDensity() }, './Icon': { Icon: 'Icon' }, './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' }, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 } };
     vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected fixture import ' + id); return modules[id]; } });
     let page!: ReturnType<typeof import('./settings-controls').settingsPageLifetime>;
     nsh.effect(() => {
@@ -146,6 +146,7 @@ it('actual scheduled catalog/history wait for fixture admission, retain snapshot
     return exports as T;
   }
   modules['./page-operations'] = evaluate('page-operations.ts');
+  modules['./read-swr'] = evaluate('read-swr.ts');
   const schedules = evaluate<typeof import('./schedules-state')>('schedules-state.ts');
   let catalog!: ReturnType<typeof schedules.createScheduledCatalog>, history!: ReturnType<typeof schedules.createScheduledHistory>;
   nsh.effect(() => { if (boot.mounted()) nsh.untracked(() => {
@@ -183,7 +184,9 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
   type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
   const modules: Record<string, unknown> = { nsh, './state': state, './model': model, './i18n': { t: (key: string) => key }, './assistants-core': core,
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
-    './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', settingsPageContent: () => nativeLayoutDensity().settings.page },
+    './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSheetLoading: 'SettingsSheetLoading', SettingsErrorToast: 'SettingsErrorToast',
+      settingsPageContent: () => nativeLayoutDensity().settings.page, settingsCanvasStyle: () => ({}), settingsPalette: () => ({ canvas: '#000000ff' }),
+      settingsPullToRefresh: (refresh: () => void) => (event: { offset: { y: number } }) => { if (event.offset.y < -56) refresh(); } },
     './outer-header': { OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', OuterHeaderAddMenu: 'OuterHeaderAddMenu', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
     './outer-header-core': { outerHeaderHeight: () => 62, outerHeaderContentTop: () => 86 },
     './assistants-workspace': { AssistantWallpaper: 'AssistantWallpaper' },
@@ -200,6 +203,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     return exports as T;
   }
   modules['./page-operations'] = evaluate('page-operations.ts');
+  modules['./read-swr'] = evaluate('read-swr.ts');
   const home = kind === 'home' ? evaluate<typeof import('./assistants')>('assistants.tsx') : null;
   const settings = kind === 'settings' ? evaluate<typeof import('./assistants-settings')>('assistants-settings.tsx') : null;
   let tree: unknown;
@@ -214,8 +218,9 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
   if (kind === 'settings') {
     expect(state.app.bots()).toHaveLength(0);
     const catalog = nodes(tree).find(node => node.props.testID === 'assistant-settings-catalog'); expect(catalog).toBeTruthy();
-    const retry = nodes(catalog).find(node => node.props.testID === 'assistant-settings-retry'); expect(retry).toBeTruthy();
-    (retry!.props.onPress as () => void)(); await ticks(); expect(state.app.bots().map(bot => bot.id)).toEqual(['bot/a', 'bot/b']);
+    expect(nodes(catalog).some(node => node.props.testID === 'assistant-settings-retry')).toBe(false);
+    // A failed catalog read recovers through the Scroll's pull-to-refresh, not an inline retry row.
+    (catalog!.props.onScrollDragEnd as (event: { offset: { y: number } }) => void)({ offset: { y: -75 } }); await ticks(); expect(state.app.bots().map(bot => bot.id)).toEqual(['bot/a', 'bot/b']);
   } else {
     expect(state.app.bots()).toHaveLength(2);
     const prior = state.app.bots();

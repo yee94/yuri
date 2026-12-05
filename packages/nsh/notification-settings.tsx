@@ -2,7 +2,7 @@ import { cleanup, effect, lifecycle, Scroll, signal, Text, type ScrollRef } from
 import { Button } from 'nsh/base';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
-import { SettingsActionHeader, SettingsGroup, SettingsToggleRow, settingsAction, settingsLifetime, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsGroup, SettingsPageActions, SettingsToggleRow, settingsAction, settingsLifetime, settingsPageContent, type SettingsHeaderRegistration } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
@@ -11,7 +11,7 @@ import { nativeNotificationScope, nativeNotificationSettings } from './notificat
 import { createNotificationPreferencesController, notificationEventFields } from './notification-preferences-core';
 
 /** Device permission never rewrites a Host preference. Only acknowledged writes + read-back configure native. */
-export function SettingsNotifications(props: { target?: string; active?: boolean }) {
+export function SettingsNotifications(props: { target?: string; active?: boolean; registerHeader?: SettingsHeaderRegistration }) {
   const lifetime = settingsLifetime(), permissionBusy = signal(false);
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, undefined, androidNavigationHeaderTopInset);
@@ -41,9 +41,10 @@ export function SettingsNotifications(props: { target?: string; active?: boolean
     loaded = true; void controller.refresh();
   });
   return <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
-    <SettingsActionHeader testID="notification-settings-header" actions={
-      <Button testID="settings-notifications-save" class={settingsAction} disabled={blocked() || permissionBusy() || state().syncPending || !Object.keys(state().draft).length} onPress={() => { void update(controller.save); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
-    } />
+    <SettingsPageActions register={props.registerHeader}>
+      <SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-notifications-save" label={t('settings.plugins.page.action.save')}
+        disabled={blocked() || permissionBusy() || state().syncPending || !Object.keys(state().draft).length} onPress={() => { void update(controller.save); }} />
+    </SettingsPageActions>
     <NativeToast testID="notification-preferences-toast" active={props.active !== false && current()} message={toast()} />
     <If when={!!state().error}><Button testID="notification-preferences-retry" class={settingsAction} disabled={state().busy || permissionBusy() || props.active === false} onPress={() => { void update(controller.refresh); }}><Text class="text-foreground">{t('chat.history.retry')}</Text></Button></If>
     <SettingsTarget id="notifications.nativeNotificationsEnabled" target={props.target} onReveal={navigation.reveal}>

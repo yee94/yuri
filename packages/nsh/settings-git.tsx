@@ -4,7 +4,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject, settingsRows } from './settings-protocol';
 import { SettingsGitHub } from './settings-github';
 import { SettingsGitCredentials } from './settings-git-credentials';
@@ -125,7 +125,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
       </View></If>} />
     <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent(safeArea().bottom)}>
       <Text class="text-xs text-muted-foreground">{description()}</Text>
-      <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
+      <SettingsFeedback state={state} />
       <If when={state.ready()}>
         <If when={readOnly} else={<GitIdentityFields draft={draft()} disabled={editorDisabled()} onChange={update} onSignCommits={next => update('signCommits', next)} />}>
           <SettingsGroup>
@@ -142,7 +142,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
     selected.set(entry);
   }
   return <><Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
-    <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
+    <SettingsFeedback state={state} />
     <SettingsGitHub active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} />
     <If when={state.ready()}>
       <SettingsGroup label={t('settings.gitIdentities.page.section.title')} actions={<Button testID="settings-git-new" class="min-h-9 flex-row items-center gap-1" onPress={() => openEditor({ page: 'git', create: true })}><Icon name="add" size={16} /><Text class="text-foreground">{t('settings.common.badge.new')}</Text></Button>}>
@@ -169,7 +169,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
         </SettingsRow>
       </SettingsGroup>
       <SettingsGitCredentials active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} onSaved={() => { void load(); }} />
-      <SettingsGroup label={t('settings.yuri.git.title')} actions={<Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(async (operation) => { await operation.transaction('/api/config/settings', 'PUT', preferences()); state.notice.set(t('settings.behavior.page.toast.saved')); }); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>}>
+      <SettingsGroup label={t('settings.yuri.git.title')} actions={<SettingsConfirmButton testID="settings-git-preferences-save" label={t('settings.plugins.page.action.save')} disabled={state.busy()} onPress={() => { void state.perform(async (operation) => { await operation.transaction('/api/config/settings', 'PUT', preferences()); state.notice.set(t('settings.behavior.page.toast.saved')); }); }} />}>
         <SettingsRow label={t('settings.yuri.git.changesViewTitle')}>
           <SettingsSelect label={t('settings.yuri.git.changesViewAria')} value={text(preferences().gitChangesViewMode)} disabled={state.busy()} items={[{ value: 'flat', title: t('settings.yuri.git.option.flatList') }, { value: 'tree', title: t('settings.yuri.git.option.treeView') }]} onChange={next => preferences.set({ ...preferences(), gitChangesViewMode: next })} />
         </SettingsRow>

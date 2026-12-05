@@ -3,7 +3,7 @@ import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { bindRawRequest } from './runtime';
 import { Icon } from './Icon';
-import { SettingsField, SettingsGroup, SettingsRow, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { app } from './state';
 import { SettingsTarget } from './settings-target';
 import { createSettingsGitHub, type GitHubDependencies, type GitHubState } from './settings-github-core';
@@ -72,16 +72,17 @@ export function SettingsGitHub(props: { active: boolean; target?: string; onReve
   const status = () => state().status;
   const cli = () => status()?.ghCli;
   const others = () => status()?.accounts.filter(account => !account.current) ?? [];
-  const hasFeedback = () => !!state().issue || !!state().cancellation;
+  const readback = () => state().issue === 'read' || state().needsReadback;
+  const hasFeedback = () => readback() || !!state().cancellation;
   const connect = () => { void controller.connect(); };
   const toggleCli = () => { void controller.setCliDisabled(!cli()?.disabled); };
-  return <><SettingsTarget id={settingsGitHubSearchTarget} target={props.target} onReveal={props.onReveal}>
+  return <><SettingsErrorToast testID="github-error" title={state().issue ? issueText() : null} />
+    <SettingsTarget id={settingsGitHubSearchTarget} target={props.target} onReveal={props.onReveal}>
     <SettingsGroup label={t('settings.github.page.oauth.title')}>
-      <If when={!!state().issue}><SettingsRow layout="stacked"><Text testID="github-error" class="text-sm text-destructive">{issueText()}</Text></SettingsRow></If>
-      <If when={state().issue === 'read' || state().needsReadback}><SettingsRow layout="stacked" separated={!!state().issue}>
+      <If when={readback()}><SettingsRow layout="stacked">
         <Button testID="github-refresh" class={settingsAction} disabled={!active() || state().refreshing || state().busy} onPress={() => { void controller.refresh(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
       </SettingsRow></If>
-      <If when={!!state().cancellation}><SettingsRow separated={!!state().issue} testID="github-cancellation" description={t(state().cancellation === 'stopping' ? 'settings.github.native.cancelling' : state().cancellation === 'unknown' ? 'settings.github.native.cancelUnknown' : state().cancellation === 'unsupported' ? 'settings.github.native.unsupported' : 'settings.github.native.cancelled')} /></If>
+      <If when={!!state().cancellation}><SettingsRow separated={readback()} testID="github-cancellation" description={t(state().cancellation === 'stopping' ? 'settings.github.native.cancelling' : state().cancellation === 'unknown' ? 'settings.github.native.cancelUnknown' : state().cancellation === 'unsupported' ? 'settings.github.native.unsupported' : 'settings.github.native.cancelled')} /></If>
       <If when={!!state().status}>
         <If when={status()?.connected} else={<SettingsRow layout="stacked" separated={hasFeedback()}>
           <Text testID="github-current" class="text-sm text-foreground">{t('settings.github.page.status.notConnected')}</Text>

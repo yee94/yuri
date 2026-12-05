@@ -5,7 +5,7 @@ import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { bindRawRequest } from './runtime';
 import { app, captureHostOperation, epoch } from './state';
-import { SettingsConfirmButton, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsOperationLifetime, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsOperationLifetime, settingsPageContent } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createQuotaCredentials, quotaCredentialFields, quotaCredentialResponse, type QuotaCredentialAction, type QuotaCredentialField, type QuotaCredentialProvider, type QuotaCredentialsDependencies, type QuotaCredentialsState } from './settings-quota-credentials-core';
 
@@ -115,7 +115,6 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
       <SettingsGroup description={t('settings.providers.quota.description')}>
         <SettingsRow testID="quota-form-status" description={statusLabel(state())} />
       </SettingsGroup>
-      <If when={state().error !== null || state().recovery !== null}><Text testID="quota-form-error" class="text-sm text-destructive">{t(state().error === 'load' ? 'settings.providers.quota.loadFailed' : 'settings.providers.quota.failed')}</Text></If>
       <If when={state().error === 'load' || state().recovery !== null}>
         <Button testID="quota-form-read" class={settingsAction} disabled={state().loading || !!state().busy || !props.active} onPress={() => { void refresh(); }}><Text class="text-foreground">{t('settings.providers.quota.retry')}</Text></Button>
       </If>
@@ -140,5 +139,6 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
         </If>
       </If>
     </Scroll>
+    <SettingsErrorToast testID="quota-form-error" title={state().error !== null || state().recovery !== null ? t(state().error === 'load' ? 'settings.providers.quota.loadFailed' : 'settings.providers.quota.failed') : null} />
   </NavPage>;
 }

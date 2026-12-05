@@ -76,23 +76,41 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
   const answer = vi.fn(async (): Promise<{ action: string }> => ({ action: 'cancel' }));
   const modules: Record<string, unknown> = {
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
-    nsh: { signal, effect, untracked, token: () => '#000000ff', cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native }, openUrl, Scroll: 'Scroll', Text: 'Text', View: 'View', Image: 'Image' },
+    nsh: { signal, effect, untracked, token: () => '#000000ff', computed: <T>(work: (previous: T | undefined) => T) => { let previous: T | undefined; return () => (previous = work(previous)); }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), reduceMotion: () => false, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native }, openUrl, Scroll: 'Scroll', Text: 'Text', View: 'View', Image: 'Image' },
     'nsh/base': { ...Object.fromEntries(['Button', 'Input', 'Select', 'Switch', 'Progress'].map(key => [key, key])), AlertDialog: { show: answer } },
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './native-switch': { NativeSwitch: 'Switch' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './branding': { YuriMark: 'YuriMark' }, './settings-protocol': protocol,
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './runtime-scope': scopeCore, './model': model, './settings-github-core': githubCore, './settings-github-protocol': gitProtocol,
     './settings-git-credentials-core': credentialsCore, './settings-about-core': aboutCore, './settings-about-diagnostics': diagnostics,
     './settings-git-fields': { GitIdentityFields: 'GitIdentityFields' },
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ reveal() {}, onScroll() {} }) },
+    // The client-update flow has its own tests; these pages only need its inert idle surface.
+    'nsh/updater': { runningPackage: () => null, shellInfo: () => null },
+    './settings-about-release': { discoverPublicRelease: async () => null, readReleaseNotes: async () => null },
+    './settings-about-update-view': { AboutAction: 'AboutAction', AboutUpdateSheet: 'AboutUpdateSheet' },
+    './settings-client-update': { createSettingsClientUpdate: () => ({ phase: () => 'idle', status: () => '', offer: () => null, actionLabel: () => 'check', showUnsupported: () => false,
+      channel: () => null, busy: () => false, changeChannel: async () => {}, pressUpdate: async () => {}, dialog: () => null }) },
+  };
+  // Inert JSX freezes props at mount; the update sheet's action appears later, so it is read lazily at press time.
+  const lazyAction: ts.TransformerFactory<ts.SourceFile> = context => file => {
+    const visit: ts.Visitor = node => {
+      if (ts.isJsxAttribute(node) && node.name.getText() === 'action' && ts.isJsxAttributes(node.parent) && node.parent.parent.tagName.getText() === 'AboutUpdateSheet'
+        && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+        return ts.factory.updateJsxAttribute(node, node.name, ts.factory.createJsxExpression(undefined,
+          ts.factory.createArrowFunction(undefined, undefined, [], undefined, ts.factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken), node.initializer.expression)));
+      }
+      return ts.visitEachChild(node, visit, context);
+    };
+    return ts.visitNode(file, visit) as ts.SourceFile;
   };
   function evaluate<T>(filename: string): T {
     const exports = {};
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' } }).outputText;
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' }, transformers: { before: [lazyAction] } }).outputText;
     vm.runInNewContext(output, { exports, jsx: (_type: unknown, props: Node['props'], ...children: unknown[]) => ({ props: props ?? {}, children }), If: 'If', Each: 'Each', Fragment: 'Fragment',
       setTimeout, clearTimeout, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected module ' + id); return modules[id]; } });
     return exports as T;
@@ -119,12 +137,19 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
     const node = value as Node;
     return [node, ...nodes(node.props.actions), ...nodes(node.props.footer), ...node.children.flatMap(nodes)];
   };
+  // Update sheets expose their single action as data (`action.testID` / `action.press`), not as a child Button.
+  type SheetAction = { testID: string; disabled?: boolean; press: () => void } | undefined;
+  const sheetAction = (id: string) => nodes(tree).map(item => typeof item.props.action === 'function' ? (item.props.action as () => SheetAction)() : undefined).find(action => action?.testID === id);
   const captured = exports.captureHostOperation!();
   const rawRequest = github.gitSettingsNativeRequest(captured.current, captured.scope);
   return { calls, scope, generation, connection, foreground, ready, active, openUrl, rawRequest, answer, native,
     setAppendWait: (next: Promise<unknown>) => { appendWait = next; },
     setResponse: (next: typeof response) => { response = next; },
-    press(id: string) { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing action ' + id); ((node.props.onPress ?? node.props.onScrollDragEnd) as (event: { offset: { y: number } }) => void)({ offset: { y: -75 } }); },
+    sheetAction,
+    press(id: string) {
+      const sheetAction = this.sheetAction(id);
+      if (sheetAction) { if (!sheetAction.disabled) sheetAction.press(); return; }
+      const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing action ' + id); ((node.props.onPress ?? node.props.onScrollDragEnd) as (event: { offset: { y: number } }) => void)({ offset: { y: -75 } }); },
     change(id: string, value: boolean) { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing control ' + id); (node.props.onChange as (value: boolean) => void)(value); },
     state: () => sources.map(source => source()).find(value => value && typeof value === 'object' && (page === 'github' ? 'needsReadback' in value : page === 'git-credentials' ? 'credentials' in value : 'hostUpdate' in value)),
     suspend() { foreground.set(false); ready.set(false); generation.set(generation() + 1); scope.set(null); },
@@ -136,14 +161,16 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
 for (const page of ['github', 'git-credentials', 'about'] as const) {
   it(`${page}: actual mounted page resumes only after confirmed snapshot, including repeated lease; A-B-A remains retired`, async () => {
     const f = fixture(page); await flush(); const state = f.state(); expect(state).toBeTruthy();
-    f.calls.length = 0; f.suspend(); await flush(); f.foreground.set(true); await flush(); expect(f.calls).toHaveLength(0);
+    f.calls.length = 0; f.suspend(); await flush(); f.foreground.set(true); await flush(); expect(f.calls.filter(call => call.name === 'runtime.request')).toHaveLength(0);
     f.resume(); await flush(); expect(f.calls.some(call => call.name === 'runtime.request')).toBe(true);
     expect(f.calls.filter(call => call.name === 'runtime.request').every(call => call.input.method === 'GET')).toBe(true);
-    const reads = f.calls.length;
+    // About also re-reads device-local client metadata and diagnostics; only Host requests are lane-scoped.
+    const hostRequests = () => f.calls.filter(call => call.name === 'runtime.request').length;
+    const reads = hostRequests();
     f.connection.set({ id: 'synthetic-B', url: 'https://other.invalid', authorizationID: 'synthetic-B-auth' }); await flush();
     f.connection.set({ id: 'synthetic-A', url: 'https://synthetic.invalid', authorizationID: 'synthetic-auth' }); f.generation.set(f.generation() + 1); await flush();
     f.press(page === 'github' ? 'github-refresh' : page === 'git-credentials' ? 'git-credentials-refresh' : 'about-scroll'); await flush();
-    expect(f.calls).toHaveLength(reads); f.dispose();
+    expect(hostRequests()).toBe(reads); f.dispose();
   });
 }
 
@@ -193,24 +220,21 @@ it('actual delayed OAuth start cannot open a browser or cancel through the resum
   expect(f.calls.filter(call => call.input.method === 'POST').map(call => call.input.path)).toEqual(['/api/github/auth/start']); f.dispose();
 });
 
-for (const action of ['confirm', 'cancel']) {
-  it(`About delayed ${action} dialog answer cannot consume a replacement lane's new confirmation`, async () => {
-    const f = fixture('about'); await flush();
-    const plan = { version: '2.4.0', kind: 'cli-package', planId: 'synthetic-plan', rollback: false, restartRequired: true };
-    const update = { supported: true, host: 'cli', serverId: 'synthetic-server', channel: 'stable', currentVersion: '2.3.0', available: true, checkError: null, update: plan, operation: null };
-    f.setResponse(async path => ({ status: 200, body: path === '/api/system/update' ? update : path === '/api/system/info' ? { yuriVersion: '2.3.0' } : { serveVersion: '2.1.7' } }));
-    f.press('about-host-check'); await flush();
-    let finish!: (value: { action: string }) => void;
-    f.answer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockImplementationOnce(() => new Promise(() => {}));
-    f.press('about-host-update'); await flush(); expect(f.answer).toHaveBeenCalledTimes(1);
-    f.suspend(); await flush(); f.resume(); await flush(); f.press('about-host-update'); await flush();
-    expect(f.answer).toHaveBeenCalledTimes(2); expect(f.state()).toMatchObject({ updateConfirm: { plan } });
-    const adopted = f.state(), count = f.calls.length;
-    finish({ action }); await flush();
-    expect(f.state()).toBe(adopted); expect(f.calls).toHaveLength(count);
-    expect(f.calls.filter(call => call.input.method === 'POST')).toEqual([]); f.dispose();
-  });
-}
+// Host updates confirm inside the update sheet (no AlertDialog); the confirmation belongs to the lane that checked it.
+it('About sheet confirmation cannot submit while its lane is retired', async () => {
+  const f = fixture('about'); await flush();
+  const plan = { version: '2.4.0', kind: 'cli-package', planId: 'synthetic-plan', rollback: false, restartRequired: true };
+  const update = { supported: true, host: 'cli', serverId: 'synthetic-server', channel: 'stable', currentVersion: '2.3.0', available: true, checkError: null, update: plan, operation: null };
+  f.setResponse(async path => ({ status: 200, body: path === '/api/system/update' ? update : path === '/api/system/info' ? { yuriVersion: '2.3.0' } : { serveVersion: '2.1.7' } }));
+  f.press('about-host-check'); await flush();
+  expect(f.state()).toMatchObject({ updateConfirm: { plan } }); expect(f.sheetAction('about-host-update')).toBeTruthy();
+  f.suspend(); await flush();
+  const retired = f.sheetAction('about-host-update');
+  expect(!retired || retired.disabled).toBe(true);
+  if (retired) retired.press(); await flush();
+  expect(f.answer).not.toHaveBeenCalled();
+  expect(f.calls.filter(call => call.input.method === 'POST')).toEqual([]); f.dispose();
+});
 
 it('About export waiting on actual root flush cannot dispatch Native export after lane replacement', async () => {
   const f = fixture('about'); await flush();

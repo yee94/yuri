@@ -12,7 +12,9 @@ export type Connection = { id: string; label: string; url: string; lastUsedAt: n
 export type Project = { id: string; name: string; path: string; paths?: string[]; label?: string; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
 export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
 type ChatTargetFields = { id: string; title: string; directory: string };
-export type ChatTarget = ChatTargetFields & ({ kind: 'session'; remote?: RemoteRuntimeTarget; remoteProject?: import('./projects-remote-catalog').RemoteProjectDraftTarget } | { kind: 'assistant'; remote?: never; remoteProject?: never });
+/** A remote project a new session drafts into; kept here so pure model consumers never load the remote catalog's runtime graph. */
+export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string }>;
+export type ChatTarget = ChatTargetFields & ({ kind: 'session'; remote?: RemoteRuntimeTarget; remoteProject?: RemoteProjectDraftTarget } | { kind: 'assistant'; remote?: never; remoteProject?: never });
 export type Message = { id: string; role: string; text: string; reasoning: string; tools: Row[]; cards: Row[]; files: Row[]; error: string; ordinal?: number; content?: Row[]; projectionInfo?: Row; modelID?: string; providerID?: string; modelName?: string; variant?: string; agent?: string; finish?: string; time?: { created?: number; streamed?: number; completed?: number }; tokens?: { output?: number; reasoning?: number }; contextRaw?: Row; contextOrigin?: 'projection' | 'stream'; contextLive?: boolean; contextContent?: readonly Row[] };
 export type MessagePage = { messages: Message[]; cursor: string | null; complete: boolean; generation?: number; revision?: number };
 export type FormAnswer = Record<string, string | number | boolean | string[]>;

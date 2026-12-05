@@ -78,6 +78,8 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
     './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+    // Settings search never enables remote project results; the inert list keeps the local-only path under test.
+    './projects-remote-list': { createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
   };
   const pageOperationsSource = ts.transpileModule(readFileSync(path.join(root, 'page-operations.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -173,7 +175,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './model': model, './runtime': fixture.runtime, './state': { captureHostRequest: () => fixture.runtime.bindRequest(runtimeScope()), captureHostOperation, epoch: generation, app: { connection, runtimeScope } },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': settingsProtocol, './settings-collections-core': collectionsCore,
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collection-operations': collectionOperations, './settings-search-core': settingsSearch,
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,

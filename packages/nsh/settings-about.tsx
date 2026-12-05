@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { bindRawRequest, native } from './runtime';
 import { app } from './state';
-import { SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { SettingsErrorToast, SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
@@ -264,9 +264,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
         </View>
       </SettingsRow>
       <If when={client.showUnsupported()}><SettingsRow separated layout="stacked"><Text testID="about-client-unsupported" class="text-sm text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text></SettingsRow></If>
-      <If when={client.phase() === 'ready' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class={client.phase() === 'checkFailed' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{client.status()}</Text></SettingsRow></If>
-      <If when={!!lifetime.error()}><SettingsRow separated layout="stacked"><Text class="text-sm text-destructive">{lifetime.error()}</Text></SettingsRow></If>
-      <If when={failedVersion()}><SettingsRow separated layout="stacked"><Text class="text-sm text-destructive">{t('settings.nsh.about.versionFailed')}</Text></SettingsRow></If>
+      <If when={client.phase() === 'ready' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{client.status()}</Text></SettingsRow></If>
       <SettingsTarget id="about.beta-updates" target={props.target} onReveal={navigation.reveal}>
         <SettingsToggleRow testID="about-beta-toggle" label={t('settings.yuri.about.betaUpdates.label')} description={t('settings.yuri.about.betaUpdates.description')} separated
           checked={client.channel() === 'beta'} disabled={!client.channel() || client.busy() || client.phase() === 'ready' || state().updateBusy || !pageCurrent()}
@@ -288,8 +286,6 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
           </SettingsRow>
         </SettingsTarget>
       </If>
-      <If when={state().diagnosticsFailed}><SettingsRow separated layout="stacked"><Text class="text-sm text-destructive">{t('settings.nsh.about.preferenceFailed')}</Text></SettingsRow></If>
-      <If when={state().exportOutcome === 'failed'}><SettingsRow separated layout="stacked"><Text testID="about-export-error" class="text-sm text-destructive">{t('settings.yuri.about.diagnostics.toast.failed')}</Text></SettingsRow></If>
       <If when={state().exportOutcome === 'shared'}><SettingsRow separated layout="stacked"><Text testID="about-export-success" class="text-sm text-muted-foreground">{t(state().exportEventCount === 0 ? 'settings.yuri.about.diagnostics.toast.empty' : 'settings.yuri.about.diagnostics.toast.exported')}</Text></SettingsRow></If>
     </SettingsGroup>
     <View class="items-center gap-3">
@@ -300,6 +296,8 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       <Text class="text-sm text-center text-muted-foreground">{t('aboutDialog.footerNote')}</Text>
     </View>
   </Scroll>
+    <SettingsErrorToast testID={state().exportOutcome === 'failed' ? 'about-export-error' : 'about-error'}
+      title={state().exportOutcome === 'failed' ? t('settings.yuri.about.diagnostics.toast.failed') : state().diagnosticsFailed ? t('settings.nsh.about.preferenceFailed') : lifetime.error() || (failedVersion() ? t('settings.nsh.about.versionFailed') : null)} />
     <AboutUpdateSheet open={hostOpen() && pageCurrent()} onClose={closeHost} title={t('settings.yuri.about.hostUpdate.title')}
       currentVersion={hostVersion()} version={hostConfirmation()?.version ?? updateTask()?.version ?? discoveredRelease()?.version}
       description={t('settings.yuri.about.hostUpdate.description')}

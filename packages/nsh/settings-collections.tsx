@@ -4,6 +4,7 @@ import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
 import { nativeEditorTextStyle } from './native-editor-style';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
@@ -24,7 +25,7 @@ import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
-import { SettingsActionHeader, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
@@ -353,14 +354,16 @@ export function SettingsCollection(props: Props) {
         disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || options() !== JSON.stringify(original().options || {}, null, 2)))}
         onBusy={busy => pluginBusy.set(busy)} onUpdated={spec => { if (spec) { original.set({ ...original(), spec }); draft.set({ ...draft(), spec }); } committed.set(true); invalidate(); }} />
     </If>
-    <SettingsFeedback state={state} retry={writePending() ? () => { void save(); } : !state.ready() ? () => { void load(); } : undefined} />
+    <SettingsFeedback state={state} />
     <If when={writePending()}><Text class="text-muted-foreground">{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
     <SettingsCollectionDirectory directory={directory} disabled={writePending()} selectingDisabled={state.busy() || writePending()} current={current} onChange={next => { void changeDirectory(next); }} />
     <If when={!editing}>
       <If when={domain === 'agents'}><SettingsSavedPermissions directory={props.directory} /></If>
-      <SettingsActionHeader actions={<>
-        <Button class={settingsAction} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Text class="text-foreground">{t(domain === 'agents' ? 'settings.agents.page.title.new' : domain === 'commands' ? 'settings.commands.page.title.new' : domain === 'mcp' ? 'settings.mcp.sidebar.actions.addServerTitle' : domain === 'skills.installed' ? 'settings.skills.page.title.newSkill' : 'settings.plugins.dialog.add.action.submit')}</Text></Button>
-      </>} />
+      <SettingsPageActions register={props.registerHeader}>
+        <Button testID="settings-collection-new" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
+          accessibilityLabel={t(domain === 'agents' ? 'settings.agents.page.title.new' : domain === 'commands' ? 'settings.commands.page.title.new' : domain === 'mcp' ? 'settings.mcp.sidebar.actions.addServerTitle' : domain === 'skills.installed' ? 'settings.skills.page.title.newSkill' : 'settings.plugins.dialog.add.action.submit')}
+          onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Icon name="add" size={20} /></Button>
+      </SettingsPageActions>
       <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={rows()} ready={state.ready()} directory={directory} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
       <If when={domain !== 'plugins'}>
         <Each of={collectionGroups()} key={group => group.label || ''}>{group => <SettingsGroup label={group().label}>

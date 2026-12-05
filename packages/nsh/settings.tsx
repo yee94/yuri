@@ -393,8 +393,8 @@ export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { direct
     <If when={props.page === 'usage'}><SettingsUsage {...props} active={props.active} /></If>
     <If when={props.page === 'usage-insights'}><UsageInsightsPage {...props} registerHeader={header.register} active={props.active} /></If>
     <If when={props.page === 'about'}><SettingsAbout target={props.target} active={props.active} /></If>
-    <If when={props.page === 'archived-sessions'}><SettingsArchive {...props} /></If>
-    <If when={props.page === 'magic-prompts'}><SettingsMagicPrompts {...props} /></If>
+    <If when={props.page === 'archived-sessions'}><SettingsArchive {...props} registerHeader={header.register} /></If>
+    <If when={props.page === 'magic-prompts'}><SettingsMagicPrompts {...props} registerHeader={header.register} /></If>
     <If when={['providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed'].includes(props.page)}>
       <SettingsCollection {...props} registerHeader={header.register} active={props.active} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} />
     </If>

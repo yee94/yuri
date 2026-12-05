@@ -49,6 +49,26 @@ function binding(file: string, name: string, environment: Record<string, unknown
   if (!initializer) throw new Error(`Missing ${file} binding ${name}`);
   return vm.runInNewContext(compile(`(${initializer})`), environment) as () => Record<string, unknown>;
 }
+function settingsControls(density: ReturnType<typeof nativeLayoutDensity>) {
+  const exports = {} as typeof import('./settings-controls');
+  const inert = (name: string) => () => { throw new Error('Unexpected settings-controls call: ' + name); };
+  vm.runInNewContext(compile(read('settings-controls.tsx')), { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
+    if (id === 'nsh') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, colorScheme: () => 'light', reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Radio: 'Radio', RadioGroup: 'RadioGroup' };
+    if (id === './native-select') return { NativeSelect: 'NativeSelect' };
+    if (id === './native-switch') return { NativeSwitch: 'Switch' };
+    if (id === './i18n') return { t: (key: string) => key };
+    if (id === './state') return { app: {}, captureHostOperation: inert('captureHostOperation'), captureHostRequest: inert('captureHostRequest'), epoch: inert('epoch') };
+    if (id === './settings-protocol') return { createSettingsTransaction: inert('createSettingsTransaction') };
+    if (id === './appearance') return { nativeDensity: () => density, nativeAppearance: { current: () => undefined }, nativeChatTextStyle: () => ({}) };
+    if (id === './Icon') return { Icon: 'Icon' };
+    if (id === './error-notice') return { NativeToast: 'NativeToast' };
+    if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
+    if (id === './navigation-inset') return { androidNavigationHeaderTopInset: () => 0 };
+    throw new Error('Unexpected settings-controls dependency: ' + id);
+  } });
+  return exports;
+}
 const settingsPages = ['notification-settings', 'settings-usage', 'settings-quota-credentials', 'settings-projects', 'settings-preferences', 'settings-providers', 'settings-magic-prompts', 'settings-git', 'settings-about', 'settings-archive', 'settings-collections', 'settings-basics'];
 
 describe('real Settings outer Scroll density props', () => {
@@ -57,7 +77,7 @@ describe('real Settings outer Scroll density props', () => {
     for (const file of settingsPages) {
       const source = opening(file + '.tsx', 'Scroll', /contentClass="p-5 gap-5 pb-10"|contentStyle=\{settingsPageContent\(/);
       const adopted = source.includes('contentStyle={settingsPageContent(');
-      const node = render(source, { nativeDensity: () => density, settingsPageContent: () => density.settings.page, settingsPullToRefresh: () => ({}), scroll, navigation, previewVisibility });
+      const node = render(source, { nativeDensity: () => density, settingsPageContent: () => density.settings.page, settingsPullToRefresh: () => ({}), refreshFromPull: () => { throw new Error('refreshFromPull must not run during render'); }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), scroll, navigation, previewVisibility });
       const entity = file === 'settings-projects' || file === 'settings-providers', scale = Math.sqrt(padding / 100);
       expect(node.props.contentStyle).toEqual(adopted
         ? density.settings.page
@@ -100,18 +120,19 @@ describe('real Settings outer Scroll density props', () => {
 describe('real Bot/Task fields and list props', () => {
   it.each([50, 100, 105, 200])('ProjectDetail %s%% keeps its geometry refs/layout callback and exact form edit callback', padding => {
     const density = nativeLayoutDensity(padding), contentRef = {}, onContentLayout = vi.fn();
-    const node = render(opening('projects.tsx', 'View', 'class="p-4 gap-4"'), { nativeDensity: () => density, scroll: { contentRef, onContentLayout } });
+    const node = render(opening('projects.tsx', 'View', 'class="p-4 gap-4"'), { nativeDensity: () => density, androidNavigationHeaderTopInset: () => 0, scroll: { contentRef, onContentLayout } });
     expect(node.props.ref).toBe(contentRef); expect(node.props.onLayout).toBe(onContentLayout);
     expect(node.props.style).toEqual({ padding: 16 * density.scale, gap: 16 * density.scale });
     const editBranch = vi.fn(), touched = { set: vi.fn() };
-    const formLayout = binding('projects.tsx', 'formLayout', { worktreeFormLayout, nativeDensity: () => density });
-    const inputStyle = binding('projects.tsx', 'inputStyle', { formLayout, nativeChatTextStyle: () => nativeTypographyStyle(null, 'markdown') });
-    const input = render(opening('projects.tsx', 'Input', 'testID="projects-worktree-branch"'), { inputStyle, formLayout, nativeDensity: () => density, field: 'existing-field', branch: () => 'prior', worktreeEditingDisabled: () => false, form: { editBranch, touched }, t: (key: string) => key });
+    const fields = 'projects-worktree-fields.tsx';
+    const formLayout = binding(fields, 'formLayout', { worktreeFormLayout, nativeDensity: () => density });
+    const inputStyle = binding(fields, 'inputStyle', { formLayout, nativeChatTextStyle: () => nativeTypographyStyle(null, 'markdown') });
+    const input = render(opening(fields, 'Input', 'testID="projects-worktree-branch"'), { inputStyle, formLayout, nativeDensity: () => density, field: 'existing-field', branch: () => 'prior', worktreeEditingDisabled: () => false, form: { editBranch, touched }, t: (key: string) => key });
     expect(input.props.value).toBe('prior'); expect(input.props.autoCorrect).toBe(false);
     (input.props.onChange as (event: unknown) => void)({ value: 'feature/new' });
     expect(editBranch).toHaveBeenCalledExactlyOnceWith('feature/new');
     const editFolder = vi.fn();
-    const folder = render(opening('projects.tsx', 'Input', 'testID="projects-worktree-folder"'), { inputStyle, formLayout, selectedFolder: () => 'prior-folder', worktreeEditingDisabled: () => false, form: { editFolder, touched }, t: (key: string) => key });
+    const folder = render(opening(fields, 'Input', 'testID="projects-worktree-folder"'), { inputStyle, formLayout, selectedFolder: () => 'prior-folder', worktreeEditingDisabled: () => false, form: { editFolder, touched }, t: (key: string) => key });
     expect(folder.props.value).toBe('prior-folder'); expect(folder.props.autoCorrect).toBe(false);
     (folder.props.onChange as (event: { value: string }) => void)({ value: 'new-folder' });
     expect(editFolder).toHaveBeenCalledExactlyOnceWith('new-folder');
@@ -129,12 +150,16 @@ describe('real Bot/Task fields and list props', () => {
   });
 
   it.each([50, 100, 105, 200])('keeps fields, exact edit callbacks, list keys/rows/ref and prior reader at %s%%', padding => {
-    const density = nativeLayoutDensity(padding);
-    for (const [id, signalName] of [['features-bot-name', 'name'], ['features-task-name', 'name'], ['features-timezone', 'timezone'], ['features-cron', 'cron']]) {
+    const density = nativeLayoutDensity(padding), { SettingsTextInput } = settingsControls(density);
+    // The Bot name moved to the shared SettingsTextInput; render through it to reach the real Input.
+    for (const [tag, id, signalName] of [['SettingsTextInput', 'features-bot-name', 'name'], ['Input', 'features-task-name', 'name'], ['Input', 'features-timezone', 'timezone'], ['Input', 'features-cron', 'cron']]) {
       let value = 'original'; const set = vi.fn((next: string) => { value = next; });
-      const node = render(opening('features.tsx', 'Input', `testID="${id}"`), { nativeDensity: () => density, field: 'existing-field', [signalName]: Object.assign(() => value, { set }), disabled: () => false, t: (key: string) => key });
+      const element = render(opening('features.tsx', tag, `testID="${id}"`), { nativeDensity: () => density, SettingsTextInput, field: 'existing-field', [signalName]: Object.assign(() => value, { set }), disabled: () => false, t: (key: string) => key });
+      const node = typeof element.type === 'function' ? (element.type as (props: Node['props']) => Node)(element.props) : element;
       expect(node.props.value).toBe('original'); expect(node.props.testID).toBe(id);
-      expect((node.props.style as { minHeight: number }).minHeight).toBeGreaterThanOrEqual(44);
+      // SettingsTextInput is a compact 36pt control by design (SETTINGS-DESIGN.md); its row owns the larger target.
+      if (tag === 'SettingsTextInput') expect((node.props.style as { minHeight: number }).minHeight).toBe(density.settings.control.minHeight);
+      else expect((node.props.style as { minHeight: number }).minHeight).toBeGreaterThanOrEqual(44);
       (node.props.onChange as (event: unknown) => void)({ value: '编辑中' }); expect(set).toHaveBeenCalledExactlyOnceWith('编辑中');
     }
     const rows = [{ id: 'run-b' }, { id: 'run-a' }], load = vi.fn(), reader = { runs: () => rows, loading: () => false, load };

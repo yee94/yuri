@@ -8,7 +8,7 @@ import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { quotaProviders } from '../ui/src/lib/quota/providers';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh } from './settings-controls';
+import { SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
@@ -107,9 +107,6 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
         </If>
       </View>
     </If>
-    <If when={state().settingsFailed}><Text testID="usage-settings-error" class="text-sm text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
-    <If when={state().preferenceFailed}><Text testID="usage-preference-error" class="text-sm text-destructive">{t('settings.usage.page.state.preferenceUnconfirmed')}</Text></If>
-    <Each of={Object.keys(state().errors)} key={id => id}>{id => <Text class="text-xs text-destructive">{id()} · {t('settings.usage.page.state.refreshFailedTitle')}</Text>}</Each>
     <If when={!props.entity}><SettingsGroup testID="usage-preferences" label={t('settings.usage.sidebar.title')}>
       <SettingsToggleRow testID="usage-auto-refresh" label={t('settings.usage.sidebar.field.autoRefresh')} accessibilityLabel={t('settings.usage.sidebar.actions.toggleAutoRefreshAria')} checked={displaySettings().usageAutoRefresh === true} disabled={disabled()} onChange={enabled => { void owner.setPreference({ usageAutoRefresh: enabled }); }} />
       <SettingsRow label={t('settings.usage.sidebar.field.refreshInterval')} separated>
@@ -121,7 +118,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       <SettingsToggleRow testID="usage-predictions" label={t('settings.usage.sidebar.field.showPredictions')} checked={displaySettings().usageShowPredValues === true} disabled={disabled()} separated onChange={enabled => { void owner.setPreference({ usageShowPredValues: enabled }); }} />
     </SettingsGroup>
     <SettingsTarget id="usage.magpie" target={props.target} onReveal={navigation.reveal}><SettingsGroup label="Magpie" actions={
-      <Button testID="usage-magpie-save" class={settingsAction} disabled={disabled() || magpieDraft() === null || magpieDraft() === String(state().settings?.magpieUsageUrl ?? '')} onPress={() => { void saveMagpie(); }}><Text class="text-foreground">{t('settings.usage.magpie.save')}</Text></Button>
+      <SettingsConfirmButton testID="usage-magpie-save" label={t('settings.usage.magpie.save')} disabled={disabled() || magpieDraft() === null || magpieDraft() === String(state().settings?.magpieUsageUrl ?? '')} onPress={() => { void saveMagpie(); }} />
     }>
       <SettingsRow description={magpieCount() > 0 ? t('settings.usage.magpie.connected', { count: magpieCount() }) : t('settings.usage.magpie.description')} layout="stacked">
         <If when={!!state().errors.magpie || state().magpieSources.some(source => source.identified && source.error)}><Text class="text-xs text-muted-foreground">{t('settings.usage.magpie.unavailable')}</Text></If>
@@ -147,7 +144,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
         <If when={account().account}><SettingsRow layout="stacked" description={[account().user, account().plan, account().from].filter(Boolean).join(' · ')}>
           <If when={!!account().readAt}><Text class="text-xs text-muted-foreground">{updated(account().readAt)}</Text></If>
           <If when={account().stale}><Text testID={`usage-stale-${account().id}`} class="text-xs text-muted-foreground">{t('settings.usage.magpie.cached')}</Text></If>
-          <If when={!!account().error}><Text class="text-xs text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
+          <If when={!!account().error}><Text class="text-xs text-muted-foreground">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
         </SettingsRow></If>
         <If when={account().windows.length > 0}><SettingsRow layout="stacked" separated={account().account}><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></SettingsRow></If>
         <Each of={account().windows} key={entry => entry[0]}>{entry => <UsageWindowRow separated id={`${account().id}:${entry()[0]}`} title={account().account ? entry()[1].label ?? entry()[0] : entry()[0]} window={entry()[1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} />}</Each>
@@ -160,5 +157,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       </>}</Each></SettingsGroup></SettingsTarget></If>
       <If when={selected()!.configured && !!selected()!.usage && !hasWindows()}><SettingsField label={t('settings.usage.page.state.noQuotaWindowsTitle')} description={t('settings.usage.page.state.noQuotaWindowsDescription')} descriptionPlacement="outside" /></If>
     </If>
-  </Scroll><If when={state().refreshing}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={state().refreshing}><SettingsSheetLoading /></If>
+    <SettingsErrorToast testID="usage-feedback" title={state().settingsFailed || Object.keys(state().errors).length ? t('settings.usage.page.state.refreshFailedTitle') : state().preferenceFailed ? t('settings.usage.page.state.preferenceUnconfirmed') : null}
+      description={Object.keys(state().errors).join(' · ')} /></View>;
 }

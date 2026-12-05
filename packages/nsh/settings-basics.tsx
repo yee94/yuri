@@ -12,7 +12,7 @@ import { native } from './runtime';
 import { app, captureHostOperation, epoch, loadConnections, switchConnection } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
-  SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow,
+  SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow,
   settingsAction, settingsOperationLifetime, settingsPageContent, type SettingsHostOperation, type SettingsOperation,
 } from './settings-controls';
 import { settingsObject } from './settings-protocol';
@@ -141,6 +141,7 @@ function SettingsConnections(props: SettingsCallbacks & {
   const rowAction = 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
   const actionLayout = ' flex-row gap-2';
   return <>
+    <SettingsErrorToast testID="settings-instances-error" title={failure()?.message || scanError()} />
     <SettingsTarget id="instances.manage" target={props.target} onReveal={props.onReveal}>
       <SettingsGroup>
         <If when={state.ready() && !app.connections().length}>
@@ -172,10 +173,7 @@ function SettingsConnections(props: SettingsCallbacks & {
                 accessibilityLabel={t('mobile.instances.deleteAria', { label: connection().label })}
                 onPress={() => { const { id, label } = connection(); void removeConnection(id, label); }}><Icon name="delete-bin" size={18} color={token('muted-foreground')} /></Button>
             </View>
-          </SettingsRow>
-          <If when={failure()?.id === connection().id}>
-            <SettingsRow separated><Text role="alert" class="text-xs text-destructive">{failure()?.message}</Text></SettingsRow>
-          </If></>;
+          </SettingsRow></>;
         }}</Each>
       </SettingsGroup>
     </SettingsTarget>
@@ -188,9 +186,6 @@ function SettingsConnections(props: SettingsCallbacks & {
           </Button></If>
           <Button testID="settings-instances-use-link" class={scanSupported() ? 'min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40' : settingsAction}
             disabled={disabled()} onPress={openLink}><Text class="text-foreground">{t('mobile.connect.link.useLink')}</Text></Button>
-          <If when={!!scanError()}>
-            <Text role="alert" class="text-xs text-destructive">{scanError()}</Text>
-          </If>
         </View>
       </SettingsRow>
     </SettingsGroup></SettingsTarget>
@@ -202,7 +197,7 @@ function SettingsConnections(props: SettingsCallbacks & {
 export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null }) {
   if (props.page === 'appearance' || props.page === 'chat') return <SettingsPreferences {...props} />;
   if (props.page === 'about') return <SettingsAbout target={props.target} active={props.active} />;
-  if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} />;
+  if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} registerHeader={props.registerHeader} />;
   const mountedHost = app.connection();
   const mountedIdentity = mountedHost ? [mountedHost.id, mountedHost.url, mountedHost.authorizationID] : null;
   let retiredHost = false;
@@ -462,7 +457,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
       </SettingsPageActions>
     </If>
     <If when={!!state.error() || !!state.notice()}>
-      <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
+      <SettingsFeedback state={state} />
     </If>
     <If when={props.page === 'sessions' || props.page === 'summary-ai'}><SettingsDefaults {...props} onReveal={reveal} /></If>
     <If when={props.page === 'sessions'}><SettingsSessions operation={state.operation} active={pageActive} target={props.target} onReveal={reveal} /></If>

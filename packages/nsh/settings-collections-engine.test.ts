@@ -23,10 +23,10 @@ test('production Agent editor displays object model/variant and stored prompt; p
   'await app.waitUntil(() => app.texts().some(text => text.includes("\\"agentWrites\\":1")));',
 ]), 75_000);
 
-test('production saved-permission revoke failure retains row and explicit retry removes it', () => run([
+test('production saved-permission revoke failure retains row and deleting again removes it', () => run([
   'await app.waitFor("text:npm fixture");', 'await app.waitUntil(() => app.enabled("id:saved-permission-delete-saved-fixture"));', 'await app.press("id:saved-permission-delete-saved-fixture");',
   'await app.waitFor("text:Could not delete saved permission");', 'expect(app.texts().join("\\n")).toContain("npm fixture");',
-  'await app.press("text:Retry");', 'await app.waitFor("id:saved-permission-delete-saved-fixture");', 'await app.waitUntil(() => app.enabled("id:saved-permission-delete-saved-fixture"));',
+  'expect(app.shows("text:Retry")).toBe(false);', 'await app.waitUntil(() => app.enabled("id:saved-permission-delete-saved-fixture"));',
   'await app.press("id:saved-permission-delete-saved-fixture");', 'await app.waitFor("text:No saved permissions for this project");',
 ]), 75_000);
 

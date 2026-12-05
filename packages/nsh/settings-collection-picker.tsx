@@ -26,7 +26,7 @@ export function SettingsCollectionPicker(props: { value: string; directory?: str
   const selected = () => { const value = parseModelIdentifier(props.value); return { providerID: value?.providerId || '', modelID: value?.modelId || '', variant: value?.variant || '' }; };
   const label = t(props.agent ? 'settings.commands.page.field.overrideAgent' : 'settings.agents.page.field.overrideModel');
   return <SettingsRow label={label} separated={props.separated}
-    footer={<If when={props.agent && !!state.error()}><SettingsFeedback state={state} retry={() => { void load(); }} /></If>}>
+    footer={<If when={props.agent && !!state.error()}><SettingsFeedback state={state} /></If>}>
     <If when={props.agent}><SettingsSelect label={label} searchable value={props.value} disabled={props.disabled || !state.ready()} items={[{ value: '', title: t('settings.agents.modelSelector.notSelected') }, ...agents().map(row => ({ value: text(row.name), title: text(row.name) }))]} onChange={props.onChange} /></If>
     <If when={!props.agent}><FeaturesModelPicker providers={providers()} selected={selected()} disabled={props.disabled} loading={state.busy()} error={state.error()} partial={partial()} current={props.current} request={(...args) => { const lane = state.operation(); if (!lane?.current()) return Promise.reject(new Error('Runtime changed')); return lane.request(...args); }} reload={() => { void load(); }} onChange={next => props.onChange(next.providerID && next.modelID ? `${next.providerID}/${next.modelID}${next.variant ? `#${next.variant}` : ''}` : '')} /></If>
   </SettingsRow>;

@@ -5,7 +5,8 @@ import { Icon } from './Icon';
 import { nativeCodeTextViewStyles } from './appearance';
 import { messagesFrom, record, text, type Message, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsFeedback, SettingsGroup, SettingsPageActions, SettingsRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { navigationIconActionClass } from './navigation-actions';
 import { createSettingsArchiveRestore, settingsObject, settingsRows, visibleArchivedSettingsSession } from './settings-protocol';
 
 export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
@@ -67,11 +68,14 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
   const projectSessions = () => archivedByProject().get(selectedProject() ?? '') ?? [];
   return <Scroll class="flex-1" contentStyle={settingsPageContent()}>
     <If when={!!props.entity}>
-      <SettingsActionHeader actions={<Button class={settingsAction} disabled={state.busy() || !state.ready()} onPress={() => { void restore(selected()); }}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.restore')}</Text></Button>}>
-        <Text class="text-foreground">{text(selected().title)}</Text>
-      </SettingsActionHeader>
+      <SettingsPageActions register={props.registerHeader}>
+        <Button testID="archived-session-restore" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
+          accessibilityLabel={t('settings.yuri.archivedSessions.actions.restore')} disabled={state.busy() || !state.ready()}
+          onPress={() => { void restore(selected()); }}><Icon name="inbox-unarchive" size={20} /></Button>
+      </SettingsPageActions>
+      <Text class="text-foreground">{text(selected().title)}</Text>
     </If>
-    <SettingsFeedback state={state} retry={() => { void load(); }} />
+    <SettingsFeedback state={state} />
     <If when={!props.entity}>
       <If when={selectedProject() === null && projects().length > 0}>
         <SettingsGroup description={t('settings.yuri.archivedSessions.dialog.description')}>

@@ -6,7 +6,7 @@ import { record, text, type Row } from './model';
 import type { SettingsRoute } from './settings';
 import { modelLabel, modelVariants, type PickerModel } from './chat-models-helpers';
 import { readSettingsModels, settingsDefaultModelPatch, settingsDefaultVariantPatch, settingsModelValue, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
-import { SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { SettingsTarget } from './settings-target';
 
@@ -15,7 +15,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
   const summary = props.page === 'summary-ai', state = settingsPageLifetime();
 
   const settings = signal<Row>({}), models = signal<PickerModel[]>([]), agents = signal<Row[]>([]);
-  const catalogError = signal(''), catalogBusy = signal(false), catalogReady = signal(false), agentsReady = signal(false);
+  const catalogBusy = signal(false), catalogReady = signal(false), agentsReady = signal(false);
   const prompts = signal({ ...settingsSummaryDefaults }), savedPrompts = signal({ ...settingsSummaryDefaults });
   const modelValue = () => summary
     ? text(settings().summaryProviderID) && text(settings().summaryModelID) ? `${text(settings().summaryProviderID)}/${text(settings().summaryModelID)}` : ''
@@ -24,18 +24,16 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
   async function loadCatalog(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
     if (catalogBusy() || !operation.current()) return;
-    catalogBusy.set(true); catalogError.set('');
+    catalogBusy.set(true);
     const results = await Promise.allSettled([
       operation.request('/api/config/settings').then(settingsObject).then(preferences => readSettingsModels(operation.request, preferences, directory)),
       summary ? Promise.resolve([]) : operation.request(`/api/agent${directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ''}`).then(settingsVisibleAgents),
     ]);
     if (!operation.current()) return;
-    const errors: string[] = [];
+    // A failed catalog keeps its picker disabled; the page does not print a bare "unavailable" line.
     if (results[0].status === 'fulfilled') { models.set(results[0].value); catalogReady.set(true); }
-    else errors.push(t('common.unavailable'));
     if (results[1].status === 'fulfilled') { agents.set(results[1].value); agentsReady.set(true); }
-    else errors.push(t('common.unavailable'));
-    catalogError.set(errors.join('\n')); catalogBusy.set(false);
+    catalogBusy.set(false);
   }
   async function load(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
@@ -98,17 +96,14 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       if (operation.current()) state.notice.set(t('settings.yuri.defaults.summary.testConnectionOk'));
     });
   };
-  const refreshCatalog = () => <Button class={settingsAction} disabled={catalogBusy() || busy()} onPress={() => { void loadCatalog(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>;
   const promptFields = [
     { key: 'summaryCommitPrompt', id: 'summary-ai.commit-prompt', label: 'settings.yuri.defaults.summary.commitPrompt' },
     { key: 'summarySessionTitlePrompt', id: 'summary-ai.title-prompt', label: 'settings.yuri.defaults.summary.sessionTitlePrompt' },
   ] as const;
   return <View class="gap-5">
-    <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
-    <If when={!summary}><Text class="text-xs text-muted-foreground">{t('settings.gitIdentities.editor.field.host')} · {t('settings.yuri.visual.field.iosNativeUi')} · {t('common.unavailable')}</Text></If>
-    <If when={!!catalogError()}><Text class="text-sm text-destructive">{catalogError()}</Text></If>
+    <SettingsFeedback state={state} />
     <If when={state.ready() && !summary}>
-      <SettingsGroup label={t('settings.yuri.defaults.title')} description={defaultSummary()} actions={refreshCatalog()}>
+      <SettingsGroup label={t('settings.yuri.defaults.title')} description={defaultSummary()}>
         <SettingsTarget id="sessions.default-model" target={props.target} onReveal={props.onReveal}>
           <SettingsRow label={modelLabelText()}>{modelPicker()}</SettingsRow>
         </SettingsTarget>
@@ -129,7 +124,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       </SettingsGroup>
     </If>
     <If when={state.ready() && summary}>
-      <SettingsGroup description={t('settings.yuri.defaults.summary.description')} actions={refreshCatalog()}>
+      <SettingsGroup description={t('settings.yuri.defaults.summary.description')}>
         <SettingsTarget id="summary-ai.configuration" target={props.target} onReveal={props.onReveal}>
           <SettingsRow label={modelLabelText()} layout="stacked">
             <View class="flex-row flex-wrap items-center justify-end gap-2">
@@ -142,11 +137,11 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
         </SettingsTarget>
       </SettingsGroup>
       <SettingsGroup label={t('settings.yuri.defaults.summary.promptTitle')} actions={
-        <Button testID="settings-summary-save-prompts" class={settingsAction} disabled={busy() || !promptsDirty()} onPress={() => { void state.perform(async operation => {
+        <SettingsConfirmButton testID="settings-summary-save-prompts" label={t('settings.yuri.defaults.summary.save')} disabled={busy() || !promptsDirty()} onPress={() => { void state.perform(async operation => {
           const patch = { ...prompts() };
           await operation.transaction('/api/config/settings', 'PUT', patch);
           if (operation.current()) { savedPrompts.set(patch); state.notice.set(t('filesView.editor.saved')); }
-        }); }}><Text class="text-foreground">{t('settings.yuri.defaults.summary.save')}</Text></Button>
+        }); }} />
       }>
         <Each of={promptFields}>{(field, index) => <SettingsTarget id={field().id} target={props.target} onReveal={props.onReveal}>
           <SettingsRow separated={index() > 0} layout="stacked" label={t(field().label)}>

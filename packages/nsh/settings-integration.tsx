@@ -129,7 +129,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
   state.observeOperation(operation => { clearTimers(); polling = null; if (operation) void reload(operation); });
   const environmentMethods = () => methods().filter(method => method.type === 'env');
   return <>
-    <SettingsFeedback state={state} retry={!state.ready() ? () => { void reload(); } : undefined} />
+    <SettingsFeedback state={state} />
     <If when={state.ready() && (!methods().length || environmentMethods().length > 0)}>
       <SettingsGroup label={t('settings.providers.page.auth.title')}>
         <If when={!methods().length}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>

@@ -6,7 +6,7 @@
 | --- | --- |
 | `MobileSettingsTab` → `SettingsView`：iOS 26 分组画布 `#F2F2F7` / `#000000`，滚动层横向 gutter 16、正文顶部 12、尾部 dock 高度 + 24 | `settingsCanvasStyle()` + `contentStyle={settingsPageContent()}`；顶栏渐隐使用 `fadeColor={settingsPalette().canvas}` 避免白/灰接缝；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
 | `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区；Android 统一隐藏原生 `Toolbar` 并叠放透明渐变遮罩 + 悬浮圆按钮（`overlayContent` 让滚动内容穿过顶部遮罩，`settingsPageContent()` 与 `createSettingsTargetNavigation` 自动加上顶栏高度）。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
-| iOS 26 inset-grouped 卡片：组间 20、标题与卡片 7、标题及外部说明横向 inset 16；卡片半径 26（iOS `continuous` 连续圆角）、`0.5pt` 细边、浅色 `#FFFFFF` / 深色 `#1C1C1E` | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions`。Android 跳过 `borderCurve: 'continuous'` 与模糊 `boxShadow`，使用 `0.5pt` 静态细边 |
+| iOS 26 inset-grouped 卡片：组间 20、标题与卡片 7、标题及外部说明横向 inset 16；卡片半径 26（iOS `continuous` 连续圆角）、`0.5pt` 细边、浅色 `#FFFFFF` / 深色 `#1C1C1E` | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions`。所有「保存」统一用圆形 `SettingsConfirmButton`：整页保存经 `SettingsPageActions` 放进导航栏右上角（iOS 26 系统液态玻璃），分组内保存在 iOS 26 上用 `glassEffect: 'regular'` 的同尺寸圆钮，其他平台回退为 `bg-secondary` 圆钮；不再使用文字胶囊。Android 跳过 `borderCurve: 'continuous'` 与模糊 `boxShadow`，使用 `0.5pt` 静态细边 |
 | 行最小 52、横向 15、纵向 11；内缩 `0.5pt` 细分隔线（普通行 `left: 16`，带图标导航行 `left: 58` 不切断图标列）；紧凑列间距 12 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`），可选 `dividerInset`。移动基线下，行最小高度按 Host 间距调整，并保留 36pt 下限 |
 | 设置首页头卡与底部独立圆形用量 Tab：设置首页顶部保留原生搜索框与当前连接实例头卡（`52pt` 渐变 Squircle + 在线状态点与连接方式胶囊），不再在设置页重复展示用量入口；其余分组使用 `30pt` 渐变 Squircle `SettingsIconTile`、行尾真实状态值与右箭头 | 底部导航右侧独立放置 `62×62` 圆形液态玻璃 Tab 按钮 `UsageDockBar`（iOS 26+ 通过 `ios/UsageOrbGlass.swift` 挂载原生交互式 `UIGlassEffect(style: .regular)` + `isInteractive = true`，按今日花费温度自动切换 5 档色温并平滑动画过渡 `tintColor`，由 UIKit 原生提供按压流光、折射形变与弹性回弹；配合弹簧入场、三柱阶梯生长、数据跳变微动效与选中内环绽放，全部尊重 `reduceMotion()`）。点击直接切换到独立一级 Tab `4` 展示完整高密度 `UsageInsightsPage`（带同步弹簧入场）而非推入二级页，同时 `TabAvatar.swift` 清除左侧 `UITabBar` 选中态；Android 侧使用 `androidFloatingSurface()` 实底与分级色边降级 |
 | 移动字段/值 13/22，说明 12/16，组标题 12.5/16（纯拉丁 13/16，600 字重） | `SettingsRow`/`SettingsValue` 使用统一样式；13pt UI 字号随现有 Host 字号百分比，12pt 和行高是固定值 |
@@ -46,6 +46,8 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 - 导航栏确认按钮沿用 NSH 的图标动作尺寸。iOS 26 使用 36pt 正方形内容，由 UIKit 为单个动作绘制 44pt 圆形玻璃底。Android 导航栏采用 40dp `bg-card border border-border/50` 圆形悬浮按钮与返回按钮材质一致；半浮层和旧系统沿用 40pt 自绘圆形按钮。
 - 半浮层编辑使用 `NativeSheet` 与 `SettingsEditorSheetHeader`，标题栏左侧关闭，右侧使用同一个圆形确认按钮，正文使用相同的分组、字段和输入控件。关闭保护、校验和写入回读由原编辑者负责。
 - 设置页和半浮层在固定视口内叠放加载菊花，菊花不占正文空间、不拦截触摸。目录或状态随页面打开读取，支持下拉的页面也可通过手势重新读取。项目切换和技能附属文件读取失败时可在原浮层重试，技能文件读完才允许保存。
+- 页面第一行不放独立操作行：整页操作（新建、全部重置、恢复等）通过 `SettingsPageActions` 以圆形图标按钮放进导航栏。
+- 读取或保存失败不在正文里留红字或「不可用」行，也不加「重试」行：`SettingsFeedback` 与 `SettingsErrorToast` 以浮动 `NativeToast` 报告，同一结果只弹一次。恢复方式依次为：下拉刷新、再次执行原操作、退出后重新进入。读取失败的选择器保持禁用即可。例外：未确认的写入需要的「回读／核对」按钮（配额凭据、Git 凭据、GitHub、保留策略逐条结果）仍保留；Passkey 读取遇到 401 时，「无法加载 passkey」这一行本身可点，点按后完成管理授权并重新读取。只有输入校验提示（必填、格式、天数等）可以留在字段旁。
 - 设置首页搜索在 iOS 使用 `UISearchTextField`，iOS 26 使用交互式 `UIGlassEffect`，旧版 iOS 使用系统模糊材质。UIKit 在聚焦和失焦时收放搜索框和取消按钮，并遵循「减少动态效果」。NSH 继续负责设置索引、结果导航和返回时保留查询。未注册 UIKit 控件的宿主继续使用 NSH 搜索输入。
 - 独立字段用 `SettingsField`，字段名只显示一次；短辅助信息留在行内，长说明用 `descriptionPlacement="outside"`。复杂编辑器用 `layout="stacked"`；无行内标签、需要贴卡边的独立编辑器用 `layout="flush"`。`footer` 跨列，邻接操作放同一控件列。
 - `SettingsTarget`、本地／Host 权限、ready/busy、原请求、提交、回读和重试沿用页面 owner；不要将初始未知值当作 Off。保持控制自身的 AX 名称及测试 ID。`SettingsGroup title`、`SettingsInput`、`SettingsChoice`、`SettingsToggle` 为迁移前的兼容入口，新页面统一采用 `label` 与上述行控件。
@@ -54,6 +56,7 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 
 - 「用量统计」收敛为三张卡：花费主卡（卡内 24时/7天/30天/90天 范围、渐变堆叠柱图与服务商比例色带，点柱查看单时段，Token 明细默认收起）、全年活跃热力图（服务端 371 天 `heatmap` 一屏画在单个 `Canvas` 上，可切换放大横滑，点按任意一天显示当天花费与会话）、消耗分布（服务商/模型/项目切换即 `groupBy`，行首为 `usage-brand-mark.tsx` 的品牌原色图标，点行筛选）。品牌图标放在中性底的 Squircle 上并保留原生配色（Claude 橙色星芒、OpenAI/Codex 黑白花结随主题、Gemini 蓝、DeepSeek 蓝鲸、Kimi 黑底），消耗分布、筛选面板与套餐卡共用；未收录的服务商回退到单色 `HeaderProviderLogo`。
 - 币种与服务商/项目筛选收进右上角「币种与筛选」`NativeSheet`。币种由 `usage-currency.ts` 统一持有：默认随语言（中文为人民币），用户选择与语言默认不同时写入 `Storage`（`yuri.mobile.usageCurrency`）并同时作用于本页和底部 `UsageDockBar` 的金额。
+- 数据缓存优先：`usage-insights-cache.ts` 按 Host 身份在设备上保存最近几组统计结果（按请求参数区分）和套餐额度。进入页面、切换范围或筛选时，先显示保存的结果，再后台向 Host 重新请求；只有完全没有缓存时才显示加载圈。底部用量球启动时预读同一份缓存，没有新数据前先显示上次的今日花费。
 - 「套餐额度」保留原有计量条、节奏与模型额度明细，仅升级卡片材质，并改用上述品牌原色图标。额度窗口的时间进度画成刻度条上的一根竖线标记，不再在下方另画一条细线（会被误认成滚动条），脚注使用 NSH 专用的 `usageInsights.limits.footnoteMarker`，Web 原文案不变。
 
 参考页面：`settings-design-fixture.tsx`。`settings-design.test.ts` 使用 NSH headless 引擎验证 350pt 布局，以及 402pt iOS 模式下的两个 radio、checked/disabled、分段边缘与左标签交互。UIKit 后续复测以两个独立 AX 节点的 frame 为准；从计数 0 开始，点击 On、On、Off、左侧标签，预期计数依次为 1、1、2、3，点击下方禁用分段仍为 3。

@@ -46,7 +46,7 @@ function productionPages() {
     const node = { type, props: props ?? {}, children }; nodes.push(node); return node;
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
     'nsh/base': Object.fromEntries(['Button', 'Input', 'Switch', 'Select', 'TextView', 'AlertDialog'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
@@ -56,7 +56,7 @@ function productionPages() {
     './state': { captureHostRequest, epoch: () => generation, app: { connection: () => ({ id: connection }) } },
     './runtime-scope': runtimeScope,
     './Icon': { Icon: 'Icon' }, './settings-collections-core': collections,
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collection-operations': collectionOperations, './settings-search-core': settingsSearch,
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,
@@ -122,7 +122,9 @@ function productionPages() {
   };
   const button = (label: string) => {
     expand();
-    const found = [...nodes].reverse().find(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label)));
+    // Text pills, icon-only navigation actions (accessibilityLabel) and round SettingsConfirmButton (label) are all production actions.
+    const found = [...nodes].reverse().find(node => typeof node.props.onPress === 'function' && (node.props.label === label || node.props.accessibilityLabel === label
+      || node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label))));
     if (!found) throw new Error('Missing production action: ' + label);
     return found.props.onPress as () => void;
   };

@@ -5,6 +5,7 @@ import { nativeTimeFormat } from './appearance';
 import { Icon } from './Icon';
 import { UsageBrandTile } from './usage-brand-mark';
 import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
+import { loadUsageInsightsCache, readCachedUsageAnalytics, readCachedUsageQuota, writeCachedUsageAnalytics, writeCachedUsageQuota } from './usage-insights-cache';
 import { NativeSheet } from './native-sheet';
 import { navigationIconActionClass } from './navigation-actions';
 import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, outerHeaderOverlap } from './outer-header';
@@ -1023,9 +1024,16 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     directory: props.directory,
     identityKey: lifetime.identityKey,
     defaultCurrency: untracked(usageDisplayCurrency),
+    cache: {
+      readAnalytics: (key) => readCachedUsageAnalytics(lifetime.identityKey, key),
+      writeAnalytics: (key, analytics) => writeCachedUsageAnalytics(lifetime.identityKey, key, analytics),
+      readQuota: () => readCachedUsageQuota(lifetime.identityKey),
+      writeQuota: (results) => writeCachedUsageQuota(lifetime.identityKey, results),
+    },
     changed: (next) => state.set(next),
   });
   const state = signal<UsageInsightsState>(owner.state());
+  void loadUsageInsightsCache(lifetime.identityKey).then(() => owner.seedFromCache());
   effect(() => {
     const currency = usageDisplayCurrency();
     untracked(() => owner.setCurrency(currency));

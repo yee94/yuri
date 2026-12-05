@@ -24,6 +24,7 @@ function load(file: string, padding: number) {
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
     if (id === './navigation-inset') return { androidNavigationHeaderTopInset: () => 0 };
+    if (id === './error-notice') return { NativeToast: 'NativeToast' };
     if (id === './state' || id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };

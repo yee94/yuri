@@ -371,12 +371,13 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const inlineOwner = fs() && sheetClose ? viewerOwner : undefined;
   const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
   const inlineTicket = signal<string | null>(null);
-  const hintHost = inlineOwner && expectedHost
+  const hintHost = fs() && expectedHost
     ? remote ? [expectedHost.hostID, remote.hubId, remote.hostId, remote.instanceId].join(':') : expectedHost.hostID : undefined;
   if (hintHost) void primeGuiFileHints(hintHost);
+  const guiHint = () => hintHost ? guiFileHint(hintHost, name()) : undefined;
   // A plugin-owned kind (or one not yet answered) never flashes its source; a known
   // non-plugin kind renders exactly like an ordinary file preview.
-  const guiLoading = () => waitingForGui() && !inlineTicket() && !!hintHost && guiFileHint(hintHost, name()) !== 'source';
+  const guiLoading = () => !!inlineOwner && waitingForGui() && !inlineTicket() && !!hintHost && guiHint() !== 'source';
   if (inlineOwner) cleanup(host.on('plugins.preview.sheet', value => {
     const event = record(value);
     if (event.inlineOwner !== inlineOwner || typeof event.ticket !== 'string') return;
@@ -390,7 +391,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (disposed) return;
     guiState.set(value);
     if (value.failed) guiResolution.set('failed');
-    else if (value.matched) guiResolution.set('matched');
+    else if (value.matched) { guiResolution.set('matched'); if (hintHost) recordGuiFile(hintHost, name(), true); }
     else if (value.preparing) guiResolution.set('preparing');
   }, unmatched: () => {
     if (disposed) return;
@@ -597,7 +598,9 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const canSystemPreview = () => { const value = content(); return !!value && resourceCanPreview(value); };
   const playback = () => content()?.kind === 'video' || content()?.kind === 'audio';
   const mediaActionsDisabled = () => busy() || (playback() && !!sheetPresenter && !sheetPresenterReady());
-  const showGuiAction = () => usesGuiPreview() && (guiState().matched || (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
+  // Like Web, only a file a plugin actually owns gets the preview/source toggle; ordinary files never do.
+  const showGuiAction = () => usesGuiPreview() && (guiState().matched
+    || guiHint() === 'gui' && (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
     <Button testID="resource-html-share" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>

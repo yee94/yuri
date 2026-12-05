@@ -31,7 +31,7 @@ export function SettingsCollectionDirectory(props: { directory?: string; disable
       <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="always">
         <Text class="text-base font-semibold text-foreground">{label}</Text>
         <If when={!!state.error()}>
-          <SettingsFeedback state={state} retry={() => { void load(); }} />
+          <SettingsFeedback state={state} />
         </If>
         <If when={state.ready()}>
           <NativeSheetSearch accessibilityLabel={label} placeholder={label} value={search()} onChange={event => search.set(event.value)} onClear={() => search.set('')} />

@@ -250,6 +250,63 @@ describe('NSH usage-insights core & Settings entry', () => {
     controller.dispose();
   });
 
+  it('paints the remembered analytics and quota first, then revalidates without a loading state', async () => {
+    const analytics = new Map<string, UsageAnalyticsResponse>();
+    let quota: ProviderResult[] | null = [usageResult({ providerId: 'claude', usage: { windows: { '5h': usageWindow({ remainingPercent: 60 }) } } })];
+    const cache = {
+      readAnalytics: (key: string) => analytics.get(key) ?? null,
+      writeAnalytics: (key: string, value: UsageAnalyticsResponse) => { analytics.set(key, value); },
+      readQuota: () => quota,
+      writeQuota: (results: ProviderResult[]) => { quota = results; },
+    };
+    const key = (range: '7d' | '30d') => buildUsageAnalyticsRequestPath({ range, groupBy: 'provider', provider: null, model: null, project: null, tzOffsetMinutes: 0 });
+    analytics.set(key('7d'), makeAnalytics(3));
+    analytics.set(key('30d'), makeAnalytics(30));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const send = vi.fn(async (reqPath: string) => {
+      if (reqPath.startsWith('/api/usage/analytics')) {
+        await gate;
+        return makeAnalytics(reqPath.includes('range=30d') ? 31 : 4);
+      }
+      if (reqPath === '/api/config/settings') return {};
+      if (reqPath.startsWith('/api/quota/magpie')) return { sources: [] };
+      return usageResult({ providerId: reqPath.split('/').at(-1) as ProviderResult['providerId'], configured: false });
+    });
+
+    const controller = createUsageInsightsController({ send, current: () => true, tzOffsetMinutes: 0, cache });
+    expect(controller.state().analytics?.summary.costUsd).toBe(3);
+    expect(controller.state().quotaCards.map((card) => card.id)).toEqual(['claude']);
+
+    controller.setActive(true);
+    expect(controller.state().analyticsLoading).toBe(false);
+    expect(controller.state().analyticsRefreshing).toBe(true);
+
+    controller.setRange('30d');
+    expect(controller.state().analytics?.summary.costUsd).toBe(30);
+    expect(controller.state().analyticsLoading).toBe(false);
+
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(controller.state().analytics?.summary.costUsd).toBe(31);
+    expect(analytics.get(key('30d'))?.summary.costUsd).toBe(31);
+    controller.dispose();
+  });
+
+  it('fills an empty page once the durable cache arrives, but never over a Host answer', () => {
+    let cached: UsageAnalyticsResponse | null = null;
+    const cache = { readAnalytics: () => cached, writeAnalytics: () => {}, readQuota: () => null, writeQuota: () => {} };
+    const controller = createUsageInsightsController({ send: async () => new Promise(() => {}), current: () => true, cache });
+    expect(controller.state().analytics).toBeNull();
+    cached = makeAnalytics(9);
+    controller.seedFromCache();
+    expect(controller.state().analytics?.summary.costUsd).toBe(9);
+    cached = makeAnalytics(1);
+    controller.seedFromCache();
+    expect(controller.state().analytics?.summary.costUsd).toBe(9);
+    controller.dispose();
+  });
+
   it('summarizes 24h spend for the circular Usage Tab orb and isolates cache by Host identity', () => {
     const analytics = makeAnalytics(440);
     const summary = summarizeUsageHero('host-a', analytics, 1_000);

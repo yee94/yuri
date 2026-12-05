@@ -9,7 +9,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | 模块 | 职责 |
 | --- | --- |
 | `App.tsx` | 挂载原生应用 |
-| `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。会话目标与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局 |
+| `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。安全区顶部浮层通知统一采用 iOS 26 Liquid Glass 浮岛语言（iOS 26 原生 `glassEffect: 'regular'`，旧系统磨砂玻璃回退，Android 走 `androidMenuSurface()` 实底降级），不改变页面布局：单行短反馈收缩为自适应宽度胶囊，归档撤销为全宽胶囊配主操作实心撤销钮，带说明或操作按钮的常驻通知以及 `NativeErrorNotice` 统一延展为 `24pt` 连续圆角横幅（左端语义圆徽章，下方胶囊操作条，主操作为 `bg-primary` 实心胶囊），3.5 秒自动收起且入场遵循 `reduceMotion()` |
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；后续失败保持页面并提供显式重试 |
 | `application.tsx` | Composition Root：四 Tab 根布局（`Home`/`ConnectedHomeTabs`/`ProjectsHomeSurface`）、全局生命周期、路由注册表与 `NativeRetentionRoot` |
 | `app-navigation.ts` | Layer 0 导航与跨页桥接：`Route`/`TourOwner` 类型、`nav` 栈、语义导航命令（`openChat`/`openResourceFile`/`openBotEditor`/`openTaskEditor`）及共享单例（`mountedChats`/`resourceConnectionClear`/`voiceSettingsBridge`/`projectChangesSource`） |
@@ -341,7 +341,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - iOS 和 Android 共用会话错误呈现。后台读取失败由会话状态处理，已有正文继续可读。OpenCode 执行错误和诊断原文留在状态层，重试状态只显示倒计时和次数。发送、历史读取及面板操作沿用各自的恢复入口和本地化提示。工具正文仍可展开，工具错误诊断不作为独立消息渲染。
 - 会话内 Changes 卡片沿用移动 Web 的主题配色。外层和文件列表分别将主题前景以 5.5% 和 2% 混入背景，在浅色和深色下区分正文、卡片与文件列表。
 - 会话的文件菜单、消息里的项目文件链接和附件、工具打开入口及 Changes 文件预览，使用同一个高位原生半浮层，下拉可直接关闭。从文件列表打开时可返回列表。文件名和预览操作在同一行。HTML 默认内联显示，可切换源码或全屏；GUI 预览失败时，等它完成关闭再使用内置 HTML 渲染。Markdown 直接使用原生文件读取和正文渲染，跳过 GUI 插件发现。预览隐藏 frontmatter，项目内相对图片以 Markdown 文件所在目录为基准，先去掉 URL 查询串和锚点，再解码文件名。配置朗读时显示朗读入口，朗读按渲染后的实体字符匹配段落，并滚动自己的文件视口。
-- 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。iOS 与 Android 的会话资源半浮层与 Web 一致：源码读取和 GUI 文件匹配并行。插件 LinkHandler 是代码，NSH 必须真实运行匹配，因此 `gui-file-hints.ts` 按 Host（远程再加 hub/host/instance）持久化每个复合后缀（如 `eficy`、`report.json`、`ts`）的匹配结果：已知非插件后缀直接显示普通文件预览；已知插件后缀和尚无结果的后缀先显示文件标题行和「大 SVG + 一行文字」的准备预览横幅，不渲染源码。已知非插件后缀仍在后台匹配，新装插件认领后原地换成 GUI 并更新记录；匹配失败不记录。命中时通过 `yuri.gui.previewContent` 在原半浮层挂载同一 ticket 的 WebView（iOS 不再另弹模态），标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
+- 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。iOS 与 Android 的会话资源半浮层与 Web 一致：源码读取和 GUI 文件匹配并行。插件 LinkHandler 是代码，NSH 必须真实运行匹配，因此 `gui-file-hints.ts` 按 Host（远程再加 hub/host/instance）持久化每个复合后缀（如 `eficy`、`report.json`、`ts`）的匹配结果：已知非插件后缀直接显示普通文件预览；已知插件后缀和尚无结果的后缀先显示文件标题行和「大 SVG + 一行文字」的准备预览横幅，不渲染源码。已知非插件后缀仍在后台匹配，新装插件认领后原地换成 GUI 并更新记录；匹配失败不记录。与 Web 一致，GUI 预览/源码切换按钮只给实际匹配或已记住为插件后缀的文件显示，普通文件（含尚无结果的后缀）不显示。命中时通过 `yuri.gui.previewContent` 在原半浮层挂载同一 ticket 的 WebView（iOS 不再另弹模态），标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
 - 聊天正文中指向当前 Host 文件的 Markdown 蓝链直接打开原生文件半浮层，并保留源码行号。项目目录外的文件以其所在目录为预览范围，仍使用当前 Host 的资源读取授权。
 - 点击「读取文件」图片行优先用工具结果中的内嵌图片打开全屏预览，精简历史按所属消息补读。当前 Host 的会话只有路径时，项目内图片沿用会话文件预览，项目外图片用该文件所在目录打开预览，继续经过 Host 授权和资源 lease。经 Hub 打开的远程会话从其工具结果显示内嵌图片。
 - 文件浏览器沿用移动 Web 的目录标题、关闭／返回／刷新图标、搜索框和带分隔线的单行文件卡片。目录显示箭头，文件显示共享格式的大小，搜索结果显示项目相对路径。原生 List 继续管理可见行与回收。

@@ -17,13 +17,33 @@ import { readContextUsageMetadata, contextUsageProvidersFrom } from './context-u
 import { prepareContextUsageFixture } from './tests/context-usage-fixture-config.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+// contextWindowMap uses the Web `@/` alias, which this Vitest project does not resolve.
+function webContextWindowMap(): Record<string, unknown> {
+  const source = ts.transpileModule(readFileSync(path.join(root, '../ui/src/components/layout/contextWindowMap.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+  const exports: Record<string, unknown> = {};
+  const imports: Record<string, unknown> = { '@/components/chat/message/messageRole': { deriveMessageRole } };
+  vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Web parity import escaped its test boundary: ' + id); return imports[id]; } });
+  return exports;
+}
 /** Execute the actual Web component's useMemo, not another hand-written expected formula. */
 function webView(snapshot: ContextUsageSnapshot, showAssistantTps = true): Record<string, unknown> {
   const source = ts.transpileModule(readFileSync(path.join(root, '../ui/src/components/layout/ContextSidebarTab.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
   let model: Record<string, unknown> | undefined;
-  const react = { useState: (initial: unknown) => [initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {}, useCallback: (fn: unknown) => fn, useMemo: (fn: () => Record<string, unknown>) => { model = fn(); return model; }, createElement: () => null, Fragment: 'fragment' };
+  // The exported panel now routes local sessions through internal wrapper components; render only that local path.
+  const rendered = new Set(['LocalContextPanelContent', 'ContextPanelContentView']);
+  const react = { useState: (initial: unknown) => [initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {}, useCallback: (fn: unknown) => fn, useMemo: (fn: () => Record<string, unknown>) => { model = fn(); return model; }, createElement: (type: unknown, props: unknown) => typeof type === 'function' && rendered.has(type.name) ? type(props ?? {}) : null, Fragment: 'fragment' };
   const ui = { showAssistantTps, timeFormatPreference: '24h' };
+  const remoteOnly = (name: string) => () => { throw new Error('Local Web parity reached remote-only dependency: ' + name); };
   const imports: Record<string, unknown> = {
+    '@/contexts/HostRuntimeProvider': { useHostRuntime: () => null, useRemoteSessionDemand: remoteOnly('useRemoteSessionDemand') },
+    '@/lib/remote-projects/operation-errors': { useRemoteOperationError: remoteOnly('useRemoteOperationError') },
+    '@/lib/remote-projects/location': { locationKey: remoteOnly('locationKey') },
+    '@/queries/remoteProjectQueries': { useRemoteHostSummaries: remoteOnly('useRemoteHostSummaries') },
+    '@/queries/configCatalogQueries': { providerCatalogQueryOptions: remoteOnly('providerCatalogQueryOptions') },
+    '@/stores/useSessionNavigationStore': { useSessionNavigationStore: remoteOnly('useSessionNavigationStore') },
+    '@/sync/transcript-repository-runtime': {}, '@/lib/queryRuntime': {}, '@/lib/runtime-switch': {},
+    '@tanstack/react-query': { useQuery: remoteOnly('useQuery') }, '@reactuses/core': { useEvent: remoteOnly('useEvent') },
+    './ContextWindowCard': {}, './contextWindowMap': webContextWindowMap(),
     react: { default: react }, '@/components/code/WorkerHighlightedCode': {}, '@/components/icon/Icon': {},
     '@/components/chat/message/messageRole': { deriveMessageRole }, '@/components/chat/lib/turns/projectTurnRecords': { projectTurnRecords },
     '@/stores/useConfigStore': { useConfigStore: (selector: (state: { providers: ContextUsageSnapshot['providers'] }) => unknown) => selector({ providers: snapshot.providers }) },
@@ -38,7 +58,7 @@ function webView(snapshot: ContextUsageSnapshot, showAssistantTps = true): Recor
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Web parity import escaped its test boundary: ' + id); return imports[id]; } });
-  (exports.ContextPanelContent as () => void)();
+  (exports.ContextPanelContent as (props: object) => void)({});
   if (!model) throw new Error('Web did not publish the overview view model');
   return model;
 }

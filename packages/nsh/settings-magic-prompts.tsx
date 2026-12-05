@@ -1,11 +1,13 @@
-import { Scroll, signal, Text, token, View, type ScrollRef } from 'nsh';
+import { computed, Scroll, signal, Text, token, View, type ScrollRef } from 'nsh';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { Button } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { nativeEditorTextStyle } from './native-editor-style';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsActionHeader, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { SettingsConfirmButton, SettingsGroup, SettingsPageActions, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsHeaderRegistration } from './settings-controls';
+import { navigationIconActionClass } from './navigation-actions';
 import { nativeMagicDescriptions, nativeMagicPlaceholders } from './settings-magic-defaults';
 import { createMagicPromptsEditor, emptyMagicPromptsSnapshot, magicPromptGroups, type MagicPromptEntry } from './settings-magic-state';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -38,13 +40,13 @@ export function SettingsMagicPrompts(props: SettingsCallbacks & SettingsRoute) {
     }</Each>
   </Scroll>;
   if (!entry) return <Scroll class="flex-1" contentStyle={settingsPageContent()}>
-    <Text class="text-destructive">{t('settings.view.unavailable.description')}</Text>
+    <SettingsRow layout="flush" description={t('settings.view.unavailable.description')} />
   </Scroll>;
 
-  return <MagicPromptsEditor entry={entry} target={props.target} />;
+  return <MagicPromptsEditor entry={entry} target={props.target} registerHeader={props.registerHeader} />;
 }
 
-function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string }) {
+function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string; registerHeader?: SettingsHeaderRegistration }) {
   const lifetime = settingsPageLifetime(), snapshot = signal(emptyMagicPromptsSnapshot());
   const initial = lifetime.operation();
   const editor = createMagicPromptsEditor(initial?.request ?? (async () => { throw new Error('Runtime changed'); }), initial?.current ?? (() => false), next => snapshot.set(next));
@@ -53,20 +55,25 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, () => lifetime.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   void editor.load();
-  return <View class="flex-1"><Scroll testID="magic-editor" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
-    <SettingsActionHeader testID="magic-actions" actions={
-      <SettingsTarget id={resetTarget} target={props.target} onReveal={navigation.reveal}>
-        <Button testID="magic-reset-all" class={settingsAction} disabled={!snapshot().ready || disabled() || !Object.keys(snapshot().overrides).length}
-          onPress={() => { void editor.resetAll(); }}>
-          <Text class="text-foreground">{t(snapshot().busy === 'all' ? 'settings.magicPrompts.page.actions.resetting' : 'settings.magicPrompts.page.actions.resetAllOverrides')}</Text>
-        </Button>
-      </SettingsTarget>
-    }>
-      <SettingsRow layout="flush" label={t(`settings.magicPrompts.page.group.${props.entry.section}.title`)} />
-    </SettingsActionHeader>
+  const errorKey = computed(() => snapshot().error ?? null), errorDetail = computed(() => snapshot().detail ?? ''), noticeKey = computed(() => snapshot().notice ?? null);
+  const feedback = computed<ToastMessage | null>(() => {
+    const error = errorKey(), notice = noticeKey();
+    return error ? { kind: 'error', title: t(error), description: errorDetail() || undefined } : notice ? { kind: 'success', title: t(notice) } : null;
+  });
+  // A failed first read recovers by pulling down, the gesture every Settings page refreshes with, instead of an inline retry row.
+  const pull = settingsPullToRefresh(() => { if (!snapshot().ready && !disabled()) void editor.load(); });
+  return <View class="flex-1"><Scroll testID="magic-editor" ref={scroll} onScroll={navigation.onScroll} onScrollDragEnd={pull} class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
+    <SettingsPageActions register={props.registerHeader}>
+      <Button testID="magic-reset-all" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
+        accessibilityLabel={t(snapshot().busy === 'all' ? 'settings.magicPrompts.page.actions.resetting' : 'settings.magicPrompts.page.actions.resetAllOverrides')}
+        disabled={!snapshot().ready || disabled() || !Object.keys(snapshot().overrides).length} onPress={() => { void editor.resetAll(); }}>
+        <Icon name="restart" size={20} />
+      </Button>
+    </SettingsPageActions>
+    <SettingsTarget id={resetTarget} target={props.target} onReveal={navigation.reveal}>
+      <View testID="magic-actions"><SettingsRow layout="flush" label={t(`settings.magicPrompts.page.group.${props.entry.section}.title`)} /></View>
+    </SettingsTarget>
     <SettingsRow layout="flush" description={t(`settings.magicPrompts.page.group.${props.entry.section}.description`)} />
-    <If when={!!snapshot().error}><View class="gap-2"><Text class="text-sm text-destructive">{t(snapshot().error!)}</Text><If when={!!snapshot().detail}><Text class="text-xs text-destructive">{snapshot().detail}</Text></If><If when={!snapshot().ready}><Button testID="magic-retry" class={settingsAction} disabled={disabled()} onPress={() => { void editor.load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If></View></If>
-    <If when={!!snapshot().notice}><Text class="text-sm text-muted-foreground">{t(snapshot().notice!)}</Text></If>
     <If when={snapshot().ready}>
       <Each of={['visible', 'instructions'] as const}>{block => {
         const id = () => `${props.entry.id}.${block()}`;
@@ -81,9 +88,7 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
             <Button testID={`magic-reset-${block()}`} class={settingsAction} disabled={disabled() || !overridden()} onPress={() => { void editor.reset(id()); }}>
               <Text class="text-foreground">{t('settings.magicPrompts.page.actions.resetToDefault')}</Text>
             </Button>
-            <Button testID={`magic-save-${block()}`} class={settingsAction} disabled={disabled() || !dirty() || invalid()} onPress={() => { void editor.save(id()); }}>
-              <Text class="text-foreground">{t('settings.magicPrompts.page.actions.save')}</Text>
-            </Button>
+            <SettingsConfirmButton testID={`magic-save-${block()}`} label={t('settings.magicPrompts.page.actions.save')} disabled={disabled() || !dirty() || invalid()} onPress={() => { void editor.save(id()); }} />
           </>}>
             <SettingsRow layout="stacked" description={placeholders() ? `${t('settings.magicPrompts.page.placeholdersLabel')} ${placeholders()}` : undefined}
               footer={<>
@@ -97,5 +102,5 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
         </SettingsTarget>;
       }}</Each>
     </If>
-  </Scroll><If when={snapshot().busy === 'load'}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={snapshot().busy === 'load'}><SettingsSheetLoading /></If><NativeToast testID="magic-feedback" message={feedback()} /></View>;
 }

@@ -45,10 +45,11 @@ it('retains all prior main owners and tears down through RuntimeBridge.stop, not
 });
 it('replaces only the Basic notification branch, puts confirmed-save controls first and preserves all eight Host flags', () => {
   const basics = read('settings-basics.tsx'), page = read('notification-settings.tsx');
-  expect(basics).toContain("if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} />");
+  expect(basics).toContain("if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} registerHeader={props.registerHeader} />");
   expect(basics).toContain("if (props.page === 'about') return <SettingsAbout");
   expect(basics).not.toMatch(/settings-notifications-focused|notificationTemplates|update\('notificationMode'/);
-  expect(page.indexOf('testID="notification-settings-header"')).toBeLessThan(page.indexOf('<SettingsNativeNotifications'));
+  expect(page).toContain('<SettingsPageActions register={props.registerHeader}>');
+  expect(page.indexOf('testID="settings-notifications-save"')).toBeLessThan(page.indexOf('<SettingsNativeNotifications'));
   expect(page).toContain('permissionBusy() || state().syncPending');
   expect(page).toContain('read: nativeNotificationSettings.read, write: nativeNotificationSettings.write, synchronize: nativeNotificationSettings.synchronize');
   expect(page).not.toMatch(/SettingsInput|notificationTemplates|setNotificationMode/);

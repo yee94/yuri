@@ -83,8 +83,8 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
   return <>
     <SettingsPageActions register={props.registerHeader}>{props.headerActions(<SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="plugin-reload" icon="refresh"
       label={t('settings.plugins.page.action.reload')} disabled={!current() || props.disabled || state.busy()} onPress={() => { void reload(); }} />)}</SettingsPageActions>
-    <SettingsFeedback state={state} retry={() => { void state.perform((operation) => snapshot(undefined, operation)); }} />
-    <SettingsFeedback state={registryState} retry={() => { void readRegistry(); }} />
+    <SettingsFeedback state={state} />
+    <SettingsFeedback state={registryState} />
     <SettingsGroup label={t('settings.plugins.page.header.entry')}>
       <SettingsRow label={status()} />
       <If when={!!failure()}>

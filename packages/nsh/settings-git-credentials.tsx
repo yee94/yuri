@@ -1,7 +1,7 @@
 import { cleanup, effect, lifecycle, safeArea, Scroll, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsErrorToast, SettingsGroup, SettingsRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { NativeSheet } from './native-sheet';
 import { gitSettingsNativeRequest } from './settings-github';
@@ -68,13 +68,13 @@ export function SettingsGitCredentials(props: { active: boolean; target?: string
       <SettingsEditorSheetHeader title={t('settings.gitIdentities.editor.title.importCredential')} closeTestID="git-credential-cancel"
         onClose={() => controller.cancel()} closeDisabled={disabled()} actions={<SettingsConfirmButton testID="git-credential-save" label={t('settings.gitIdentities.editor.actions.create')} disabled={disabled()} onPress={() => { void controller.save(); }} />} />
       <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent(safeArea().bottom)}>
-        <If when={!!state().issue}><Text testID="git-credentials-error" class="text-sm text-destructive">{error()}</Text></If>
         <GitIdentityFields draft={state().draft ?? {}} importing disabled={disabled()} onChange={controller.edit} onSignCommits={controller.setSignCommits} />
         <View class="flex-row flex-wrap justify-end gap-2">
           <If when={!!state().pending || state().issue === 'read'}><Button testID="git-credential-editor-refresh" class={settingsAction} disabled={refreshDisabled()} onPress={refresh}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
           <If when={!!state().pending && state().inspected}><Button testID="git-credential-accept-state" class={settingsAction} disabled={refreshDisabled()} onPress={() => controller.acknowledgeUnknown()}><Text class="text-foreground">{t('settings.github.native.accept')}</Text></Button></If>
         </View>
       </Scroll>
+      <SettingsErrorToast testID="git-credentials-error" title={state().issue ? error() : null} />
     </NativeSheet>
   </>;
 }

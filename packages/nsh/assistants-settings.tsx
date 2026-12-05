@@ -1,4 +1,4 @@
-import { cleanup, effect, host, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, effect, host, Scroll, signal, Text, token, untracked } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
@@ -9,7 +9,7 @@ import { t } from './i18n';
 import { runtimeEventFrom, text, type Row } from './model';
 import { app } from './state';
 import { createPageOperations } from './page-operations';
-import { settingsCanvasStyle, SettingsGroup, settingsPalette, SettingsRow, SettingsSheetLoading, settingsAction, settingsPageContent, settingsPullToRefresh } from './settings-controls';
+import { settingsCanvasStyle, SettingsErrorToast, SettingsGroup, settingsPalette, SettingsRow, SettingsSheetLoading, settingsPageContent, settingsPullToRefresh } from './settings-controls';
 
 export type AssistantSettingsProps = { onCreate: () => void; onEdit: (bot: Row) => void; active?: boolean };
 
@@ -56,17 +56,8 @@ export function AssistantSettings(props: AssistantSettingsProps) {
           disabled={!enabled() || !active()} accessibilityLabel={t('assistants.settings.create')}
           onPress={() => { if (enabled() && active()) props.onCreate(); }}><Icon name="add" size={16} /></Button>
       }>
-        <If when={!!error()}>
-          <SettingsRow layout="stacked">
-            <Text role="alert" class="text-destructive">{error()}</Text>
-            <View class="flex-row">
-              <Button testID="assistant-settings-retry" class={settingsAction} accessibilityLabel={t('assistants.actions.retry')}
-                disabled={loading() || !active()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button>
-            </View>
-          </SettingsRow>
-        </If>
         <Each of={bots()} key={bot => text(bot.id)}>{(bot, index) =>
-          <SettingsRow layout="flush" separated={index() > 0 || !!error()}>
+          <SettingsRow layout="flush" separated={index() > 0}>
             <Button testID={`assistant-settings-edit-${text(bot().id)}`} class="flex-row items-center active:bg-accent"
               style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}
               accessibilityLabel={text(bot().name)} disabled={!active()}
@@ -83,5 +74,6 @@ export function AssistantSettings(props: AssistantSettingsProps) {
       </SettingsGroup>
     </Scroll>
     <If when={loading()}><SettingsSheetLoading /></If>
+    <SettingsErrorToast testID="assistant-settings-error" title={error()} />
   </NavPage>;
 }

@@ -7,7 +7,7 @@ import { Icon } from './Icon';
 import { projectsFrom, record, text, type Row } from './model';
 import { app } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { createSettingsHeader, SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { createSettingsHeader, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject, settingsRows } from './settings-protocol';
 import { settingsProjectColors, settingsProjectIcons, settingsProjectPatch } from './settings-projects-core';
 import { createProjectSettingsEditor, emptyProjectSettings, projectSettingsActionIcons, projectSettingsActionsValid, projectSettingsErrorKey, projectSettingsIdentityMatches, projectSettingsSetupEditable, type ProjectSettingsAction, type ProjectSettingsSection } from './project-settings';
@@ -268,22 +268,28 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   }
   function sectionFeedback(section: ProjectSettingsSection) {
     return <SettingsRow layout="stacked" separated>
-      <If when={!!auxiliary().errors[section]}><Text class="text-sm text-destructive">{t(projectSettingsErrorKey(section))}</Text><If when={auxiliary().errors[section].startsWith('HTTP ')}><Text class="text-xs text-destructive">{auxiliary().errors[section]}</Text></If></If>
-      <If when={!!auxiliary().errors[section] && !auxiliary().busy}><Button testID={`project-${section}-reload`} class={settingsAction} onPress={() => { void reloadSection(section); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
-      <If when={auxiliary().saved === section}><Text class="text-xs text-muted-foreground">{t(section === 'actions' ? 'settings.projects.actions.toast.saved' : 'filesView.editor.saved')}</Text></If>
+      <Text class="text-xs text-muted-foreground">{t(section === 'actions' ? 'settings.projects.actions.toast.saved' : 'filesView.editor.saved')}</Text>
     </SettingsRow>;
   }
+  // Section failures surface as one toast; pulling down reloads every failed read instead of per-row retry buttons.
+  const sectionError = () => (['actions', 'setup'] as const).find(section => !!auxiliary().errors[section]);
+  const reloadFailedSections = () => {
+    if (modelError() && !state.busy()) void loadModels();
+    if (gitError() && !busy()) void loadRepository();
+    if (auxiliary().busy) return;
+    for (const section of ['actions', 'setup'] as const) if (auxiliary().errors[section]) void reloadSection(section);
+  };
   function sectionSave(section: ProjectSettingsSection) {
-    return <If when={auxiliary().ready[section] && (editor?.dirty(section) || auxiliary().pending === section)}><Button testID={`project-${section}-save`} class={settingsAction} disabled={busy() || !!auxiliary().pending && auxiliary().pending !== section || section === 'actions' && !projectSettingsActionsValid(auxiliary().actions)} onPress={() => { void editor?.save(section); }}><Text class="text-foreground">{t(auxiliary().pending === section ? 'settings.voice.volcengine.retry' : section === 'actions' ? 'settings.projects.actions.actions.save' : 'settings.common.actions.saveChanges')}</Text></Button></If>;
+    return <If when={auxiliary().ready[section] && (editor?.dirty(section) || auxiliary().pending === section)}><SettingsConfirmButton testID={`project-${section}-save`} icon={auxiliary().pending === section ? 'refresh' : 'check'} disabled={busy() || !!auxiliary().pending && auxiliary().pending !== section || section === 'actions' && !projectSettingsActionsValid(auxiliary().actions)} onPress={() => { void editor?.save(section); }} label={t(auxiliary().pending === section ? 'settings.voice.volcengine.retry' : section === 'actions' ? 'settings.projects.actions.actions.save' : 'settings.common.actions.saveChanges')} /></If>;
   }
-  const showSectionFeedback = (section: ProjectSettingsSection) => !!auxiliary().errors[section] || auxiliary().saved === section;
+  const showSectionFeedback = (section: ProjectSettingsSection) => auxiliary().saved === section;
   const none = () => ({ value: '', title: t('settings.projects.page.field.none') });
   const modelOptions = () => [none(), ...models(), ...(value('defaultModel') && !models().some(item => item.value === value('defaultModel')) ? [{ value: value('defaultModel'), title: value('defaultModel') }] : [])];
   const saveLabel = () => workspace()
     ? t(workspace()?.verifying ? 'settings.voice.volcengine.retry' : 'projectEditDialog.actions.save')
     : t(committed() ? 'gitView.common.done' : identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save');
   const canSave = () => state.current() && !busy() && (workspace() ? workspaceDirty() : committed() || Object.keys(changes()).length > 0 || identityReadback());
-  return <View class="flex-1"><Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!workspace() && !dirty()) void load(); })}>
+  return <View class="flex-1"><Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!workspace() && !dirty()) void load(); reloadFailedSections(); })}>
     <If when={editing && state.ready()}>
       <SettingsPageActions register={props.registerHeader}>
         <SettingsConfirmButton inNavigationBar={props.inNavigationBar} testID={workspace() ? 'settings-workspace-save' : committed() ? 'settings-project-done' : 'settings-project-save'}
@@ -322,7 +328,6 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
           <SettingsSelect label={t('settings.yuri.defaults.field.defaultModel')} value={value('defaultModel')} items={modelOptions()}
             disabled={disabled()} searchable onChange={next => update('defaultModel', next || null)} />
         </SettingsRow>
-        <If when={!!modelError()}><SettingsRow separated description={modelError()}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void loadModels(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></SettingsRow></If>
         <SettingsRow label={t('settings.projects.page.field.accentColor')} separated>
           <SettingsSelect label={t('settings.projects.page.field.accentColor')} value={value('color')} items={[none(), ...settingsProjectColors.map(color => ({ value: color, title: color }))]}
             disabled={disabled()} onChange={next => update('color', next || null)} />
@@ -366,7 +371,6 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       </SettingsGroup>
       <SettingsGroup label={t('settings.projects.page.section.worktree')} actions={git() === true ? sectionSave('setup') : undefined}
         description={git() === true ? `${t('settings.yuri.worktrees.setup.tooltipPrefix')} $ROOT_PROJECT_PATH ${t('settings.yuri.worktrees.setup.tooltipSuffix')}` : undefined}>
-        <If when={!!gitError()}><SettingsRow description={gitError()}><Button class={settingsAction} disabled={busy()} onPress={() => { void loadRepository(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></SettingsRow></If>
         <If when={git() === false}><SettingsRow label={t('settings.yuri.worktrees.state.gitOnly')} /></If>
         <If when={git() === true}>
           <Each of={auxiliary().commandIDs} key={id => id}>{(commandID, index) => <SettingsRow label={t('settings.yuri.worktrees.setup.title')} separated={index() > 0}>
@@ -385,5 +389,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
         <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>
     </If>
-  </Scroll><If when={state.busy() && (!editing || !state.ready() || !!workspace())}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={state.busy() && (!editing || !state.ready() || !!workspace())}><SettingsSheetLoading /></If>
+    <SettingsErrorToast testID="project-section-error" title={sectionError() ? t(projectSettingsErrorKey(sectionError()!)) : null}
+      description={sectionError() && auxiliary().errors[sectionError()!].startsWith('HTTP ') ? auxiliary().errors[sectionError()!] : undefined} /></View>;
 }

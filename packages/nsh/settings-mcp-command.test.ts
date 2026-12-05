@@ -90,7 +90,7 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     './state': { captureHostRequest: () => request, captureHostOperation: () => ({ generation: 1, scope, current: () => true, request }), epoch: () => 1, app: { connection: () => ({ id: 'h', url: 'https://h.invalid', authorizationID: 'a' }), runtimeScope: () => scope } },
     './runtime-scope': runtimeScope,
     './Icon': { Icon: 'Icon' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collections-core': collectionsCore,
     './settings-collection-operations': collectionOperations,
@@ -159,14 +159,12 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
   expect(eachKeys()).toEqual([['environment']]);
   expect(commandInput()?.props.value).toBe(command);
 
-  const saveBtn = collectNodes(renderTree).find(n => {
-    const txt = collectNodes(n).find(c => c.type === 'Text');
-    return n.type === 'Button' && txt?.children?.[0] === 'settings.plugins.page.action.save';
-  });
+  // Save and Done are round SettingsConfirmButton actions identified by their label.
+  const saveBtn = collectNodes(renderTree).find(n => n.props.label === 'settings.plugins.page.action.save' && typeof n.props.onPress === 'function');
   expect(saveBtn?.props.disabled).toBe(false);
   (saveBtn!.props.onPress as () => void)();
   await vi.waitFor(() => {
-    expect(collectNodes(renderTree).some(n => n.type === 'Text' && n.children[0] === 'gitView.common.done')).toBe(true);
+    expect(collectNodes(renderTree).some(n => n.props.label === 'gitView.common.done')).toBe(true);
   });
   expect(posts.filter(p => p.method !== 'GET')).toMatchObject([{
     path: '/api/config/mcp/fixture-server',

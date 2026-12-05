@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, computed, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle, type ViewStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
@@ -7,6 +7,7 @@ import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { createSettingsTransaction } from './settings-protocol';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { Icon } from './Icon';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 
@@ -14,9 +15,12 @@ export const settingsAction = 'min-h-10 px-4 py-2 rounded-full bg-secondary acti
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
+  // In-page saves match the navigation bar's round Liquid Glass button on iOS 26; the bar supplies its own glass.
+  const contentGlass = () => !props.inNavigationBar && platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return <Button testID={props.testID} accessibilityLabel={props.status === 'saving' ? t('filesView.editor.saving') : props.status === 'saved' ? t('filesView.editor.saved') : props.label}
-    disabled={props.disabled || props.status === 'saving'} onPress={props.onPress} style={props.status ? { opacity: 1 } : undefined}
-    class={navigationIconActionClass(props.inNavigationBar ? 'navigation' : 'sheet')}>
+    disabled={props.disabled || props.status === 'saving'} onPress={props.onPress}
+    style={{ ...(contentGlass() ? { glassEffect: 'regular' as const } : {}), ...(props.status ? { opacity: 1 } : {}) }}
+    class={contentGlass() ? 'size-10 shrink-0 items-center justify-center rounded-full p-0 disabled:opacity-40' : navigationIconActionClass(props.inNavigationBar ? 'navigation' : 'sheet')}>
     <If when={props.status === 'saving'} else={<Icon name={props.status === 'saved' ? 'check' : props.icon ?? 'check'} size={20}
       color={props.status === 'saved' ? token('success') : undefined} />}>
       <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 20, height: 20 }}><Icon name="loader-4" size={20} /></View>
@@ -637,6 +641,25 @@ export function settingsPageLifetime(active: () => boolean = () => true) {
     listeners.add(listener); return () => listeners.delete(listener);
   } };
 }
-export function SettingsFeedback(props: { state: Pick<ReturnType<typeof settingsLifetime>, 'busy' | 'error' | 'notice'>; retry?: () => void }) {
-  return <View class="gap-2"><If when={!!props.state.error()}><Text class="text-sm text-destructive">{props.state.error()}</Text></If><If when={!!props.state.notice()}><Text class="text-sm text-muted-foreground">{props.state.notice()}</Text></If><If when={!!props.retry && !!props.state.error()}><Button class={settingsAction} disabled={props.state.busy()} onPress={() => props.retry?.()}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If></View>;
+/** Page outcomes float as a transient toast; Settings pages never reserve an inline error line or a retry row. */
+export function SettingsFeedback(props: { state: Pick<ReturnType<typeof settingsLifetime>, 'error' | 'notice'>; testID?: string }) {
+  const message = settingsToastMessage(() => {
+    const error = props.state.error(), notice = props.state.notice();
+    return error ? { kind: 'error', title: error } : notice ? { kind: 'success', title: notice } : null;
+  });
+  return <NativeToast testID={props.testID ?? 'settings-feedback'} message={message()} />;
+}
+
+/** A failure reported as a toast; `title` empty hides it. */
+export function SettingsErrorToast(props: { testID: string; title: string | null | undefined | false; description?: string }) {
+  const message = settingsToastMessage(() => props.title ? { kind: 'error', title: props.title, description: props.description || undefined } : null);
+  return <NativeToast testID={props.testID} message={message()} />;
+}
+
+// The toast expires by message identity, so an unchanged outcome keeps its object and does not reappear on unrelated page updates.
+function settingsToastMessage(read: () => ToastMessage | null) {
+  return computed<ToastMessage | null>(previous => {
+    const next = read();
+    return next && previous && next.kind === previous.kind && next.title === previous.title && next.description === previous.description ? previous : next;
+  });
 }

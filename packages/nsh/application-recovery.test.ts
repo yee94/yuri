@@ -35,7 +35,8 @@ const deferred = <T>() => { let resolve!: (next: T) => void; const promise = new
 describe('resource navigation retains only the explicit owning session', () => {
   function openFrom(source: unknown, directory = '/project', file = 'report.eficy') {
     const pushed: unknown[] = [];
-    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, resourcePath, resourceWithin, t: (key: string) => key });
+    // displayedRoute only substitutes draft chats for `new-session` routes, which these sources never are.
+    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, displayedRoute: (route: unknown) => route, resourcePath, resourceWithin, t: (key: string) => key });
     open(file, directory, 12);
     return pushed[0];
   }
@@ -48,7 +49,8 @@ describe('resource navigation retains only the explicit owning session', () => {
   it('does not invent a session for project files, contacts, or another directory', () => {
     for (const source of [{ kind: 'project' }, { kind: 'chat', target: { kind: 'contact', id: 'bot-a', directory: '/project' } },
       { kind: 'chat', target: { kind: 'session', id: 'session-b', directory: '/other' } }, { kind: 'files', directory: '/other', sessionId: 'session-b' }]) {
-      expect(openFrom(source)).not.toHaveProperty('sessionId');
+      // The route now always carries the `sessionId` key; an absent owner is an explicit undefined.
+      expect((openFrom(source) as { sessionId?: unknown }).sessionId).toBeUndefined();
     }
   });
   it('rejects a file outside the captured directory before navigating', () => {
@@ -157,7 +159,7 @@ describe('collection route and native Back assembly', () => {
   it('forwards the full copy draft and delegates dirty Back to the collection owner', () => {
     const reactive = signals(); disposers.push(reactive.dispose);
     type Element = { type: string; props: Record<string, any>; children: Element[] };
-    const leafNames = ['NavPage', 'If', 'SettingsProjectsPage', 'SettingsPreferences', 'SettingsGit', 'SettingsUsage', 'SettingsAbout', 'SettingsArchive', 'SettingsMagicPrompts', 'SettingsCollection', 'SettingsBasics'];
+    const leafNames = ['NavPage', 'If', 'SettingsProjectsPage', 'SettingsPreferences', 'SettingsGit', 'SettingsUsage', 'UsageInsightsPage', 'SettingsAbout', 'SettingsArchive', 'SettingsMagicPrompts', 'SettingsCollection', 'SettingsBasics'];
     const component = production('settings.tsx', 'SettingsPage', {
       signal: reactive.signal, SETTINGS_ENTRIES: [{ page: 'commands', title: 'commands-title' }], t: (key: string) => key,
       createSettingsHeader: () => ({ register: () => () => {}, render: () => null }),
@@ -342,7 +344,7 @@ describe('application stable display and replaceable operation owners (no engine
       busy: () => false, sending: () => false, streamingMessageIDs: () => new Set(), historyGeneration, referenceScope: { host: 'A', draft: 'draft', directory: '/neutral' },
       draftStatus: () => 'ready', draftRevision: () => 0, historySeedShown: () => false, historyDisplayable: () => false, initialHistoryPending: () => false, messageReadError: () => '', streamState: () => 'live', retry: () => null,
       load: vi.fn(async () => {}), loadOlder: vi.fn(async () => {}), setDraftText: draft.set, error: h.signal(''), captureAttachment, forms: () => [], permissions: () => [],
-      executionError: () => '', queueEdit: () => null, pendingSend: () => null, references: () => [], editAttachmentCitations: () => null,
+      executionError: () => '', queueEdit: () => null, pendingSend: () => null, pendingInboxAdmission: () => null, references: () => [], editAttachmentCitations: () => null,
       goal: { controller: { setArmed: () => {} }, observe: () => () => {}, state: () => ({ armed: false }) } };
     const pick = deferred<unknown>(), recognition = deferred<void>(), adapterStart = vi.fn(() => { throw new Error('stale dictation started'); });
     const nativeCalls: Array<{ name: string; body: Record<string, unknown> }> = [];
@@ -446,7 +448,7 @@ describe('application stable display and replaceable operation owners (no engine
     const voiceModule = loadModule('chat-voice-controller.ts', {
       nsh: nshMock,
       'nsh/mobile': { Haptics: { impact: () => {} } },
-      './app-navigation': { nav, retainedChatRoute: () => route, voiceSettingsBridge },
+      './app-navigation': { nav, displayedRoute: (next: unknown) => next, retainedChatRoute: () => route, voiceSettingsBridge },
       './attachment-pick': { createAttachmentPick },
       './chat-hold-to-talk': {
         createChatHoldToTalk: (options: { start: typeof holdStart }) => {
@@ -491,7 +493,9 @@ describe('application stable display and replaceable operation owners (no engine
       attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), report: vi.fn(), reportOwnedError: vi.fn(),
       record: model.record, text: model.text, t: (key: string) => key,
       createSessionSwitcherSheet: () => ({ modal: () => false, tracking: () => false, close: () => {}, transcript: {} }),
-      Haptics: { impact: () => {} },
+      Haptics: { impact: () => {} }, NavPage: 'NavPage', hasFixedNavigationBack: () => false,
+      peekNewSessionProviders: () => [], rememberNewSessionProviders: () => {},
+      createChatHeaderDisplay: () => ({ metadata: () => null, opened: () => {} }),
     }, 'chat, operations, current, scroll, bodyRows, dispatch, activityChoices, headerSelection, voice, previewAttachment');
     const mounted = make({ route, target: route.target });
     const contact = { kind: 'contact', hostID: 'A', assistantID: route.target.id, name: 'note.txt', type: 'file', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 4, mime: 'text/plain', filename: 'note.txt' };

@@ -20,7 +20,7 @@ export function SettingsMcpLive(props: { name: string; directory?: string; disab
   state.observeOperation(operation => { if (operation) void state.perform(snapshot, operation); });
   const status = () => text(record(server().status).status) || text(server().status);
   return <>
-    <SettingsFeedback state={state} retry={() => { void state.perform(snapshot); }} />
+    <SettingsFeedback state={state} />
     <SettingsGroup label={t('settings.mcp.page.status.runtimeStatus')}>
       <If when={!!status()}><SettingsRow><SettingsValue>{status()}</SettingsValue></SettingsRow></If>
       <Each of={['connect', 'disconnect'] as const}>{(action, index) => <SettingsRow separated={!!status() || index() > 0}>

@@ -186,6 +186,7 @@ export function NativeClientUpdateNotice(props: { active: () => boolean; ready: 
     if (dismissed === version || client.offer() !== found || !props.active()) return;
     notice.set({
       kind: 'info',
+      icon: 'download',
       title: t('mobileUpdate.toast.available.title'),
       description: t('mobileUpdate.ota.toast.available.description', { version }),
       action: { label: t('settings.yuri.about.actions.update'), onPress: () => client.updateNow() },

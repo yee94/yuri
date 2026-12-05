@@ -3,7 +3,7 @@ import { AlertDialog, Button, Progress, Radio, RadioGroup } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import type { request } from './runtime';
-import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsValue, settingsAction, settingsPageLifetime } from './settings-controls';
+import { SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsValue, settingsAction, settingsPageLifetime } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createVoiceModelManager, voiceLocalModels, type VoiceModelStatus } from './settings-voice-models-core';
 
@@ -50,17 +50,21 @@ export function SettingsVoiceModels(props: {
     <If when={!!status(entry.id)}>
       <Text testID={`voice-local-state-${entry.id}`} class="text-xs text-muted-foreground">{t(status(entry.id)?.downloading ? 'settings.voice.page.stt.modelDownloading' : status(entry.id)?.installed ? 'settings.voice.page.stt.modelInstalled' : 'settings.voice.page.stt.modelNotInstalled')}</Text>
       <If when={status(entry.id)?.downloading}><Progress testID={`voice-local-progress-${entry.id}`} value={status(entry.id)?.downloadProgress ?? undefined} indeterminate={status(entry.id)?.downloadProgress === null} accessibilityLabel={t('settings.voice.page.stt.modelDownloading')} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={status(entry.id)?.downloadProgress === null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'}><If when={typeof status(entry.id)?.downloadProgress === 'number'}><Text class="text-xs text-muted-foreground">{t('settings.voice.page.stt.modelDownloadingProgress', { percent: status(entry.id)?.downloadProgress ?? 0 })}</Text></If></Progress></If>
-      <If when={!status(entry.id)?.downloading}><Button testID={`voice-local-${status(entry.id)?.installed ? 'delete' : 'download'}-${entry.id}`} class={settingsAction} disabled={blocked(status(entry.id))} onPress={() => { if (status(entry.id)?.installed) void remove(entry.id); else void manager.mutate(entry.id, 'POST'); }}><Text class={status(entry.id)?.installed ? 'text-destructive' : 'text-foreground'}>{t(status(entry.id)?.installed ? 'settings.voice.page.stt.modelDelete' : status(entry.id)?.downloadError || snapshot().operationError?.id === entry.id ? 'chat.questionDelegate.retry' : 'settings.voice.page.stt.modelDownload')}</Text></Button></If>
+      <If when={!status(entry.id)?.downloading}><Button testID={`voice-local-${status(entry.id)?.installed ? 'delete' : 'download'}-${entry.id}`} class={settingsAction} disabled={blocked(status(entry.id))} onPress={() => { if (status(entry.id)?.installed) void remove(entry.id); else void manager.mutate(entry.id, 'POST'); }}><Text class={status(entry.id)?.installed ? 'text-destructive' : 'text-foreground'}>{t(status(entry.id)?.installed ? 'settings.voice.page.stt.modelDelete' : 'settings.voice.page.stt.modelDownload')}</Text></Button></If>
     </If>
-    <If when={!!status(entry.id)?.downloadError}><Text testID={`voice-local-download-error-${entry.id}`} class="text-sm text-destructive">{status(entry.id)?.downloadError}</Text></If>
     <If when={!status(entry.id) && !snapshot().loading}><Text class="text-xs text-muted-foreground">{t('common.unavailable')}</Text></If>
-    <If when={snapshot().operationError?.id === entry.id}><Text testID={`voice-local-action-error-${entry.id}`} class="text-sm text-destructive">{failureText(snapshot().operationError?.message)}</Text></If>
   </SettingsRow>;
+  const failure = () => {
+    if (snapshot().error) return { id: 'voice-local-status-error', title: failureText(snapshot().error) };
+    const operation = snapshot().operationError;
+    if (operation) return { id: `voice-local-action-error-${operation.id}`, title: failureText(operation.message) };
+    const download = voiceLocalModels.find(model => !!status(model.id)?.downloadError);
+    return download ? { id: `voice-local-download-error-${download.id}`, title: status(download.id)?.downloadError ?? '' } : null;
+  };
   const modelLabel = () => t('settings.voice.page.field.model');
   const voiceLabel = () => t('settings.voice.page.field.voice');
   return <View class="flex-col min-w-0" style={{ gap: nativeDensity().settings.page.gap }}>
     <SettingsField layout="stacked" description={t('settings.voice.nativeModels.hostStorage')} descriptionPlacement="outside">
-      <If when={!!snapshot().error}><Text testID="voice-local-status-error" class="text-sm text-destructive">{failureText(snapshot().error)}</Text></If>
       <Button testID="voice-local-refresh" class={settingsAction} disabled={snapshot().loading || !!snapshot().pending || !(props.active ?? true)}
         onPress={() => { void manager.refresh(); }}><Text class="text-foreground">{t('chat.questionDelegate.refreshStatus')}</Text></Button>
     </SettingsField>
@@ -83,5 +87,6 @@ export function SettingsVoiceModels(props: {
         <Each of={voiceLocalModels.filter(model => model.kind === 'tts')}>{entry => modelRow(entry(), true)}</Each>
       </SettingsGroup>
     </If>
+    <SettingsErrorToast testID={failure()?.id ?? 'voice-local-error'} title={failure()?.title} />
   </View>;
 }

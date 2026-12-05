@@ -259,7 +259,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
         accessibilityLabel={t(removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')}
         disabled={state.busy() || !removalSnapshot() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
     </If>
-    <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
+    <SettingsFeedback state={state} />
     <If when={!props.entity && !props.create}>
       <SettingsField layout="flush"><SettingsTextInput fullWidth accessibilityLabel={t('settings.providers.page.connect.searchProvidersPlaceholder')}
         placeholder={t('settings.providers.page.connect.searchProvidersPlaceholder')} inputStyle={{ textAlign: 'left' }}

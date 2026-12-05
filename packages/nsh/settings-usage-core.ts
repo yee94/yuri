@@ -92,7 +92,7 @@ export type UsageState = {
 };
 export type UsagePreferencePatch = { usageAutoRefresh?: boolean; usageRefreshIntervalMs?: number; usageDisplayMode?: 'usage' | 'remaining'; usageShowPredValues?: boolean; magpieUsageUrl?: string };
 type UsageIntent = { model: string; provider: QuotaProviderId; enabled: boolean } | { header: QuotaProviderId; enabled: boolean } | { defaults: QuotaProviderId; models: string[] } | { preference: UsagePreferencePatch };
-type UsageDependencies = { send: SettingsRequest; current: () => boolean; changed?: (value: UsageState) => void; directory?: string; providers?: readonly QuotaProviderId[]; selectedProviderId?: string | null; defaultsEnabled?: boolean; displayClock?: boolean; onSelectedProvider?: (provider: QuotaProviderId) => void };
+type UsageDependencies = { send: SettingsRequest; current: () => boolean; changed?: (value: UsageState) => void; directory?: string; providers?: readonly QuotaProviderId[]; selectedProviderId?: string | null; defaultsEnabled?: boolean; displayClock?: boolean; onSelectedProvider?: (provider: QuotaProviderId) => void; initialResults?: ProviderResult[] };
 
 export function usageRefreshInterval(settings: UsageSettings | null): number {
   const interval = settings?.usageRefreshIntervalMs;
@@ -113,7 +113,7 @@ export function createSettingsUsage(dependencies: UsageDependencies) {
     if (!lane?.current()) return Promise.reject(new Error('settings_operation_stale'));
     return lane.request(path, method, body);
   };
-  let state: UsageState = { settings: null, results: [], errors: {}, refreshing: false, writing: false, settingsFailed: false, preferenceFailed: false, draft: null, recovery: false, now: Date.now(), selectedProviderId: usageProviderChoice(dependencies.selectedProviderId ?? null, []), magpieSources: [] };
+  let state: UsageState = { settings: null, results: dependencies.initialResults ?? [], errors: {}, refreshing: false, writing: false, settingsFailed: false, preferenceFailed: false, draft: null, recovery: false, now: Date.now(), selectedProviderId: usageProviderChoice(dependencies.selectedProviderId ?? null, []), magpieSources: [] };
   let active = false, disposed = false, revision = 0, queued = false, pending: Promise<void> | null = null;
   let intent: UsageIntent | null = null;
   const defaultAttempts = new Set<string>();
@@ -283,6 +283,8 @@ export function createSettingsUsage(dependencies: UsageDependencies) {
       state = { ...state, refreshing: false, writing: false }; dependencies.changed?.(state); schedule();
     },
     state: () => state, refresh,
+    /** A cached snapshot fills only an empty display; any Host answer already shown wins. */
+    seedResults(results: ProviderResult[]) { if (disposed || state.results.length > 0 || results.length === 0) return; state = { ...state, results }; dependencies.changed?.(state); },
     setActive(next: boolean) { if (disposed || active === next) return; active = next; revision++; if (active) publish({ now: Date.now() }); else schedule(); if (!active) { queued = false; return; } if (pending) queued = true; else void refresh(); },
     selectProvider(provider: QuotaProviderId) { if (!QUOTA_PROVIDERS.some(item => item.id === provider) && !state.results.some(result => result.providerId === provider)) return; publish({ selectedProviderId: provider }); dependencies.onSelectedProvider?.(provider); },
     selectModel(provider: QuotaProviderId, model: string, enabled: boolean) { const result = state.results.find(result => result.providerId === provider); if (!result || !Object.prototype.hasOwnProperty.call(result.usage?.models ?? {}, model)) return Promise.resolve(); return write({ provider, model, enabled }); },

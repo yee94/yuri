@@ -12,6 +12,7 @@ import { createSettingsLaneOwner, type SettingsRequest, type SettingsRequestLane
 import { createSettingsUsage, usageAccountRows, type UsageState } from './settings-usage-core';
 
 const USD_TO_CNY_RATE = 7.25;
+const ANALYTICS_STALE_MS = 60_000;
 
 export type UsageInsightsSegment = 'overview' | 'limits';
 export type UsageLimitsFilter = 'all' | 'low' | 'magpie';
@@ -210,6 +211,15 @@ export interface UsageInsightsDependencies {
   tzOffsetMinutes?: number;
   identityKey?: string;
   defaultCurrency?: UsageAnalyticsCurrency;
+  /** Last successful answers for this Host, painted first and then revalidated. */
+  cache?: UsageInsightsCache;
+}
+
+export interface UsageInsightsCache {
+  readAnalytics(requestKey: string): UsageAnalyticsResponse | null;
+  writeAnalytics(requestKey: string, analytics: UsageAnalyticsResponse): void;
+  readQuota(): ProviderResult[] | null;
+  writeQuota(results: ProviderResult[]): void;
 }
 
 let currentReadQuota: { identityKey: string; providers: Set<QuotaProviderId> } | undefined;
@@ -221,11 +231,15 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   let disposed = false;
   let requestSeq = 0;
   let backfillTimer: ReturnType<typeof setTimeout> | undefined;
+  // The answer this controller confirmed with the Host; cached paints do not count.
+  let confirmed: { key: string; at: number } | null = null;
   const identityKey = dependencies.identityKey;
   if (identityKey && currentReadQuota?.identityKey !== identityKey) {
     currentReadQuota = { identityKey, providers: new Set() };
   }
   const readProviders = identityKey && currentReadQuota ? currentReadQuota.providers : new Set<QuotaProviderId>();
+  const cache = dependencies.cache;
+  const initialQuota = cache?.readQuota() ?? undefined;
 
   const usageOwner = createSettingsUsage({
     send: dependencies.send,
@@ -233,7 +247,9 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     directory: dependencies.directory,
     defaultsEnabled: false,
     displayClock: true,
+    initialResults: initialQuota,
     changed: (nextUsage) => {
+      if (nextUsage.results !== state.usage.results) cache?.writeQuota(nextUsage.results);
       const nextMode = nextUsage.settings?.usageDisplayMode;
       const order = nextUsage.settings?.usageProviderOrder;
       const quotaCards = nextUsage.results !== state.usage.results || order !== state.usage.settings?.usageProviderOrder
@@ -265,9 +281,23 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     analyticsRefreshing: false,
     analyticsError: false,
     usage: usageOwner.state(),
-    quotaCards: [],
+    quotaCards: initialQuota ? orderQuotaCards(initialQuota, undefined) : [],
     hasUnreadLowQuota: false,
   };
+  state.analytics = cache?.readAnalytics(analyticsRequestKey()) ?? null;
+
+  /** Identifies one analytics answer; the forced-refresh flag does not change what it answers. */
+  function analyticsRequestKey(forceRefresh = false) {
+    return buildUsageAnalyticsRequestPath({
+      range: state.range,
+      groupBy: state.groupBy,
+      provider: state.provider,
+      model: state.model,
+      project: state.project,
+      refresh: forceRefresh,
+      tzOffsetMinutes: dependencies.tzOffsetMinutes,
+    });
+  }
 
   function updateQuotaAlerts(usage: UsageState, cards: QuotaCard[], segment: UsageInsightsSegment): boolean {
     const visible = active && segment === 'limits' && transport.capture()?.current();
@@ -321,21 +351,18 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     if (!lane?.current()) return;
 
     const seq = ++requestSeq;
-    const isInitial = state.analytics === null;
+    const requestKey = analyticsRequestKey();
+    // A remembered answer for these exact parameters paints at once; the request below revalidates it.
+    const cached = forceRefresh ? null : cache?.readAnalytics(requestKey) ?? null;
+    const shown = cached ?? state.analytics;
+    const isInitial = shown === null;
     publish({
+      ...(cached && cached !== state.analytics ? { analytics: cached } : {}),
       analyticsLoading: isInitial,
       analyticsRefreshing: !isInitial,
     });
 
-    const path = buildUsageAnalyticsRequestPath({
-      range: state.range,
-      groupBy: state.groupBy,
-      provider: state.provider,
-      model: state.model,
-      project: state.project,
-      refresh: forceRefresh,
-      tzOffsetMinutes: dependencies.tzOffsetMinutes,
-    });
+    const path = analyticsRequestKey(forceRefresh);
 
     try {
       const raw = await lane.request(path, 'GET');
@@ -343,6 +370,8 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
       if (!isValidAnalyticsResponse(raw)) {
         throw new Error('Invalid analytics response');
       }
+      cache?.writeAnalytics(requestKey, raw);
+      confirmed = { key: requestKey, at: Date.now() };
       publish({
         analytics: raw,
         analyticsLoading: false,
@@ -372,21 +401,35 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     if (state.segment === 'limits' && state.hasUnreadLowQuota) {
       publish({ hasUnreadLowQuota: updateQuotaAlerts(state.usage, state.quotaCards, state.segment) });
     }
-    if (!state.analytics && !state.analyticsLoading) {
+    const inFlight = state.analyticsLoading || state.analyticsRefreshing;
+    const stale = confirmed?.key !== analyticsRequestKey() || Date.now() - confirmed.at > ANALYTICS_STALE_MS;
+    if (!inFlight && (!state.analytics || stale)) {
       void fetchAnalytics(false);
     } else {
       scheduleBackfillPoll();
     }
   }
 
+  /** Fills a still-empty page once the durable cache has been read; Host answers already shown win. */
+  function seedFromCache() {
+    if (disposed || !cache) return;
+    const cachedQuota = cache.readQuota();
+    if (cachedQuota) usageOwner.seedResults(cachedQuota);
+    if (state.analytics) return;
+    const cached = cache.readAnalytics(analyticsRequestKey());
+    if (cached) publish({ analytics: cached, analyticsLoading: false, analyticsRefreshing: state.analyticsLoading || state.analyticsRefreshing });
+  }
+
   function replaceLane(nextLane: SettingsRequestLane | null) {
     if (disposed) return;
     clearBackfillTimer();
     requestSeq += 1;
+    confirmed = null;
     transport.replaceLane(nextLane);
     usageOwner.replaceLane(nextLane);
+    // A renewed lane to the same Host keeps showing its last answer while it revalidates.
     publish({
-      analytics: null,
+      analytics: nextLane ? state.analytics ?? cache?.readAnalytics(analyticsRequestKey()) ?? null : null,
       analyticsLoading: false,
       analyticsRefreshing: false,
       analyticsError: false,
@@ -473,6 +516,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   return {
     state: () => state,
     setActive,
+    seedFromCache,
     replaceLane,
     refreshAll,
     fetchAnalytics,

@@ -4,12 +4,12 @@ import { parseHostCatalog, type HostCatalog, type RemoteHost, type RemoteProject
 import { readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { DesktopSettings } from '../ui/src/lib/desktop';
-import { nameOf, record, text, type Project } from './model';
+import { nameOf, record, text, type Project, type RemoteProjectDraftTarget } from './model';
 import { createReadSWR } from './read-swr';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
 type RemoteProjectTarget = RemoteRuntimeTarget & Readonly<{ scopeGeneration?: string }>;
-export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string }>;
+export type { RemoteProjectDraftTarget };
 
 export function remoteProjectDraft(project: RemoteProject, remote: RemoteRuntimeTarget, hostLabel: string, directory = project.path): RemoteProjectDraftTarget {
   return { remote, directory, hostLabel,

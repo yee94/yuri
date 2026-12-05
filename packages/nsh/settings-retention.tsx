@@ -2,7 +2,7 @@ import { cleanup, effect, signal, Storage, Text, untracked, View, type ViewRef }
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
-import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageLifetime } from './settings-controls';
+import { SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageLifetime } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createRetentionController, type RetentionController, type RetentionPreferences, type RetentionResult, type RetentionStorage } from './settings-retention-controller';
 import { createRetentionScheduler } from './settings-retention-scheduler';
@@ -101,7 +101,7 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
   const countText = () => state().count === null ? t('settings.yuri.sessionRetention.state.unknown') : t(state().preferences.sessionRetentionAction === 'archive' ? 'settings.yuri.sessionRetention.manualCleanup.eligibleArchiveNow' : 'settings.yuri.sessionRetention.manualCleanup.eligibleDeleteNow', { count: state().count ?? 0 });
   return <View class="gap-5">
     <SettingsGroup label={t('settings.yuri.sessionRetention.title')} description={t('settings.yuri.sessionRetention.description.safety')}
-      actions={<Button testID="retention-save" class={settingsAction} disabled={controlsDisabled()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>}>
+      actions={<SettingsConfirmButton testID="retention-save" label={t('settings.plugins.page.action.save')} disabled={controlsDisabled()} onPress={() => { void save(); }} />}>
       <SettingsTarget id="sessions.autoDeleteEnabled" target={props.target} onReveal={props.onReveal}>
         <If when={state().ready} else={() => <SettingsRow label={t('settings.yuri.sessionRetention.field.enableAutoCleanup')} />}>
           <SettingsToggleRow testID="retention-enabled" label={t('settings.yuri.sessionRetention.field.enableAutoCleanup')}
@@ -130,7 +130,7 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
       </SettingsTarget>
     </SettingsGroup>
     <If when={formError()}><Text class="text-sm text-destructive">{t('settings.yuri.sessionRetention.error.invalidDays')}</Text></If>
-    <If when={state().ready && !state().hostSynced}><Text testID="retention-unsynced" class="text-sm text-destructive">{t('settings.yuri.sessionRetention.state.unsynced')}</Text></If>
+    <If when={state().ready && !state().hostSynced}><Text testID="retention-unsynced" class="text-sm text-muted-foreground">{t('settings.yuri.sessionRetention.state.unsynced')}</Text></If>
     <SettingsTarget id="sessions.retention-cleanup" target={props.target} onReveal={props.onReveal}>
       <View testID="retention-count">
         <SettingsField label={t('settings.yuri.sessionRetention.manualCleanup.title')} description={countText()} descriptionPlacement="outside">
@@ -140,14 +140,15 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
           </View>
         </SettingsField>
       </View>
-      <If when={!!state().error}><Text testID="retention-error" class="text-sm text-destructive">{errorText()}</Text></If>
+
       <If when={state().results.length > 0}><SettingsGroup>
         <Each of={state().results}>{(item, index) => <SettingsRow testID={`retention-result-${item().id}`} separated={index() > 0} label={item().id}
           description={t(item().action === 'archive' ? 'settings.yuri.sessionRetention.action.archive' : 'settings.yuri.sessionRetention.action.delete')}
-          footer={<Text class={item().status === 'failed' || item().status === 'uncertain' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{t(`settings.yuri.sessionRetention.result.${item().status}`)}</Text>}>
+          footer={<Text class="text-sm text-muted-foreground">{t(`settings.yuri.sessionRetention.result.${item().status}`)}</Text>}>
           <If when={item().status === 'failed' || item().status === 'uncertain' || item().status === 'ack'}><Button testID={`retention-retry-${item().id}`} class={settingsAction} disabled={disabled() || dirty() || item().status === 'failed' && admissionBlocked()} onPress={() => { void retry(item()); }}><Text class="text-foreground">{item().status === 'failed' ? t('settings.voice.volcengine.retry') : t('settings.yuri.sessionRetention.actions.verify')}</Text></Button></If>
         </SettingsRow>}</Each>
       </SettingsGroup></If>
     </SettingsTarget>
+    <SettingsErrorToast testID="retention-error" title={state().error ? errorText() : null} />
   </View>;
 }
