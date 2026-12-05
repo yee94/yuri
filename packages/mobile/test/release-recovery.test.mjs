@@ -28,7 +28,24 @@ function fixture() {
 }
 
 test('reuses original source and build number when only legacy external review failed', () => {
-  expect(validateRecovery(fixture())).toEqual({ source_sha: 'original-sha', build_number: '5', release_id: '42' });
+  expect(validateRecovery(fixture())).toEqual({
+    source_sha: 'original-sha', build_number: '5', release_id: '42',
+    nsh_android_required: 'false', nsh_android_pending: 'false',
+  });
+});
+
+test('rebuilds failed NSH Android for the original build after NSH TestFlight succeeded', () => {
+  const input = fixture();
+  input.jobs.push(
+    { name: 'nsh-native-beta / upload', conclusion: 'success' },
+    { name: 'nsh-native-beta / distribute', conclusion: 'success' },
+    { name: 'nsh-native-beta / android', conclusion: 'failure' },
+  );
+  expect(validateRecovery(input)).toMatchObject({ build_number: '5', nsh_android_required: 'true', nsh_android_pending: 'true' });
+  input.jobs.at(-1).conclusion = 'success';
+  expect(validateRecovery(input)).toMatchObject({ nsh_android_required: 'true', nsh_android_pending: 'false' });
+  input.jobs.at(-2).conclusion = 'failure';
+  expect(() => validateRecovery(input)).toThrow('NSH TestFlight distribution');
 });
 
 test.each(['build-desktop-electron-macos (arm64)', 'Publish npm packages', 'mobile-release / Android signed release'])('rejects incomplete %s', name => {
@@ -80,6 +97,7 @@ function publishedDeploymentFailure() {
 test('resumes a published release only after its update-service deployment failed', () => {
   expect(validateRecovery(publishedDeploymentFailure())).toEqual({
     source_sha: 'original-sha', build_number: '5', release_id: '42',
+    nsh_android_required: 'false', nsh_android_pending: 'false',
   });
 });
 
@@ -140,7 +158,7 @@ fs.writeFileSync(1, jsonLines ? result.map(value => JSON.stringify(value)).join(
       expect(result.stderr).toContain('Expected exactly one existing release');
     } else {
       expect(result.status).toBe(0);
-      expect(readFileSync(output, 'utf8')).toBe('source_sha=original-sha\nbuild_number=5\nrelease_id=42\n');
+      expect(readFileSync(output, 'utf8')).toBe('source_sha=original-sha\nbuild_number=5\nrelease_id=42\nnsh_android_required=false\nnsh_android_pending=false\n');
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -17,6 +17,8 @@ on:
       skip_ios:
         type: boolean
         default: false
+      source_ref:
+        type: string
 
 permissions:
   contents: read
@@ -170,6 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.source_ref }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -201,9 +204,12 @@ jobs:
             "$sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.3.13750724'
           fi
           (cd nsh-upstream && cargo build --locked -p nsh-cli)
+          nsh="$GITHUB_WORKSPACE/nsh-upstream/target/debug/nsh"
+          "$nsh" init "$RUNNER_TEMP/nsh-android-scaffold" --template ts
+          cp -R "$RUNNER_TEMP/nsh-android-scaffold/.nsh" packages/nsh/.nsh
           dist=$(node packages/nsh/scripts/build-ota-sdk.mjs android | tee /dev/stderr | tail -n 1)
           [[ -f "$dist/yuri-ota-sdk-android" ]]
-          printf 'NSH_BIN=%s/nsh-upstream/target/debug/nsh\nNSH_DIST=%s\n' "$GITHUB_WORKSPACE" "$dist" >> "$GITHUB_ENV"
+          printf 'NSH_BIN=%s\nNSH_DIST=%s\n' "$nsh" "$dist" >> "$GITHUB_ENV"
       - name: Sign and verify NSH APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

@@ -77,6 +77,8 @@ jobs:
       source_sha: ${{ steps.recovery.outputs.source_sha || github.sha }}
       build_number: ${{ steps.recovery.outputs.build_number || github.run_number }}
       recovered: ${{ steps.recovery.outcome == 'success' }}
+      nsh_android_required: ${{ steps.recovery.outputs.nsh_android_required || 'true' }}
+      nsh_android_pending: ${{ steps.recovery.outputs.nsh_android_pending }}
     steps:
       - name: Require verified Yuri publishing identities
         shell: bash
@@ -614,18 +616,19 @@ jobs:
 
   nsh-native-beta:
     needs: create-release
-    if: ${{ inputs.resume_run_id == '' && !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && (inputs.resume_run_id == '' || needs.create-release.outputs.nsh_android_pending == 'true') }}
     uses: ./.github/workflows/nsh-native-beta.yml
     with:
       version: ${{ needs.create-release.outputs.version }}
       build: ${{ needs.create-release.outputs.build_number }}
       release_tag: v${{ needs.create-release.outputs.version }}
-      skip_ios: ${{ inputs.skip_ios || false }}
+      skip_ios: ${{ inputs.skip_ios || needs.create-release.outputs.recovered == 'true' }}
+      source_ref: ${{ needs.create-release.outputs.source_sha }}
     secrets: inherit
 
   nsh-ota:
     needs: [create-release, finalize-release, mobile-native-targets]
-    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.mobile-native-targets.result == 'success' && !inputs.skip_ota }}
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.mobile-native-targets.result == 'success' && needs.create-release.outputs.nsh_android_required == 'true' && !inputs.skip_ota }}
     uses: ./.github/workflows/nsh-ota.yml
     with:
       channel: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
@@ -1078,7 +1081,9 @@ jobs:
         (github.event_name != 'workflow_dispatch' || !inputs.dry_run) &&
         needs.create-release.result == 'success' &&
         needs.publish-relay-docker.result == 'success' &&
-        (needs.create-release.outputs.recovered == 'true' || (
+        (needs.create-release.outputs.recovered == 'true' && (
+          needs.create-release.outputs.nsh_android_pending != 'true' || needs.nsh-native-beta.result == 'success'
+        ) || (
           needs.build-desktop-electron-macos.result == 'success' &&
           needs.build-desktop-electron-windows.result == 'success' &&
           needs.publish-electron-linux.result == 'success' &&
@@ -1154,7 +1159,7 @@ jobs:
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
           VERSION: ${{ needs.create-release.outputs.version }}
           BUILD_NUMBER: ${{ needs.create-release.outputs.build_number }}
-          NSH_ANDROID_REQUIRED: ${{ needs.nsh-native-beta.result == 'success' }}
+          NSH_ANDROID_REQUIRED: ${{ needs.create-release.outputs.nsh_android_required }}
         run: |
           node - <<'NODE'
           (async () => {
