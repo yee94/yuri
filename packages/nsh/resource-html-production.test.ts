@@ -87,7 +87,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './runtime': { native, bindRequest: () => request }, './state': { app: { runtimeScope: receipt, connection }, epoch: () => 1 },
     './runtime-scope': scopes, './resources-request': requests, './resources-model': model, './resources-watcher': { createResourceWatcher },
     './resource-svg': { ResourceSVGImage: 'NativeSVG' }, './resource-html-native': { ResourceHTMLView: 'HTMLNative', ResourceHTMLPresentationAnchor: 'HTMLAnchor' },
-    './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRaster' }, './native-image-preview': { NativeContentImage: 'NativeContentImage' },
+    './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRaster' }, './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' }, './native-image-preview': { NativeContentImage: 'NativeContentImage' },
     './Icon': { Icon: 'Icon' },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
@@ -106,6 +106,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
     './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
+    './gui-file-hints': { primeGuiFileHints: () => {}, guiFileHint: () => 'source', recordGuiFile: () => {} },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}) },
   };

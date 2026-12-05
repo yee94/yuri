@@ -1,6 +1,7 @@
 export type ResourceEntry = { name: string; path: string; isDirectory: boolean; size?: number };
 export type ResourceKind = 'text' | 'svg' | 'image' | 'pdf' | 'video' | 'audio' | 'binary';
 export type ResourcePreview = 'quicklook' | 'avkit' | 'svg-image' | 'unsupported';
+export type DirectResourcePreviewKind = 'image' | 'media';
 export type ResourceStat = { size: number; mtimeMs: number; isBinary: boolean };
 export type ResourceContent = { kind: ResourceKind; preview?: ResourcePreview; previewError?: string; text?: string; thumbnail?: string; width?: number; height?: number; lease: string; size: number; stat?: ResourceStat };
 export const RESOURCE_TEXT_LIMIT = 1_000_000;
@@ -23,6 +24,12 @@ export function resourceKind(path: string, mime = '', binary = false, containsNu
 export const resourceCanPreview = (content: ResourceContent): boolean => content.preview !== undefined
   ? content.preview !== 'unsupported'
   : content.kind === 'image' || content.kind === 'pdf';
+export function directResourcePreviewKind(path: string, mime = ''): DirectResourcePreviewKind | null {
+  const kind = resourceKind(path, mime);
+  if (kind === 'image') return 'image';
+  if (kind === 'video' || kind === 'audio') return 'media';
+  return null;
+}
 export function resourcePath(value: string): string {
   const path = value.replace(/\\/g, '/');
   if (!path.startsWith('/') || path.includes('\0')) throw new Error('Invalid resource path');

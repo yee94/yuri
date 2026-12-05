@@ -10,7 +10,7 @@ import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 
-export const settingsAction = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+export const settingsAction = 'min-h-10 px-4 py-2 rounded-full bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
@@ -73,6 +73,9 @@ export type SettingsPalette = {
   switchThumb: string;
   searchFill: string;
   searchBorder: string;
+  inset: string;
+  insetLine: string;
+  accentLine: string;
 };
 
 const SETTINGS_PALETTE_LIGHT: SettingsPalette = {
@@ -101,6 +104,9 @@ const SETTINGS_PALETTE_LIGHT: SettingsPalette = {
   switchThumb: '#FFFFFF',
   searchFill: 'rgba(255, 255, 255, 0.78)',
   searchBorder: 'rgba(60, 60, 67, 0.10)',
+  inset: 'rgba(120, 120, 128, 0.08)',
+  insetLine: 'rgba(60, 60, 67, 0.20)',
+  accentLine: 'rgba(0, 122, 255, 0.42)',
 };
 
 const SETTINGS_PALETTE_DARK: SettingsPalette = {
@@ -129,6 +135,9 @@ const SETTINGS_PALETTE_DARK: SettingsPalette = {
   switchThumb: '#3A3A3C',
   searchFill: 'rgba(44, 44, 46, 0.80)',
   searchBorder: 'rgba(255, 255, 255, 0.10)',
+  inset: 'rgba(118, 118, 128, 0.20)',
+  insetLine: 'rgba(235, 235, 245, 0.22)',
+  accentLine: 'rgba(10, 132, 255, 0.55)',
 };
 
 export function settingsPalette(dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false): SettingsPalette {
@@ -293,7 +302,7 @@ function settingsInteraction() {
   return nativeAppearance.current()?.webTheme?.[colorScheme()].colors.interactive.hover ?? token('accent');
 }
 
-function settingsType(role: 'section' | 'label' | 'helper', label?: string): TextStyle {
+export function settingsType(role: 'section' | 'label' | 'helper', label?: string): TextStyle {
   const { fontFamily, fontSize } = nativeChatTextStyle('uiLabel');
   if (role === 'label') return { fontFamily, fontSize, lineHeight: 22, fontWeight: '400' };
   if (role === 'section') {
@@ -443,24 +452,65 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
     </View>} />;
 }
 
+/** One segmented material for every Settings choice: recessed track plus a raised thumb on the selected option.
+ * `fill` stretches the track across its row and shares the width equally between options. */
+export function settingsSegmentedTrack(options: { fill?: boolean; disabled?: boolean } = {}): ViewStyle {
+  return {
+    ...nativeDensity().settings.switchTrack,
+    backgroundColor: settingsPalette().switchTrack,
+    opacity: options.disabled ? .5 : 1,
+    ...(options.fill ? { alignSelf: 'stretch' as const } : {}),
+  };
+}
+
+export function settingsSegmentedOption(selected: boolean, options: { fill?: boolean } = {}): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  return {
+    ...nativeDensity().settings.switchOption,
+    ...(options.fill ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
+    ...(selected ? {
+      backgroundColor: settingsPalette(dark).switchThumb,
+      ...(platform.os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000073' : '#00000018' }] }),
+    } : {}),
+  };
+}
+
+export function settingsSegmentedText(selected: boolean): TextStyle {
+  const palette = settingsPalette();
+  return { ...settingsType('label'), fontWeight: selected ? '600' : '400', color: selected ? palette.label : palette.secondaryLabel, textAlign: 'center' };
+}
+
+/** Trailing iOS selection mark for option cards: filled accent disc with a check, or an empty hairline ring. */
+export function SettingsSelectionMark(props: { selected: boolean }) {
+  const palette = () => settingsPalette();
+  return <View accessible={false} class="shrink-0 items-center justify-center" style={{
+    width: 22, height: 22, borderRadius: 11,
+    borderWidth: props.selected ? 0 : 1.5, borderColor: palette().chevron,
+    backgroundColor: props.selected ? palette().accent : 'transparent',
+  }}>
+    <If when={props.selected}><Icon name="check" size={14} color="#FFFFFF" strokeWidth={2.6} /></If>
+  </View>;
+}
+
+/** Trailing check of a single-choice list row; an empty slot keeps the label column steady. */
+export function SettingsCheckMark(props: { selected: boolean }) {
+  return <View accessible={false} class="shrink-0 items-center justify-center" style={{ width: 20, height: 20 }}>
+    <If when={props.selected}><Icon name="check" size={18} color={settingsPalette().accent} strokeWidth={2.4} /></If>
+  </View>;
+}
+
 type SettingsSwitchProps = { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; accessibilityLabel: string; testID?: string };
 const settingsSwitchOptions = [false, true] as const;
 
 /** Accessible two-choice Boolean control, with native roving focus outside UIKit. */
 export function SettingsSwitch(props: SettingsSwitchProps) {
-  const dark = () => colorScheme() === 'dark';
-  const palette = () => settingsPalette(dark());
   const selected = (value: boolean) => value === props.checked;
   const select = (value: boolean) => { if (!props.disabled && !selected(value)) props.onChange(value); };
-  const pill = () => ({
-    backgroundColor: palette().switchThumb,
-    ...(platform.os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark() ? 3 : 2, color: dark() ? '#00000073' : '#00000018' }] }),
-  });
-  const track = () => ({ ...nativeDensity().settings.switchTrack, backgroundColor: palette().switchTrack, opacity: props.disabled ? .5 : 1 });
-  const option = (value: boolean) => ({ ...nativeDensity().settings.switchOption, ...(selected(value) ? pill() : {}) });
+  const track = () => settingsSegmentedTrack({ disabled: props.disabled });
+  const option = (value: boolean) => settingsSegmentedOption(selected(value));
   const label = (value: boolean) => t(value ? 'settings.switch.on' : 'settings.switch.off');
   const id = (value: boolean) => props.testID ? `${props.testID}-${value ? 'on' : 'off'}` : undefined;
-  const text = (value: boolean) => ({ ...settingsType('label'), fontWeight: selected(value) ? '600' as const : '400' as const, color: selected(value) ? palette().label : palette().secondaryLabel });
+  const text = (value: boolean) => settingsSegmentedText(selected(value));
   if (platform.os === 'ios') {
     // A named RadioGroup mounts as one AX element in UIKit. Keep a semantic
     // container and make each radio's painted frame its own press/AX target.

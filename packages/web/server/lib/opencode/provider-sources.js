@@ -4,10 +4,10 @@ import { isBlockedProviderId } from './blocked-providers.js';
 import { getGlobalConfigDirectory } from './config-files.js';
 
 export async function readProviderSources(directory, client = currentClient()) {
-  const location = directory ? { directory } : undefined;
+  const input = directory ? { location: { directory } } : undefined;
   const options = { signal: AbortSignal.timeout(8000) };
   const [providers, entries, integrations] = await Promise.all([
-    client.provider.list({ location }, options), client.config.get({ location }, options), client.integration.list({ location }, options),
+    client.provider.list(input, options), client.config.get(input, options), client.integration.list(input, options),
   ]);
   if (!Array.isArray(providers.data) || !Array.isArray(entries) || !Array.isArray(integrations.data)) throw new Error('Unable to read provider sources');
   const connectionsByIntegration = new Map(integrations.data.map((integration) => {

@@ -66,6 +66,7 @@ export interface NativeNewSessionPageProps {
   /** Current active owner only; undefined clears the model but retains directory. */
   onSelection?: (directory: string, selection?: { providerID: string; modelID: string; variant?: string }, agent?: string) => void;
   onOpenChat: (target: ChatTarget, handoff: NativeNewSessionPageHandoff, presentation?: NativeFirstSendPresentation) => void;
+  onOpenProviders?: (directory: string) => void;
   page?: typeof NavPage;
   /** Notification only: native NavStack has already popped. Do not pop again. */
   onBack?: () => void;
@@ -123,17 +124,17 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
     <NativeToast testID="new-session-branch-complete" message={branchNotice()} active={current()} />
      <NativeToast testID="new-session-open-notice" message={notice()} active={current()} />
-    <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} transparentHeader={!!props.page} deviceChatPreferences={props.deviceChatPreferences} />}</Each>
+    <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} transparentHeader={!!props.page} deviceChatPreferences={props.deviceChatPreferences} />}</Each>
   </Page>;
 }
 
-function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
+function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onOpenProviders?: NativeNewSessionPageProps['onOpenProviders']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
   const ownership = props.ownership, owner = ownership.owner;
   const remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
   const panel = signal<'model' | 'agent' | 'project' | 'branch' | null>(null), mode = signal<'normal' | 'shell'>('normal');
   const branchBusy = signal(false), addingProject = signal(false);
-  let addProjectRequested = false;
+  let addProjectRequested = false, openProvidersRequested = false;
   const notice = signal<ToastMessage | null>(null), pending = signal(false), attaching = signal(false), recording = signal(false), commands = signal<Row[]>([]);
   const anchor = signal<ViewRef | null>(null);
   let editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false;
@@ -438,13 +439,18 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
     {voice.overlay}
     <NativeNewSessionModal value={panel()} active={selectionEnabled} dismissible={!branchBusy()} onClose={() => panel.set(null)} onDismissing={restoreModelPanelKeyboard} onDismiss={value => {
+      if (value === 'model' && openProvidersRequested) {
+        openProvidersRequested = false; restoreModelKeyboard = false;
+        if (selectionEnabled() && !panel()) props.onOpenProviders?.(owner.directory);
+        return;
+      }
       restoreModelPanelKeyboard(value);
       if (value !== 'project' && value !== 'branch') return;
       if (addProjectRequested) { addProjectRequested = false; if (selectionEnabled() && !panel()) addingProject.set(true); return; }
       const choice = pendingProject; pendingProject = undefined;
       if (choice && selectionEnabled() && !panel() && (choice.directory !== owner.directory || choice.project?.id !== (owner.project.id || undefined) || JSON.stringify(choice.remote?.remote) !== JSON.stringify(remote))) void props.onChangeProject(choice.project, choice.directory, choice.remote);
     }} height={pickerSheetHeight(windowSize().height, safeArea())}>{(value, active, close, sheet) => <>
-      <If when={value === 'model' || value === 'agent'}><ChatModels draft={owner} initialTab={value === 'agent' ? 'agent' : 'model'} active={active} onDone={close} sheet={sheet} embedded /></If>
+      <If when={value === 'model' || value === 'agent'}><ChatModels draft={owner} initialTab={value === 'agent' ? 'agent' : 'model'} active={active} onDone={close} onOpenProviders={!remote && props.onOpenProviders ? () => { if (active()) { openProvidersRequested = true; close(); } } : undefined} sheet={sheet} embedded /></If>
       <If when={value === 'project'}><NewSessionProjects owner={owner} sheet={sheet} projects={props.projects} current={active} onChoose={async (project, directory, remote) => { if (active()) { pendingProject = { project, directory, remote }; close(); } }}
         onAddProject={() => { if (active()) { addProjectRequested = true; close(); } }} /></If>
       <If when={value === 'branch'}><NewSessionBranches owner={owner} sheet={sheet} catalog={branches} active={active} close={close} onBusy={value => branchBusy.set(value)} onNotice={props.onBranchNotice}

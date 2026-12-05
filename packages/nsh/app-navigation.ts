@@ -16,7 +16,7 @@ import type { ProjectsNavigation } from './projects';
 import type { ProjectSearchCommand } from './projects-search';
 import { createReadSWR } from './read-swr';
 import { createResourceConnectionClear } from './resource-retirement';
-import { resourcePath, resourceWithin } from './resources-model';
+import { directResourcePreviewKind, resourcePath, resourceWithin } from './resources-model';
 import type { RemoteRuntimeTarget } from './runtime';
 import type { RuntimeScope } from './runtime-scope';
 import { SETTINGS_ENTRIES, type SettingsCallbacks, type SettingsRoute } from './settings';
@@ -107,6 +107,8 @@ export const mountedChats = new WeakMap<Extract<Route, { kind: 'chat' }>, Return
 export const retentionController = signal<RetentionController | undefined>(undefined);
 export const botCreationContext = createBotCreationContext(epoch);
 export const projectChangesSource = signal<Extract<ChangesSource, { kind: 'workspace' }> | null>(null);
+export type AppDirectResource = { directory: string; path: string; remote?: RemoteRuntimeTarget; expectedHost: RuntimeScope; route?: Route };
+export const appDirectResource = signal<AppDirectResource | null>(null);
 
 /** Shared voice settings SWR cache & owner-ID counter across Chat route instances. */
 const voiceSettingsScope = () => app.runtimeScope()?.lease;
@@ -176,6 +178,20 @@ export function openResourceFile(path: string, directory: string, targetLine?: n
     : (source?.kind === 'resource-preview' || source?.kind === 'files') && resourcePath(source.directory) === root ? source.sessionId : undefined;
   const target = remote ?? (source?.kind === 'chat' ? source.target.remote : source?.kind === 'files' || source?.kind === 'resource-preview' ? source.remote : undefined);
   nav.push({ kind: 'resource-preview', directory: root, path: absolute, targetLine, sessionId, remote: target });
+}
+
+export function openAppResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
+  const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
+  if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
+  const source = displayedRoute(nav.routes().at(-1));
+  const target = remote ?? (source?.kind === 'chat' ? source.target.remote : source?.kind === 'files' || source?.kind === 'resource-preview' ? source.remote : undefined);
+  const scope = app.runtimeScope();
+  if (directResourcePreviewKind(absolute) && scope && !appDirectResource()) {
+    const top = nav.routes().at(-1);
+    appDirectResource.set({ directory: root, path: absolute, remote: target, expectedHost: scope, route: top && top.kind !== 'root' ? top : undefined });
+    return;
+  }
+  openResourceFile(path, directory, targetLine, remote);
 }
 
 export function replaceCollectionDirectory(directory: string | undefined, route: SettingsRoute) {

@@ -9,10 +9,10 @@ const chatLinkDevices = [
 ];
 for (const { target, device } of chatLinkDevices) {
   it.skipIf(!device).each([
-    { link: 'Open project source', expected: 'Expected source line', content: 'resource-line-2' },
-    { link: 'Open worktree source', expected: 'Expected worktree line', content: 'resource-line-2' },
-    { link: 'Open temporary screenshot', expected: 'shot one.png', content: 'resource-raster-thumbnail' },
-  ])(`${target} opens a file link in the production chat sheet ($link)`, ({ link, expected, content }) => {
+    { link: 'Open project source', expected: 'Expected source line', content: 'resource-line-2', close: 'session-resource-close' },
+    { link: 'Open worktree source', expected: 'Expected worktree line', content: 'resource-line-2', close: 'session-resource-close' },
+    { link: 'Open temporary screenshot', expected: null, content: 'image-preview-image', close: 'image-preview-close' },
+  ])(`${target} opens a file link in the production chat ($link)`, ({ link, expected, content, close }) => {
     const directory = path.dirname(fileURLToPath(import.meta.url));
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'tests/message-link-chat-fixture.tsx', '--release', '--target', target, '--device', device!], {
       cwd: directory, encoding: 'utf8', timeout: 60_000,
@@ -24,9 +24,9 @@ for (const { target, device } of chatLinkDevices) {
         'const surface = app.layout("id:fixture-chat-surface"), link = app.layout(selector);',
         'await app.press("id:fixture-chat-surface", { position: { x: link.x - surface.x + 15, y: link.y - surface.y + link.height / 2 } });',
         `await app.waitFor(${JSON.stringify(`id:${content}`)});`,
-        `expect(app.texts()).toContain(${JSON.stringify(expected)});`,
-        'await app.press("id:session-resource-close");',
-        'await app.waitFor("id:session-resource-close", { state: "gone" });',
+        ...(expected ? [`expect(app.texts()).toContain(${JSON.stringify(expected)});`] : ['expect(app.shows("id:session-resource-sheet")).toBe(false);']),
+        `await app.press(${JSON.stringify(`id:${close}`)});`,
+        `await app.waitFor(${JSON.stringify(`id:${close}`)}, { state: "gone" });`,
       ].join('\n'),
     });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
@@ -48,13 +48,11 @@ it.each([
       `await app.press(${JSON.stringify(`id:${mode}`)});`,
       'await app.press("id:body-process:tool-image-reply:read-screenshot");',
       'await app.press("id:tool-expand-read-screenshot");',
-      ...(mode === 'media-read-image-path' ? ['await app.waitFor("id:resource-raster-thumbnail");', 'await app.press("id:resource-raster-thumbnail");'] : []),
       'await app.waitFor("id:image-preview-image");',
+      'expect(app.shows("id:session-resource-sheet")).toBe(false);',
       'await app.press("id:image-preview-close");',
       'await app.waitFor("id:image-preview-close", { state: "gone" });',
       ...(mode === 'media-read-image-path' ? [
-        'await app.press("id:session-resource-close");',
-        'await app.waitFor("id:session-resource-close", { state: "gone" });',
         'await app.waitUntil(() => app.texts().some(text => /^image-leases:0\\/[1-9]\\d*$/.test(text)));',
       ] : ['expect(app.texts()).toContain("image-leases:0/0");']),
       `expect(app.texts()).toContain("fills:${fills}");`,
@@ -210,20 +208,16 @@ it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens source, media and 
       'await app.press("id:session-resource-close");',
       'await app.waitFor("id:session-resource-close", { state: "gone" });',
       'await tapLink("Open MP4");',
-      'await app.waitFor("text:clip.mp4");',
-      'await app.waitFor("id:resource-media-preview");',
-      'await app.press("id:session-resource-close");',
-      'await app.waitFor("id:session-resource-close", { state: "gone" });',
+      'await app.waitFor("text:presented:fixture:/work/clip.mp4");',
+      'expect(app.shows("id:session-resource-sheet")).toBe(false);',
       'await tapLink("Open MP3");',
-      'await app.waitFor("text:song.mp3");',
-      'await app.waitFor("id:resource-media-preview");',
-      'await app.press("id:session-resource-close");',
-      'await app.waitFor("id:session-resource-close", { state: "gone" });',
+      'await app.waitFor("text:presented:fixture:/work/song.mp3");',
+      'expect(app.shows("id:session-resource-sheet")).toBe(false);',
       'await tapLink("Open photo");',
-      'await app.waitFor("text:my image.png");',
-      'await app.waitFor("id:resource-raster-thumbnail");',
-      'await app.press("id:resource-raster-thumbnail");',
       'await app.waitFor("id:image-preview-close");',
+      'expect(app.shows("id:session-resource-sheet")).toBe(false);',
+      'await app.press("id:image-preview-close");',
+      'await app.waitFor("id:image-preview-close", { state: "gone" });',
     ].join('\n'),
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();

@@ -13,7 +13,9 @@ import {
   orderQuotaCards,
   publishUsageHeroSummary,
   readCachedUsageHeroSummary,
+  resolveUsageDisplayCurrency,
   resolveUsageOrbTone,
+  summarizeSeriesShares,
   summarizeUsageHero,
 } from './usage-insights-core';
 import { usageResult, usageWindow } from './settings-usage-fixture-data';
@@ -272,6 +274,24 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(formatInsightsCompactOrbCurrency(440, 'USD')).toBe('$440');
     expect(formatInsightsCompactOrbCurrency(1_800, 'USD')).toBe('$1.8K');
     expect(formatInsightsCompactOrbCurrency(210_000, 'CNY')).toBe('¥1.5M');
+
+    const bucket = (ts: number, breakdown: Record<string, number>) => ({
+      ts, label: String(ts), totalCostUsd: 0, totalTokens: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0,
+      cacheReadTokens: 0, cacheWriteTokens: 0, sessions: 0, turns: 0,
+      breakdown: Object.fromEntries(Object.entries(breakdown).map(([key, costUsd]) => [key, { costUsd, tokens: 0, sessions: 0, turns: 0 }])),
+    });
+    const shares = summarizeSeriesShares(
+      [bucket(1, { anthropic: 3, openai: 1 }), bucket(2, { anthropic: 3 })],
+      [{ key: 'anthropic', label: 'Anthropic' }, { key: 'openai', label: 'OpenAI' }],
+    );
+    expect(shares.map((item) => [item.key, item.costUsd, item.share])).toEqual([['anthropic', 6, 6 / 7], ['openai', 1, 1 / 7]]);
+    expect(summarizeSeriesShares([bucket(1, { total: 5 })], [{ key: 'total', label: 'Total' }])).toEqual([]);
+
+    // The in-page currency choice overrides the language default for the orb too.
+    expect(resolveUsageDisplayCurrency('en-US', null)).toBe('USD');
+    expect(resolveUsageDisplayCurrency('zh-CN', null)).toBe('CNY');
+    expect(resolveUsageDisplayCurrency('en-US', 'CNY')).toBe('CNY');
+    expect(resolveUsageDisplayCurrency('zh-TW', 'USD')).toBe('USD');
 
     expect(resolveUsageOrbTone(null, false)).toBe('idle');
     expect(resolveUsageOrbTone(0, true)).toBe('calm');

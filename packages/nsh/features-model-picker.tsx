@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { NativeModelLogo } from './chat-identity';
 import { NativeProviderLogo } from './provider-logo';
 import { NativeSheet } from './native-sheet';
-import { createModelPickerSheet, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader } from './model-picker-presentation';
+import { createModelPickerSheet, NativeModelPickerEmpty, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader } from './model-picker-presentation';
 import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, rankedPickerGroups, resolvedVariant, sameModel, variantLabel, type ModelRef, type PickerModel } from './chat-models-helpers';
 import { language, t } from './i18n';
 import { text, type Row } from './model';
@@ -88,22 +88,44 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
       <If when={effort() === key()}><NativeModelVariants entry={entry()} selected={selectedVariant()} disabled={blocked()} id={`features-variant-${section}-${entry().providerID}-${entry().modelID}`} onSelect={value => choose(entry(), value)} onMore={() => target.set({ ...entry(), variant: selectedVariant() })} /></If>
     </View>;
   };
+  const retryAction = () => { if (!alive || !props.current() || props.disabled || read().busy()) return; if (props.error) props.reload(); void props.retry(); };
+  const hasError = () => !!(props.error || read().error());
+  const blockingError = () => !target() && !props.loading && hasError() && rows().length === 0;
+  const blockingEmpty = () => !target() && !props.loading && !hasError() && read().loaded() && groups().length === 0;
+  const searchEmpty = () => blockingEmpty() && search().trim().length > 0;
+  const canRetry = () => !props.botSettings || read().pending();
   return <View class="flex-1 gap-2" style={props.sheet.native ? { paddingTop: 8 } : undefined}><NativeModelPickerHandle sheet={props.sheet} />
     <If when={target()}><NativeModelVariantHeader entry={target()!} onBack={() => target.set(null)} onClose={props.close} /></If>
-    <If when={!target()}><View class="px-3 gap-2 flex-row items-center"><View class="flex-1"><NativeSheetSearch testID="features-model-search" value={search()} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} onChange={event => { search.set(event.value); effort.set(''); }} clearTestID="features-model-search-clear" onClear={() => { search.set(''); effort.set(''); }} /></View><Button testID="features-model-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={18} /></Button></View></If>
-    <If when={props.error || read().error()}>
-      <Text class={props.botSettings ? 'px-3 text-sm text-muted-foreground' : 'px-3 text-sm text-destructive'}>{props.botSettings ? t('common.unavailable') : props.error || read().error()}</Text>
-      <If when={!props.botSettings || read().pending()}><Button testID="features-model-retry" class="min-h-11 px-3 bg-secondary" disabled={read().busy()} onPress={() => { if (!alive || !props.current() || props.disabled || read().busy()) return; if (props.error) props.reload(); void props.retry(); }}><Text class="text-foreground">{t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry')}</Text></Button></If>
+    <If when={!target()}><View class="px-3 gap-2 flex-row items-center"><View class="flex-1"><If when={!blockingError() && !(blockingEmpty() && !searchEmpty())}><NativeSheetSearch testID="features-model-search" value={search()} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} onChange={event => { search.set(event.value); effort.set(''); }} clearTestID="features-model-search-clear" onClear={() => { search.set(''); effort.set(''); }} /></If></View><Button testID="features-model-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={18} /></Button></View></If>
+    <If when={hasError() && !blockingError()}>
+      <View class="mx-3 flex-row items-center gap-2 rounded-xl bg-secondary/70 px-3 py-2">
+        <Icon name="alert" size={15} />
+        <Text class={props.botSettings ? 'flex-1 text-sm text-muted-foreground' : 'flex-1 text-sm text-destructive'}>{props.botSettings ? t('common.unavailable') : props.error || read().error()}</Text>
+        <If when={canRetry()}><Button testID="features-model-retry" class="min-h-8 px-3 rounded-full bg-card border border-border/50 items-center justify-center active:bg-accent disabled:opacity-40" disabled={read().busy()} onPress={retryAction}><Text class="text-xs font-medium text-foreground">{t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry')}</Text></Button></If>
+      </View>
     </If>
     <If when={props.partial}><Text class="px-3 text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
-    <Scroll class="flex-1" contentClass="px-2 pb-6 gap-2" contentStyle={{ ...nativeDensity().pages.modelPicker, paddingBottom: nativeDensity().pages.modelPicker.paddingBottom + safeArea().bottom + props.sheet.clippedBottom() }}>
+    <Scroll class="flex-1" contentClass={blockingError() || blockingEmpty() ? 'grow justify-center px-2 pb-6' : 'px-2 pb-6 gap-2'} contentStyle={{ ...nativeDensity().pages.modelPicker, paddingBottom: nativeDensity().pages.modelPicker.paddingBottom + safeArea().bottom + props.sheet.clippedBottom() }}>
       <If when={target()}><NativeModelVariants entry={target()!} selected={sameModel(target()!, props.selected) ? props.selected.variant : target()!.variant} full disabled={blocked()} id="features-variant-option" onSelect={value => choose(target()!, value)} /></If>
-      <If when={!target()}><Button testID="features-model-default" class="min-h-11 px-3" disabled={blocked()} onPress={() => { if (!blocked()) props.clear(); }}><Text class="text-muted-foreground">{t('settings.agents.modelSelector.notSelected')}</Text></Button>
+      <If when={blockingError()}>
+        <NativeModelPickerEmpty kind="unavailable" alert message={props.botSettings ? t('chat.modelControls.loadFailed') : props.error || read().error()}
+          actionLabel={canRetry() ? t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry') : undefined}
+          actionIcon="refresh" actionTestID="features-model-retry" actionDisabled={read().busy()} onAction={canRetry() ? retryAction : undefined} />
+      </If>
+      <If when={blockingEmpty()}>
+        <NativeModelPickerEmpty kind={searchEmpty() ? 'search' : 'empty'}
+          message={t(searchEmpty() ? 'chat.modelControls.noProvidersOrModelsFound' : 'chat.modelControls.emptyCatalog')}
+          actionLabel={t(searchEmpty() ? 'chat.modelControls.clearSearch' : 'chat.questionDelegate.retry')}
+          actionIcon={searchEmpty() ? 'close' : 'refresh'}
+          actionTestID={searchEmpty() ? 'features-model-clear-search' : 'features-model-retry'}
+          actionDisabled={!searchEmpty() && read().busy()}
+          onAction={() => { if (searchEmpty()) { search.set(''); effort.set(''); } else retryAction(); }} />
+      </If>
+      <If when={!target() && !blockingError() && !blockingEmpty()}><Button testID="features-model-default" class="min-h-11 px-3" disabled={blocked()} onPress={() => { if (!blocked()) props.clear(); }}><Text class="text-muted-foreground">{t('settings.agents.modelSelector.notSelected')}</Text></Button>
         <Each of={(['favorites', 'recents'] as const)}>{section => <If when={lists()[section()].filter(entry => modelMatches(entry, search())).length > 0}><View class="bg-card rounded-xl"><Text class="px-3 py-2 text-xs text-muted-foreground">{t(section() === 'favorites' ? 'chat.modelControls.favorites' : 'chat.modelControls.recent')}</Text><Each of={lists()[section()].filter(entry => modelMatches(entry, search()))}>{entry => row(entry, section())}</Each></View></If>}</Each>
         <If when={rows().length > 0}><Each of={[search().trim()]}>{() => <List viewport="parent" each={rows()} keyExtractor={item => item.key} estimatedItemSize={56}>
           {(item, index) => <View style={{ paddingTop: !item().entry && index() > 0 ? 8 : 0 }}><View class="bg-card" classList={{ 'rounded-t-xl': !item().entry, 'rounded-b-xl': item().last }}><If when={item().entry} else={<Button testID={`features-provider-${item().group.providerID}`} class="min-h-11 px-3 flex-row items-center gap-2" accessibilityLabel={t(expanded().includes(item().group.providerID) ? 'chat.modelControls.collapseProvider' : 'chat.modelControls.expandProvider')} onPress={() => { if (!search().trim()) expanded.set(expanded().includes(item().group.providerID) ? expanded().filter(value => value !== item().group.providerID) : [...expanded(), item().group.providerID]); }}><NativeProviderLogo providerID={item().group.providerID} /><Text class="flex-1 text-foreground">{text(item().group.provider.name) || item().group.providerID}</Text><If when={props.selected.providerID === item().group.providerID}><Text class="text-xs text-muted-foreground">{t('chat.modelControls.current')}</Text></If><Icon name={search() || expanded().includes(item().group.providerID) ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button>}>{() => row(() => item().entry!, 'all')}</If></View></View>}
         </List>}</Each></If>
-        <If when={!props.loading && read().loaded() && groups().length === 0}><Text class="p-3 text-muted-foreground">{t('chat.modelControls.noProvidersOrModelsFound')}</Text></If>
       </If>
     </Scroll>
   </View>;

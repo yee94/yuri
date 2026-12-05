@@ -74,6 +74,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
     './resources-watcher': { createResourceWatcher },
     './resource-svg': { ResourceSVGImage: 'NativeSVGImage' },
     './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRasterImage' },
+    './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' },
     './native-image-preview': { NativeContentImage: 'NativeContentImage' },
     './Icon': { Icon: 'Icon' },
     './resource-html-viewer': { ResourceHtmlViewer: 'HTMLViewer' },
@@ -81,6 +82,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
     './i18n': { t: (key: string) => key, language: () => 'system' }, './appearance': { nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}), nativeAppearance: { current: () => null } },
     './resources-gui': { createResourceGuiFile }, './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: guiFactory },
     './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
+    './gui-file-hints': { primeGuiFileHints: () => {}, guiFileHint: () => 'source', recordGuiFile: () => {} },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './model': { id: () => 'fixture-read-id', record: (value: unknown) => value },
   };
   const render = (type: string | ((props: Record<string, unknown>) => Node), props: Record<string, unknown> | null, ...children: unknown[]): Node => {
@@ -115,7 +117,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
   };
 }
 const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
-test.each([['android', true], ['android', false], ['ios', true], ['ios', false]] as const)('%s resource sheet requests an embedded GUI before reading source, registry match=%s', async (os, matched) => {
+test.each([['android', true], ['android', false], ['ios', true], ['ios', false]] as const)('%s resource sheet reads source alongside the embedded GUI request, registry match=%s', async (os, matched) => {
   const f = fixture(undefined, os), sheetClose = vi.fn();
   let finish!: (result: { closed: true; matched: boolean }) => void;
   const waiting = new Promise<{ closed: true; matched: boolean }>(resolve => { finish = resolve; });
@@ -130,11 +132,12 @@ test.each([['android', true], ['android', false], ['ios', true], ['ios', false]]
   f.mount({ path: '/fixture/report.eficy', sheetClose });
   f.effects.forEach(effect => effect()); await flush();
   expect(f.guiFactory.mock.calls[0][0].inlineOwner).toEqual(expect.any(String));
-  expect(f.call.mock.calls).toEqual([['plugins.preview.present', { directory: '/fixture', path: '/fixture/report.eficy' }, { timeout: 0 }]]);
+  expect(f.call.mock.calls.filter(([name]) => name === 'plugins.preview.present')).toEqual([['plugins.preview.present', { directory: '/fixture', path: '/fixture/report.eficy' }, { timeout: 0 }]]);
+  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(1);
   finish({ closed: true, matched });
   for (let turn = 0; turn < 4; turn++) await flush();
   expect(sheetClose).toHaveBeenCalledTimes(matched ? 1 : 0);
-  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(matched ? 0 : 1);
+  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(1);
 });
 test('iOS GUI file preview disables the 30s host.call timeout on present while keeping default timeout on close', async () => {
   const f = fixture(undefined, 'ios');
@@ -170,7 +173,7 @@ test('unchanged visible scope effect rerun does not bump guiCycle or interrupt a
   // Simulate an unrelated app.connection() update with identical connection id / runtimeScope while visible.
   f.effects.forEach(effect => effect()); await flush();
   expect(f.guiFactory).toHaveBeenCalledTimes(1);
-  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(0);
+  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(1);
   // Original in-flight openGUI cycle still owns completion and closes the sheet when the preview finishes.
   finish({ closed: true, matched: true });
   for (let turn = 0; turn < 4; turn++) await flush();

@@ -70,4 +70,13 @@ describe('provider source projection', () => {
     expect(resolveProjectDirectory).toHaveBeenCalledTimes(1);
     expect(client.provider.list.mock.calls[0][0]).toEqual({ location: { directory: '/workspace' } });
   });
+
+  it('falls back to global provider sources when a deleted worktree directory is not found', async () => {
+    const client = fixture(); configureOpenCodeCredentials(() => client);
+    const app = express();
+    registerOpenCodeRoutes(app, { resolveProjectDirectory: async () => ({ directory: null, error: 'Directory not found' }) });
+    const response = await request(app).get('/api/config/providers/sources?directory=%2Fdeleted%2Fworktree').expect(200);
+    expect(response.body.configured).toBeDefined();
+    expect(client.provider.list.mock.calls[0][0]).toBeUndefined();
+  });
 });

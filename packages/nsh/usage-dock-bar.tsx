@@ -1,9 +1,10 @@
-import { cleanup, colorScheme, computed, effect, lifecycle, locale, nativeComponent, platform, reduceMotion, signal, Text, token, untracked, View, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, computed, effect, lifecycle, nativeComponent, platform, reduceMotion, signal, Text, token, untracked, View, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { androidFloatingSurface } from './glass-surface';
-import { language, t } from './i18n';
+import { t } from './i18n';
 import { nativeControlScale } from './native-density';
 import { app, captureHostOperation, epoch } from './state';
+import { loadUsageCurrencyPreference, usageDisplayCurrency } from './usage-currency';
 import {
   buildUsageAnalyticsRequestPath,
   formatInsightsCompactOrbCurrency,
@@ -321,10 +322,8 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   });
 
   const dark = () => colorScheme() === 'dark';
-  const currency = () => {
-    const activeLocale = language() === 'system' ? locale() : language();
-    return /^zh\b/i.test(activeLocale) ? 'CNY' as const : 'USD' as const;
-  };
+  void loadUsageCurrencyPreference();
+  const currency = usageDisplayCurrency;
   const orbTone = computed<UsageOrbTone>(() => {
     const data = summary();
     return resolveUsageOrbTone(data?.costUsd, Boolean(data?.hasAnalytics));

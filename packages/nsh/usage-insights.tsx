@@ -1,19 +1,19 @@
-import { Canvas, cleanup, colorScheme, computed, effect, lifecycle, locale, platform, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
+import { Canvas, cleanup, colorScheme, computed, effect, lifecycle, locale, platform, reduceMotion, Scroll, signal, Text, untracked, View, type JSX, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeTimeFormat } from './appearance';
 import { Icon } from './Icon';
 import { HeaderProviderLogo } from './chat-header-provider-logo';
-import { NativeSelect } from './native-select';
+import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
+import { NativeSheet } from './native-sheet';
 import { navigationIconActionClass } from './navigation-actions';
 import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, outerHeaderOverlap } from './outer-header';
 import { outerHeaderContentTop } from './outer-header-core';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
-import type { UsageAnalyticsBucket, UsageAnalyticsGroupBy, UsageAnalyticsHeatmapCell, UsageAnalyticsRange, UsageAnalyticsSeriesItem } from '../ui/src/types/usageAnalytics';
+import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsGroupBy, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
 import type { UsageWindow } from '../ui/src/types/quota';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
-  SettingsConfirmButton,
   SettingsPageActions,
   SettingsSheetLoading,
   settingsPageContent,
@@ -26,10 +26,13 @@ import {
   clampUsagePercent,
   createUsageInsightsController,
   formatInsightsCompact,
+  formatInsightsCompactOrbCurrency,
   formatInsightsCurrency,
   formatInsightsDelta,
   formatInsightsShare,
+  summarizeSeriesShares,
   type UsageInsightsSegment,
+  type UsageSeriesShare,
   type UsageInsightsState,
   type UsageLimitsFilter,
 } from './usage-insights-core';
@@ -80,7 +83,11 @@ interface InsightsPalette {
   critBg: string;
   barMuted: string;
   hm: readonly [string, string, string, string, string];
-  series: readonly [string, string, string, string, string, string];
+  /** Apple-style start/end pairs per chart series; index 5 is the "Other" bucket. */
+  gradients: readonly (readonly [string, string])[];
+  heroWash: string;
+  heatWash: string;
+  urgentWash: string;
 }
 
 const INSIGHTS_LIGHT: InsightsPalette = {
@@ -113,7 +120,17 @@ const INSIGHTS_LIGHT: InsightsPalette = {
   critBg: 'rgba(224, 56, 75, 0.1)',
   barMuted: 'rgba(100, 116, 139, 0.3)',
   hm: ['#ebedf0', '#c6dcf7', '#86b7ef', '#2f86e6', '#0b5cc0'],
-  series: ['#1677e5', '#f07a2a', '#16a34a', '#9b4dff', '#d6a100', '#64748b'],
+  gradients: [
+    ['#5aa9ff', '#1f6fe5'],
+    ['#ffb067', '#f06a1f'],
+    ['#5be08a', '#16a34a'],
+    ['#c08bff', '#8b45f0'],
+    ['#ffd45c', '#d69a00'],
+    ['#a5afc0', '#64748b'],
+  ],
+  heroWash: 'linear-gradient(155deg, rgba(90, 169, 255, 0.18) 0%, rgba(255, 255, 255, 0) 46%, rgba(255, 176, 103, 0.14) 100%)',
+  heatWash: 'linear-gradient(160deg, rgba(22, 119, 229, 0.09) 0%, rgba(255, 255, 255, 0) 55%)',
+  urgentWash: 'linear-gradient(200deg, rgba(224, 56, 75, 0.1) 0%, rgba(255, 255, 255, 0) 50%)',
 };
 
 const INSIGHTS_DARK: InsightsPalette = {
@@ -146,15 +163,25 @@ const INSIGHTS_DARK: InsightsPalette = {
   critBg: 'rgba(255, 107, 122, 0.14)',
   barMuted: 'rgba(184, 194, 214, 0.3)',
   hm: ['#2b2d31', '#0b3765', '#07539c', '#1685e9', '#68b5ff'],
-  series: ['#3b9eff', '#ff9a4d', '#4ade80', '#b86dff', '#ffc73d', '#8b93a8'],
+  gradients: [
+    ['#7cc0ff', '#2f8bff'],
+    ['#ffc08a', '#ff8a3d'],
+    ['#7af0a2', '#2fc766'],
+    ['#d3a8ff', '#a863ff'],
+    ['#ffe07a', '#f2b300'],
+    ['#b8c2d6', '#7c879c'],
+  ],
+  heroWash: 'linear-gradient(155deg, rgba(47, 139, 255, 0.28) 0%, rgba(28, 28, 30, 0) 50%, rgba(168, 99, 255, 0.2) 100%)',
+  heatWash: 'linear-gradient(160deg, rgba(59, 158, 255, 0.16) 0%, rgba(28, 28, 30, 0) 55%)',
+  urgentWash: 'linear-gradient(200deg, rgba(255, 107, 122, 0.18) 0%, rgba(28, 28, 30, 0) 50%)',
 };
 
-const formatInt = (value: number): string => Math.round(value).toLocaleString();
-
-function seriesColor(palette: InsightsPalette, index: number, key?: string): string {
-  if (key === '__other__') return palette.series[5];
-  return palette.series[index % 5];
+function seriesGradient(palette: InsightsPalette, index: number, key?: string): readonly [string, string] {
+  if (key === '__other__' || index < 0) return palette.gradients[5];
+  return palette.gradients[index % 5];
 }
+
+const linear = (pair: readonly [string, string], angle = '180deg') => `linear-gradient(${angle}, ${pair[0]}, ${pair[1]})`;
 
 function describeModelWindows(
   windows: Record<string, UsageWindow> | undefined,
@@ -183,16 +210,6 @@ function buildHeatmapWeeks(cells: UsageAnalyticsHeatmapCell[]): Array<Array<Usag
   const slots: Array<UsageAnalyticsHeatmapCell | null> = [...Array<null>(leading).fill(null), ...cells];
   while (slots.length % 7) slots.push(null);
   return Array.from({ length: slots.length / 7 }, (_, idx) => slots.slice(idx * 7, idx * 7 + 7));
-}
-
-function readSeriesValue(bucket: UsageAnalyticsBucket, key: string, metric: 'cost' | 'sessions'): number {
-  const cell = bucket.breakdown?.[key];
-  if (!cell) return 0;
-  return metric === 'cost' ? cell.costUsd : cell.sessions;
-}
-
-function readBucketValue(bucket: UsageAnalyticsBucket, metric: 'cost' | 'sessions'): number {
-  return metric === 'cost' ? bucket.totalCostUsd : bucket.sessions;
 }
 
 function DualTrackNativeMeter(props: {
@@ -451,232 +468,536 @@ function QuotaWindows(props: Omit<Parameters<typeof DualTrackNativeMeter>[0], 'w
   </View>;
 }
 
-function DeltaLine(props: { delta: number | null | undefined; label: string; u: () => InsightsPalette }) {
+type ChartSeries = UsageSeriesShare & { gradient: readonly [string, string] };
+type CanvasContext = Parameters<Parameters<typeof Canvas>[0]['draw']>[0];
+
+interface BreakdownRow {
+  key: string;
+  seriesKey: string;
+  label: string;
+  costUsd: number;
+  tokens: number;
+  share: number;
+  providerId: string | null;
+  selected: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}
+
+function DeltaPill(props: { delta: number | null | undefined; u: () => InsightsPalette }) {
   const formatted = computed(() => formatInsightsDelta(props.delta));
-  const isUp = computed(() => (props.delta ?? 0) >= 0);
+  // More spend than the previous period reads as a caution, less as good news.
+  const rising = computed(() => (props.delta ?? 0) > 0);
+  const tone = () => rising() ? { fg: props.u().warn, bg: props.u().warnBg } : { fg: props.u().good, bg: props.u().goodBg };
   return <If when={!!formatted()}>
-    <View class="flex-row items-center" style={{ marginTop: 4, gap: 3 }}>
-      <Icon name={isUp() ? 'arrow-right-up' : 'arrow-right-down'} size={13} color={isUp() ? props.u().good : props.u().l2} />
-      <Text style={{ fontSize: 12, fontWeight: '500', color: isUp() ? props.u().good : props.u().l2, fontVariant: ['tabular-nums'] }}>
-        {props.label} {formatted()}
+    <View class="flex-row items-center" style={{ height: 22, paddingHorizontal: 8, borderRadius: 999, gap: 3, backgroundColor: tone().bg }}>
+      <Icon name={rising() ? 'arrow-right-up' : 'arrow-right-down'} size={12} color={tone().fg} />
+      <Text style={{ fontSize: 12, fontWeight: '600', color: tone().fg, fontVariant: ['tabular-nums'] }}>
+        {formatted()} {t('usageInsights.delta.vsPreviousShort')}
       </Text>
     </View>
   </If>;
 }
 
-function NativeUsageBarPlot(props: {
+function PillGroup<T extends string>(props: {
+  items: readonly T[];
+  value: () => T;
+  label: (item: T) => string;
+  onChange: (item: T) => void;
+  testID?: (item: T) => string;
+  u: () => InsightsPalette;
+}) {
+  return <View class="flex-row items-center" style={{ padding: 2.5, borderRadius: 11, backgroundColor: props.u().fill2, gap: 1, flexShrink: 0 }}>
+    <Each of={props.items} key={item => item}>{(item) => {
+      const selected = computed(() => props.value() === item());
+      return <Button
+        testID={props.testID?.(item())}
+        class="items-center justify-center"
+        style={{
+          height: 26,
+          paddingHorizontal: 9,
+          borderRadius: 8.5,
+          backgroundColor: selected() ? props.u().segThumb : 'transparent',
+          ...(platform.os === 'android' ? {} : { boxShadow: selected() ? props.u().chipThumbShadow : undefined }),
+        }}
+        accessibilityState={{ selected: selected() }}
+        onPress={() => props.onChange(item())}
+      >
+        <Text style={{ fontSize: 12, fontWeight: selected() ? '600' : '500', color: selected() ? props.u().l1 : props.u().l2 }}>
+          {props.label(item())}
+        </Text>
+      </Button>;
+    }}</Each>
+  </View>;
+}
+
+const SPEND_PLOT_HEIGHT = 128;
+const SPEND_AXIS_WIDTH = 44;
+
+function SpendBarPlot(props: {
   buckets: () => UsageAnalyticsBucket[];
-  series: () => UsageAnalyticsSeriesItem[];
-  metric: 'cost' | 'sessions';
-  formatValue: (value: number) => string;
-  emptyLabel: string;
-  soloKey: () => string | null;
-  onSoloChange: (key: string | null) => void;
+  series: () => ChartSeries[];
+  selectedTs: () => number | null;
+  onSelect: (ts: number | null) => void;
+  formatValue: (usd: number) => string;
+  formatAxis: (usd: number) => string;
   reveal: () => number;
   u: () => InsightsPalette;
-  wide: () => boolean;
 }) {
   const visibleBuckets = computed(() => {
     const all = props.buckets();
     return all.length > 30 ? all.slice(all.length - 30) : all;
   });
-  const isGrouped = computed(() => {
-    const s = props.series();
-    return s.length > 0 && !(s.length === 1 && s[0]?.key === 'total');
+  const maxVal = computed(() => visibleBuckets().reduce((max, bucket) => Math.max(max, bucket.totalCostUsd), 0));
+  const barGap = computed(() => {
+    const count = visibleBuckets().length;
+    return count > 16 ? 3 : count > 10 ? 5 : 10;
   });
-  const solo = computed(() => {
-    const current = props.soloKey();
-    return isGrouped() && current && props.series().some((item) => item.key === current) ? current : null;
-  });
-  const legend = computed(() => {
-    if (!isGrouped()) return [];
+  const barWidth = computed(() => visibleBuckets().length <= 8 ? 22 : 12);
+  const ticks = computed(() => {
     const buckets = visibleBuckets();
-    const series = props.series();
-    let grand = 0;
-    const totals = series.map((item) => {
-      let sum = 0;
-      for (const bucket of buckets) sum += readSeriesValue(bucket, item.key, props.metric);
-      grand += sum;
-      return sum;
-    });
-    return series.map((item, idx) => ({
-      key: item.key,
-      label: item.label,
-      color: seriesColor(props.u(), idx, item.key),
-      total: totals[idx] ?? 0,
-      share: grand > 0 ? Math.round(((totals[idx] ?? 0) / grand) * 100) : 0,
-    }));
+    const every = buckets.length <= 8 ? 1 : buckets.length <= 24 ? 4 : 6;
+    return buckets.filter((_, index) => index % every === 0 || index === buckets.length - 1);
   });
-  const valueOf = (bucket: UsageAnalyticsBucket) => (
-    solo() ? readSeriesValue(bucket, solo()!, props.metric) : readBucketValue(bucket, props.metric)
-  );
-  const maxVal = computed(() => {
-    let max = 0;
-    for (const bucket of visibleBuckets()) max = Math.max(max, valueOf(bucket));
-    return max;
-  });
-  const stepLabelEvery = computed(() => {
-    const len = visibleBuckets().length;
-    return len <= 7 ? 1 : len <= 24 ? 4 : 5;
-  });
-  const plotHeight = () => props.wide() ? 118 : 92;
 
-  return <View style={{ flex: 1 }}>
-    <If when={isGrouped() && legend().length > 0}>
-      <View class="flex-row flex-wrap" style={{ gap: 4, marginBottom: props.wide() ? 8 : 6 }}>
-        <Each of={legend()} key={item => item.key}>{(item) => {
-          const isOn = computed(() => solo() === item().key);
-          const dimmed = computed(() => Boolean(solo()) && !isOn());
-          return <Button
-            style={{
-              height: 23,
-              paddingHorizontal: 7,
-              borderRadius: 6,
-              backgroundColor: isOn() ? props.u().fill2 : 'transparent',
-              opacity: dimmed() ? 0.38 : 1,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 5,
-            }}
-            onPress={() => props.onSoloChange(isOn() ? null : item().key)}
-          >
-            <View style={{ width: 8, height: 8, borderRadius: 2.5, backgroundColor: item().color }} />
-            <Text style={{ fontSize: 11.5, color: props.u().l1, maxWidth: 120, numberOfLines: 1 }}>{item().label}</Text>
-            <Text style={{ fontSize: 11.5, fontWeight: '600', color: props.u().l1, fontVariant: ['tabular-nums'] }}>
-              {props.formatValue(item().total)}
-            </Text>
-            <Text style={{ fontSize: 11, color: props.u().l2, fontVariant: ['tabular-nums'] }}>{item().share}%</Text>
-          </Button>;
-        }}</Each>
-      </View>
-    </If>
-
-    <If
-      when={visibleBuckets().length > 0 && maxVal() > 0}
-      else={
-        <View
-          class="items-center justify-center"
-          style={{
-            height: plotHeight(),
-            marginTop: 4,
-            borderRadius: 10,
-            borderWidth: 0.5,
-            borderStyle: 'dashed',
-            borderColor: props.u().sep,
-          }}
-        >
-          <Text style={{ fontSize: 12, color: props.u().l3 }}>{props.emptyLabel}</Text>
-        </View>
-      }
+  return <If when={visibleBuckets().length > 0 && maxVal() > 0} else={
+    <View
+      class="items-center justify-center"
+      style={{ height: SPEND_PLOT_HEIGHT, borderRadius: 14, borderWidth: 0.5, borderStyle: 'dashed', borderColor: props.u().sep }}
     >
-      <View style={{ marginTop: 4 }}>
-        <View class="flex-row items-stretch">
-          <View style={{ flex: 1, height: plotHeight(), position: 'relative' }}>
-            {/* Horizontal grid lines */}
-            <View accessible={false} style={{ position: 'absolute', left: 0, right: 0, top: 0, borderTopWidth: 0.5, borderTopColor: props.u().sep }} />
-            <View accessible={false} style={{ position: 'absolute', left: 0, right: 0, top: plotHeight() / 2, borderTopWidth: 0.5, borderTopColor: props.u().sep }} />
-            <View accessible={false} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, borderTopWidth: 0.5, borderTopColor: props.u().sep }} />
-
-            <View class="flex-row items-end" style={{ height: plotHeight(), gap: 2 }}>
-              <Each of={visibleBuckets()} key={bucket => bucket.ts}>{(bucket, idx) => {
-                const isNow = computed(() => idx() === visibleBuckets().length - 1);
-                const val = computed(() => valueOf(bucket()));
-                const barHeight = computed(() => {
-                  const max = maxVal();
-                  if (max <= 0 || val() <= 0) return 0;
-                  return Math.max(3, Math.round((val() / max) * plotHeight() * props.reveal()));
-                });
-                const segments = computed(() => {
-                  if (!isGrouped()) return [];
-                  const total = solo() ? readSeriesValue(bucket(), solo()!, props.metric) : readBucketValue(bucket(), props.metric);
-                  if (total <= 0) return [];
-                  return legend()
-                    .filter((item) => !solo() || item.key === solo())
-                    .map((item) => ({ key: item.key, color: item.color, val: readSeriesValue(bucket(), item.key, props.metric) }))
-                    .filter((seg) => seg.val > 0)
-                    .map((seg) => ({
-                      key: seg.key,
-                      color: seg.color,
-                      height: Math.max(2, Math.round((seg.val / total) * barHeight())),
-                    }))
-                    .reverse();
-                });
-
-                return <View class="flex-1 h-full justify-end items-center">
-                  <If when={barHeight() > 0}>
-                    <If
-                      when={isGrouped()}
-                      else={
-                        <View
-                          style={{
-                            width: '56%',
-                            maxWidth: 20,
-                            height: barHeight(),
-                            borderTopLeftRadius: 4,
-                            borderTopRightRadius: 4,
-                            borderBottomLeftRadius: 1.5,
-                            borderBottomRightRadius: 1.5,
-                            backgroundColor: isNow() ? props.u().accent : props.u().barMuted,
-                          }}
-                        />
-                      }
-                    >
-                      <View
-                        style={{
-                          width: '56%',
-                          maxWidth: 20,
-                          height: barHeight(),
-                          borderTopLeftRadius: 4,
-                          borderTopRightRadius: 4,
-                          borderBottomLeftRadius: 1.5,
-                          borderBottomRightRadius: 1.5,
-                          overflow: 'hidden',
-                          justifyContent: 'flex-end',
-                          gap: 1.5,
-                        }}
-                      >
-                        <Each of={segments()} key={seg => seg.key}>{(seg) =>
-                          <View style={{ width: '100%', height: seg().height, backgroundColor: seg().color }} />
-                        }</Each>
-                      </View>
-                    </If>
-                  </If>
-                </View>;
-              }}</Each>
-            </View>
-          </View>
-
-          {/* Right Y-axis labels */}
-          <View class="justify-between" style={{ width: props.wide() ? 52 : 46, paddingLeft: 6, height: plotHeight() }}>
-            <Text style={{ fontSize: 10, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatValue(maxVal())}</Text>
-            <Text style={{ fontSize: 10, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatValue(maxVal() / 2)}</Text>
-            <Text style={{ fontSize: 10, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>0</Text>
+      <Text style={{ fontSize: 12, color: props.u().l3 }}>{t('usageInsights.empty.noRangeData')}</Text>
+    </View>
+  }>
+    <View>
+      <View class="flex-row">
+        <View style={{ flex: 1, height: SPEND_PLOT_HEIGHT, position: 'relative' }}>
+          <Each of={[0, 0.5, 1] as const} key={fraction => fraction}>{(fraction) =>
+            <View
+              accessible={false}
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                top: Math.min(SPEND_PLOT_HEIGHT - 0.5, SPEND_PLOT_HEIGHT * fraction()),
+                borderTopWidth: 0.5,
+                borderStyle: 'dashed',
+                borderColor: props.u().sep,
+                pointerEvents: 'none',
+              }}
+            />
+          }</Each>
+          <View class="flex-row items-end" style={{ height: SPEND_PLOT_HEIGHT, gap: barGap() }}>
+            <Each of={visibleBuckets()} key={bucket => bucket.ts}>{(bucket) => {
+              const selected = computed(() => props.selectedTs() === bucket().ts);
+              const dimmed = computed(() => props.selectedTs() !== null && !selected());
+              const height = computed(() => {
+                const max = maxVal();
+                if (max <= 0 || bucket().totalCostUsd <= 0) return 0;
+                return Math.max(4, Math.round((bucket().totalCostUsd / max) * SPEND_PLOT_HEIGHT * props.reveal()));
+              });
+              const segments = computed(() => {
+                const total = bucket().totalCostUsd;
+                const series = props.series();
+                if (total <= 0 || series.length === 0) return [{ key: 'total', gradient: props.u().gradients[0], height: height() }];
+                return series
+                  .map((item) => ({ key: item.key, gradient: item.gradient, value: bucket().breakdown?.[item.key]?.costUsd ?? 0 }))
+                  .filter((segment) => segment.value > 0)
+                  .map((segment) => ({ key: segment.key, gradient: segment.gradient, height: Math.max(2.5, (segment.value / total) * height()) }))
+                  .reverse();
+              });
+              return <Button
+                class="flex-1 h-full justify-end items-center"
+                accessibilityLabel={`${bucket().label} ${props.formatValue(bucket().totalCostUsd)}`}
+                accessibilityState={{ selected: selected() }}
+                style={{ opacity: dimmed() ? 0.3 : 1 }}
+                onPress={() => props.onSelect(selected() ? null : bucket().ts)}
+              >
+                <If when={height() > 0}>
+                  <View
+                    style={{
+                      width: '72%',
+                      maxWidth: barWidth(),
+                      height: height(),
+                      borderRadius: 99,
+                      overflow: 'hidden',
+                      justifyContent: 'flex-end',
+                      gap: 1.5,
+                      transform: [{ scaleX: selected() ? 1.16 : 1 }],
+                    }}
+                  >
+                    <Each of={segments()} key={segment => segment.key}>{(segment) =>
+                      <View style={{ width: '100%', height: segment().height, borderRadius: 99, backgroundImage: linear(segment().gradient) }} />
+                    }</Each>
+                  </View>
+                </If>
+              </Button>;
+            }}</Each>
           </View>
         </View>
 
-        {/* X-axis labels */}
-        <View class="flex-row" style={{ marginTop: 6, marginRight: props.wide() ? 52 : 46, gap: 2 }}>
-          <Each of={visibleBuckets()} key={bucket => bucket.ts}>{(bucket, idx) => {
-            const isNow = computed(() => idx() === visibleBuckets().length - 1);
-            const show = computed(() => isNow() || idx() % stepLabelEvery() === 0);
-            return <Text
+        <View class="justify-between items-end" style={{ width: SPEND_AXIS_WIDTH, height: SPEND_PLOT_HEIGHT + 12, marginTop: -6 }}>
+          <Text style={{ fontSize: 10.5, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatAxis(maxVal())}</Text>
+          <Text style={{ fontSize: 10.5, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatAxis(maxVal() / 2)}</Text>
+          <Text style={{ fontSize: 10.5, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>0</Text>
+        </View>
+      </View>
+
+      <View class="flex-row justify-between" style={{ marginTop: 6, marginRight: SPEND_AXIS_WIDTH }}>
+        <Each of={ticks()} key={bucket => bucket.ts}>{(bucket) =>
+          <Text style={{ fontSize: 11, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{bucket().label}</Text>
+        }</Each>
+      </View>
+    </View>
+  </If>;
+}
+
+const YEAR_GAP = 2;
+const ZOOM_CELL = 11;
+const ZOOM_GAP = 3.5;
+
+/** Full-year blue-dot activity grid drawn on one Canvas; a tap resolves to the day under the pointer. */
+function YearHeatmap(props: {
+  cells: () => UsageAnalyticsHeatmapCell[];
+  activeDays: () => number;
+  streak: () => number;
+  formatCost: (usd: number) => string;
+  u: () => InsightsPalette;
+}) {
+  const mode = signal<'year' | 'zoom'>('year');
+  const selectedDate = signal<string | null>(null);
+  const width = signal(0);
+  let zoomScroll: ScrollRef | undefined;
+
+  const weeks = computed(() => buildHeatmapWeeks(props.cells()));
+  const columns = computed(() => Math.max(1, weeks().length));
+  const yearCell = computed(() => Math.max(2, (width() - YEAR_GAP * (columns() - 1)) / columns()));
+  const yearHeight = computed(() => yearCell() * 7 + YEAR_GAP * 6);
+  const zoomWidth = computed(() => columns() * (ZOOM_CELL + ZOOM_GAP) - ZOOM_GAP);
+  const peak = computed(() => props.cells().reduce((max, cell) => Math.max(max, cell.costUsd), 0));
+  const selected = computed(() => {
+    const date = selectedDate();
+    return date ? props.cells().find((cell) => cell.date === date) ?? null : null;
+  });
+  const monthFormatter = computed(() => new Intl.DateTimeFormat(intlLocale(), { month: 'short', timeZone: 'UTC' }));
+  const dayFormatter = computed(() => new Intl.DateTimeFormat(intlLocale(), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }));
+
+  const monthMarks = (step: number, limit: number) => {
+    const marks: Array<{ key: string; x: number; label: string }> = [];
+    let lastX = -Infinity;
+    weeks().forEach((week, index) => {
+      const first = week.find((cell) => cell?.date.endsWith('-01'));
+      const x = index * step;
+      if (!first || x - lastX < 30 || x > limit) return;
+      lastX = x;
+      marks.push({ key: first.date, x, label: monthFormatter().format(new Date(`${first.date}T00:00:00Z`)) });
+    });
+    return marks;
+  };
+  const yearMarks = computed(() => monthMarks(yearCell() + YEAR_GAP, width() - 24));
+  const zoomMarks = computed(() => monthMarks(ZOOM_CELL + ZOOM_GAP, zoomWidth() - 20));
+
+  const paint = (cx: CanvasContext, cell: number, gap: number) => {
+    const palette = props.u();
+    const chosen = selectedDate();
+    const radius = Math.max(1, cell * 0.28);
+    weeks().forEach((week, column) => week.forEach((day, row) => {
+      if (!day) return;
+      const x = column * (cell + gap);
+      const y = row * (cell + gap);
+      cx.beginPath();
+      cx.roundRect(x, y, cell, cell, radius);
+      cx.fillStyle = palette.hm[day.level];
+      cx.fill();
+      if (day.date === chosen) {
+        cx.lineWidth = 1.25;
+        cx.strokeStyle = palette.l1;
+        cx.stroke();
+      }
+    }));
+  };
+
+  const pick = (x: number, y: number, cell: number, gap: number) => {
+    const step = cell + gap;
+    const day = weeks()[Math.floor(x / step)]?.[Math.floor(y / step)];
+    if (!day) return;
+    selectedDate.set(selectedDate() === day.date ? null : day.date);
+  };
+
+  return <View style={{ gap: 12 }}>
+    <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
+      <View class="flex-row items-center flex-1 min-w-0" style={{ gap: 10 }}>
+        <View class="items-center justify-center" style={{ width: 32, height: 32, borderRadius: 10, backgroundImage: linear(props.u().gradients[0], '145deg') }}>
+          <Icon name="fire" size={16} color="#ffffff" />
+        </View>
+        <View class="flex-1 min-w-0">
+          <Text style={{ fontSize: 16, fontWeight: '700', color: props.u().l1, numberOfLines: 1 }}>{t('usageInsights.heatmap.title')}</Text>
+          <Text style={{ fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+            {t('usageInsights.heatmap.activeDays')}{' '}
+            <Text style={{ color: props.u().l1, fontWeight: '600' }}>{props.activeDays()}</Text>
+            {' · '}{t('usageInsights.heatmap.currentStreak')}{' '}
+            <Text style={{ color: props.u().warn, fontWeight: '600' }}>{props.streak()}</Text>
+          </Text>
+        </View>
+      </View>
+      <PillGroup
+        items={['year', 'zoom'] as const}
+        value={mode}
+        label={(item) => t(item === 'year' ? 'usageInsights.heatmap.yearView' : 'usageInsights.heatmap.zoomView')}
+        testID={(item) => `usage-insights-heatmap-${item}`}
+        onChange={(item) => mode.set(item)}
+        u={props.u}
+      />
+    </View>
+
+    <View onLayout={(event) => width.set(event.bounds.size.width)}>
+      <If when={width() > 0}>
+        <If when={mode() === 'year'} else={
+          <Scroll
+            horizontal
+            scrollbar={false}
+            ref={(node) => { zoomScroll = node; }}
+            onLayout={() => zoomScroll?.scrollTo({ x: Math.max(0, zoomWidth() - width()), animated: false })}
+          >
+            <View style={{ width: zoomWidth() }}>
+              <View style={{ height: 15, position: 'relative' }}>
+                <Each of={zoomMarks()} key={mark => mark.key}>{(mark) =>
+                  <Text style={{ position: 'absolute', left: mark().x, top: 0, fontSize: 10, color: props.u().l3, numberOfLines: 1 }}>{mark().label}</Text>
+                }</Each>
+              </View>
+              <Canvas
+                testID="usage-insights-heatmap-zoom-grid"
+                accessibilityLabel={t('usageInsights.heatmap.title')}
+                style={{ width: zoomWidth(), height: ZOOM_CELL * 7 + ZOOM_GAP * 6 }}
+                draw={(cx) => paint(cx, ZOOM_CELL, ZOOM_GAP)}
+                onPress={(event) => pick(event.position.x, event.position.y, ZOOM_CELL, ZOOM_GAP)}
+              />
+            </View>
+          </Scroll>
+        }>
+          <Canvas
+            testID="usage-insights-heatmap-year-grid"
+            accessibilityLabel={t('usageInsights.heatmap.title')}
+            style={{ width: '100%', height: yearHeight() }}
+            draw={(cx) => paint(cx, yearCell(), YEAR_GAP)}
+            onPress={(event) => pick(event.position.x, event.position.y, yearCell(), YEAR_GAP)}
+          />
+          <View style={{ height: 15, marginTop: 5, position: 'relative' }}>
+            <Each of={yearMarks()} key={mark => mark.key}>{(mark) =>
+              <Text style={{ position: 'absolute', left: mark().x, top: 0, fontSize: 10, color: props.u().l3, numberOfLines: 1 }}>{mark().label}</Text>
+            }</Each>
+          </View>
+        </If>
+      </If>
+    </View>
+
+    <View class="flex-row items-center justify-between" style={{ borderTopWidth: 0.5, borderTopColor: props.u().sep, paddingTop: 10, gap: 8 }}>
+      <If when={selected()} else={<>
+        <Text style={{ flexShrink: 1, fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+          {t('usageInsights.heatmap.peak')} {props.formatCost(peak())}
+        </Text>
+        <View class="flex-row items-center" style={{ gap: 4, flexShrink: 0 }}>
+          <Text style={{ fontSize: 11, color: props.u().l3 }}>{t('usageInsights.heatmap.less')}</Text>
+          <Each of={[0, 1, 2, 3, 4] as const} key={level => level}>{(level) =>
+            <View style={{ width: 9, height: 9, borderRadius: 2.5, backgroundColor: props.u().hm[level()] }} />
+          }</Each>
+          <Text style={{ fontSize: 11, color: props.u().l3 }}>{t('usageInsights.heatmap.more')}</Text>
+        </View>
+      </>}>
+        {(cell) => <>
+          <Text testID="usage-insights-heatmap-day" style={{ flex: 1, fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+            <Text style={{ color: props.u().l1, fontWeight: '600' }}>{dayFormatter().format(new Date(`${cell().date}T00:00:00Z`))}</Text>
+            {' · '}{props.formatCost(cell().costUsd)}{' · '}{cell().sessions} {t('usageInsights.units.sessions')}
+          </Text>
+          <Button onPress={() => selectedDate.set(null)}>
+            <Text style={{ fontSize: 11.5, fontWeight: '600', color: props.u().accentText }}>{t('usageInsights.filters.reset')}</Text>
+          </Button>
+        </>}
+      </If>
+    </View>
+  </View>;
+}
+
+function BreakdownRowView(props: {
+  row: () => BreakdownRow;
+  first: () => boolean;
+  dimmed: () => boolean;
+  gradient: () => readonly [string, string];
+  formatCost: (usd: number) => string;
+  reveal: () => number;
+  u: () => InsightsPalette;
+}) {
+  return <Button
+    class="flex-row items-center"
+    disabled={props.row().disabled}
+    accessibilityState={{ selected: props.row().selected }}
+    style={{
+      paddingVertical: 11,
+      gap: 12,
+      borderTopWidth: props.first() ? 0 : 0.5,
+      borderTopColor: props.u().sep,
+      opacity: props.dimmed() ? 0.4 : 1,
+    }}
+    onPress={() => props.row().onPress()}
+  >
+    <View
+      class="items-center justify-center"
+      style={{ width: 36, height: 36, borderRadius: 11, flexShrink: 0, backgroundImage: linear(props.gradient(), '145deg') }}
+    >
+      <If when={props.row().providerId} else={<Icon name="folder-3" size={16} color="#ffffff" />}>
+        {(providerId) => <HeaderProviderLogo providerID={providerId()} size={19} color="#ffffff" />}
+      </If>
+    </View>
+    <View class="flex-1 min-w-0" style={{ gap: 6 }}>
+      <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
+        <Text style={{ flexShrink: 1, fontSize: 15, fontWeight: '600', color: props.u().l1, numberOfLines: 1 }}>{props.row().label}</Text>
+        <Text style={{ flexShrink: 0, fontSize: 15, fontWeight: '700', color: props.u().l1, fontVariant: ['tabular-nums'] }}>
+          {props.formatCost(props.row().costUsd)}
+        </Text>
+      </View>
+      <View class="flex-row items-center" style={{ gap: 10 }}>
+        <View style={{ flex: 1, height: 5, borderRadius: 99, backgroundColor: props.u().fill2, overflow: 'hidden' }}>
+          <View
+            style={{
+              height: '100%',
+              width: `${Math.max(4, Math.round(props.row().share * 100 * props.reveal()))}%`,
+              borderRadius: 99,
+              backgroundImage: linear(props.gradient(), '90deg'),
+            }}
+          />
+        </View>
+        <Text style={{ flexShrink: 0, fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'] }}>
+          {formatInsightsShare(props.row().share)} · {formatInsightsCompact(props.row().tokens)}
+        </Text>
+      </View>
+    </View>
+    <Icon
+      name={props.row().selected ? 'close-circle' : 'arrow-right-s'}
+      size={16}
+      color={props.row().selected ? props.u().accentText : props.u().l3}
+    />
+  </Button>;
+}
+
+function FilterSection(props: { title: string; children: JSX.Element; u: () => InsightsPalette }) {
+  return <View style={{ gap: 8 }}>
+    <Text style={{ paddingHorizontal: 4, fontSize: 13, fontWeight: '600', color: props.u().l2 }}>{props.title}</Text>
+    <View style={{ borderRadius: 14, backgroundColor: props.u().card, overflow: 'hidden' }}>{props.children}</View>
+  </View>;
+}
+
+function FilterOption(props: { label: string; selected: boolean; first: boolean; leading: JSX.Element; onPress: () => void; u: () => InsightsPalette }) {
+  return <Button
+    class="flex-row items-center"
+    accessibilityState={{ selected: props.selected }}
+    style={{ minHeight: 46, paddingHorizontal: 14, gap: 11, borderTopWidth: props.first ? 0 : 0.5, borderTopColor: props.u().sep }}
+    onPress={props.onPress}
+  >
+    {props.leading}
+    <Text style={{ flex: 1, fontSize: 15, color: props.u().l1, numberOfLines: 1 }}>{props.label}</Text>
+    <If when={props.selected}><Icon name="check" size={17} color={props.u().accent} /></If>
+  </Button>;
+}
+
+/** Currency and scope live in one sheet so the page keeps a single range control in view. */
+function UsageFilterSheet(props: {
+  open: () => boolean;
+  onClose: () => void;
+  currency: () => UsageAnalyticsCurrency;
+  onCurrency: (currency: UsageAnalyticsCurrency) => void;
+  providers: () => Array<{ id: string; label: string }>;
+  provider: () => string | null;
+  onProvider: (provider: string | null) => void;
+  projects: () => Array<{ dir: string; label: string }>;
+  project: () => string | null;
+  onProject: (project: string | null) => void;
+  u: () => InsightsPalette;
+}) {
+  const leadingIcon = (name: 'stack' | 'folder-3') => <View class="items-center justify-center" style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: props.u().fill2 }}>
+    <Icon name={name} size={14} color={props.u().l2} />
+  </View>;
+  return <NativeSheet
+    open={props.open()}
+    accessibilityLabel={t('usageInsights.filters.title')}
+    closeOnSwipe
+    detents={[0.6, 1]}
+    popupClass="bg-background"
+    onOpenChange={(event) => { if (!event.open) props.onClose(); }}
+  >
+    <Scroll testID="usage-insights-filter-sheet" class="flex-1" contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 36, gap: 20 }}>
+      <Text style={{ fontSize: 18, fontWeight: '700', color: props.u().l1 }}>{t('usageInsights.filters.title')}</Text>
+
+      <View style={{ gap: 8 }}>
+        <Text style={{ paddingHorizontal: 4, fontSize: 13, fontWeight: '600', color: props.u().l2 }}>{t('usageInsights.filters.currency')}</Text>
+        <View class="flex-row" style={{ padding: 3, borderRadius: 12, backgroundColor: props.u().fill2, gap: 2 }}>
+          <Each of={['USD', 'CNY'] as const} key={currency => currency}>{(currency) => {
+            const selected = computed(() => props.currency() === currency());
+            return <Button
+              testID={`usage-insights-currency-${currency()}`}
+              class="flex-1 items-center justify-center"
+              accessibilityState={{ selected: selected() }}
               style={{
-                flex: 1,
-                textAlign: 'center',
-                fontSize: 10.5,
-                fontWeight: isNow() ? '600' : '400',
-                color: isNow() ? props.u().l1 : props.u().l3,
-                fontVariant: ['tabular-nums'],
-                numberOfLines: 1,
+                height: 34,
+                borderRadius: 9,
+                backgroundColor: selected() ? props.u().segThumb : 'transparent',
+                ...(platform.os === 'android' ? {} : { boxShadow: selected() ? props.u().chipThumbShadow : undefined }),
               }}
+              onPress={() => props.onCurrency(currency())}
             >
-              {show() ? bucket().label : ''}
-            </Text>;
+              <Text style={{ fontSize: 14, fontWeight: selected() ? '600' : '500', color: selected() ? props.u().l1 : props.u().l2 }}>
+                {currency() === 'USD' ? 'USD $' : 'CNY ¥'}
+              </Text>
+            </Button>;
           }}</Each>
         </View>
       </View>
-    </If>
-  </View>;
+
+      <FilterSection title={t('usageInsights.groupBy.provider')} u={props.u}>
+        <FilterOption
+          label={t('usageInsights.filters.allProviders')}
+          selected={!props.provider()}
+          first
+          leading={leadingIcon('stack')}
+          onPress={() => props.onProvider(null)}
+          u={props.u}
+        />
+        <Each of={props.providers()} key={item => item.id}>{(item) =>
+          <FilterOption
+            label={item().label}
+            selected={props.provider() === item().id}
+            first={false}
+            leading={<View class="items-center justify-center" style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: props.u().fill2 }}>
+              <HeaderProviderLogo providerID={item().id} size={16} color={props.u().l1} />
+            </View>}
+            onPress={() => props.onProvider(item().id)}
+            u={props.u}
+          />
+        }</Each>
+      </FilterSection>
+
+      <If when={props.projects().length > 0}>
+        <FilterSection title={t('usageInsights.groupBy.project')} u={props.u}>
+          <FilterOption
+            label={t('usageInsights.filters.allProjects')}
+            selected={!props.project()}
+            first
+            leading={leadingIcon('stack')}
+            onPress={() => props.onProject(null)}
+            u={props.u}
+          />
+          <Each of={props.projects()} key={item => item.dir}>{(item) =>
+            <FilterOption
+              label={item().label}
+              selected={props.project() === item().dir}
+              first={false}
+              leading={leadingIcon('folder-3')}
+              onPress={() => props.onProject(item().dir)}
+              u={props.u}
+            />
+          }</Each>
+        </FilterSection>
+      </If>
+    </Scroll>
+  </NativeSheet>;
 }
 
 /** Standalone mobile Usage & Limits insights page in NSH, matching the eficy / mobile webview design 1:1. */
@@ -686,20 +1007,26 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const isRootTab = () => props.showTitle === true;
   const headerCollapse = createOuterHeaderCollapse();
 
-  const defaultCurrency = /^zh\b/i.test(intlLocale()) ? 'CNY' : 'USD';
+  void loadUsageCurrencyPreference();
   const owner = createUsageInsightsController({
     send: initialOp?.request ?? (async () => { throw new Error('Runtime changed'); }),
     current: initialOp?.current ?? (() => false),
     directory: props.directory,
     identityKey: lifetime.identityKey,
-    defaultCurrency,
+    defaultCurrency: untracked(usageDisplayCurrency),
     changed: (next) => state.set(next),
   });
   const state = signal<UsageInsightsState>(owner.state());
-  const soloSeries = signal<string | null>(null);
+  effect(() => {
+    const currency = usageDisplayCurrency();
+    untracked(() => owner.setCurrency(currency));
+  });
   const expandedProviders = signal<Record<string, boolean>>({});
   const contentWidth = signal(0);
   const entranceProgress = signal(reduceMotion() ? 1 : 0.15);
+  const selectedBucketTs = signal<number | null>(null);
+  const tokenDetailsOpen = signal(false);
+  const filtersOpen = signal(false);
 
   let scroll!: ScrollRef;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
@@ -730,9 +1057,15 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     owner.dispose();
   });
 
+  // A tapped bar belongs to one analytics snapshot; a new range or filter result clears it.
+  const analytics = computed(() => state().analytics);
+  effect(() => {
+    analytics();
+    untracked(() => selectedBucketTs.set(null));
+  });
+
   const u = computed<InsightsPalette>(() => (colorScheme() === 'dark' ? INSIGHTS_DARK : INSIGHTS_LIGHT));
   const wide = computed(() => contentWidth() >= 840);
-  const splitWide = computed(() => contentWidth() >= 820);
   const quotaCards = computed(() => state().quotaCards);
   const lowQuotaCount = computed(() => quotaCards().filter((card) => card.hasLowQuota).length);
   const magpieCount = computed(() => quotaCards().filter((card) => card.isMagpie).length);
@@ -744,18 +1077,11 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     return quotaCards();
   });
 
-  const heatmapWeeks = computed(() => {
-    const all = buildHeatmapWeeks(state().analytics?.heatmap ?? []);
-    return wide() ? all : all.slice(-18);
-  });
-
-  const monthFormatter = computed(() => new Intl.DateTimeFormat(intlLocale(), { month: 'short', timeZone: 'UTC' }));
-
   const hasFilters = computed(() => Boolean(state().provider || state().model || state().project));
   const segments: readonly UsageInsightsSegment[] = ['overview', 'limits'];
   const limitModes = ['remaining', 'usage'] as const;
   const ranges: readonly UsageAnalyticsRange[] = ['24h', '7d', '30d', '90d'];
-  const groupKeys: readonly UsageAnalyticsGroupBy[] = ['total', 'provider', 'model', 'project'];
+  const breakdownKeys = ['provider', 'model', 'project'] as const;
 
   const rangeLabel = (r: UsageAnalyticsRange) => {
     if (r === '24h') return t('usageInsights.range.24h');
@@ -780,24 +1106,6 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const toggleExpanded = (providerId: string) => {
     expandedProviders.set({ ...expandedProviders(), [providerId]: !expandedProviders()[providerId] });
   };
-
-  const providerFilterItems = computed(() => [
-    { value: '', title: t('usageInsights.filters.allProviders') },
-    ...(state().analytics?.availableFilters.providers ?? []).map((p) => ({ value: p.id, title: p.label })),
-  ]);
-
-  const projectFilterItems = computed(() => [
-    { value: '', title: t('usageInsights.filters.allProjects') },
-    ...(state().analytics?.availableFilters.projects ?? []).map((p) => ({ value: p.dir, title: p.label })),
-  ]);
-
-  const providerFilterTitle = computed(() => (
-    providerFilterItems().find((item) => item.value === (state().provider ?? ''))?.title ?? t('usageInsights.filters.allProviders')
-  ));
-
-  const projectFilterTitle = computed(() => (
-    projectFilterItems().find((item) => item.value === (state().project ?? ''))?.title ?? t('usageInsights.filters.allProjects')
-  ));
 
   const limitFilters = computed<Array<{ id: UsageLimitsFilter; label: string; count: number }>>(() => [
     { id: 'all', label: t('usageInsights.limits.filterAll'), count: quotaCards().length },
@@ -824,25 +1132,123 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     return {
       paddingTop: isRootTab() ? outerHeaderContentTop(props.topInset) : Math.max(8, base.paddingTop),
       paddingBottom: isRootTab() ? Math.max(32, (props.bottomInset ?? 0) + 40) : Math.max(32, base.paddingBottom),
-      paddingHorizontal: wide() ? 26 : 12,
-      gap: wide() ? 14 : 10,
+      paddingHorizontal: wide() ? 26 : 14,
+      gap: wide() ? 16 : 12,
     };
   };
+
+  const formatCost = (usd: number) => formatInsightsCurrency(usd, state().currency);
+  const formatAxis = (usd: number) => formatInsightsCompactOrbCurrency(usd, state().currency);
+
+  const breakdownDimension = computed<(typeof breakdownKeys)[number]>(() => {
+    const groupBy = state().groupBy;
+    return groupBy === 'model' || groupBy === 'project' ? groupBy : 'provider';
+  });
+
+  const chartSeries = computed<ChartSeries[]>(() => {
+    const data = analytics();
+    if (!data) return [];
+    const palette = u();
+    return summarizeSeriesShares(data.buckets, data.series)
+      .map((item, index) => ({ ...item, gradient: seriesGradient(palette, index, item.key) }));
+  });
+  const ribbon = computed(() => chartSeries().filter((item) => item.share > 0));
+  const gradientFor = (key: string, index: number) => (
+    chartSeries().find((item) => item.key === key)?.gradient ?? seriesGradient(u(), chartSeries().length > 0 ? -1 : index)
+  );
+
+  const selectedBucket = computed(() => {
+    const ts = selectedBucketTs();
+    return ts === null ? null : analytics()?.buckets.find((bucket) => bucket.ts === ts) ?? null;
+  });
+  const tokenStats = computed(() => {
+    const bucket = selectedBucket();
+    const summary = analytics()?.summary;
+    if (bucket) {
+      const cacheBase = bucket.inputTokens + bucket.cacheReadTokens;
+      return {
+        costUsd: bucket.totalCostUsd,
+        totalTokens: bucket.totalTokens,
+        inputTokens: bucket.inputTokens,
+        outputTokens: bucket.outputTokens,
+        reasoningTokens: bucket.reasoningTokens,
+        cacheHitRate: cacheBase > 0 ? bucket.cacheReadTokens / cacheBase : 0,
+      };
+    }
+    return {
+      costUsd: summary?.costUsd ?? 0,
+      totalTokens: summary?.totalTokens ?? 0,
+      inputTokens: summary?.inputTokens ?? 0,
+      outputTokens: summary?.outputTokens ?? 0,
+      reasoningTokens: summary?.reasoningTokens ?? 0,
+      cacheHitRate: summary?.cacheHitRate ?? 0,
+    };
+  });
+
+  const breakdownRows = computed<BreakdownRow[]>(() => {
+    const data = analytics();
+    if (!data) return [];
+    const dimension = breakdownDimension();
+    if (dimension === 'model') {
+      return data.models.slice(0, 8).map((item) => {
+        const selected = state().model === item.id;
+        return {
+          key: `${item.providerId}:${item.id}`, seriesKey: item.id, label: item.label, costUsd: item.costUsd, tokens: item.totalTokens, share: item.share,
+          providerId: item.providerId, selected, disabled: false, onPress: () => owner.setModel(selected ? null : item.id),
+        };
+      });
+    }
+    if (dimension === 'project') {
+      return data.projects.slice(0, 8).map((item) => {
+        const selected = Boolean(item.dir) && state().project === item.dir;
+        return {
+          key: item.dir || '__unknown__', seriesKey: item.dir || '__unknown__', label: item.label || t('usageInsights.leaderboards.unknownProject'), costUsd: item.costUsd,
+          tokens: item.totalTokens, share: item.share, providerId: null, selected, disabled: !item.dir,
+          onPress: () => { if (item.dir) owner.setProject(selected ? null : item.dir); },
+        };
+      });
+    }
+    return data.providers.slice(0, 8).map((item) => {
+      const selected = state().provider === item.id;
+      return {
+        key: item.id, seriesKey: item.id, label: item.label, costUsd: item.costUsd, tokens: item.totalTokens, share: item.share,
+        providerId: item.id, selected, disabled: false, onPress: () => owner.setProvider(selected ? null : item.id),
+      };
+    });
+  });
+  const breakdownFiltered = computed(() => breakdownRows().some((row) => row.selected));
+
+  const activeFilters = computed(() => {
+    const filters = analytics()?.availableFilters;
+    const chips: Array<{ key: string; label: string; clear: () => void }> = [];
+    const provider = state().provider;
+    if (provider) chips.push({ key: 'provider', label: filters?.providers.find((item) => item.id === provider)?.label ?? provider, clear: () => owner.setProvider(null) });
+    const model = state().model;
+    if (model) chips.push({ key: 'model', label: filters?.models.find((item) => item.id === model)?.label ?? model, clear: () => owner.setModel(null) });
+    const project = state().project;
+    if (project) chips.push({ key: 'project', label: filters?.projects.find((item) => item.dir === project)?.label ?? project, clear: () => owner.setProject(null) });
+    return chips;
+  });
+
+  const filterIcon = () => <View>
+    <Icon name="equalizer-2" size={18} />
+    <If when={hasFilters()}>
+      <View accessible={false} style={{ position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().accent }} />
+    </If>
+  </View>;
 
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
     <If when={isRootTab()} else={
       <SettingsPageActions register={props.registerHeader}>
         <View class="flex-row items-center gap-2">
-          <SettingsConfirmButton
-            inNavigationBar={!!props.registerHeader}
-            testID="usage-insights-refresh"
-            icon="refresh"
-            label={t('usageInsights.actions.refresh')}
-            onPress={() => {
-              triggerEntrance();
-              void owner.refreshAll();
-            }}
-          />
+          <Button
+            testID="usage-insights-filters"
+            accessibilityLabel={t('usageInsights.filters.title')}
+            class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
+            onPress={() => filtersOpen.set(true)}
+          >
+            {filterIcon()}
+          </Button>
           <Button
             testID="usage-insights-settings"
             accessibilityLabel={t('usageInsights.actions.settings')}
@@ -856,14 +1262,11 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     }>
       <OuterHeader title={t('usageInsights.title')} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg}>
         <OuterHeaderAction
-          testID="usage-insights-refresh"
-          accessibilityLabel={t('usageInsights.actions.refresh')}
-          onPress={() => {
-            triggerEntrance();
-            void owner.refreshAll();
-          }}
+          testID="usage-insights-filters"
+          accessibilityLabel={t('usageInsights.filters.title')}
+          onPress={() => filtersOpen.set(true)}
         >
-          <Icon name="refresh" size={18} />
+          {filterIcon()}
         </OuterHeaderAction>
         <OuterHeaderAction
           testID="usage-insights-settings"
@@ -874,6 +1277,20 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </OuterHeaderAction>
       </OuterHeader>
     </If>
+
+    <UsageFilterSheet
+      open={filtersOpen}
+      onClose={() => filtersOpen.set(false)}
+      currency={() => state().currency}
+      onCurrency={setUsageDisplayCurrency}
+      providers={() => analytics()?.availableFilters.providers ?? []}
+      provider={() => state().provider}
+      onProvider={(provider) => owner.setProvider(provider)}
+      projects={() => analytics()?.availableFilters.projects ?? []}
+      project={() => state().project}
+      onProject={(project) => owner.setProject(project)}
+      u={u}
+    />
 
     <Scroll
       testID="usage-insights-scroll"
@@ -894,7 +1311,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           width: '100%',
           maxWidth: 1180,
           alignSelf: 'center',
-          gap: wide() ? 14 : 10,
+          gap: wide() ? 16 : 12,
           opacity: entranceProgress() >= 1 ? 1 : 0.45,
           transform: [{ translateY: entranceProgress() >= 1 ? 0 : 14 }],
           ...(reduceMotion()
@@ -910,8 +1327,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         <View
           class="flex-row"
           style={{
-            height: 36,
-            borderRadius: 18,
+            height: 38,
+            borderRadius: 19,
             padding: 3,
             backgroundColor: hasIos26Glass ? 'transparent' : u().segBg,
             ...(hasIos26Glass ? { glassEffect: 'regular' as const } : {}),
@@ -923,8 +1340,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               testID={`usage-insights-tab-${seg()}`}
               class="flex-1 flex-row items-center justify-center"
               style={{
-                height: 30,
-                borderRadius: 15,
+                height: 32,
+                borderRadius: 16,
                 gap: 5,
                 backgroundColor: active() ? u().segThumb : 'transparent',
                 borderWidth: active() ? 0.5 : 0,
@@ -936,7 +1353,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             >
               <Text
                 style={{
-                  fontSize: 13.5,
+                  fontSize: 14,
                   fontWeight: active() ? '600' : '500',
                   color: active() ? u().l1 : u().l2,
                 }}
@@ -956,229 +1373,23 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
         {/* TAB 1: USAGE OVERVIEW */}
         <If when={state().segment === 'overview'}>
-          <View style={{ gap: wide() ? 14 : 10 }}>
-            {/* Controls Strip (.us-controls) */}
-            <View style={{ gap: 8 }}>
-              <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-                {/* Range pill group (.us-pill-group) */}
-                <View
-                  class="flex-row items-center"
-                  style={{ padding: 2, borderRadius: 8, backgroundColor: u().fill, gap: 1, flexShrink: 0 }}
-                >
-                  <Each of={ranges} key={r => r}>{(r) => {
-                    const selected = computed(() => state().range === r());
-                    return <Button
-                      testID={`usage-insights-range-${r()}`}
-                      class="items-center justify-center"
-                      style={{
-                        height: 26,
-                        paddingHorizontal: 8,
-                        borderRadius: 6,
-                        backgroundColor: selected() ? u().segThumb : 'transparent',
-                        ...(platform.os === 'android' ? {} : { boxShadow: selected() ? u().chipThumbShadow : undefined }),
-                      }}
-                      accessibilityState={{ selected: selected() }}
-                      onPress={() => {
-                        owner.setRange(r());
-                        triggerEntrance();
-                      }}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontWeight: selected() ? '600' : '500',
-                          color: selected() ? u().l1 : u().l2,
-                        }}
-                      >
-                        {rangeLabel(r())}
-                      </Text>
-                    </Button>;
-                  }}</Each>
-                </View>
-
-                {/* GroupBy mini seg (.us-mini-seg) */}
-                <Scroll horizontal scrollbar={false} style={{ flexShrink: 1 }}>
-                  <View class="flex-row items-center" style={{ gap: 7 }}>
-                    <If when={wide()}>
-                      <Text style={{ fontSize: 12, color: u().l2 }}>{t('usageInsights.filters.groupBy')}</Text>
-                    </If>
-                    <View class="flex-row items-center" style={{ padding: 2, borderRadius: 8, backgroundColor: u().fill2, gap: 1 }}>
-                      <Each of={groupKeys} key={g => g}>{(g) => {
-                        const selected = computed(() => state().groupBy === g());
-                        return <Button
-                          class="items-center justify-center"
-                          style={{
-                            height: 26,
-                            paddingHorizontal: 8,
-                            borderRadius: 6,
-                            backgroundColor: selected() ? u().segThumb : 'transparent',
-                            ...(platform.os === 'android' ? {} : { boxShadow: selected() ? u().chipThumbShadow : undefined }),
-                          }}
-                          accessibilityState={{ selected: selected() }}
-                          onPress={() => {
-                            soloSeries.set(null);
-                            owner.setGroupBy(g());
-                            triggerEntrance();
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: selected() ? '600' : '400',
-                              color: selected() ? u().l1 : u().l2,
-                            }}
-                          >
-                            {groupLabel(g())}
-                          </Text>
-                        </Button>;
-                      }}</Each>
-                    </View>
-                  </View>
-                </Scroll>
-              </View>
-
-              {/* Filter pills horizontal row (.us-filter-scroll) */}
+          <View style={{ gap: wide() ? 16 : 12 }}>
+            <If when={activeFilters().length > 0}>
               <Scroll horizontal scrollbar={false}>
-                <View class="flex-row items-center" style={{ gap: 6 }}>
-                  <NativeSelect
-                    testID="usage-insights-filter-provider"
-                    value={state().provider ?? ''}
-                    items={providerFilterItems()}
-                    accessibilityLabel={t('usageInsights.filters.provider')}
-                    onChange={(event) => {
-                      soloSeries.set(null);
-                      owner.setProvider(event.value || null);
-                    }}
-                    trigger={
-                      <View
-                        class="flex-row items-center"
-                        style={{
-                          height: 28,
-                          borderRadius: 8,
-                          paddingLeft: 10,
-                          paddingRight: 8,
-                          gap: 5,
-                          backgroundColor: state().provider ? u().accentBg : u().fill2,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            fontWeight: state().provider ? '600' : '400',
-                            color: state().provider ? u().accentText : u().l1,
-                            maxWidth: 132,
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {providerFilterTitle()}
-                        </Text>
-                        <Icon name="arrow-down-s" size={12} color={state().provider ? u().accentText : u().l2} />
-                      </View>
-                    }
-                  />
-
-                  <NativeSelect
-                    testID="usage-insights-filter-project"
-                    value={state().project ?? ''}
-                    items={projectFilterItems()}
-                    accessibilityLabel={t('usageInsights.filters.project')}
-                    onChange={(event) => {
-                      soloSeries.set(null);
-                      owner.setProject(event.value || null);
-                    }}
-                    trigger={
-                      <View
-                        class="flex-row items-center"
-                        style={{
-                          height: 28,
-                          borderRadius: 8,
-                          paddingLeft: 10,
-                          paddingRight: 8,
-                          gap: 5,
-                          backgroundColor: state().project ? u().accentBg : u().fill2,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            fontWeight: state().project ? '600' : '400',
-                            color: state().project ? u().accentText : u().l1,
-                            maxWidth: 132,
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {projectFilterTitle()}
-                        </Text>
-                        <Icon name="arrow-down-s" size={12} color={state().project ? u().accentText : u().l2} />
-                      </View>
-                    }
-                  />
-
-                  <Button
-                    testID="usage-insights-currency"
-                    accessibilityLabel={t('usageInsights.filters.currency')}
-                    class="flex-row items-center"
-                    style={{
-                      height: 28,
-                      paddingHorizontal: 9,
-                      borderRadius: 8,
-                      backgroundColor: u().fill2,
-                      gap: 5,
-                    }}
-                    onPress={() => owner.setCurrency(state().currency === 'USD' ? 'CNY' : 'USD')}
-                  >
-                    <Icon name="wallet-3" size={12} color={u().l1} />
-                    <Text style={{ fontSize: 12, fontWeight: '600', color: u().l1, fontVariant: ['tabular-nums'] }}>
-                      {state().currency === 'USD' ? 'USD $' : 'CNY ¥'}
-                    </Text>
-                  </Button>
-
-                  <If when={hasFilters()}>
+                <View class="flex-row items-center" style={{ gap: 6, paddingHorizontal: 2 }}>
+                  <Each of={activeFilters()} key={chip => chip.key}>{(chip) =>
                     <Button
+                      testID={`usage-insights-active-filter-${chip().key}`}
                       class="flex-row items-center"
-                      style={{
-                        height: 28,
-                        paddingHorizontal: 9,
-                        borderRadius: 8,
-                        backgroundColor: u().warnBg,
-                        gap: 4,
-                      }}
-                      onPress={() => {
-                        soloSeries.set(null);
-                        owner.resetFilters();
-                      }}
+                      style={{ height: 28, paddingLeft: 11, paddingRight: 8, borderRadius: 999, backgroundColor: u().accentBg, gap: 4 }}
+                      onPress={() => chip().clear()}
                     >
-                      <Icon name="close" size={12} color={u().warn} />
-                      <Text style={{ fontSize: 11.5, fontWeight: '600', color: u().warn }}>
-                        {t('usageInsights.filters.reset')}
-                      </Text>
+                      <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().accentText, maxWidth: 180, numberOfLines: 1 }}>{chip().label}</Text>
+                      <Icon name="close" size={13} color={u().accentText} />
                     </Button>
-                  </If>
+                  }</Each>
                 </View>
               </Scroll>
-            </View>
-
-            {/* Active model filter banner (.us-active-banner) */}
-            <If when={!!state().model}>
-              <View
-                class="flex-row items-center justify-between"
-                style={{
-                  paddingVertical: 8,
-                  paddingHorizontal: 14,
-                  borderRadius: 10,
-                  backgroundColor: u().accentBg,
-                  gap: 10,
-                }}
-              >
-                <Text style={{ flex: 1, fontSize: 12, color: u().accentText }}>
-                  {t('usageInsights.filters.modelOnly', { model: state().model! })}
-                </Text>
-                <Button onPress={() => owner.setModel(null)}>
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: u().accentText }}>
-                    {t('usageInsights.filters.reset')}
-                  </Text>
-                </Button>
-              </View>
             </If>
 
             {/* Error Banner (.us-alert) */}
@@ -1215,7 +1426,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             <If when={state().analytics?.meta.emptyReason === 'no_opencode_db'}>
               <View
                 class="items-center justify-center"
-                style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 56, paddingHorizontal: 24, gap: 8 }}
+                style={{ ...cardSurface(28), paddingVertical: 56, paddingHorizontal: 24, gap: 8 }}
               >
                 <View class="items-center justify-center" style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: u().fill2 }}>
                   <Icon name="database-2" size={20} color={u().l2} />
@@ -1230,487 +1441,203 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </If>
 
             <If when={!!state().analytics && state().analytics!.meta.emptyReason !== 'no_opencode_db'}>
-              {/* Measure Card 1: Spend & Tokens */}
+              {/* Hero: spend trend with the range control inside the card */}
               <View
+                testID="usage-insights-hero"
                 style={{
-                  ...cardSurface(wide() ? 16 : 26),
-                  paddingTop: wide() ? 18 : 13,
-                  paddingHorizontal: wide() ? 20 : 14,
-                  paddingBottom: wide() ? 16 : 12,
-                  flexDirection: wide() ? 'row' : 'column',
-                  gap: wide() ? 28 : 12,
+                  ...cardSurface(28),
+                  backgroundImage: u().heroWash,
+                  paddingTop: 18,
+                  paddingHorizontal: 18,
+                  paddingBottom: 14,
+                  gap: 14,
                 }}
               >
-                <View style={{ width: wide() ? 248 : '100%' }}>
-                  <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().l2 }}>
-                      {t('usageInsights.cards.spendAndTokens')}
-                    </Text>
-                    <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: u().fill }}>
-                      <Text style={{ fontSize: 11, fontWeight: '500', color: u().l3 }}>{rangeLabel(state().range)}</Text>
-                    </View>
-                  </View>
+                <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
+                  <Text style={{ flexShrink: 1, fontSize: 13.5, fontWeight: '600', color: u().l2, numberOfLines: 1 }}>
+                    {selectedBucket() ? selectedBucket()!.label : t('usageInsights.cards.spendAndTokens')}
+                  </Text>
+                  <PillGroup
+                    items={ranges}
+                    value={() => state().range}
+                    label={rangeLabel}
+                    testID={(range) => `usage-insights-range-${range}`}
+                    onChange={(range) => {
+                      owner.setRange(range);
+                      triggerEntrance();
+                    }}
+                    u={u}
+                  />
+                </View>
 
-                  <View class="flex-row flex-wrap items-baseline" style={{ marginTop: wide() ? 8 : 4, gap: 8 }}>
+                <View style={{ gap: 7 }}>
+                  <View class="flex-row items-end justify-between" style={{ gap: 8 }}>
                     <Text
                       testID="usage-insights-hero-spend"
                       style={{
-                        fontSize: wide() ? 40 : 30,
+                        flexShrink: 1,
+                        fontSize: wide() ? 46 : 40,
                         fontWeight: '700',
-                        lineHeight: wide() ? 42 : 32,
+                        letterSpacing: -1.2,
+                        lineHeight: wide() ? 50 : 44,
                         color: u().l1,
                         fontVariant: ['tabular-nums'],
+                        numberOfLines: 1,
                       }}
                     >
-                      {formatInsightsCurrency(state().analytics!.summary.costUsd, state().currency)}
+                      {formatCost(tokenStats().costUsd)}
                     </Text>
-                    <Text style={{ fontSize: 12.5, color: u().l2, fontVariant: ['tabular-nums'] }}>
-                      {formatInsightsCompact(state().analytics!.summary.totalTokens)} {t('usageInsights.units.tokens')}
-                    </Text>
+                    <If when={!!selectedBucket()}>
+                      <Button style={{ paddingBottom: 7 }} onPress={() => selectedBucketTs.set(null)}>
+                        <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().accentText }}>{t('usageInsights.actions.showTotal')}</Text>
+                      </Button>
+                    </If>
                   </View>
-
-                  <DeltaLine
-                    delta={state().analytics?.previousPeriod?.costDeltaPct}
-                    label={t('usageInsights.delta.vsPreviousShort')}
-                    u={u}
-                  />
-
-                  <View
-                    class="flex-row flex-wrap justify-between"
-                    style={{
-                      marginTop: wide() ? 14 : 10,
-                      paddingTop: wide() ? 14 : 8,
-                      borderTopWidth: wide() ? 0 : 0.5,
-                      borderTopColor: u().sep,
-                      gap: wide() ? 16 : 8,
-                    }}
-                  >
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.tokens.input')}</Text>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: u().l1, marginTop: 1, fontVariant: ['tabular-nums'] }}>
-                        {formatInsightsCompact(state().analytics!.summary.inputTokens)}
-                      </Text>
-                    </View>
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.tokens.output')}</Text>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: u().l1, marginTop: 1, fontVariant: ['tabular-nums'] }}>
-                        {formatInsightsCompact(state().analytics!.summary.outputTokens)}
-                      </Text>
-                    </View>
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.tokens.reasoning')}</Text>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: u().l1, marginTop: 1, fontVariant: ['tabular-nums'] }}>
-                        {formatInsightsCompact(state().analytics!.summary.reasoningTokens)}
-                      </Text>
-                    </View>
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.tokens.cacheHit')}</Text>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: u().good, marginTop: 1, fontVariant: ['tabular-nums'] }}>
-                        {(state().analytics!.summary.cacheHitRate * 100).toFixed(1)}%
-                      </Text>
-                    </View>
+                  <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: '500', color: u().l2, fontVariant: ['tabular-nums'] }}>
+                      {formatInsightsCompact(tokenStats().totalTokens)} {t('usageInsights.units.tokens')}
+                    </Text>
+                    <If when={!selectedBucket()}>
+                      <DeltaPill delta={state().analytics?.previousPeriod?.costDeltaPct} u={u} />
+                    </If>
                   </View>
                 </View>
 
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <NativeUsageBarPlot
-                    buckets={() => state().analytics?.buckets ?? []}
-                    series={() => state().analytics?.series ?? []}
-                    metric="cost"
-                    formatValue={(val) => formatInsightsCurrency(val, state().currency)}
-                    emptyLabel={t('usageInsights.empty.noRangeData')}
-                    soloKey={soloSeries}
-                    onSoloChange={(key) => soloSeries.set(key)}
-                    reveal={entranceProgress}
-                    u={u}
-                    wide={wide}
-                  />
-                </View>
-              </View>
-
-              {/* Measure Card 2: Sessions & Turns */}
-              <View
-                style={{
-                  ...cardSurface(wide() ? 16 : 26),
-                  paddingTop: wide() ? 18 : 13,
-                  paddingHorizontal: wide() ? 20 : 14,
-                  paddingBottom: wide() ? 16 : 12,
-                  flexDirection: wide() ? 'row' : 'column',
-                  gap: wide() ? 28 : 12,
-                }}
-              >
-                <View style={{ width: wide() ? 248 : '100%' }}>
-                  <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().l2 }}>
-                    {t('usageInsights.cards.sessionsAndTurns')}
-                  </Text>
-
-                  <View class="flex-row flex-wrap items-baseline" style={{ marginTop: wide() ? 8 : 4, gap: 8 }}>
-                    <Text
-                      style={{
-                        fontSize: wide() ? 40 : 30,
-                        fontWeight: '700',
-                        lineHeight: wide() ? 42 : 32,
-                        color: u().l1,
-                        fontVariant: ['tabular-nums'],
-                      }}
-                    >
-                      {formatInt(state().analytics!.summary.sessions)}
-                    </Text>
-                    <Text style={{ fontSize: 12.5, color: u().l2, fontVariant: ['tabular-nums'] }}>
-                      {t('usageInsights.units.sessions')} · {formatInt(state().analytics!.summary.turns)} {t('usageInsights.units.turns')}
-                    </Text>
-                  </View>
-
-                  <DeltaLine
-                    delta={state().analytics?.previousPeriod?.sessionsDeltaPct}
-                    label={t('usageInsights.delta.vsPreviousShort')}
-                    u={u}
-                  />
-
-                  <View
-                    class="flex-row flex-wrap justify-between"
-                    style={{
-                      marginTop: wide() ? 14 : 10,
-                      paddingTop: wide() ? 14 : 8,
-                      borderTopWidth: wide() ? 0 : 0.5,
-                      borderTopColor: u().sep,
-                      gap: wide() ? 16 : 8,
-                    }}
-                  >
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.metrics.avgTurnsPerSession')}</Text>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: u().l1, marginTop: 1, fontVariant: ['tabular-nums'] }}>
-                        {state().analytics!.summary.sessions > 0
-                          ? (state().analytics!.summary.turns / state().analytics!.summary.sessions).toFixed(1)
-                          : '0'}
-                      </Text>
-                    </View>
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.metrics.errors')}</Text>
-                      <Text
+                <If when={ribbon().length > 0}>
+                  <View class="flex-row" style={{ height: 7, gap: 2.5 }}>
+                    <Each of={ribbon()} key={item => item.key}>{(item) =>
+                      <View
                         style={{
-                          fontSize: 13.5,
-                          fontWeight: '600',
-                          color: state().analytics!.summary.errors > 0 ? u().warn : u().l1,
-                          marginTop: 1,
-                          fontVariant: ['tabular-nums'],
+                          flexGrow: Math.max(2, Math.round(item().share * 100)),
+                          flexBasis: 0,
+                          height: 7,
+                          borderRadius: 99,
+                          backgroundImage: linear(item().gradient, '90deg'),
                         }}
-                      >
-                        {formatInt(state().analytics!.summary.errors)}
-                      </Text>
-                    </View>
-                    <View>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>{t('usageInsights.metrics.avgCostPerSession')}</Text>
-                      <Text style={{ fontSize: 13.5, fontWeight: '600', color: u().l1, marginTop: 1, fontVariant: ['tabular-nums'] }}>
-                        {formatInsightsCurrency(state().analytics!.summary.avgCostPerSession, state().currency)}
-                      </Text>
-                    </View>
+                      />
+                    }</Each>
                   </View>
+                </If>
+
+                <SpendBarPlot
+                  buckets={() => analytics()?.buckets ?? []}
+                  series={chartSeries}
+                  selectedTs={selectedBucketTs}
+                  onSelect={(ts) => selectedBucketTs.set(ts)}
+                  formatValue={formatCost}
+                  formatAxis={formatAxis}
+                  reveal={entranceProgress}
+                  u={u}
+                />
+
+                <View
+                  class="flex-row items-center justify-between"
+                  style={{ borderTopWidth: 0.5, borderTopColor: u().sep, paddingTop: 12, gap: 8 }}
+                >
+                  <View class="flex-row items-center flex-1 min-w-0" style={{ gap: 12 }}>
+                    <Each of={ribbon().slice(0, 3)} key={item => item.key}>{(item) =>
+                      <View class="flex-row items-center" style={{ gap: 5, flexShrink: 1, minWidth: 0 }}>
+                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundImage: linear(item().gradient, '135deg') }} />
+                        <Text style={{ fontSize: 12, fontWeight: '500', color: u().l2, maxWidth: 96, numberOfLines: 1 }}>{item().label}</Text>
+                      </View>
+                    }</Each>
+                  </View>
+                  <Button
+                    testID="usage-insights-token-details"
+                    class="flex-row items-center"
+                    style={{ gap: 2, flexShrink: 0 }}
+                    accessibilityState={{ expanded: tokenDetailsOpen() }}
+                    onPress={() => tokenDetailsOpen.set(!tokenDetailsOpen())}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().accentText }}>
+                      {t(tokenDetailsOpen() ? 'usageInsights.tokens.hideDetails' : 'usageInsights.tokens.details')}
+                    </Text>
+                    <Icon name={tokenDetailsOpen() ? 'arrow-up-s' : 'arrow-down-s'} size={14} color={u().accentText} />
+                  </Button>
                 </View>
 
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <NativeUsageBarPlot
-                    buckets={() => state().analytics?.buckets ?? []}
-                    series={() => state().analytics?.series ?? []}
-                    metric="sessions"
-                    formatValue={formatInt}
-                    emptyLabel={t('usageInsights.empty.noRangeData')}
-                    soloKey={soloSeries}
-                    onSoloChange={(key) => soloSeries.set(key)}
-                    reveal={entranceProgress}
-                    u={u}
-                    wide={wide}
-                  />
-                </View>
+                <If when={tokenDetailsOpen()}>
+                  <View class="flex-row" style={{ paddingVertical: 12, paddingHorizontal: 12, borderRadius: 16, backgroundColor: u().fill, gap: 8 }}>
+                    <Each
+                      of={[
+                        { key: 'input', label: t('usageInsights.tokens.input'), value: formatInsightsCompact(tokenStats().inputTokens), good: false },
+                        { key: 'output', label: t('usageInsights.tokens.output'), value: formatInsightsCompact(tokenStats().outputTokens), good: false },
+                        { key: 'reasoning', label: t('usageInsights.tokens.reasoning'), value: formatInsightsCompact(tokenStats().reasoningTokens), good: false },
+                        { key: 'cache', label: t('usageInsights.tokens.cacheHit'), value: `${(tokenStats().cacheHitRate * 100).toFixed(1)}%`, good: true },
+                      ]}
+                      key={item => item.key}
+                    >{(item) =>
+                      <View class="flex-1 min-w-0" style={{ gap: 2 }}>
+                        <Text style={{ fontSize: 11, color: u().l2, numberOfLines: 1 }}>{item().label}</Text>
+                        <Text style={{ fontSize: 14.5, fontWeight: '700', color: item().good ? u().good : u().l1, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+                          {item().value}
+                        </Text>
+                      </View>
+                    }</Each>
+                  </View>
+                </If>
               </View>
 
-              {/* Leaderboards (.us-split-grid) */}
-              <View class="flex-row flex-wrap justify-between" style={{ rowGap: wide() ? 14 : 10 }}>
-                {/* Top Models */}
-                <View
-                  style={{
-                    ...cardSurface(wide() ? 16 : 26),
-                    width: splitWide() ? '49%' : '100%',
-                    paddingTop: wide() ? 16 : 13,
-                    paddingHorizontal: wide() ? 18 : 12,
-                    paddingBottom: wide() ? 14 : 10,
-                  }}
-                >
-                  <View class="flex-row items-center justify-between" style={{ marginBottom: wide() ? 12 : 8, gap: 10 }}>
-                    <Text style={{ fontSize: 15, fontWeight: '700', color: u().l1 }}>
-                      {t('usageInsights.leaderboards.models')}
-                    </Text>
-                    <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: u().fill }}>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>
-                        {t('usageInsights.leaderboards.modelCount', { count: state().analytics!.models.length })}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <If
-                    when={state().analytics!.models.length > 0}
-                    else={
-                      <Text style={{ paddingVertical: 28, textAlign: 'center', fontSize: 12, color: u().l3 }}>
-                        {t('usageInsights.empty.noRangeData')}
-                      </Text>
-                    }
-                  >
-                    <View style={{ gap: wide() ? 6 : 2 }}>
-                      <Each of={state().analytics!.models.slice(0, 8)} key={item => `${item.providerId}:${item.id}`}>{(item, idx) => {
-                        const picked = computed(() => state().model === item().id);
-                        const cacheHit = computed(() => {
-                          const denom = item().inputTokens + item().cacheReadTokens;
-                          return denom > 0 ? Math.round((item().cacheReadTokens / denom) * 100) : 0;
-                        });
-                        return <Button
-                          style={{
-                            width: '100%',
-                            paddingVertical: wide() ? 8 : 7,
-                            paddingHorizontal: wide() ? 9 : 6,
-                            borderRadius: 10,
-                            backgroundColor: picked() ? u().accentBg : 'transparent',
-                            borderWidth: 1,
-                            borderColor: picked() ? u().accentRing : 'transparent',
-                          }}
-                          onPress={() => owner.setModel(picked() ? null : item().id)}
-                        >
-                          <View class="flex-row items-center justify-between" style={{ gap: 10 }}>
-                            <View class="flex-row items-center flex-1 min-w-0" style={{ gap: 9 }}>
-                              <View
-                                class="items-center justify-center"
-                                style={{
-                                  width: 26,
-                                  height: 26,
-                                  borderRadius: 7,
-                                  backgroundColor: u().fill2,
-                                  borderWidth: 0.5,
-                                  borderColor: u().cardBd,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                <HeaderProviderLogo providerID={item().providerId} size={16} color={u().l1} opacity={0.88} />
-                              </View>
-                              <View class="flex-1 min-w-0">
-                                <Text style={{ fontSize: 13, fontWeight: '600', color: u().l1, numberOfLines: 1 }}>
-                                  {item().label}
-                                </Text>
-                                <Text style={{ fontSize: 11, color: u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
-                                  {item().providerLabel} · {formatInt(item().turns)} {t('usageInsights.units.turns')} · {t('usageInsights.tokens.cacheHit')} {cacheHit()}%
-                                </Text>
-                              </View>
-                            </View>
-                            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-                              <Text style={{ fontSize: 13, fontWeight: '600', color: u().l1, fontVariant: ['tabular-nums'] }}>
-                                {formatInsightsCurrency(item().costUsd, state().currency)}
-                              </Text>
-                              <Text style={{ fontSize: 11, color: u().l2, fontVariant: ['tabular-nums'] }}>
-                                {formatInsightsCompact(item().totalTokens)} · {formatInsightsShare(item().share)}
-                              </Text>
-                            </View>
-                          </View>
-                          <View
-                            style={{
-                              height: wide() ? 4 : 3,
-                              borderRadius: 99,
-                              backgroundColor: u().fill2,
-                              marginTop: wide() ? 7 : 5,
-                              overflow: 'hidden',
-                            }}
-                          >
-                            <View
-                              style={{
-                                height: '100%',
-                                width: `${Math.max(3, Math.round(item().share * 100 * entranceProgress()))}%`,
-                                borderRadius: 99,
-                                backgroundColor: seriesColor(u(), idx()),
-                              }}
-                            />
-                          </View>
-                        </Button>;
-                      }}</Each>
-                    </View>
-                  </If>
-                </View>
-
-                {/* Top Projects */}
-                <View
-                  style={{
-                    ...cardSurface(wide() ? 16 : 26),
-                    width: splitWide() ? '49%' : '100%',
-                    paddingTop: wide() ? 16 : 13,
-                    paddingHorizontal: wide() ? 18 : 12,
-                    paddingBottom: wide() ? 14 : 10,
-                  }}
-                >
-                  <View class="flex-row items-center justify-between" style={{ marginBottom: wide() ? 12 : 8, gap: 10 }}>
-                    <Text style={{ fontSize: 15, fontWeight: '700', color: u().l1 }}>
-                      {t('usageInsights.leaderboards.projects')}
-                    </Text>
-                    <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: u().fill }}>
-                      <Text style={{ fontSize: 11, color: u().l2 }}>
-                        {t('usageInsights.leaderboards.projectCount', { count: state().analytics!.projects.length })}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <If
-                    when={state().analytics!.projects.length > 0}
-                    else={
-                      <Text style={{ paddingVertical: 28, textAlign: 'center', fontSize: 12, color: u().l3 }}>
-                        {t('usageInsights.empty.noRangeData')}
-                      </Text>
-                    }
-                  >
-                    <View style={{ gap: wide() ? 6 : 2 }}>
-                      <Each of={state().analytics!.projects.slice(0, 8)} key={item => item.dir || '__unknown__'}>{(item, idx) => {
-                        const picked = computed(() => Boolean(item().dir) && state().project === item().dir);
-                        return <Button
-                          disabled={!item().dir}
-                          style={{
-                            width: '100%',
-                            paddingVertical: wide() ? 8 : 7,
-                            paddingHorizontal: wide() ? 9 : 6,
-                            borderRadius: 10,
-                            backgroundColor: picked() ? u().accentBg : 'transparent',
-                            borderWidth: 1,
-                            borderColor: picked() ? u().accentRing : 'transparent',
-                          }}
-                          onPress={() => { if (item().dir) owner.setProject(picked() ? null : item().dir); }}
-                        >
-                          <View class="flex-row items-center justify-between" style={{ gap: 10 }}>
-                            <View class="flex-row items-center flex-1 min-w-0" style={{ gap: 9 }}>
-                              <View
-                                class="items-center justify-center"
-                                style={{
-                                  width: 26,
-                                  height: 26,
-                                  borderRadius: 7,
-                                  backgroundColor: u().fill2,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                <Icon name="folder" size={13} color={u().l2} />
-                              </View>
-                              <View class="flex-1 min-w-0">
-                                <Text style={{ fontSize: 13, fontWeight: '600', color: u().l1, numberOfLines: 1 }}>
-                                  {item().label || t('usageInsights.leaderboards.unknownProject')}
-                                </Text>
-                                <Text style={{ fontSize: 11, color: u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
-                                  {formatInt(item().sessions)} {t('usageInsights.units.sessions')} · {formatInt(item().turns)} {t('usageInsights.units.turns')}
-                                </Text>
-                              </View>
-                            </View>
-                            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-                              <Text style={{ fontSize: 13, fontWeight: '600', color: u().l1, fontVariant: ['tabular-nums'] }}>
-                                {formatInsightsCurrency(item().costUsd, state().currency)}
-                              </Text>
-                              <Text style={{ fontSize: 11, color: u().l2, fontVariant: ['tabular-nums'] }}>
-                                {formatInsightsCompact(item().totalTokens)} · {formatInsightsShare(item().share)}
-                              </Text>
-                            </View>
-                          </View>
-                          <View
-                            style={{
-                              height: wide() ? 4 : 3,
-                              borderRadius: 99,
-                              backgroundColor: u().fill2,
-                              marginTop: wide() ? 7 : 5,
-                              overflow: 'hidden',
-                            }}
-                          >
-                            <View
-                              style={{
-                                height: '100%',
-                                width: `${Math.max(3, Math.round(item().share * 100 * entranceProgress()))}%`,
-                                borderRadius: 99,
-                                backgroundColor: seriesColor(u(), idx() + 2),
-                              }}
-                            />
-                          </View>
-                        </Button>;
-                      }}</Each>
-                    </View>
-                  </If>
-                </View>
-              </View>
-
-              {/* Activity Heatmap (.us-card.us-heatmap-card) */}
+              {/* Full-year blue-dot activity */}
               <View
+                testID="usage-insights-heatmap"
                 style={{
-                  ...cardSurface(wide() ? 16 : 26),
-                  paddingTop: wide() ? 22 : 15,
-                  paddingHorizontal: wide() ? 26 : 15,
-                  paddingBottom: wide() ? 18 : 13,
+                  ...cardSurface(28),
+                  backgroundImage: u().heatWash,
+                  paddingTop: 16,
+                  paddingHorizontal: 16,
+                  paddingBottom: 14,
                 }}
               >
-                <View
-                  class="flex-row flex-wrap items-center justify-between"
-                  style={{ gap: 10, marginBottom: wide() ? 20 : 14 }}
-                >
-                  <Text style={{ fontSize: 16, fontWeight: '700', color: u().l1 }}>
-                    {t('usageInsights.heatmap.title')}
+                <YearHeatmap
+                  cells={() => analytics()?.heatmap ?? []}
+                  activeDays={() => analytics()?.summary.activeDays ?? 0}
+                  streak={() => analytics()?.summary.currentStreakDays ?? 0}
+                  formatCost={formatCost}
+                  u={u}
+                />
+              </View>
+
+              {/* Provider / model / project breakdown with brand logos */}
+              <View
+                testID="usage-insights-breakdown"
+                style={{ ...cardSurface(28), paddingTop: 16, paddingHorizontal: 16, paddingBottom: 6, gap: 6 }}
+              >
+                <View class="flex-row items-center justify-between" style={{ gap: 8, marginBottom: 2 }}>
+                  <Text style={{ flexShrink: 1, fontSize: 16, fontWeight: '700', color: u().l1, numberOfLines: 1 }}>
+                    {t('usageInsights.cards.breakdown')}
                   </Text>
-                  <View class="flex-row flex-wrap items-center" style={{ gap: 4 }}>
-                    <View
-                      class="flex-row items-center"
-                      style={{ height: 26, paddingHorizontal: 9, borderRadius: 7, backgroundColor: u().fill, gap: 5 }}
-                    >
-                      <Icon name="calendar" size={12} color={u().l2} />
-                      <Text style={{ fontSize: 12, color: u().l2 }}>
-                        {t('usageInsights.heatmap.activeDays')}{' '}
-                        <Text style={{ color: u().l1, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
-                          {state().analytics!.summary.activeDays}
-                        </Text>
-                      </Text>
-                    </View>
-                    <View
-                      class="flex-row items-center"
-                      style={{ height: 26, paddingHorizontal: 9, borderRadius: 7, backgroundColor: u().fill, gap: 5 }}
-                    >
-                      <Icon name="fire" size={12} color={u().warn} />
-                      <Text style={{ fontSize: 12, color: u().l2 }}>
-                        {t('usageInsights.heatmap.currentStreak')}{' '}
-                        <Text style={{ color: u().l1, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
-                          {state().analytics!.summary.currentStreakDays}
-                        </Text>
-                      </Text>
-                    </View>
+                  <PillGroup
+                    items={breakdownKeys}
+                    value={breakdownDimension}
+                    label={groupLabel}
+                    testID={(key) => `usage-insights-breakdown-${key}`}
+                    onChange={(key) => owner.setGroupBy(key)}
+                    u={u}
+                  />
+                </View>
+                <If
+                  when={breakdownRows().length > 0}
+                  else={
+                    <Text style={{ paddingVertical: 28, textAlign: 'center', fontSize: 12, color: u().l3 }}>
+                      {t('usageInsights.empty.noRangeData')}
+                    </Text>
+                  }
+                >
+                  <View>
+                    <Each of={breakdownRows()} key={row => row.key}>{(row, index) =>
+                      <BreakdownRowView
+                        row={row}
+                        first={() => index() === 0}
+                        dimmed={() => breakdownFiltered() && !row().selected}
+                        gradient={() => gradientFor(row().seriesKey, index())}
+                        formatCost={formatCost}
+                        reveal={entranceProgress}
+                        u={u}
+                      />
+                    }</Each>
                   </View>
-                </View>
-
-                <View class="flex-row" style={{ gap: wide() ? 4 : 3 }}>
-                  <Each of={heatmapWeeks()} key={(week, idx) => week.find(Boolean)?.date ?? `w:${idx}`}>{(week, weekIdx) => {
-                    const monthLabel = computed(() => {
-                      const weeks = heatmapWeeks();
-                      if (weekIdx() >= weeks.length - 2) return '';
-                      const start = week().find((cell) => cell?.date.endsWith('-01'));
-                      return start ? monthFormatter().format(new Date(`${start.date}T00:00:00Z`)) : '';
-                    });
-                    return <View class="flex-1" style={{ gap: wide() ? 4 : 3 }}>
-                      <Each of={week()} key={(cell, dayIdx) => cell?.date ?? `pad:${dayIdx}`}>{(cell) =>
-                        <View
-                          style={{
-                            width: '100%',
-                            aspectRatio: 1,
-                            borderRadius: 3,
-                            backgroundColor: cell() ? u().hm[cell()!.level] : 'transparent',
-                          }}
-                        />
-                      }</Each>
-                      <Text style={{ fontSize: 10.5, color: u().l3, height: 16, paddingTop: 3, numberOfLines: 1 }}>
-                        {monthLabel()}
-                      </Text>
-                    </View>;
-                  }}</Each>
-                </View>
-
-                <View class="flex-row items-center justify-end" style={{ marginTop: 8, gap: 5 }}>
-                  <Text style={{ fontSize: 11, color: u().l3 }}>{t('usageInsights.heatmap.less')}</Text>
-                  <Each of={[0, 1, 2, 3, 4] as const} key={lvl => lvl}>{(lvl) =>
-                    <View style={{ width: 11, height: 11, borderRadius: 3, backgroundColor: u().hm[lvl()] }} />
-                  }</Each>
-                  <Text style={{ fontSize: 11, color: u().l3 }}>{t('usageInsights.heatmap.more')}</Text>
-                </View>
+                </If>
               </View>
             </If>
           </View>
@@ -1901,16 +1828,17 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 return <View
                   testID={`usage-insights-limit-card-${card().id}`}
                   style={{
-                    ...cardSurface(wide() ? 16 : 18, card().hasLowQuota),
+                    ...cardSurface(24, card().hasLowQuota),
+                    ...(card().hasLowQuota ? { backgroundImage: u().urgentWash } : {}),
                     width: wide() ? '49%' : '100%',
                     overflow: 'hidden',
                   }}
                 >
                   <View
                     style={{
-                      paddingTop: wide() ? 18 : 12,
-                      paddingHorizontal: wide() ? 20 : 14,
-                      paddingBottom: wide() ? 18 : 14,
+                      paddingTop: wide() ? 18 : 16,
+                      paddingHorizontal: wide() ? 20 : 16,
+                      paddingBottom: wide() ? 18 : 16,
                       gap: wide() ? 18 : 12,
                     }}
                   >
@@ -1925,20 +1853,17 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       <View
                         class="items-center justify-center"
                         style={{
-                          width: wide() ? 38 : 30,
-                          height: wide() ? 38 : 30,
-                          borderRadius: wide() ? 11 : 9,
-                          backgroundColor: u().fill2,
-                          borderWidth: 0.5,
-                          borderColor: u().cardBd,
+                          width: 38,
+                          height: 38,
+                          borderRadius: 12,
+                          backgroundImage: linear(seriesGradient(u(), card().hasLowQuota ? 1 : 0), '145deg'),
                           flexShrink: 0,
                         }}
                       >
                         <HeaderProviderLogo
                           providerID={card().id}
-                          size={wide() ? 22 : 18}
-                          color={u().l1}
-                          opacity={0.88}
+                          size={21}
+                          color="#ffffff"
                         />
                       </View>
 

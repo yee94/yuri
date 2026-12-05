@@ -20,7 +20,7 @@ vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
 }).outputText, { exports, jsx, If: 'If', Each: 'Each', require: (id: string) => {
   imports.push(id);
-  if (id === 'nsh') return { Text: 'Text', View: 'View', effect: () => {}, lifecycle: () => 'active', reduceMotion: () => false, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+  if (id === 'nsh') return { Text: 'Text', View: 'View', token: (name: string) => name, effect: () => {}, lifecycle: () => 'active', reduceMotion: () => false, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
   if (id === 'nsh/base') return { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup' };
   if (id === './i18n') return { t: (key: string) => key };
   if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
@@ -68,14 +68,13 @@ test.each([50, 100, 105, 200])('actual preference controls consume %s%% without 
   padding = percent;
   try {
     for (const field of fields) {
-      const fixture = fixtureFor(field), rendered = fixture.render(), buttons = controls(rendered), scale = Math.sqrt(percent / 100);
+      const fixture = fixtureFor(field), rendered = fixture.render(), buttons = controls(rendered);
       expect(buttons.map(node => node.props.testID)).toEqual(field.options!.map(option => `settings-preference-${field.key}-${option.value}`));
       expect(buttons.filter(node => node.props.selected || node.props.checked)).toHaveLength(1);
       for (const [index, button] of buttons.entries()) {
-        const style = button.props.style as { padding?: number; paddingHorizontal?: number; minHeight: number };
+        const style = button.props.style as { paddingHorizontal?: number; minHeight: number };
         expect(style.minHeight).toBeGreaterThanOrEqual(36);
-        if (field.key === 'chatRenderMode') expect(style.padding).toBeCloseTo(12 * scale);
-        else expect(style.paddingHorizontal).toBeCloseTo((field.key === 'diffLayoutPreference' ? 14 : 8) * (field.key === 'diffLayoutPreference' ? 1 : scale));
+        expect(style.paddingHorizontal).toBe(field.key === 'messageStreamTransport' ? 8 : 15);
         ((button.props.onPress ?? button.props.onChange) as () => void)();
         expect(fixture.onChange.mock.calls.at(-1)).toEqual([field.options![index].value]);
       }

@@ -19,14 +19,15 @@ import {
 import { NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
 import {
+  appDirectResource,
   botCreationContext,
   createProjectsNavigation,
   displayedRoute,
   draftChatRoute,
   nav,
+  openAppResourceFile,
   openBotEditor,
   openChat,
-  openResourceFile,
   openTaskEditor,
   projectChangesSource,
   projectSearchCommands,
@@ -59,6 +60,7 @@ import {
 } from './connection-surface';
 import { ContextUsageRoute } from './context-usage-route';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
 import { observeAndroidGlassMotion } from './glass-surface';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
@@ -84,7 +86,7 @@ import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-
 import { ProjectsSearchPage } from './projects-search';
 import { onQuestionDelegateEvent } from './question-delegate';
 import { NativeRemoteDesktopPage } from './remote-desktop';
-import { ResourceFilesPage, ResourcePreviewPage } from './resource-navigation';
+import { ResourceFilesPage, ResourcePreviewPage, SessionResourceSheet } from './resource-navigation';
 import { ContactAttachmentPreview } from './resources';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
@@ -433,7 +435,8 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     }
   });
 
-  cleanup(() => projectChangesSource.set(null));
+  const appResourceNotice = signal<ToastMessage | null>(null);
+  cleanup(() => { projectChangesSource.set(null); appDirectResource.set(null); });
   effect(() => { epoch(); lifecycle(); projectChangesSource.set(null); });
 
   let previous: string | undefined;
@@ -451,7 +454,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', remote }); }} />,
     'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
     'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={false} statusBar={{ hidden: true, foreground: 'light' }} class="flex-1" style={{ backgroundColor: '#000000' }}><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} /></NavPage>,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => nav.push({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
@@ -467,7 +470,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'assistant-details': (route, ctx) => <AssistantDetails bot={route.bot} active={ctx.active} onDone={() => nav.pop()} onOpenTask={item => nav.push({ kind: 'task', item })} historyActions={{ clearLabel: t('assistants.contact.clearHistory'), confirmDescription: t('assistants.contact.clearHistoryConfirm'), clearedLabel: t('assistants.contact.historyCleared') }} />,
     'bot-editor': route => <BotEditor bot={route.bot} defaultContext={route.defaultContext} onDone={() => { if (route.bot && !app.bots().some(bot => bot.id === route.bot?.id)) nav.popToRoot(); else nav.pop(); }} />,
     'task-editor': (route, ctx) => <TaskEditor item={route.item} creationContext={route.creationContext} active={ctx.active} onOpenSession={openChat} syncPendingDescription={t('sessions.scheduledTasks.editor.toast.schedulerSyncPending')} onDone={() => { if (route.item && !app.tasks().some(item => item.projectId === route.item?.projectId && record(item.task).id === record(route.item?.task).id)) nav.pop(2); else nav.pop(); }} />,
-    models: route => <ChatModels target={route.target} onDone={() => nav.pop()} />,
+    models: route => <ChatModels target={route.target} onDone={() => nav.pop()} onOpenProviders={route.target.remote ? undefined : () => { nav.pop(); nav.push({ kind: 'settings', route: { page: 'providers', directory: route.target.directory } }); }} />,
     'contact-attachment-preview': (route, ctx) => <NavPage title={route.file.name} headerBackTitle="" class="flex-1 bg-background"><View class="flex-1 p-4"><ContactAttachmentPreview file={route.file} expectedHost={route.expectedHost} active={ctx.active} onClose={ctx.close} /></View></NavPage>,
     files: (route, ctx) => route.registering
       ? <Files directory={route.directory} path={route.path} registering={route.registering} />
@@ -477,7 +480,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
         const absolute = resourcePath(path.startsWith('/') ? path : route.directory + '/' + path);
         if (!resourceWithin(absolute, route.directory)) throw new Error(t('mobile.files.error.readUnavailable'));
         nav.push({ ...route, path: absolute, targetLine: undefined });
-      } else openResourceFile(path, route.directory);
+      } else openAppResourceFile(path, route.directory);
     }); }} />,
     preview: route => <NavPage title={route.title} overlayContent class="flex-1 bg-background"><Scroll class="flex-1" contentClass="p-5" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><TextView markdown={route.content} styles={nativeCodeTextViewStyles()} selectable class="text-foreground" /></Scroll></NavPage>,
   };
@@ -497,7 +500,23 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
       <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={source => JSON.stringify([source.remote, source.directory])}>{value => {
         const source = value();
-        return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openResourceFile(path, directory ?? source.directory, line, source.remote)); }} />;
+        return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />;
+      }}</Each>
+      <NativeToast testID="app-direct-resource-toast" active={lifecycle() === 'active'} message={appResourceNotice()} />
+      <Each of={appDirectResource() ? [appDirectResource()!] : []} key={item => item}>{preview => {
+        const file = preview();
+        return (
+          <SessionResourceSheet
+            directory={file.directory}
+            path={file.path}
+            remote={file.remote}
+            expectedHost={file.expectedHost}
+            active={lifecycle() === 'active'}
+            connectionExit={file.route ? owner => resourceConnectionClear.register(file.route!, owner) : undefined}
+            onClose={() => { if (appDirectResource() === file) appDirectResource.set(null); }}
+            onError={title => appResourceNotice.set({ kind: 'error', title })}
+          />
+        );
       }}</Each>
     </View>
   );
@@ -518,6 +537,7 @@ function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-sessi
     <If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory}
       remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active}
       onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)}
+      onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })}
       onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
       {session => {
         const chat = untracked(session);

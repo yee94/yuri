@@ -118,7 +118,7 @@ NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页�
 | `resource-web-preview*.ts` / `ios/ResourceWebPreviewBridge.swift` / `android/.../ResourceWebPreviewView.java` | 独立资源 HTML 内容预览；不承载 NSH 主界面，不注入主应用桥。iOS 17+ 通过 `ResourceWebPreviewNetworkLease` 复用 `GuiNetworkLease` 回环 SOCKS5 网关与 `proxiedPolicy` 代理外部资源，复用已编译规则与 Host-lease 级非持久 `WKWebsiteDataStore`，并支持在已弹出 Sheet 之上呈递；Android 在预览所有者的受限 URL 上交付主文档，允许非主 frame 外部 HTTPS 资源、开放对应 CSP 并启用 WebView 默认缓存（不依赖额外 AndroidX 依赖）。 |
 | `android/.../ResourceLoopbackPreview.java` | 远程 HTTP localhost 预览使用独立的 IPv4 回环监听与每次预览生成的 `.localhost` origin。原生 `RuntimeBridge` 核验目标 instance/scope，使用直连或独立 E2EE Relay 的目标 GUI-network v1 通道，只访问所选目标的回环地址与端口。现有资源呈现 owner 退休时关闭监听、连接与 WebView，详见 [Android Host](./android/README.md#远程-localhost-预览)。 |
 | `resource-html-*.ts*` / `ios/ResourceWebPreviewView.swift` / `ios/ResourceHTMLComponents.swift` | 文件 HTML 默认内联预览、源码切换、原生全屏 Dialog 与精确系统操作 presenter；每代稳定构造内容/NavPage/NavStack，exact anchor 的 UIKit dismiss completion 才放行同代 closed。ResourcePreviewOwner 唯一持有 read/stat/lease，专用 renderer 不误用通用 presenter 的 unsupported；装配合同与实际 WK 未验边界见 `tests/resource-html-viewer-contract.md` |
-| `resource-navigation.tsx` / `resource-retirement.ts` | Files/直接资源预览的原生 Back 先等待 captured owner retirement，再 pop；禁用先 pop 的边缘手势。会话直接预览通过 `SessionResourceSheet` 复用同一资源 owner，按关闭按钮先退休再 dismiss，链接接力等待系统关闭完成。scope boundary 撤销读取后保留旧展示根等待退休，失败可重试；body 在 page/Each owner 构造期只创建一次 |
+| `resource-navigation.tsx` / `resource-retirement.ts` / `direct-resource-preview.tsx` | Files/直接资源预览的原生 Back 先等待 captured owner retirement，再 pop；禁用先 pop 的边缘手势。会话直接预览通过 `SessionResourceSheet` 复用同一资源 owner，按关闭按钮先退休再 dismiss，链接接力等待系统关闭完成；图片（`image`）与音视频（`video`/`audio`）通过 `DirectResourcePreview` 直接进入全屏 `NativeImagePreview` 或原生播放器，不套一层半浮层（仅解码器不支持时回退至文件面板以便保存/分享）。scope boundary 撤销读取后保留旧展示根等待退休，失败可重试；body 在 page/Each owner 构造期只创建一次 |
 | `ResourcePresentationAnchor`（`ios/ResourceHTMLComponents.swift`） | 本代确切 controller 的 opening/dismiss 能力独立于 Host 动作授权；registerPresenter 严格校验 captured receipt，失败不重授。关闭失败按 owner/generation/attempt 拒绝退休，可在同 controller 重试；只有真实 UIKit dismiss completion 发 closed |
 | `application.tsx` connection clear / `createResourceConnectionClear` | 仅连接 ID 变化的全局清理登记上述两类资源页的退休 gate；同步撤销旧 owner 读取，等 exact retirement 与全屏同代 onClose 后按捕获 route identity 删除。generation 丢弃旧完成回调，失败复用原页重试，后续新增 routes 不被旧清理删除 |
 | `resources*.ts*` / `resource-svg.tsx` / `ios/ResourceBridge.swift` / `ios/ResourceSVGImageComponent.swift` | 只读文件/opaque 联系人附件与原件 lease；文件独有的串行 stat watcher、独立 WK SVG 图片模式及未验边界见 `tests/resources-svg-watcher-contract.md` |
@@ -341,7 +341,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - iOS 和 Android 共用会话错误呈现。后台读取失败由会话状态处理，已有正文继续可读。OpenCode 执行错误和诊断原文留在状态层，重试状态只显示倒计时和次数。发送、历史读取及面板操作沿用各自的恢复入口和本地化提示。工具正文仍可展开，工具错误诊断不作为独立消息渲染。
 - 会话内 Changes 卡片沿用移动 Web 的主题配色。外层和文件列表分别将主题前景以 5.5% 和 2% 混入背景，在浅色和深色下区分正文、卡片与文件列表。
 - 会话的文件菜单、消息里的项目文件链接和附件、工具打开入口及 Changes 文件预览，使用同一个高位原生半浮层，下拉可直接关闭。从文件列表打开时可返回列表。文件名和预览操作在同一行。HTML 默认内联显示，可切换源码或全屏；GUI 预览失败时，等它完成关闭再使用内置 HTML 渲染。Markdown 直接使用原生文件读取和正文渲染，跳过 GUI 插件发现。预览隐藏 frontmatter，项目内相对图片以 Markdown 文件所在目录为基准，先去掉 URL 查询串和锚点，再解码文件名。配置朗读时显示朗读入口，朗读按渲染后的实体字符匹配段落，并滚动自己的文件视口。
-- 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。iOS 与 Android 的会话资源半浮层默认等待当前 Host 的 GUI 文件匹配，等待期间显示文件标题行和「大 SVG + 一行文字」的准备预览横幅，不先渲染源码。命中时通过 `yuri.gui.previewContent` 在原半浮层挂载同一 ticket 的 WebView（iOS 不再另弹模态），标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
+- 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。iOS 与 Android 的会话资源半浮层与 Web 一致：源码读取和 GUI 文件匹配并行。插件 LinkHandler 是代码，NSH 必须真实运行匹配，因此 `gui-file-hints.ts` 按 Host（远程再加 hub/host/instance）持久化每个复合后缀（如 `eficy`、`report.json`、`ts`）的匹配结果：已知非插件后缀直接显示普通文件预览；已知插件后缀和尚无结果的后缀先显示文件标题行和「大 SVG + 一行文字」的准备预览横幅，不渲染源码。已知非插件后缀仍在后台匹配，新装插件认领后原地换成 GUI 并更新记录；匹配失败不记录。命中时通过 `yuri.gui.previewContent` 在原半浮层挂载同一 ticket 的 WebView（iOS 不再另弹模态），标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
 - 聊天正文中指向当前 Host 文件的 Markdown 蓝链直接打开原生文件半浮层，并保留源码行号。项目目录外的文件以其所在目录为预览范围，仍使用当前 Host 的资源读取授权。
 - 点击「读取文件」图片行优先用工具结果中的内嵌图片打开全屏预览，精简历史按所属消息补读。当前 Host 的会话只有路径时，项目内图片沿用会话文件预览，项目外图片用该文件所在目录打开预览，继续经过 Host 授权和资源 lease。经 Hub 打开的远程会话从其工具结果显示内嵌图片。
 - 文件浏览器沿用移动 Web 的目录标题、关闭／返回／刷新图标、搜索框和带分隔线的单行文件卡片。目录显示箭头，文件显示共享格式的大小，搜索结果显示项目相对路径。原生 List 继续管理可见行与回收。
@@ -437,7 +437,7 @@ Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探�
 
 ### 音视频资源
 
-- 项目文件、会话文件链接和附件复用 `ResourcePreview` 与原生播放器。图片与 PDF 继续使用各自的预览。聊天文件半浮层在 iOS 通过自身的原生呈现锚点打开播放器、保存或分享窗口。
+- 会话文件链接、附件、文件列表与全局文件入口点击图片（PNG/JPG 等）直接进入全屏 `NativeImagePreview`，点击音视频（MP4/MOV/MP3 等）直接拉起原生播放器，不再弹出中间半浮层；仅当原生报告编码不支持时回退到 `ResourcePreview` 以保留保存/分享操作。文件列表半浮层在 iOS 通过自身的原生呈现锚点在列表上方直接打开播放器。PDF 与文档/源码继续使用各自的预览。
 - 聊天 Markdown 正文中的 MP4、MP3 等文件链接可打开媒体预览。独立 Markdown 文件里的相对媒体链接以该文件所在目录为基准，公开 HTTP(S) 媒体与 Base64 内嵌媒体也复用原生播放器。
 - 大于 25 MiB 的 Host 音视频从已有 `/api/fs/raw` 路由分段读取。Swift `RuntimeBridge` 和 Android `HostLease` 注入当前授权，直连和 Relay 共用同一个请求入口。每段最多 1 MiB，校验 206、偏移、总长、实际字节数和 ETag。换 Host、关闭预览或进后台会停止相关读取和播放。
 - 聊天中可预览公开 HTTP(S) 媒体和解码后最多 4 MiB 的 Base64 内嵌音视频。公开地址由设备播放器加载，播放及导出均独立于 Yuri Host 的授权通道。远程会话里的项目内音视频经 Hub 的远程文件代理读取，按目标实例和作用域代际校验每段字节，需要支持该校验的 Hub 版本。远程会话继续限制外部链接和项目外文件 URL。

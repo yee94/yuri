@@ -11,7 +11,7 @@ import { list, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { NativeProviderLogo } from './provider-logo';
-import { NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader, type ModelPickerSheet } from './model-picker-presentation';
+import { NativeModelPickerEmpty, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader, type ModelPickerSheet } from './model-picker-presentation';
 import { openModelVariantMemory, rememberedModelVariant } from './model-variant-memory';
 import { variantLabel as formatPickerVariantLabel } from './chat-models-helpers';
 import { contextLabel, modelCapabilities, modelKey, modelLabel, modelRefs, modelVariants, pickerBrowseRows, pickerLists, pickerModelRows, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, type ModelRef, type PickerModel, type PickerRow } from './chat-models-helpers';
@@ -19,7 +19,6 @@ import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 
-const rowClass = 'min-h-11 px-2 py-2 flex-row items-center gap-2 active:bg-accent disabled:opacity-40';
 const modelRowHeight = 64;
 
 type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?: {
@@ -27,7 +26,7 @@ type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?:
 } } | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
 
 /** The picker renders the same controls for a draft, a session, and an assistant. */
-export function ChatModels(props: ModelPickerSource & { onDone: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
+export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
   const generation = epoch(), tab = props.initialTab ?? 'model';
   const compactModelPicker = platform.os === 'android' && tab === 'model';
   const draft = props.draft, target = props.target;
@@ -265,7 +264,14 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   const modelInset = compactModelPicker ? 'px-3' : tab === 'model' ? 'px-4' : 'px-2';
   const usesSystemGrabber = props.embedded && platform.os === 'ios';
   const scrollBottomPadding = () => 24 + (props.embedded ? safeArea().bottom : 0) + (props.sheet?.clippedBottom() ?? 0);
-  const hasRail = () => tab === 'model' && !variantTarget();
+  const showingModels = () => tab === 'model' && !variantTarget();
+  const hasCatalogItems = () => tab === 'model' ? groups().length > 0 : agents().length > 0;
+  const blockingError = () => !variantTarget() && !loading() && !!loadError() && !hasCatalogItems();
+  const blockingCatalogEmpty = () => !variantTarget() && !loading() && !loadError() && !hasCatalogItems() && (tab === 'model' ? preferencesReady() : (catalog.agentsReady?.() ?? true));
+  const blockingEmpty = () => blockingError() || blockingCatalogEmpty();
+  const searchEmpty = () => !variantTarget() && !loading() && !blockingEmpty() && hasQuery() && (tab === 'model' ? results().length === 0 : filteredAgents().length === 0);
+  const inlineError = () => !!loadError() && !blockingError();
+  const hasRail = () => showingModels() && groups().length > 0 && !searchEmpty();
   const railButton = (providerID: string | null, label: string) => {
     const selected = () => !hasQuery() && activeProvider() === providerID;
     return <Button testID={providerID === null ? 'model-rail-all' : `model-provider-${providerID}`}
@@ -275,17 +281,22 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       {providerID === null ? <Icon name="list-unordered" size={16} /> : <NativeProviderLogo providerID={providerID} size={16} />}
     </Button>;
   };
+  const showTopBar = () => (!variantTarget() && !blockingEmpty()) || inlineError() || (partial() && tab === 'model');
   const content = <View class={tab === 'model' ? 'flex-1 gap-3' : 'flex-1 gap-2'} style={props.sheet?.native ? { paddingTop: tab === 'model' ? 12 : 8 } : undefined}>
     <If when={props.embedded}><NativeModelPickerHandle sheet={props.sheet} /></If>
     <If when={variantTarget()}><NativeModelVariantHeader entry={variantTarget()!} onBack={() => variantTarget.set(null)} onClose={props.onDone} /></If>
-    <If when={!variantTarget() || loadError() || loading()}><View class={`${modelInset} gap-2${usesSystemGrabber && !variantTarget() ? ' pt-3' : ''}`}>
-       <If when={!variantTarget()}><NativeSheetSearch compact testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'}
+    <If when={showTopBar()}><View class={`${modelInset} gap-2${usesSystemGrabber && !variantTarget() ? ' pt-3' : ''}`}>
+       <If when={!variantTarget() && !blockingEmpty()}><NativeSheetSearch compact testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'}
         value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }}
         placeholder={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')}
         accessibilityLabel={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')}
         registration={draft ? <NativeNewSessionInputAX field="selection" label={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')} /> : undefined}
         clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} /></If>
-      <If when={loadError()}><Text testID="model-picker-error" role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text><Button testID="model-picker-retry" class={rowClass + ' bg-secondary rounded-xl'} disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+      <If when={inlineError()}><View class="flex-row items-center gap-2 rounded-xl bg-secondary/70 px-3 py-2">
+        <Icon name="alert" size={15} color={token('muted-foreground')} />
+        <Text testID="model-picker-error" role="alert" class="flex-1 text-sm text-muted-foreground">{t('common.unavailable')}</Text>
+        <Button testID="model-picker-retry" class="min-h-8 px-3 rounded-full bg-card border border-border/50 items-center justify-center active:bg-accent disabled:opacity-40" disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-xs font-medium text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
+      </View></If>
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
     <View class={`flex-1 flex-row gap-1 ${modelInset}`}>
@@ -293,19 +304,37 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       {railButton(null, t('chat.modelControls.modeValue.all'))}
       <Each of={groups()}>{group => railButton(group().providerID, text(group().provider.name) || group().providerID)}</Each>
     </Scroll></If>
-    <Scroll testID="model-results" ref={node => { modelScroll = node; }} class="flex-1" contentClass="gap-2" contentStyle={{ paddingBottom: scrollBottomPadding() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined}
+    <Scroll testID="model-results" ref={node => { modelScroll = node; }} class="flex-1" contentClass={blockingEmpty() || searchEmpty() ? 'grow justify-center' : 'gap-2'} contentStyle={{ paddingBottom: scrollBottomPadding() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined}
       onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
       <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady()} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
-      <If when={hasRail()}>
-        <If when={rows().length > 0}><View class="bg-card rounded-2xl overflow-hidden pb-1.5">
-          {/* A list keeps its reading position when rows change, so each query starts with a new one at the top. */}
-          <Each of={[search().trim()]}>{() => <List viewport="parent" ref={node => { if (node) modelList = node; }} each={rows()} keyExtractor={row => row.key} estimatedItemSize={modelRowHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>
-            {(row, index) => <View testID={sectionID(row())}><If when={row().entry} else={<View class={index() > 0 ? 'px-3 pt-4 pb-1' : 'px-3 pt-2.5 pb-1'}><Text class="font-semibold text-muted-foreground" style={{ fontSize: 12, lineHeight: 16 }}>{row().title}</Text></View>}>{() => renderModel(row)}</If></View>}
-          </List>}</Each>
-        </View></If>
-        <If when={!loading() && preferencesReady() && (hasQuery() ? results().length === 0 : groups().length === 0)}><Text class="p-4 text-sm text-muted-foreground">{t('chat.modelControls.noProvidersOrModelsFound')}</Text></If>
+      <If when={blockingError()}>
+        <NativeModelPickerEmpty kind="unavailable" alert testID="model-picker-error"
+          message={t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed')}
+          actionLabel={t('chat.questionDelegate.retry')} actionIcon="refresh" actionTestID="model-picker-retry"
+          actionDisabled={loading() || pending()} onAction={() => { void retry(); }} />
       </If>
-      <If when={tab === 'agent'}><Each of={filteredAgents()}>{agent => {
+      <If when={blockingCatalogEmpty()}>
+        <NativeModelPickerEmpty kind="empty" testID="model-picker-empty"
+          message={t(tab === 'model' ? 'chat.modelControls.emptyCatalog' : 'chat.modelControls.emptyAgents')}
+          actionLabel={tab === 'model' && props.onOpenProviders ? t('chat.modelControls.addNewProvider') : t('chat.questionDelegate.retry')}
+          actionIcon={tab === 'model' && props.onOpenProviders ? 'add' : 'refresh'}
+          actionTestID={tab === 'model' && props.onOpenProviders ? 'model-picker-open-providers' : 'model-picker-retry'}
+          actionDisabled={loading() || pending()}
+          onAction={() => { if (tab === 'model' && props.onOpenProviders) props.onOpenProviders(); else void retry(); }} />
+      </If>
+      <If when={searchEmpty()}>
+        <NativeModelPickerEmpty kind="search" testID="model-picker-search-empty"
+          message={t(tab === 'model' ? 'chat.modelControls.noProvidersOrModelsFound' : 'commandPalette.empty.noResults')}
+          actionLabel={t('chat.modelControls.clearSearch')} actionIcon="close" actionTestID="model-picker-clear-search"
+          onAction={() => { if (current()) updateSearch(''); }} />
+      </If>
+      <If when={showingModels() && rows().length > 0}><View class="bg-card rounded-2xl overflow-hidden pb-1.5">
+        {/* A list keeps its reading position when rows change, so each query starts with a new one at the top. */}
+        <Each of={[search().trim()]}>{() => <List viewport="parent" ref={node => { if (node) modelList = node; }} each={rows()} keyExtractor={row => row.key} estimatedItemSize={modelRowHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>
+          {(row, index) => <View testID={sectionID(row())}><If when={row().entry} else={<View class={index() > 0 ? 'px-3 pt-4 pb-1' : 'px-3 pt-2.5 pb-1'}><Text class="font-semibold text-muted-foreground" style={{ fontSize: 12, lineHeight: 16 }}>{row().title}</Text></View>}>{() => renderModel(row)}</If></View>}
+        </List>}</Each>
+      </View></If>
+      <If when={tab === 'agent' && !blockingEmpty() && !searchEmpty()}><Each of={filteredAgents()}>{agent => {
         const name = text(agent().name), id = draft ? name : text(agent().id) || name;
         const selected = () => selection().agent === id;
         return <Button testID={`model-agent-${id}`} class={'p-3 flex-row items-start gap-2 rounded-xl border ' + (selected() ? 'bg-card border-primary' : 'border-border/40')}
@@ -313,7 +342,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
           <NativeAgentAvatar name={name} size={18} /><View class="flex-1 gap-1.5"><Text style={{ color: nativeAgentAccent(name), fontSize: 14, lineHeight: 18, fontWeight: '600' }}>{draftAgentLabel(agent())}</Text><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19 }}>{text(agent().description)}</Text></View>
           <If when={selected()}><Icon name="check" size={16} /></If>
         </Button>;
-      }}</Each><If when={!loading() && filteredAgents().length === 0}><Text class="p-4 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></If>
+      }}</Each></If>
     </Scroll>
     </View>
   </View>;

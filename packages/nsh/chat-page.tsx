@@ -34,6 +34,7 @@ import {
   botCreationContext,
   mountedChats,
   nav,
+  openAppResourceFile,
   openChat,
   openResourceFile,
   resourceConnectionClear,
@@ -97,7 +98,7 @@ import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { createPageOperations } from './page-operations';
 import { SessionResourceSheet } from './resource-navigation';
-import { resourceParent, resourcePath, resourceWithin } from './resources-model';
+import { directResourcePreviewKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
 import { NativeSessionComposer } from './session-composer';
@@ -451,7 +452,7 @@ export function Chat(props: ChatPageProps) {
     if (!lane?.scope || !linkCurrent()) return;
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
-    else if (link?.kind === 'file') void run(async () => openResourceFile(link.path, props.target.directory, link.line), { current: linkCurrent });
+    else if (link?.kind === 'file') void run(async () => openAppResourceFile(link.path, props.target.directory, link.line), { current: linkCurrent });
   }
 
   // 2. Mediator: overlays, search, resize, voice flags, and BTW lifecycle.
@@ -758,8 +759,11 @@ export function Chat(props: ChatPageProps) {
   }
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
     if (!session) {
-      if (path === undefined) nav.push({ kind: 'files', directory, path: directory });
-      else openResourceFile(path, directory, targetLine);
+      if (path === undefined) { nav.push({ kind: 'files', directory, path: directory }); return; }
+      const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
+      if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
+      if (directResourcePreviewKind(absolute)) { openChatResource({ directory: root, path: absolute, targetLine }); return; }
+      openResourceFile(path, directory, targetLine);
       return;
     }
     const root = resourcePath(directory), absolute = path === undefined ? undefined : resourcePath(path.startsWith('/') ? path : root + '/' + path);
@@ -1510,6 +1514,7 @@ export function Chat(props: ChatPageProps) {
                     onOpenChange={setComposerSelectionPicker}
                     onDismissing={restoreModelKeyboard}
                     onClosed={restoreModelKeyboard}
+                    onOpenProviders={remote ? undefined : () => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }}
                     onModelWrite={pending => { pendingModelWrite = pending; }}
                     onSelection={authority => {
                       headerSelection.set(authority);
@@ -1595,6 +1600,7 @@ export function Chat(props: ChatPageProps) {
             active={chat.active()}
             connectionExit={owner => resourceConnectionClear.register(pageRoute, owner)}
             onClose={() => { if (overlays.sessionResource() === file) overlays.sessionResource.set(null); }}
+            onError={() => showChatError('mobile.files.error.readUnavailable')}
             onOpen={path => {
               if (sameRuntimeScope(file.expectedHost, app.runtimeScope()) && resourceWithin(path, file.directory)) {
                 openChatResource({ directory: file.directory, path });

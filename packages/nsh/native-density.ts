@@ -93,11 +93,11 @@ export function nativeLayoutDensity(padding = 100, os?: string) {
       popup: { padding: 12 * scale },
       toggle: { minHeight: Math.max(44, 48 * scale), gap: 12 * scale },
       choiceLabel: { paddingHorizontal: 8 * scale }, options: { gap: 12 * scale },
-      option: { padding: 12 * scale, gap: 4 * scale, minHeight: 36 },
+      option: { paddingHorizontal: 15, paddingVertical: 12 * controlScale, gap: 10 * controlScale, minHeight: 44 },
       transport: { paddingHorizontal: 14 * scale, paddingVertical: 12 * scale, gap: 8 * scale },
       chips: { gap: 4 * scale }, chip: { minHeight: Math.max(36, 36 * scale), paddingHorizontal: 8 * scale },
       radio: { minHeight: Math.max(36, 52 * scale), paddingHorizontal: 14 * scale, paddingVertical: 12 * scale, gap: 8 * scale },
-      preview: { marginTop: 8 * scale, padding: 8 * scale, gap: 6 * scale },
+      preview: { padding: 12, gap: 8, borderRadius: 14 },
     },
     chat: {
       transcript: { paddingHorizontal: 12 * scale, paddingTop: 26, gap: 20 * scale },

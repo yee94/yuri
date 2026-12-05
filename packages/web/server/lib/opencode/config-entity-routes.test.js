@@ -390,6 +390,55 @@ describe('provider catalog route', () => {
     const response = await request(app).get('/api/config/catalog/providers').expect(502);
     expect(JSON.stringify(response.body)).not.toContain('sentinel');
   });
+
+  it('falls back to the global provider catalog when a deleted worktree directory is not found', async () => {
+    const app = express();
+    const providers = vi.fn(async () => ({ data: [{ id: 'openai', name: 'OpenAI' }] }));
+    const models = vi.fn(async () => ({ data: [{ id: 'gpt-5.4', providerID: 'openai', name: 'GPT 5.4' }] }));
+    const modelDefault = vi.fn(async () => ({ data: { id: 'gpt-5.4', providerID: 'openai', name: 'GPT 5.4' } }));
+    createOpencodeClient.mockReturnValue({
+      provider: { list: providers },
+      model: { list: models, default: modelDefault },
+    });
+    registerConfigEntityRoutes(app, {
+      ...createDependencies(vi.fn()),
+      resolveProjectDirectory: async () => ({ directory: null, error: 'Directory not found' }),
+    });
+
+    const response = await request(app)
+      .get('/api/config/catalog/providers?directory=%2Fdeleted%2Fworktree')
+      .expect(200);
+
+    expect(providers).toHaveBeenCalledWith(undefined);
+    expect(models).toHaveBeenCalledWith(undefined);
+    expect(modelDefault).toHaveBeenCalledWith(undefined);
+    expect(response.body.providers[0].models['gpt-5.4'].id).toBe('gpt-5.4');
+  });
+
+  it('keeps HTTP 400 for non-directory or denied paths and retries globally on upstream LocationNotFoundError', async () => {
+    const invalidApp = express();
+    registerConfigEntityRoutes(invalidApp, {
+      ...createDependencies(vi.fn()),
+      resolveProjectDirectory: async () => ({ directory: null, error: 'Specified path is not a directory' }),
+    });
+    await request(invalidApp).get('/api/config/catalog/providers?directory=%2Fetc%2Fhosts').expect(400);
+
+    const raceApp = express();
+    const providers = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Location not found'), { _tag: 'LocationNotFoundError' }))
+      .mockResolvedValueOnce({ data: [{ id: 'openai', name: 'OpenAI' }] });
+    const models = vi.fn(async () => ({ data: [{ id: 'gpt-5.4', providerID: 'openai', name: 'GPT 5.4' }] }));
+    createOpencodeClient.mockReturnValue({
+      provider: { list: providers },
+      model: { list: models, default: vi.fn(async () => ({ data: null })) },
+    });
+    registerConfigEntityRoutes(raceApp, createDependencies(vi.fn()));
+
+    const response = await request(raceApp).get('/api/config/catalog/providers?directory=%2Frace').expect(200);
+    expect(providers).toHaveBeenNthCalledWith(1, { location: { directory: '/repo' } });
+    expect(providers).toHaveBeenNthCalledWith(2, undefined);
+    expect(response.body.providers[0].models['gpt-5.4'].id).toBe('gpt-5.4');
+  });
 });
 
 describe('agent and command mutation logging', () => {

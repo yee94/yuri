@@ -28,11 +28,13 @@ import { t, language } from './i18n';
 import { nativeChatTextStyle, nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
 import { GuiAppsLoading, GuiPreviewContent } from './gui-apps-sheet';
+import { guiFileHint, primeGuiFileHints, recordGuiFile } from './gui-file-hints';
 import { createResourceGuiFile, type ResourceGuiState } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import type { ResourceRetirementOwner } from './resource-retirement';
 import { id, record, type ContactAttachment } from './model';
-import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceKind, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
+import { DirectResourcePreview } from './direct-resource-preview';
+import { directResourcePreviewKind, resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceKind, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
 
 const browserIconAction = 'size-10 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
 const browserTitleStyle = () => ({ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1, textOverflow: 'ellipsis' as const });
@@ -41,7 +43,7 @@ export type ResourcesBrowserProps = { directory: string; workspaceDirectories?: 
 
 function createResourceNavigation(root: string, initialPath?: string) {
   const path = initialPath ? resourcePath(initialPath) : '';
-  return { root, directory: signal(root), search: signal(''), preview: signal(path && path !== root && resourceWithin(path, root) ? path : '') };
+  return { root, directory: signal(root), search: signal(''), preview: signal(path && path !== root && resourceWithin(path, root) ? path : ''), directPreview: signal('') };
 }
 
 function workspaceResourceRoots(root: string, members: readonly string[] | undefined): string[] {
@@ -81,7 +83,7 @@ function WorkspaceResourcesBrowser(props: ResourcesBrowserProps & { initial: Res
     return <ResourcesBrowserOwner {...props} active={current()} navigation={navigation}
       sessionId={currentRoot === props.initial.root ? props.sessionId : undefined} retirementOwner={owner => { child = owner; }}
       rootChoices={choices} selectRoot={next => {
-        if (current() && next !== currentRoot && navigations.has(next) && !navigation.preview()) selected.set(next);
+        if (current() && next !== currentRoot && navigations.has(next) && !navigation.preview() && !navigation.directPreview()) selected.set(next);
       }} />;
   }}</Each>;
 }
@@ -145,11 +147,15 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
   const request = props.remote ? bindRemoteRequest(expectedHost, props.remote) : bindRequest(expectedHost), generation = epoch();
   let retiring = false, previewOwner: ResourceRetirementOwner | undefined;
   const active = () => !retiring && !!expectedHost && generation === epoch() && sameRuntimeScope(expectedHost, app.runtimeScope()) && props.active !== false && lifecycle() === 'active';
-  const { root, directory, search, preview } = props.navigation;
+  const { root, directory, search, preview, directPreview } = props.navigation;
   const entries = signal<ResourceEntry[]>([]), busy = signal(true), error = signal('');
+  const browserNotice = signal<ToastMessage | null>(null);
+  const sheetPresenter = props.sheetClose && platform.os === 'ios' ? id() : undefined;
+  const sheetPresenterReady = signal(false);
   const fence = resourceFence(epoch);
   const searching = () => !!search().trim();
   const parent = () => searching() ? null : resourceParent(directory(), root);
+  let directOwner: ResourceRetirementOwner | undefined;
   function resetListing() {
     fence.cancel();
     entries.set([]);
@@ -160,7 +166,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
     if (path === directory()) return;
     resetListing(); search.set(''); directory.set(path);
   }
-  props.retirementOwner?.({ retire: async () => { retiring = true; fence.cancel(); await previewOwner?.retire(); } });
+  props.retirementOwner?.({ retire: async () => { retiring = true; fence.cancel(); await Promise.all([previewOwner?.retire(), directOwner?.retire()]); } });
   cleanup(() => { retiring = true; fence.cancel(); });
   async function load() {
     if (!active()) return;
@@ -182,13 +188,19 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
     cleanup(() => { clearTimeout(timer); fence.cancel(); });
   });
   function open(entry: ResourceEntry) {
-    if (!active() || !resourceWithin(entry.path, root)) return;
+    if (!active() || directPreview() || !resourceWithin(entry.path, root)) return;
     if (entry.isDirectory) openDirectory(entry.path);
+    else if (directResourcePreviewKind(entry.path)) { props.onOpen?.(entry.path); directPreview.set(entry.path); }
     else { props.onOpen?.(entry.path); preview.set(entry.path); }
   }
   async function follow(path: string) {
-    if (!active() || path === preview() || !resourceWithin(resourcePath(path), root)) return;
+    if (!active() || path === preview() || directPreview() || !resourceWithin(resourcePath(path), root)) return;
     const from = preview();
+    if (directResourcePreviewKind(path)) {
+      props.onOpen?.(path);
+      directPreview.set(path);
+      return;
+    }
     if (props.sheetClose || props.rootChoices) await previewOwner?.retire();
     if (active() && preview() === from) { props.onOpen?.(path); preview.set(path); }
   }
@@ -198,6 +210,18 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
     <View class={busy() ? 'animate-spin' : undefined}><Icon name="refresh" color={browserIconColor()} /></View>
   </Button>;
   return <View class="flex-1 bg-background">
+    <NativeToast testID="resource-browser-toast" active={active()} message={browserNotice()} />
+    <If when={!!sheetPresenter}>{() => {
+      sheetPresenterReady.set(false);
+      return <ResourceHTMLPresentationAnchor config={{ owner: sheetPresenter!, expectedHost }} closing={false} closeAttempt={0}
+        style={{ position: 'absolute', width: 0, height: 0 }} accessible={false} onReady={event => { if (event.owner === sheetPresenter) sheetPresenterReady.set(true); }} />;
+    }}</If>
+    <Each of={directPreview() ? [directPreview()] : []}>{path => <DirectResourcePreview kind="file" directory={root} path={path()} remote={props.remote}
+      expectedHost={expectedHost} active={active()} presentationOwner={sheetPresenter} presentationReady={() => sheetPresenterReady()}
+      retirementOwner={value => { directOwner = value; }}
+      onClose={() => { if (directPreview() === path()) directPreview.set(''); }}
+      onFallback={() => { if (directPreview() === path()) { directPreview.set(''); preview.set(path()); } }}
+      onError={title => browserNotice.set({ kind: 'error', title })} />}</Each>
     <Each of={preview() ? [preview()] : []}>{path => <ResourcePreviewOwner kind="file" directory={root} path={path()} sessionId={props.sessionId} remote={props.remote} expectedHost={expectedHost} active={props.active}
       sheetClose={props.sheetClose} speech={props.speech} retirementOwner={value => { previewOwner = value; }} onClose={() => preview.set('')}
       onOpen={path => { void follow(path).catch(cause => error.set(String(cause))); }} />}</Each>
@@ -347,10 +371,19 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const inlineOwner = fs() && sheetClose ? viewerOwner : undefined;
   const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
   const inlineTicket = signal<string | null>(null);
+  const hintHost = inlineOwner && expectedHost
+    ? remote ? [expectedHost.hostID, remote.hubId, remote.hostId, remote.instanceId].join(':') : expectedHost.hostID : undefined;
+  if (hintHost) void primeGuiFileHints(hintHost);
+  // A plugin-owned kind (or one not yet answered) never flashes its source; a known
+  // non-plugin kind renders exactly like an ordinary file preview.
+  const guiLoading = () => waitingForGui() && !inlineTicket() && !!hintHost && guiFileHint(hintHost, name()) !== 'source';
   if (inlineOwner) cleanup(host.on('plugins.preview.sheet', value => {
     const event = record(value);
     if (event.inlineOwner !== inlineOwner || typeof event.ticket !== 'string') return;
-    if (event.open === true && active() && waitingForGui()) inlineTicket.set(event.ticket);
+    if (event.open === true && active() && waitingForGui()) {
+      inlineTicket.set(event.ticket);
+      if (hintHost) recordGuiFile(hintHost, name(), true);
+    }
     else if (event.open === false && inlineTicket() === event.ticket) inlineTicket.set(null);
   }));
   const gui = fs() ? createResourceGuiFile({ expectedHost, active, changed: value => {
@@ -359,7 +392,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (value.failed) guiResolution.set('failed');
     else if (value.matched) guiResolution.set('matched');
     else if (value.preparing) guiResolution.set('preparing');
-  }, unmatched: () => { if (!disposed) guiResolution.set('unmatched'); }, capture: scope => {
+  }, unmatched: () => {
+    if (disposed) return;
+    guiResolution.set('unmatched');
+    if (hintHost) recordGuiFile(hintHost, name(), false);
+  }, capture: scope => {
     if (!appearanceScope) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
     return bindNativeGuiPluginPreview({ expectedHost: scope, appearanceScope, appearance: nativeAppearance.current(), systemMode: colorScheme(),
       locale: language() === 'system' ? locale() : language(), t, identify: id, isCurrent: active, inlineOwner,
@@ -386,7 +423,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       .catch(cause => { media.closing = undefined; throw cause; });
     return media.closing;
   }
-  const watcher = props.kind === 'file' ? createResourceWatcher({ current: active, identity: sourceKey, available: () => !busy() && !waitingForGui(),
+  const watcher = props.kind === 'file' ? createResourceWatcher({ current: active, identity: sourceKey, available: () => !busy() && !inlineTicket(),
     stat: () => statFile(props.path), read: readContent, failed: cause => error.set(String(cause)) }) : undefined;
   function retire(): Promise<void> {
     if (retired) return Promise.resolve();
@@ -477,7 +514,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         waitingForGui.set(false);
         if (guiState().preparing || guiState().matched || guiState().failed) void gui?.close(true).catch(() => {});
       }
-      if (!waitingForGui() && !content()) void load();
+      // Source reads alongside GUI matching, as on Web; only a GUI match replaces it.
+      if (!content()) void load();
     });
   });
   async function perform(action: string, owner?: ResourceHtmlDialog) {
@@ -656,7 +694,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       renderImage={rasterRenderer()} retirementOwner={owner => { imageViewer = owner; }} />;
   };
   return <View class="flex-1">
-    <If when={!waitingForGui()}>
+    <If when={!inlineTicket() && !guiLoading()}>
     <NativeToast testID="resource-speech-toast" active={active()} message={speechNotice()} />
     <If when={!!sheetPresenter && (playback() || rich())}>{() => {
       sheetPresenterReady.set(false);
@@ -691,7 +729,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       message={sheetClose ? t('mobile.files.error.readUnavailable') : error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
     {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}
     </If>
-    <If when={waitingForGui()}>
+    <If when={!!inlineTicket() || guiLoading()}>
       <Each of={inlineTicket() ? [inlineTicket()!] : []}>{ticket =>
         <GuiPreviewContent testID="resource-gui-inline" ticket={ticket()} class="flex-1" />
       }</Each>

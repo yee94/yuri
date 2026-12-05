@@ -213,3 +213,78 @@ test('new-session picker uses the same branded overflow page and search clear, t
     'expect(app.shows("id:model-picker-error")).toBe(false);',
   ]);
 }, 75_000);
+
+test('unavailable catalog renders centered SVG banner and retry action without stray rail or search-empty copy, then recovers on retry', () => {
+  const unavailableHost = path.join(temporary, 'unavailable-host.js');
+  writeFileSync(unavailableHost, `export function createHost() {
+    let providerCalls = 0;
+    return { call(name, input) {
+      if (name === 'fixture.nativeModal') return false;
+      if (name !== 'runtime.request') throw new Error('Unexpected bridge call');
+      const pathname = input.path.split('?')[0];
+      if (pathname === '/api/config/catalog/providers') {
+        if (++providerCalls === 1) return { status: 400, body: { error: 'Directory not found' } };
+        return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: { current: { id: 'current', name: 'Recovered model' } } }] } };
+      }
+      if (pathname === '/api/config/settings') return { status: 200, body: { favoriteModels: [], recentModels: [] } };
+      if (pathname === '/api/session/test-session') return { status: 200, body: { id: 'test-session', model: { providerID: 'fixture', id: 'current' }, agent: 'build' } };
+      throw new Error('Unexpected picker wire ' + pathname);
+    } };
+  }`);
+  run([
+    'await app.press("id:open-model");',
+    'await app.waitFor("id:model-picker-empty-artwork");',
+    'expect(app.shows("id:model-picker-error")).toBe(true);',
+    'expect(app.shows("id:model-picker-retry")).toBe(true);',
+    'expect(app.shows("id:model-rail-all")).toBe(false);',
+    'expect(app.shows("id:model-search")).toBe(false);',
+    'expect(app.texts()).not.toContain("No providers or models match your search.");',
+    'await app.press("id:model-picker-retry");',
+    'await app.waitFor("id:model-fixture-current");',
+    'expect(app.shows("id:model-picker-error")).toBe(false);',
+    'expect(app.shows("id:model-rail-all")).toBe(true);',
+  ], unavailableHost);
+}, 75_000);
+
+test('empty catalog shows centered SVG illustration with add-provider guidance action and no search-empty copy', () => {
+  const emptyHost = path.join(temporary, 'empty-host.js');
+  writeFileSync(emptyHost, `export function createHost() {
+    return { call(name, input) {
+      if (name === 'fixture.nativeModal') return false;
+      if (name !== 'runtime.request') throw new Error('Unexpected bridge call');
+      const pathname = input.path.split('?')[0];
+      if (pathname === '/api/config/catalog/providers') return { status: 200, body: { schemaVersion: 1, providers: [] } };
+      if (pathname === '/api/config/settings') return { status: 200, body: { favoriteModels: [], recentModels: [] } };
+      if (pathname === '/api/session/test-session') return { status: 200, body: { id: 'test-session', model: {}, agent: 'build' } };
+      throw new Error('Unexpected picker wire ' + pathname);
+    } };
+  }`);
+  run([
+    'await app.press("id:open-model");',
+    'await app.waitFor("id:model-picker-empty-artwork");',
+    'expect(app.shows("id:model-picker-empty")).toBe(true);',
+    'expect(app.shows("id:model-picker-open-providers")).toBe(true);',
+    'expect(app.shows("id:model-rail-all")).toBe(false);',
+    'expect(app.shows("id:model-search")).toBe(false);',
+    'expect(app.texts()).not.toContain("No providers or models match your search.");',
+    'await app.press("id:model-picker-open-providers");',
+    'await app.waitFor("id:fixture-providers-opened");',
+  ], emptyHost);
+}, 75_000);
+
+test('search with no matches shows centered SVG illustration and clear-search action that restores models', () => {
+  run([
+    'await app.press("id:open-model");',
+    'await app.waitFor("id:model-fixture-current");',
+    'await app.type("id:model-search", "zzz-nonexistent-model");',
+    'await app.waitFor("id:model-picker-search-empty");',
+    'expect(app.shows("id:model-picker-empty-artwork")).toBe(true);',
+    'expect(app.shows("id:model-picker-clear-search")).toBe(true);',
+    'expect(app.shows("id:model-rail-all")).toBe(false);',
+    'expect(app.shows("id:model-search")).toBe(true);',
+    'await app.press("id:model-picker-clear-search");',
+    'await app.waitFor("id:model-fixture-current");',
+    'expect(app.value("id:model-search")).toBe("");',
+    'expect(app.shows("id:model-rail-all")).toBe(true);',
+  ]);
+}, 75_000);

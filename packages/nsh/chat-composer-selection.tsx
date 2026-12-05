@@ -74,6 +74,7 @@ export function NativeComposerSelection(props: {
   onDismissing?: () => void;
   onSelection?: (authority: Row) => void;
   onModelWrite?: (pending: Promise<boolean> | undefined) => void;
+  onOpenProviders?: () => void;
 }) {
   const operations = createPageOperations(() => props.active, props.target.remote);
   const selected = signal<Row>({}), agents = signal<Row[]>([]), error = signal('');
@@ -83,10 +84,12 @@ export function NativeComposerSelection(props: {
   const ready = signal(false), pending = signal(false), labelVisible = signal(false);
   const scope = { ...props.target };
   let catalogScope: string | undefined, selectionKey: string | undefined;
-  let modelWrites = Promise.resolve(true), preferencesWrites = Promise.resolve(), latestModelWrite = 0;
+  type ModelPick = { next: Row; ref: ModelRef; agent: string; operation: ReturnType<typeof captureHostOperation>; catalog: ReturnType<typeof createNewSessionCatalog> };
+  let modelFlight: Promise<boolean> | undefined, wantedModel: ModelPick | null = null, preferencesWrites = Promise.resolve(), modelLane = 0;
   const sheet = createModelPickerSheet(() => props.onOpenChange(null), platform.os === 'android');
   // A committed swipe closes the intent early; its content stays until the sheet is gone.
   const leaving = signal<'model' | 'agent' | null>(null);
+  let openProvidersAfterClose = false;
   const shown = () => props.active ? props.open ?? leaving() : null;
   effect(() => { if (!sheet.native && props.open === null) sheet.reset(); });
   let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false;
@@ -139,7 +142,7 @@ export function NativeComposerSelection(props: {
       const lane = operations.capture();
       const nextScope = JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
       if (nextScope !== catalogScope) {
-        modelWrites = Promise.resolve(true); preferencesWrites = Promise.resolve(); latestModelWrite++;
+        modelFlight = undefined; wantedModel = null; preferencesWrites = Promise.resolve(); modelLane++;
         optimisticModel.set(null); props.onModelWrite?.(undefined); error.set(''); agents.set([]);
         catalogScope = nextScope;
         selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]);
@@ -250,10 +253,14 @@ export function NativeComposerSelection(props: {
         leaving.set(null);
         if (props.open !== null) return;
         if (sheet.native) sheet.reset();
+        const openProviders = openProvidersAfterClose; openProvidersAfterClose = false;
         props.onClosed?.();
+        if (openProviders && current()) props.onOpenProviders?.();
       }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
       <If when={shown() !== null}>
-        <ChatModels target={props.target} initialTab={shown() || 'model'} embedded sheet={sheet} sessionSelection={shown() === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
+        <ChatModels target={props.target} initialTab={shown() || 'model'} embedded sheet={sheet} sessionSelection={shown() === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined}
+          onOpenProviders={props.onOpenProviders ? () => { if (!current()) return; openProvidersAfterClose = true; props.onOpenChange(null); } : undefined}
+          onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>
     </Sheet>
   </NativeComposerSelectionControls>;

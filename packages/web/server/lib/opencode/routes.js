@@ -748,7 +748,9 @@ export const registerOpenCodeRoutes = (app, dependencies) => {
   app.get('/api/config/providers/sources', async (req, res) => {
     try {
       const resolved = await resolveProjectDirectory(req);
-      if (resolved.error) return res.status(400).json({ error: 'Invalid directory' });
+      if (resolved.error && resolved.error !== 'Directory not found' && resolved.error !== 'Directory parameter or active project is required') {
+        return res.status(400).json({ error: 'Invalid directory' });
+      }
       return res.json(await readProviderSources(resolved.directory || undefined));
     } catch {
       return res.status(502).json({ error: 'Unable to read provider sources' });

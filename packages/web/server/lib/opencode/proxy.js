@@ -1435,5 +1435,65 @@ export const registerOpenCodeProxy = (app, deps) => {
       res.off('close', abort);
     }
   });
+  const GLOBAL_FALLBACK_CATALOG_PATHS = new Set(['/agent', '/command', '/config']);
+  app.use('/api', async (req, res, next) => {
+    if (req.method !== 'GET' || !GLOBAL_FALLBACK_CATALOG_PATHS.has(req.path)) return next();
+    const upstreamPath = toUpstreamOpenCodeApiPath(req.url);
+    const parsedUrl = new URL(upstreamPath, 'http://opencode.invalid');
+    const headers = forwardRequestHeaders(req);
+    const hasDirectoryScope = parsedUrl.searchParams.has('location[directory]')
+      || parsedUrl.searchParams.has('directory')
+      || Boolean(headers['x-opencode-directory']);
+    if (!hasDirectoryScope) return next();
+
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    req.once('aborted', abort);
+    res.once('close', abort);
+    try {
+      let response = await fetch(buildOpenCodeUrl(upstreamPath, ''), {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+        redirect: 'manual',
+      });
+      let body = Buffer.from(await response.arrayBuffer());
+      if (response.status === 404) {
+        let isLocationNotFound = false;
+        try {
+          const parsed = JSON.parse(body.toString('utf8'));
+          isLocationNotFound = parsed?._tag === 'LocationNotFoundError';
+        } catch {
+          // Non-JSON 404 keeps the original upstream response.
+        }
+        if (isLocationNotFound) {
+          parsedUrl.searchParams.delete('location[directory]');
+          parsedUrl.searchParams.delete('directory');
+          const globalPath = `${parsedUrl.pathname}${parsedUrl.search}`;
+          const globalHeaders = { ...headers };
+          delete globalHeaders['x-opencode-directory'];
+          delete globalHeaders['x-opencode-directory-encoding'];
+          response = await fetch(buildOpenCodeUrl(globalPath, ''), {
+            method: 'GET',
+            headers: globalHeaders,
+            signal: controller.signal,
+            redirect: 'manual',
+          });
+          body = Buffer.from(await response.arrayBuffer());
+        }
+      }
+      if (res.writableEnded || res.destroyed) return;
+      res.status(response.status);
+      applyForwardProxyResponseHeaders(response.headers, res);
+      res.end(body);
+    } catch (error) {
+      if (!controller.signal.aborted && !req[PROXY_TIMEOUT_MARKER]) {
+        sendProxyErrorResponse(res, isProxyTimeoutError(error) ? 504 : 503);
+      }
+    } finally {
+      req.off('aborted', abort);
+      res.off('close', abort);
+    }
+  });
   app.use('/api', apiProxy);
 };

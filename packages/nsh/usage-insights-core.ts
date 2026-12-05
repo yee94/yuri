@@ -1,10 +1,12 @@
 import type { ProviderResult, QuotaProviderId } from '../ui/src/types/quota';
 import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
 import type {
+  UsageAnalyticsBucket,
   UsageAnalyticsCurrency,
   UsageAnalyticsGroupBy,
   UsageAnalyticsRange,
   UsageAnalyticsResponse,
+  UsageAnalyticsSeriesItem,
 } from '../ui/src/types/usageAnalytics';
 import { createSettingsLaneOwner, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 import { createSettingsUsage, usageAccountRows, type UsageState } from './settings-usage-core';
@@ -57,6 +59,15 @@ export function formatInsightsCurrency(usd: number, currency: UsageAnalyticsCurr
   return `${symbol}${amount.toFixed(4)}`;
 }
 
+export function localeDefaultUsageCurrency(activeLocale: string): UsageAnalyticsCurrency {
+  return /^zh\b/i.test(activeLocale) ? 'CNY' : 'USD';
+}
+
+/** An explicit in-page currency choice wins over the language default everywhere usage spend is shown. */
+export function resolveUsageDisplayCurrency(activeLocale: string, preference: UsageAnalyticsCurrency | null | undefined): UsageAnalyticsCurrency {
+  return preference === 'USD' || preference === 'CNY' ? preference : localeDefaultUsageCurrency(activeLocale);
+}
+
 /** Ultra-compact spend label (<=5 chars) sized cleanly for the 62pt circular Usage Tab orb. */
 export function formatInsightsCompactOrbCurrency(usd: number, currency: UsageAnalyticsCurrency): string {
   const safe = Number.isFinite(usd) ? Math.max(0, usd) : 0;
@@ -102,6 +113,31 @@ export function formatInsightsShare(share: number): string {
   if (pct === 0) return '0%';
   if (pct < 1) return '<1%';
   return `${Math.round(pct)}%`;
+}
+
+export interface UsageSeriesShare {
+  key: string;
+  label: string;
+  costUsd: number;
+  share: number;
+}
+
+/** Per-series spend over the whole range, in series order; empty for the ungrouped `total` series. */
+export function summarizeSeriesShares(buckets: readonly UsageAnalyticsBucket[], series: readonly UsageAnalyticsSeriesItem[]): UsageSeriesShare[] {
+  if (series.length === 0 || (series.length === 1 && series[0]?.key === 'total')) return [];
+  let grand = 0;
+  const totals = series.map((item) => {
+    let sum = 0;
+    for (const bucket of buckets) sum += bucket.breakdown?.[item.key]?.costUsd ?? 0;
+    grand += sum;
+    return sum;
+  });
+  return series.map((item, index) => ({
+    key: item.key,
+    label: item.label,
+    costUsd: totals[index] ?? 0,
+    share: grand > 0 ? (totals[index] ?? 0) / grand : 0,
+  }));
 }
 
 export function orderQuotaCards(results: readonly ProviderResult[], savedOrder: unknown): QuotaCard[] {
