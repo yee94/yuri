@@ -2399,6 +2399,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.attachmentsTooLarge': '附件过大，无法发送。请减少图片数量或大小。',
   'chat.chatInput.toast.sendAttachmentsFailed': '发送附件失败。请尝试更少文件或更小图片。',
   'chat.chatInput.toast.messageSendFailed': '消息发送失败，附件已恢复。',
+  'chat.chatInput.toast.resendFailedFirst': '请先重新发送或编辑未发送的消息。',
+  'chat.message.sendFailedRetryAria': '消息未发送，点按重新发送',
   'chat.chatInput.toast.sendStatusUnknown': '消息发送状态未知，请检查后重试。',
   'chat.chatInput.toast.queueOperationFailed': '队列操作失败。',
   'chat.chatInput.toast.queueOperationStatusUnknown': '队列操作状态未知，服务端状态将自动刷新。',

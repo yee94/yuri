@@ -2393,6 +2393,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.attachmentsTooLarge": "Os anexos são grandes demais para enviar. Tente reduzir a quantidade ou o tamanho das imagens.",
   "chat.chatInput.toast.sendAttachmentsFailed": "Não foi possível enviar os anexos. Tente com menos arquivos ou imagens menores.",
   "chat.chatInput.toast.messageSendFailed": "A mensagem não pôde ser enviada. Os anexos foram restaurados.",
+  "chat.chatInput.toast.resendFailedFirst": "Primeiro reenvie ou edite a mensagem não enviada.",
+  "chat.message.sendFailedRetryAria": "Mensagem não enviada. Toque para reenviar",
   "chat.chatInput.toast.sendStatusUnknown": "Status da mensagem desconhecido. Verifique e tente novamente.",
   "chat.chatInput.toast.queueOperationFailed": "Falha na operação da fila.",
   "chat.chatInput.toast.queueOperationStatusUnknown": "O status da operação da fila é desconhecido. O estado do servidor será atualizado automaticamente.",

@@ -2434,6 +2434,8 @@ export const dict = {
   'chat.chatInput.toast.attachmentsTooLarge': 'Attachments are too large to send. Please try reducing the number or size of images.',
   'chat.chatInput.toast.sendAttachmentsFailed': 'Failed to send attachments. Try fewer files or smaller images.',
   'chat.chatInput.toast.messageSendFailed': 'Message failed to send. Attachments restored.',
+  'chat.chatInput.toast.resendFailedFirst': 'Resend or edit the unsent message first.',
+  'chat.message.sendFailedRetryAria': 'Message not sent. Tap to resend',
   'chat.chatInput.toast.sendStatusUnknown': 'Message status unknown. Please check and try again.',
   'chat.chatInput.toast.queueOperationFailed': 'Queue operation failed.',
   'chat.chatInput.toast.queueOperationStatusUnknown': 'Queue operation status is unknown. Server state will refresh automatically.',

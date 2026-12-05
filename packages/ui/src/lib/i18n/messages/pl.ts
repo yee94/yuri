@@ -1605,6 +1605,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.reloadSucceeded': 'Konfiguracja przeładowana',
   'chat.chatInput.toast.reloadFailed': 'Nie udało się przeładować konfiguracji',
   'chat.chatInput.toast.messageSendFailed': 'Nie udało się wysłać wiadomości. Załączniki zostały przywrócone.',
+  'chat.chatInput.toast.resendFailedFirst': 'Najpierw wyślij ponownie lub edytuj niewysłaną wiadomość.',
+  'chat.message.sendFailedRetryAria': 'Nie wysłano wiadomości. Stuknij, aby wysłać ponownie',
   'chat.chatInput.toast.sendStatusUnknown': 'Stan wiadomości jest nieznany. Sprawdź i spróbuj ponownie.',
   'chat.chatInput.toast.queueOperationFailed': 'Operacja kolejki nie powiodła się.',
   'chat.chatInput.toast.queueOperationStatusUnknown': 'Stan operacji kolejki jest nieznany. Stan serwera odświeży się automatycznie.',

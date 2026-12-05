@@ -2393,6 +2393,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.attachmentsTooLarge": "Вкладені файли завеликі для надсилання. Спробуйте зменшити кількість або розмір зображень.",
   "chat.chatInput.toast.sendAttachmentsFailed": "Не вдалося надіслати вкладення. Спробуйте зменшити кількість файлів або зображень.",
   "chat.chatInput.toast.messageSendFailed": "Не вдалося надіслати повідомлення. Вкладення відновлено.",
+  "chat.chatInput.toast.resendFailedFirst": "Спершу надішліть ще раз або відредагуйте ненадіслане повідомлення.",
+  "chat.message.sendFailedRetryAria": "Повідомлення не надіслано. Торкніться, щоб надіслати ще раз",
   "chat.chatInput.toast.sendStatusUnknown": "Стан повідомлення невідомий. Перевірте та повторіть спробу.",
   "chat.chatInput.toast.queueOperationFailed": "Не вдалося виконати операцію з чергою.",
   "chat.chatInput.toast.queueOperationStatusUnknown": "Стан операції з чергою невідомий. Стан сервера оновиться автоматично.",

@@ -30,7 +30,7 @@ if (process.argv.includes('--worker')) {
   for (const key of Object.keys(process.env)) if (/^(YURI_|OPENCODE_)/.test(key)) delete process.env[key];
   Object.assign(process.env, { HOME: config.root, XDG_CONFIG_HOME: path.join(config.root, 'config'),
     XDG_DATA_HOME: path.join(config.root, 'data'), XDG_STATE_HOME: path.join(config.root, 'state'),
-    YURI_DATA_DIR: path.join(config.root, 'hub'), YURI_RUNTIME: 'desktop', NODE_ENV: 'development',
+    YURI_DATA_DIR: path.join(config.root, 'hub'), YURI_RUNTIME: 'ssh-remote', NODE_ENV: 'development',
     YURI_SKIP_OPENCODE_START: 'true', OPENCODE_HOST: config.upstream,
     YURI_WEIXIN_ENABLED: '0', YURI_CHANNELS_ENABLED: '0' });
   let gcCount = 0; let majorGcCount = 0;

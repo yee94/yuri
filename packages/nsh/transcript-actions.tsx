@@ -58,6 +58,22 @@ export function NativeProvisionalUserActions(props: { message: () => Message; co
   </View>;
 }
 
+/** Footer of a prompt that never reached the Host: only local actions apply, with the same geometry as `NativeMessageActions`. */
+export function NativeFailedUserActions(props: { message: () => Message; editDisabled?: boolean; onEdit: () => void }) {
+  const iconSize = platform.os === 'android' ? 14 : 16;
+  const copied = signal(false);
+  effect(() => { props.message().id; copied.set(false); });
+  return <View class="gap-2">
+    <View testID={`history-actions-${props.message().id}-failed`} class="flex-row items-center justify-end gap-2">
+      <If when={!!props.message().time?.created}><NativeUserTimestamp created={props.message().time!.created!} /></If>
+      <Button testID={`history-edit-${props.message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={props.editDisabled} onPress={props.onEdit}><Icon name="edit" size={iconSize} color={token('muted-foreground')} /></Button>
+      <If when={!!props.message().text}>
+        <Button testID={`history-copy-${props.message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} onPress={() => { void Clipboard.writeText(props.message().text).then(() => copied.set(true), () => {}); }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={token('muted-foreground')} /></Button>
+      </If>
+    </View>
+  </View>;
+}
+
 /** Keep mounted with the chat (not inside the hidden reverted tail) to retain redo. */
 export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; speech?: NativeSpeech; provisional?: boolean; concealed?: boolean; class?: string; style?: ViewStyle }) {
   const binding = computed(() => {

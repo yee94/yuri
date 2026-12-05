@@ -36,7 +36,6 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   const request = remoteOperation?.request ?? captureHostRequest();
   const directory = draft?.directory ?? target!.directory;
   let alive = true, attempt = 0;
-  let retryOperation: (() => Promise<void>) | undefined;
   cleanup(() => { alive = false; attempt++; });
   const current = () => alive && epoch() === generation && (!remoteOperation || remoteOperation.current()) && (!props.draft || props.active() && props.draft.current());
   const sessionSelection = props.sessionSelection;
@@ -143,8 +142,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   const displayVariant = (entry: PickerModel, showProvider = false) => resolveVariant(entry, showProvider && !sameModel(entry, selectedModel()));
   const persistPreference = catalog.persistPreference;
   async function toggleFavorite(entry: PickerModel) {
-    if (!current() || pending() || loading() || !preferencesReady() || retryOperation) return;
-    pending.set(true); error.set(''); retryOperation = undefined;
+    if (!current() || pending() || loading() || !preferencesReady()) return;
+    pending.set(true); error.set('');
     const remembered = modelRefs(preferences().favoriteModels).find(ref => sameModel(ref, entry))?.variant ?? modelRefs(preferences().recentModels).find(ref => sameModel(ref, entry))?.variant;
     const variant = sameModel(entry, selectedModel()) ? selectedModel().variant : remembered;
     const ref = { providerID: entry.providerID, modelID: entry.modelID, ...(variant ? { variant } : {}) };
@@ -152,9 +151,19 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
     catch (cause) { if (current()) { error.set(cause instanceof Error ? cause.message : String(cause)); await load(true); } }
     finally { if (current()) pending.set(false); }
   }
+  // Recents are bookkeeping: they outlive the sheet, never hold it open and never surface an error.
+  const detached = () => epoch() === generation && (!remoteOperation || remoteOperation.current());
+  function rememberRecent(model: { providerID: string; id: string; variant?: string }) {
+    const ref: ModelRef = { providerID: text(model.providerID), modelID: text(model.id), ...(text(model.variant) ? { variant: text(model.variant) } : {}) };
+    const agent = text(selection().agent);
+    void (async () => {
+      if (!draft) memory.set(await variantMemory.save(agent, ref, detached));
+      await persistPreference('recent', ref, detached, request);
+    })().catch(() => {});
+  }
   async function save(body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) {
-    if (!current() || pending() || loading() || !selectionReady() || retryOperation) return;
-    pending.set(true); error.set(''); retryOperation = undefined;
+    if (!current() || pending() || loading() || !selectionReady()) return;
+    pending.set(true); error.set('');
     try {
       if (draft) {
         if (body.agent && record(agents().find(row => row.name === body.agent)?.model).modelID && !catalog.providersReady()) {
@@ -163,7 +172,15 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
           if (catalog.error()) throw new Error(t('common.unavailable'));
         }
         const previous = draft.selection();
-        await draft.select(body.agent ? agentDraftSelection(previous, body.agent, agents(), providers(), true) : { ...previous, ...body });
+        const selecting = draft.select(body.agent ? agentDraftSelection(previous, body.agent, agents(), providers(), true) : { ...previous, ...body });
+        if (body.model) {
+          // A model pick is optimistic: a rejected write leaves the previous selection in place without a notice.
+          const model = body.model;
+          void selecting.then(() => rememberRecent(model), () => {});
+          props.onDone();
+          return;
+        }
+        await selecting;
       } else if (target?.kind === 'session') {
         await request(`${sessionPath(target.id, body.model ? 'model' : 'agent')}?${query(directory)}`, 'POST', body);
       } else if (target) {
@@ -176,35 +193,18 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
         });
       }
       if (!current()) return;
-      if (body.model) {
-        const ref: ModelRef = { providerID: text(body.model.providerID), modelID: text(body.model.id), ...(text(body.model.variant) ? { variant: text(body.model.variant) } : {}) };
-        // The model is already saved. A failed recent-list write retries only that write.
-        const agent = text(selection().agent);
-        retryOperation = async () => {
-          if (!draft) {
-            const saved = await variantMemory.save(agent, ref, current);
-            if (!current()) return;
-            memory.set(saved);
-          }
-          await persistPreference('recent', ref);
-          if (current()) props.onDone();
-        };
-        await retryOperation(); retryOperation = undefined;
-      } else props.onDone();
+      if (body.model) rememberRecent(body.model);
+      props.onDone();
     } catch (cause) {
       if (current()) { error.set(cause instanceof Error ? cause.message : String(cause)); await load(true); }
     } finally { if (current()) pending.set(false); }
   }
   async function retry() {
     if (!current() || pending() || loading()) return;
-    if (!retryOperation) { await load(); return; }
-    pending.set(true); error.set('');
-    try { await retryOperation(); retryOperation = undefined; }
-    catch (cause) { if (current()) error.set(cause instanceof Error ? cause.message : String(cause)); }
-    finally { if (current()) pending.set(false); }
+    await load();
   }
   const selectModel = (entry: PickerModel, variant?: string) => {
-    if (!current() || pending() || loading() || !selectionReady() || !preferencesReady() || retryOperation) return;
+    if (!current() || pending() || loading() || !selectionReady() || !preferencesReady()) return;
     chatPressFeedback();
     if (sessionSelection) sessionSelection.choose({ providerID: entry.providerID, modelID: entry.modelID, variant });
     else void save({ model: { providerID: entry.providerID, id: entry.modelID, ...(variant ? { variant } : {}) } });
@@ -225,7 +225,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       <View class="mx-1 px-2 rounded-lg flex-row items-center gap-1.5 hover:bg-accent" classList={{ 'bg-accent': pressed() }}>
         <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-w-0 flex-1 flex-row items-center disabled:opacity-40"
           style={{ minHeight: showProvider() ? 66 : 52, paddingVertical: 8 }}
-          disabled={pending() || loading() || !selectionReady() || !!retryOperation} onPress={() => selectModel(entry(), resolveVariant(entry(), showProvider()))}>
+          disabled={pending() || loading() || !selectionReady()} onPress={() => selectModel(entry(), resolveVariant(entry(), showProvider()))}>
           <View class="min-w-0 flex-1 gap-0.5">
             <If when={showProvider()}><Text class="text-muted-foreground" style={{ fontSize: metaSize, lineHeight: 15, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
             <View class="flex-row items-center gap-1.5">
@@ -248,7 +248,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
         </Button></If>
         <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={16} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
       </View>
-      <If when={expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={variant => selectModel(entry(), variant)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
+      <If when={expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={pending() || loading() || !selectionReady()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={variant => selectModel(entry(), variant)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
     </View>;
   };
   const sectionID = (row: PickerRow) => row.section === 'favorite' ? 'model-favorites' : row.section === 'recent' ? 'model-recents' : row.section === 'provider' ? `model-provider-group-${row.providerID}` : undefined;
@@ -295,7 +295,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
     </Scroll></If>
     <Scroll testID="model-results" ref={node => { modelScroll = node; }} class="flex-1" contentClass="gap-2" contentStyle={{ paddingBottom: scrollBottomPadding() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined}
       onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
-      <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
+      <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady()} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
       <If when={hasRail()}>
         <If when={rows().length > 0}><View class="bg-card rounded-2xl overflow-hidden pb-1.5">
           {/* A list keeps its reading position when rows change, so each query starts with a new one at the top. */}

@@ -194,14 +194,9 @@ if (isDev) {
 // provider auth without a one-time seed copy. Dev still isolates XDG so local
 // HMR work does not write into the user's production OpenCode DB.
 if (isPreviewDesktop || isDev) {
-  const isolatedRoot = path.join(app.getPath('userData'), 'yuri-data');
-  if (!process.env.YURI_DATA_DIR?.trim()) {
-    process.env.YURI_DATA_DIR = isolatedRoot;
-  }
-  const dataDir = process.env.YURI_DATA_DIR;
-  if (!process.env.YURI_MANAGED_PROCESS_REGISTRY?.trim()) {
-    process.env.YURI_MANAGED_PROCESS_REGISTRY = path.join(dataDir, 'managed-opencode');
-  }
+  const dataDir = path.join(app.getPath('userData'), 'yuri-data');
+  process.env.YURI_DATA_DIR = dataDir;
+  process.env.YURI_MANAGED_PROCESS_REGISTRY = path.join(dataDir, 'managed-opencode');
   if (isDev) {
     if (!process.env.XDG_DATA_HOME?.trim()) {
       process.env.XDG_DATA_HOME = path.join(dataDir, 'xdg-data');

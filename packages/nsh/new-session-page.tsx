@@ -93,7 +93,9 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
     }
     catch { notice.set({ kind: 'error', title: t('common.unavailable') }); }
   }
-  open(props.remote?.project ?? props.project, props.remote?.directory ?? props.directory, props.remote);
+  // Same default as the WebView draft: active project, then the first one. Only when the caller picked nothing.
+  const defaultProject = !props.project && !props.directory && !props.remote ? app.projects().find(project => project.id === app.activeProjectId()) ?? app.projects()[0] : undefined;
+  open(props.remote?.project ?? props.project ?? defaultProject, props.remote?.directory ?? props.directory, props.remote);
   async function changeProject(project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) {
     const previous = ownership();
     if (!current() || switching() || !previous || previous.owner.phase() !== 'draft' || previous.owner.submitting()) return;

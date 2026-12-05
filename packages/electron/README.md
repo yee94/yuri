@@ -484,6 +484,8 @@ Preview isolates **Yuri** app state so it can run beside the installed release a
 
 **Dev** (`electron:dev`) still isolates XDG under its own `userData` so HMR work does not write into the production OpenCode DB; it seeds auth/config once from the shared tree.
 
+Dev and Preview always use their profile-local `yuri-data` and managed process registry, even when launched with inherited paths. A device paired to release keeps the release Relay identity. Pair development devices with the Dev or Preview app explicitly.
+
 Regenerate preview icons after changing the production mark:
 
 ```bash
@@ -655,7 +657,7 @@ Use an explicit override when testing a different OpenCode CLI build or when a u
 | `YURI_OPENCODE_CLI_VERSION` / `YURI_OPENCODE2_VERSION` | Optional exact stable 2.x packaging override; otherwise resolves latest stable 2.x. Verification uses the override or staged binary, never a separately fetched release. SSH installs independently resolve latest stable 2.x. |
 | `YURI_TARGET_ARCH` | Explicit desktop package architecture (`x64` or `arm64`); Linux requires it to match the native host |
 | `YURI_DESKTOP_PROFILE` | Packaging profile: unset/`release` (CI default) or `preview` (local side-by-side QA build; distinct identity, PREVIEW icon, isolated Yuri data dir). Prefer `bun run electron:build:preview` for local Desktop packages. |
-| `YURI_DATA_DIR` | Yuri server data root. Preview/dev set this under Electron `userData` when unset so they do not share `~/.config/yuri` with the release app. |
+| `YURI_DATA_DIR` | Yuri server data root. Dev and Preview derive it from their own Electron `userData` directory. |
 | `YURI_DESKTOP_NOTIFY=true` | Enables desktop notification flow in the web server |
 | `YURI_SKIP_API_COMPRESSION=true` | Defaulted by Desktop to reduce local CPU overhead |
 | `OPENCODE_HOST` / `OPENCODE_PORT` / `OPENCODE_SKIP_START` | Connect Desktop to an external OpenCode server instead of starting one locally |

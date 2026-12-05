@@ -145,16 +145,14 @@ test('Chinese context has no number-unit whitespace and uses the mobile metadata
     'expect(app.spanStyle("id:model-provider-group-fixture >> text:40万 ctx").fontSize).toBe(12);',
   ]);
 }, 75_000);
-test('recent-write failure restores authoritative selection and retry never resends the successful model write', () => {
+test('a failed recent-write closes the sheet silently and never resends the successful model write', () => {
   run([
     'await app.press("id:open-model");',
     'await app.waitFor("id:model-recents >> id:model-other-second");',
     'await app.press("id:model-recents >> id:model-other-second");',
-    'await app.waitFor("id:model-picker-error");',
-    'expect(app.texts().join("\\n")).not.toMatch(/Retry recent only/);',
-    'await app.waitUntil(() => app.enabled("id:model-picker-retry"));',
-    'await app.press("id:model-picker-retry");',
     'await app.waitFor("id:open-model");',
+    'expect(app.shows("id:model-picker-error")).toBe(false);',
+    'expect(app.texts().join("\\n")).not.toMatch(/Retry recent only/);',
   ]);
 }, 75_000);
 test('agent sheet has no model tab and writes agent independently', () => {
@@ -168,7 +166,7 @@ test('agent sheet has no model tab and writes agent independently', () => {
     'await app.waitFor("id:open-agent");',
   ]);
 }, 75_000);
-test('overflow has seven inline variants plus Default, a full secondary list, back and close; choosing retries recents only', () => {
+test('overflow has seven inline variants plus Default, a full secondary list, back and close; choosing closes without waiting on recents', () => {
   run([
     'await app.press("id:open-model");',
     'await app.waitFor("id:model-provider-openai");',
@@ -187,14 +185,12 @@ test('overflow has seven inline variants plus Default, a full secondary list, ba
     'await app.waitFor("id:model-search");',
     'await app.press("id:model-effort-openai-overflow-more");',
     'await app.press("id:model-variant-option-ultra");',
-    'await app.waitFor("id:model-picker-error");',
-    'expect(app.texts().join("\\n")).not.toMatch(/Retry recent only/);',
-    'await app.waitUntil(() => app.enabled("id:model-picker-retry"));',
-    'await app.press("id:model-picker-retry");',
     'await app.waitFor("id:open-model");',
+    'expect(app.shows("id:model-picker-error")).toBe(false);',
+    'expect(app.texts().join("\\n")).not.toMatch(/Retry recent only/);',
   ]);
 }, 75_000);
-test('new-session picker uses the same branded overflow page, search clear and recent-write retry without session writes', () => {
+test('new-session picker uses the same branded overflow page and search clear, then closes without session writes', () => {
   run([
     'await app.press("id:open-new-model");',
     'await app.waitFor("id:model-provider-openai");',
@@ -213,8 +209,7 @@ test('new-session picker uses the same branded overflow page, search clear and r
     'await app.waitFor("id:new-session-selection-search");',
     'await app.press("id:model-effort-openai-overflow-more");',
     'await app.press("id:model-variant-option-ultra");',
-    'await app.waitUntil(() => app.shows("id:model-picker-retry") && app.enabled("id:model-picker-retry"));',
-    'await app.press("id:model-picker-retry");',
     'await app.waitFor("id:open-new-model");',
+    'expect(app.shows("id:model-picker-error")).toBe(false);',
   ]);
 }, 75_000);

@@ -39,7 +39,7 @@ export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active:
         </View>
       </Button>
     </View>
-    <If when={snapshot().loaded && (failed() || !groups().length)}>
+    <If when={snapshot().loaded && !groups().length}>
       <Text class="pb-2 text-xs text-muted-foreground">{t(failed() ? 'settings.providers.quota.loadFailed' : 'header.services.noRateLimits')}</Text>
     </If>
     <Each of={groups()} key={group => group.id}>{group => <View class="py-2.5 gap-2">

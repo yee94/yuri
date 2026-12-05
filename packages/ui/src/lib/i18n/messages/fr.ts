@@ -2135,6 +2135,8 @@ export const dict = {
   'chat.chatInput.toast.attachmentsTooLarge': 'Les pièces jointes sont trop volumineuses pour être envoyées. Veuillez essayer de réduire le nombre ou la taille des images.',
   'chat.chatInput.toast.sendAttachmentsFailed': 'Échec de l\'envoi des pièces jointes. Essayez moins de fichiers ou des images plus petites.',
   'chat.chatInput.toast.messageSendFailed': 'Le message n\'a pas pu être envoyé. Pièces jointes restaurées.',
+  'chat.chatInput.toast.resendFailedFirst': 'Renvoyez ou modifiez d’abord le message non envoyé.',
+  'chat.message.sendFailedRetryAria': 'Message non envoyé. Touchez pour renvoyer',
   'chat.chatInput.toast.sendStatusUnknown': 'État du message inconnu. Veuillez vérifier et réessayer.',
   'chat.chatInput.toast.queueOperationFailed': 'L’opération sur la file d’attente a échoué.',
   'chat.chatInput.toast.queueOperationStatusUnknown': 'L’état de l’opération sur la file d’attente est inconnu. L’état du serveur sera actualisé automatiquement.',

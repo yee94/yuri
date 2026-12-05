@@ -54,7 +54,7 @@ export const app = {
   runtimeScope: signal<RuntimeScope | null>(null),
   hostDisplayRevision: signal(0),
   notificationCatalog: notificationCatalogState,
-  projects: signal<Project[]>([]), sessions: signal<Session[]>([]), bots: signal<Row[]>([]), tasks: signal<Row[]>([]),
+  projects: signal<Project[]>([]), activeProjectId: signal<string | null>(null), sessions: signal<Session[]>([]), bots: signal<Row[]>([]), tasks: signal<Row[]>([]),
   botsEnabled: signal(false),
   tab: signal(0), error: signal(''), loading: signal(false), online: signal(false), connectionsReady: signal(false), authExpired: signal(false), relayAuthFailed: signal(false), everConnectedForHost: signal(false),
 };
@@ -220,7 +220,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       else if (changed || authorizationChanged) chatAuthorityRetirements.forEach(retire => retire('host'));
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
       if (changed || authorizationChanged) {
-        app.projects.set([]); app.sessions.set([]); app.bots.set([]); app.botsEnabled.set(false); app.tasks.set([]);
+        app.projects.set([]); app.activeProjectId.set(null); app.sessions.set([]); app.bots.set([]); app.botsEnabled.set(false); app.tasks.set([]);
         app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
       }
       app.online.set(false); app.loading.set(false);
@@ -291,7 +291,7 @@ export async function refresh() {
         const raw = record(unwrap(await request('/api/config/settings')));
         if (!Array.isArray(raw.projects) || raw.partial === true || raw.complete === false || raw.projects.some(value => !text(record(value).id) || !text(record(value).path))) throw new Error('Invalid projects catalog');
         const value = projectsFrom(raw);
-        if (started === generation && !switching) { app.projects.set(value); catalogSources.projects = value; }
+        if (started === generation && !switching) { app.projects.set(value); app.activeProjectId.set(text(raw.activeProjectId) || null); catalogSources.projects = value; }
         if (connectivityCurrent()) batch(() => {
           app.authExpired.set(false);
           app.relayAuthFailed.set(false);
@@ -521,6 +521,15 @@ export function runtimeLifecycle() {
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
 type NativePromptDispatch = { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' };
+/** Display payload of an unsent prompt; staged attachments keep their device URI until the upload replaces them. */
+export function promptPreview(submission: Submission, draftRevision: number): NativePromptDispatch {
+  const files = submission.compiled?.files ?? submission.files;
+  const body = deliverAttachmentCitations(submission.compiled?.text ?? submission.text, submission.files);
+  return { id: submission.id, text: messageWithComposerQuotes(submission.quotes ?? [], body), draftRevision, delivery: submission.delivery,
+    files: files.map(file => file.kind !== 'contact' && localAttachmentURI(file.uri)
+      ? { uri: file.uri, ...(file.name === undefined ? {} : { name: file.name }) }
+      : sessionFiles([file])[0]!) };
+}
 export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
   onDraftCaptured?: (revision: number, text: string, queuing: boolean) => void;
   onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
@@ -1826,6 +1835,34 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     })().finally(() => { if (recoveryFlight === flight) recoveryFlight = undefined; });
     recoveryFlight = flight; return flight;
   }
+  function pendingPreview() {
+    const pending = pendingSend();
+    if (!pending) return null;
+    try { return promptPreview(pending, durable.draftRevision()); } catch { return null; }
+  }
+  /** Return a failed, never-dispatched prompt to the composer. An unknown result stays pending because the Host may already hold it. */
+  async function editPendingSend() {
+    const lane = operationLane, current = () => laneCurrent(lane);
+    await durable.whenReady();
+    const pending = pendingSend();
+    if (!current() || !pending || pending.uncertain || sending() || queueEdit() || pending.command || pending.inputMode === 'shell') return false;
+    const original = pending.references;
+    if (!original) return false;
+    const typed = draft();
+    batch(() => {
+      if (typed !== pending.text) {
+        // Keep anything typed after the failed send below the restored message.
+        const extra = typed.trim() && typed.trim() !== original.text.trim() ? `${original.text ? '\n' : ''}${typed}` : '';
+        durable.setDocument({ text: original.text + extra, references: original.references, scope: durable.scope });
+      }
+      const present = attachments();
+      const restored = pending.files.filter(file => !present.some(value => sameAttachment(value, file)));
+      if (restored.length) attachments.set([...restored, ...present]);
+      pendingSend.set(null);
+    });
+    await durable.flush();
+    return current();
+  }
   async function loadCommands(lane = operationLane) {
     const request = lane.request, current = () => laneCurrent(lane);
     if (!current() || target.kind !== 'session') return;
@@ -1945,14 +1982,8 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       });
       if (options.onPromptPreview && target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell'
         && !submission.command && !submission.uncertain && (newInput || retryPending) && foreground()) {
-        const files = submission.compiled?.files ?? submission.files;
-        if (!files.some(file => file.kind !== 'contact' && localAttachmentURI(file.uri))) {
-          try {
-            const body = deliverAttachmentCitations(submission.compiled?.text ?? submission.text, submission.files);
-            options.onPromptPreview({ id: submission.id, text: messageWithComposerQuotes(submission.quotes ?? [], body),
-              files: sessionFiles(files), draftRevision: draftAtStart, delivery: submission.delivery });
-          } catch { /* Presentation cannot prevent send preparation. */ }
-        }
+        // Staged attachments preview from their device copies; upload continues behind the optimistic message.
+        try { options.onPromptPreview(promptPreview(submission, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
       }
       if (pendingModelWrite && newInput && !goalPanel && submission.delivery === 'steer' && submission.inputMode === 'normal') {
         if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
@@ -2583,5 +2614,5 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     };
   }
   if (!detached) cleanup(dispose);
-  return { title, captureOperation, initialHistoryPending, historyDisplayable, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, pendingInboxAdmission, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion, retainFirstSend, dispose };
+  return { title, captureOperation, initialHistoryPending, historyDisplayable, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, pendingInboxAdmission, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion, retainFirstSend, dispose };
 }

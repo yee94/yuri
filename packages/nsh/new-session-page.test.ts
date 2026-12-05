@@ -48,8 +48,9 @@ beforeEach(async () => {
 afterEach(async () => { harness.stops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await receipt?.release(); await flush(); vi.useRealTimers(); });
 
 /** Actual production page callbacks, not an NSH renderer/layout simulation. */
-async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget) {
+async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget, unpicked?: { projects: Array<typeof project>; active: string | null }) {
   const api = await import('./new-session'), model = await import('./model'), state = await import('./state');
+  if (unpicked) { state.app.projects.set(unpicked.projects); state.app.activeProjectId.set(unpicked.active); }
   const mobileControls = await import('../ui/src/components/chat/mobileControlsUtils'), touchGestures = await import('../ui/src/lib/touch-gestures/tap');
   const pickerHelpers = await import('./chat-models-helpers'), starters = await import('./new-session-ui-helpers'), selection = await import('./new-session-selection');
   const density = await import('./native-density');
@@ -156,7 +157,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const js = transpile(sourceFile);
   const exports: { NativeNewSessionPage?: (props: Record<string, unknown>) => Node } = {};
   vm.runInNewContext(js, { exports, ...ports }, { filename: 'new-session-page.tsx' });
-  const props = { project, remote, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
+  const props = { project: unpicked ? undefined : project, remote, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
   const root = exports.NativeNewSessionPage!(props);
   if (waitForRestore) await owners[0]!.owner.ready;
   const cache = new Map<Node['type'], Map<unknown, unknown>>();
@@ -193,6 +194,19 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
 }
 
 describe('new-session production page callback boundary', () => {
+  it('defaults an unpicked draft to the active project, then to the first project like the WebView draft', async () => {
+    const other = { id: 'q', name: 'Other', path: '/other' };
+    const active = await pageFixture(() => [], undefined, true, undefined, { projects: [project, other], active: 'q' });
+    try { expect(active.owners[0].owner.project).toMatchObject({ id: 'q', path: '/other' }); expect(active.owners[0].owner.directory).toBe('/other'); } finally { active.unmount(); }
+    const first = await pageFixture(() => [], undefined, true, undefined, { projects: [project, other], active: 'gone' });
+    try { expect(first.owners[0].owner.project).toMatchObject({ id: 'p', path: '/repo' }); } finally { first.unmount(); }
+  });
+
+  it('keeps an unpicked draft empty when the catalog has no projects', async () => {
+    const page = await pageFixture(() => [], undefined, true, undefined, { projects: [], active: null });
+    try { expect(page.owners[0].owner.project.id).toBe(''); expect(page.owners[0].owner.directory).toBe(''); } finally { page.unmount(); }
+  });
+
   it('opens the composer without a loading label while the draft and model choices are pending', async () => {
     const storage = Promise.withResolvers<null>();
     const agents = Promise.withResolvers<unknown[]>();
