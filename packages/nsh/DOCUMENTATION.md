@@ -43,8 +43,8 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `settings-preferences-fields.tsx` / `settings-preferences-preview-visibility.ts` | Chat 三类偏好的纯展示与 Scroll-content 实测交集；唯一预览 clock 只在当前页面、真实可见且系统允许动态效果时运行，不拥有读写、receipt 或导航；合同见 `tests/settings-preferences-fields-contract.md` |
 | `settings-sessions*.ts*` / `settings-preferences-device*.ts` / `settings-voice-catalog*.ts*` | Sessions 的 CLI/browser/passkey 独立区块、设备内 Chat 偏好和真实 say/原生声音目录；root、Chat 与 Swift 已接线，系统认证与设备验收边界见 `tests/settings-sessions-preferences-voice-contract.md` |
 | `settings-github*.ts*` / `settings-git-credentials*.ts*` | GitHub 多账户、Host 设备授权/取消、exact OAuth 删除与 discovered 身份 metadata 导入；状态机及验证边界见 `tests/settings-github/README.md` |
-| `settings-about*.ts*` / `ios/DiagnosticsBridge.swift` | 三版本、Host 更新确认/执行/进度/恢复、默认关闭的有界安全 runtime 事件日志与分享 |
-| `settings-client-update.tsx` / `settings-about-update-view.tsx` / `scripts/build-ota-sdk.mjs` | 客户端签名更新、设备 Beta 偏好，以及客户端和 Host 共用的原生更新半浮层。iOS／Android 共用 NSH 0.8.0 的验签、冷启动试运行和回退，兼容性按原生壳代际隔离。配置与分发见 [README](README.md#生产-ota) |
+| `settings-about*.ts*` / `ios/DiagnosticsBridge.swift` | 三版本、Host 更新确认/执行/进度/恢复、默认关闭的有界安全 runtime 事件日志与分享。`settings-about-release.ts` 为更新半浮层补只读版本信息：Host 报告不支持自动更新时，按 Host 同款 npm dist-tags 规则和设备 Beta 偏好显示可用版本；Host 计划或签名客户端清单缺少 notes 时，从目标版本标签的 CHANGELOG 截取当前版本之后到目标版本的条目。这些信息只用于展示，执行仍只认 Host 计划和签名清单；读取失败时显示检查失败，不显示为已是最新 |
+| `settings-client-update.tsx` / `settings-about-update-view.tsx` / `scripts/build-ota-sdk.mjs` | 客户端签名更新、设备 Beta 偏好，以及客户端和 Host 共用的原生更新半浮层。iOS／Android 共用 NSH 0.8.0 的验签、冷启动试运行和回退，兼容性按原生壳代际隔离。配置与分发见 [README](README.md#生产-ota)。根布局挂载 `NativeClientUpdateNotice`：每次进程启动、离开 splash 且在前台时静默检查一次（不提示「已是最新」或检查失败）。有可用更新时显示常驻顶部 Toast，「更新」打开同一半浮层并直接开始下载或打开安装入口，「忽略」按版本记在设备 Storage，同一版本不再提示 |
 | `connection-editor*.ts*` / `ios/connection-editor.swift` | 已保存连接提供一个编辑入口，同页显示名称和地址，使用导航栏保存和脏稿离页保护。改名仅写元数据，替换地址沿用原生重新授权和版本检查 |
 | `blocking.tsx` | 原生权限确认、条件表单、输入校验和答案提交 |
 | `question-delegate.tsx` / `question-delegate-model.ts` | 本地会话问题卡片的自动托管：按连接保留 Host `/api/question-auto-delegate` 快照（与 Web 共用 `lib/questionAutoDelegateData.ts` 合并规则），由根事件流的 `yuri:question-auto-delegate-changed` 与流重开触发回读。倒计时放在卡片底栏左侧，与 Web 一样是一行秒数文字加一条逐渐缩短的细进度条（原生动画驱动），不单独占行；点选、输入框聚焦／输入／组字、切换问题、复制、忽略和提交都会暂停倒计时，暂停后整块隐藏。Host 提交中、结果待确认或已处理时锁定手动提交；自动答复成功后在会话内用短时 Toast 告知。计时和答复由 Host 负责，远程会话与 Web 一样只保留手动答复，Host 没有该接口时不显示倒计时 |
@@ -59,6 +59,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `attachments.ts` / `attachment-pick.ts` / `ios/AttachmentReceiptJournal.swift` | session URI 与携带 generation 的 contact descriptor 隔离、state 原 revision/page/generation adopter、lost ACK 原操作 GET 核对、原 scope 精确退役与重启 metadata write-ahead；复用 NSH 设备存储目录与 Keychain 原授权引用，草稿预览不转换为文件系统路径，详见 `ios/README.md#attachments` |
 | `new-session*.ts*` | 未发送的新会话页面、本地选择与恢复、首次创建 receipt、Chat admission 及导航所有权转移 |
 | `session-composer.tsx` | 普通会话与新会话共用的玻璃输入区、编辑器、原生输入装饰和操作栏。页面传入各自的草稿、语音和发送操作 |
+| `new-session-voice.tsx` | 新会话页的长按说话：复用 Chat 的 `chat-hold-to-talk` 手势状态机、Host ASR 适配器与覆盖层，只在 Host 已开启听写、草稿为空且键盘收起时挂载触摸层。松手发送只在录音期间草稿与附件未变化时执行，其余情况把识别文本写入草稿；页面失活、Host 切换或设置变化会取消录音。点按麦克风仍走系统 `Speech` |
 | `composer*.ts*` | 原生命令、magic 模板、五域引用搜索、范围重定位与发送编译 |
 | `composer-references.ts#normalizeNativeReferenceDeletion` / `composer-reference-keyboard-native.ts#beforeChange` | 实际 Input 删除触及已登记引用时扩展为整块删除，既有草稿 owner 同步清 sidecar；控制光标回到删除起点，IME composing 旁路，不改变程序化文本编辑的既有语义 |
 | `native-composer-inline-chips.tsx` / `ios/ComposerInlineChips.swift` / `android/ComposerInlineChipBridge.java` | 原 Input 的引用图标和标签色；iOS 使用 TextKit 定位 overlay，不改变逻辑字符和选区，合同与真实 UIKit 证据见 `tests/composer-inline-chips-uikit/README.md` |
@@ -71,7 +72,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `native-sheet.tsx` / `sheet-presentation.ts` / `ios/SheetPresentation.swift` | iOS 系统 pageSheet、detents、关闭保护与真实 completion；iOS 另以 `onDismissing` 报告关闭已确定、开始退场，`onOpenChange`／`onClose` 时序不变；非 iOS 使用 NSH Sheet |
 | `native-select.tsx` / `select-keyboard.ts` / `native-date-picker.tsx` / `ios/DatePicker.swift` | 系统 Sheet 承载的搜索选择器、键盘导航与系统单日期控件。`NativeSelect` 选中即收起，取消交给 Sheet 的下滑或返回交互 |
 | `native-switch.tsx` / `ios/NativeSwitch.swift` / `android/NativeSwitch.java` | iOS 和 Android 宿主注册系统开关，TSX 持有权威 checked 值，未接受的翻转恢复原值。没有注册该组件的宿主使用 `nsh/base` 的开关。 |
-| `chat-chrome*.ts*` / `ios/ChatHeaderCollapse.swift` | 会话顶栏与底部附属区跟随阅读位置，预览与完整输入框由编辑器焦点控制 |
+| `chat-chrome*.ts*` / `ios/ChatHeaderCollapse.swift` | 会话顶栏与底部附属区跟随阅读位置，预览与完整输入框由编辑器焦点控制。一行预览与完整输入框互换时，`NativeComposerChrome` 用 `animateLayout` 原生弹簧（与欢迎页面板相同参数）驱动真实高度，过渡期间按输入框圆角裁切，看起来是胶囊长高或缩回；减少动态效果或全屏输入框时直接切换 |
 | `chat-header*.ts*` / `chat-session-info.tsx` / `chat-session-usage.tsx` / `ios/ChatHeaderEdge.swift` | 会话顶栏的玻璃标题、返回和工作区菜单。标题胶囊内右端用圆环显示上下文进度，用量未知时只画中性圆环。点击胶囊打开同一个系统半浮层，上方展示项目和工作状态，下方展示上下文用量和供应商 Usage。配额、子会话与工作树快照保存在当前会话操作作用域的内存中，浮层重开时立即展示，过了 10 秒新鲜期就在可交互后后台校验，读取失败保留已确认的数据。显式刷新可跳过配额新鲜期。远程项目通过所属实例读取，并在每次打开时重新确认实时活动状态。子 Agent 导航等待 Sheet 关闭完成，并保留原 Host 与项目归属。 |
 | `chat-mcp*.ts*` | 会话 workspace 的 MCP 状态系统 Sheet、双域读取、连接核验与关闭后新增导航；不是 MCP 设置页的替代实现 |
 | `chat-timeline*.ts*` | 独立 Timeline 系统 Sheet、全文 user 消息搜索、原焦点/分页/历史操作的窄回调装配、pending 与关闭代际；Chat 已装配，UI 回调捕获 presentation/operation 票据，合同见 `tests/chat-timeline-contract.md` |
@@ -152,6 +153,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - `session-work.ts` 按前台 Host 租约维护 OpenCode 活跃会话、子会话归属和 Agent shell 清单。项目与任务行显示自身和后代的运行状态，执行、停止与发送仍读当前会话自己的状态。先读取活跃集合与已启动 Location 的 shell 清单，再在现有产品事件流上合并生命周期，断线后重新读取。运行状态按原始事件序号或时间拒绝旧帧。活跃集合尚未确认时，项目页也用同一生命周期事件更新已有运行标记。父子关系仅在有活跃工作的会话上补读，shell 列表刷新失败时保留原 Location 快照。
 - 产品事件流就绪或重连时，若活跃集合已在读取，合并同一在途期间的刷新请求，随后读取新快照。被取代的请求结果不发布，最新快照继续合并读期间收到的执行事件。任务未读逻辑也接收产品事件流转发的会话生命周期。
 - 打开会话时先展示导航带入的标题。Chat 从已有会话详情读取及同一 Host 的 `session.updated` 完整记录、`session.renamed` 事件采用权威标题。异步总结完成后直接更新顶栏，旧事件和事件之前发起的详情读取不能覆盖已采用的更新。标题更新不触发历史或目录重读，连接恢复后的会话详情读取补齐错过的更新。
+- Chat 轮次头的模型名由 provider 目录标注，消息自带的名字不被信任。进入会话时先用模型选择器已确认的目录作种子；没有种子的本机会话在目录读取完成前只显示模型图标，不画由模型 ID 推出的临时名字，避免名字随目录到达而变化。读取成功后会把完整目录回写共享目录缓存，同一目录、同一授权的后续会话直接带名字打开；读取失败才退回 ID 推导的名字。远程会话不读取目录，沿用 ID 推导的名字。
 - 首页列表的标题来自会话索引快照。目录处于同步中或失败状态时，快照不能删除已有会话或改变任务归档状态，但同一会话中不早于现有行的记录仍会刷新标题等内容。
 - iOS 会话标题胶囊以屏幕中线对齐，与左侧返回键及右侧三点菜单留出间隔。点击标题或内嵌圆环都会打开会话信息半浮层。完整上下文详情继续由「显示上下文用量」命令打开。
 - `chat-background-work.tsx` 位于展开输入区顶部。已脱离前台工具调用的子 Agent 与 shell 才进入胶囊和分组半浮层，子 Agent 头像和文案与移动 Web 共用来源。胶囊预览最多四项，有后台命令时末尾一位显示终端图标。头像与终端图标采用相同的尺寸、贴边轮廓和叠放几何，相邻项横向重叠约 5pt 并交错偏移 1pt。整颗胶囊打开完整任务列表。shell 按最新用户轮次过滤，打开半浮层后才按需读取缺失的命令标签。会话里的子 Agent 工具行在子会话忙碌期间继续显示闪动，即使父工具已经返回。
@@ -185,6 +187,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - 任务列表沿用 Web 的全宽平面行、更多菜单和完成态插画。点击、长按和侧滑共用动作准入：运行、待回答或待授权任务不启动新归档，明确重试才进入已有确认流程；横滑只改变当前行，后一行打开时关闭前一行。分支未加载时显示占位，确认非 Git 才显示项目路径。
 - 普通会话与 WebView 共用 Host 的 `/api/yuri/session-unread`。前台首次连接、产品事件流就绪、客户端或上游重连、未读版本通知触发快照读取。临时错误最多重试两次，期间保留上一份快照。保留挂载的项目与任务页随前台 Host 代际切换未读订阅。后台任务结束后，实时完成标记先显示未读，最多保留 15 秒或直到 Host 接手，数量与已提交记录取最大值。当前打开的会话只确认所见版本，写入失败恢复 Host 标记，显式手动未读保留到再次打开。明确不支持该接口的旧 Host 使用原有本地标记。
 - 任务侧滑读态使用中性 `surface.muted`，归档独立使用 Web `solid-destructive`；全滑第一次越过阈值时由 `nsh/mobile` 给一次中等触感，操作仍在松手后触发。任务「更多」仅改本地内容分组和初始内容高度，继续由 `NativeSheet` 的真实 UIKit dismiss completion 放行已选动作及原目标授权复核。Active 权威空态（含只剩置顶）与 Web 共用插画，CTA 调用 ProjectsHome 已有新建入口。公开会话分享在 Web V2 同样关闭，不用原生单条消息分享替代。
+- 助理会话与 Web 共用 Host 的 `/api/yuri/assistants/:id/contact/read`。前台打开会话并跟随最新消息时，只确认同一转录代际内已加载的可见回复。只读到旧消息、浮层遮挡、历史存在缺口或切到后台时保留未读。已确认的回执在当前连接内去重，失败随现有会话刷新重试，目录通过 Host 的快照和版本通知更新红点。
 - 移动 WebView 和 NSH 的未读、已归档筛选确认无结果后，居中显示同一张任务清单插画和「没有符合条件的任务」。新建会话按钮只出现在进行中的空状态。
 - NSH 的项目首页和 Bot 首次创建引导沿用移动 WebView 的图标与文案。Bot 空对话使用该 Bot 的头像、名称和说明。计划页与单个计划的历史列表共用带历史图标的空状态。文件读取失败和插件应用列表沿用 Web 的预览插画，原有重试动作由各自页面处理。
 - 文件树和任务卡从同一份项目设置读取自定义或自动发现图标的版本，经 `resources.read` 的 `projectIcon` 来源提交项目 ID、版本和当前授权。iOS 和 Android 在原生侧构造固定 `GET /api/projects/:projectId/icon?v=…`，Direct 和 Relay 复用现有认证字节读取。只把 5 MiB 以内、MIME 受限的图片编码交给本地 NSH `Image`。每个授权的同一版本合并读取，使用有限内存缓存，和附件缩略图共用单并发队列。页面被会话覆盖、切到其他 Tab 或同一 Host 的应用切后台时保留已显示的图标，取消该视图对未完成读取的订阅。回到前台仅以新租约继续缺失的图标读取。缺少元数据、请求失败或解码失败时显示已有内置图标。Host、授权或版本变化时切换图标绑定并忽略旧结果。
@@ -336,7 +339,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - iOS 和 Android 共用会话错误呈现。后台读取失败由会话状态处理，已有正文继续可读。OpenCode 执行错误和诊断原文留在状态层，重试状态只显示倒计时和次数。发送、历史读取及面板操作沿用各自的恢复入口和本地化提示。工具正文仍可展开，工具错误诊断不作为独立消息渲染。
 - 会话内 Changes 卡片沿用移动 Web 的主题配色。外层和文件列表分别将主题前景以 5.5% 和 2% 混入背景，在浅色和深色下区分正文、卡片与文件列表。
 - 会话的文件菜单、消息里的项目文件链接和附件、工具打开入口及 Changes 文件预览，使用同一个高位原生半浮层，下拉可直接关闭。从文件列表打开时可返回列表。文件名和预览操作在同一行。HTML 默认内联显示，可切换源码或全屏；GUI 预览失败时，等它完成关闭再使用内置 HTML 渲染。Markdown 直接使用原生文件读取和正文渲染，跳过 GUI 插件发现。预览隐藏 frontmatter，项目内相对图片以 Markdown 文件所在目录为基准，先去掉 URL 查询串和锚点，再解码文件名。配置朗读时显示朗读入口，朗读按渲染后的实体字符匹配段落，并滚动自己的文件视口。
-- 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。Android 会话资源半浮层默认等待当前 Host 的 GUI 文件匹配。命中时在原半浮层挂载同一 ticket 的 WebView，标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
+- 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。iOS 与 Android 的会话资源半浮层默认等待当前 Host 的 GUI 文件匹配，等待期间显示文件标题行和「大 SVG + 一行文字」的准备预览横幅，不先渲染源码。命中时通过 `yuri.gui.previewContent` 在原半浮层挂载同一 ticket 的 WebView（iOS 不再另弹模态），标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
 - 聊天正文中指向当前 Host 文件的 Markdown 蓝链直接打开原生文件半浮层，并保留源码行号。项目目录外的文件以其所在目录为预览范围，仍使用当前 Host 的资源读取授权。
 - 点击「读取文件」图片行优先用工具结果中的内嵌图片打开全屏预览，精简历史按所属消息补读。当前 Host 的会话只有路径时，项目内图片沿用会话文件预览，项目外图片用该文件所在目录打开预览，继续经过 Host 授权和资源 lease。经 Hub 打开的远程会话从其工具结果显示内嵌图片。
 - 文件浏览器沿用移动 Web 的目录标题、关闭／返回／刷新图标、搜索框和带分隔线的单行文件卡片。目录显示箭头，文件显示共享格式的大小，搜索结果显示项目相对路径。原生 List 继续管理可见行与回收。

@@ -41,6 +41,7 @@ observeRuntime(() => {
 - operation 的 opaque identity、状态、版本/渠道/kind、原生 progress 保留；未知 progress 是 indeterminate，不构造百分比。活动时可见/foreground 每两秒检查；离页、后台或 lifetime 失效停止 timer。GET/POST 八秒 deadline 释放锁，迟到响应不能写入另一 Host。
 - POST 失联不能确定未受理：进入 `updateUncertain`，只 GET reconcile，不自动重发。GET 502 仍可提供 operation，但带检查失败；POST 502 绝不是成功。404/501 在重启间隙保留原任务，不能误判 unsupported/succeeded。
 - 失败保留任务。重试必须重新读原渠道的计划，验证 exact version/kind/channel 不变，再次显式确认；新版本替代不被当作“继续原任务”，旧 planId 不重放。成功仅根据 Host 返回的 succeeded，不根据连接中断或时间推断。
+- Host 报告 `supported: false` 时不会返回计划。半浮层打开后，`settings-about-release.ts` 以 Host 的 `currentVersion`（缺失时用 `/api/system/info.yuriVersion`）和本次查询渠道读取 `registry.npmjs.org` 的 `@yuriai/web` dist-tags，选择规则与 Host 的 `selectRegistryRelease` 相同：stable 取 `latest`，beta 取 `latest`/`beta` 中较新的一个，只显示比当前版本更新的版本。更新内容取自 `v<目标版本>` 标签的 CHANGELOG，范围是当前版本之后到目标版本，stable 只保留正式版条目。Host 计划缺少 `releaseNotes` 时，用同一区间的条目补充。结果按 Host、版本和渠道分键，只用于展示，不能提交；读取 dist-tags 失败时显示检查失败。
 
 ## 安全事件 recorder
 

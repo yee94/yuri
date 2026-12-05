@@ -11,6 +11,7 @@ import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { aboutReadResponse, aboutSubmitResponse, aboutUpdateActive, createSettingsAbout, type AboutState, type AboutDependencies } from './settings-about-core';
 import { aboutDiagnosticsCall } from './settings-about-diagnostics';
+import { discoverPublicRelease, readReleaseNotes, type PublicRelease, type ReleaseChannel } from './settings-about-release';
 import { createSettingsClientUpdate } from './settings-client-update';
 import { AboutAction, AboutUpdateSheet } from './settings-about-update-view';
 import { NativeToast, type ToastMessage } from './error-notice';
@@ -57,6 +58,8 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const client = createSettingsClientUpdate(pageCurrent, toast.set, !!props.dependencies);
   const hostOpen = signal(false);
   const displayPlan = signal<NonNullable<NonNullable<AboutState['hostUpdate']['value']>['plan']> | null>(null);
+  const hostRelease = signal<{ key: string; status: 'loading' | 'ready' | 'failed'; release: PublicRelease | null } | null>(null);
+  let hostReleaseToken = 0;
   const updateTask = () => state().hostUpdate.value?.task;
   let watchedTask: string | undefined;
   cleanup(() => controller.dispose());
@@ -103,7 +106,41 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   });
   function closeHost() {
     hostOpen.set(false); displayPlan.set(null); watchedTask = undefined; controller.cancelUpdate();
+    hostReleaseToken++; hostRelease.set(null);
   }
+  /** Display-only public metadata: unsupported Hosts return no plan, and Host plans may omit notes. Never executable. */
+  const hostReleaseQuery = (): { key: string; kind: 'discover' | 'notes'; from: string; to?: string; channel: ReleaseChannel } | null => {
+    if (!hostOpen() || !pageCurrent()) return null;
+    const value = state().hostUpdate.value, from = value?.currentVersion ?? state().host.value?.version;
+    const hostID = props.dependencies?.hostID ?? lifetime.operation()?.scope?.hostID ?? null;
+    if (!from) return null;
+    if (value?.supported === false && !aboutUpdateActive(value)) {
+      const channel = value.channel ?? client.channel();
+      return channel ? { key: JSON.stringify(['discover', hostID, from, channel]), kind: 'discover', from, channel } : null;
+    }
+    const confirmation = state().updateConfirm, plan = confirmation?.plan ?? displayPlan();
+    const channel = confirmation?.channel ?? value?.channel ?? client.channel();
+    if (!plan || plan.releaseNotes || !channel) return null;
+    return { key: JSON.stringify(['notes', hostID, from, plan.version, channel]), kind: 'notes', from, to: plan.version, channel };
+  };
+  effect(() => {
+    const query = hostReleaseQuery();
+    if (!query) return;
+    untracked(() => {
+      if (hostRelease()?.key === query.key) return;
+      const token = ++hostReleaseToken, to = query.to;
+      hostRelease.set({ key: query.key, status: 'loading', release: null });
+      const read = to ? readReleaseNotes(query.from, to, query.channel).then(notes => ({ version: to, notes })) : discoverPublicRelease(query.from, query.channel);
+      void read.then(release => { if (token === hostReleaseToken) hostRelease.set({ key: query.key, status: 'ready', release }); },
+        () => { if (token === hostReleaseToken) hostRelease.set({ key: query.key, status: 'failed', release: null }); });
+    });
+  });
+  const hostReleaseResult = () => {
+    const query = hostReleaseQuery(), result = hostRelease();
+    return query && result?.key === query.key ? { ...result, kind: query.kind } : null;
+  };
+  const hostReleasePending = () => !!hostReleaseQuery() && !['ready', 'failed'].includes(hostReleaseResult()?.status ?? '');
+  const discoveredRelease = () => { const result = hostReleaseResult(); return result?.kind === 'discover' && result.status === 'ready' ? result.release : null; };
   async function checkHost() {
     const op = lifetime.operation();
     if (!op?.current() || !pageCurrent()) return;
@@ -166,11 +203,14 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const hostVersion = () => state().hostUpdate.value?.currentVersion ?? state().host.value?.version ?? unknown();
   const hostConfirmation = () => state().updateConfirm?.plan;
   const hostNotes = () => {
-    const plan = hostConfirmation(), shown = displayPlan(), task = updateTask();
-    if (plan) return plan.releaseNotes || t('settings.yuri.about.hostUpdate.noNotes');
-    if (shown && task?.version === shown.version && task.kind === shown.kind && shown.releaseNotes) return shown.releaseNotes;
+    const plan = hostConfirmation(), shown = displayPlan(), task = updateTask(), discovered = discoveredRelease();
+    const fallback = hostReleaseResult()?.release?.notes, noNotes = hostReleasePending() ? undefined : t('settings.yuri.about.hostUpdate.noNotes');
+    if (plan) return plan.releaseNotes || fallback || noNotes;
+    if (shown && task?.version === shown.version && task.kind === shown.kind && (shown.releaseNotes || fallback)) return shown.releaseNotes || fallback;
     if (task) return t('settings.yuri.about.hostUpdate.noNotes');
+    if (discovered) return discovered.notes || noNotes;
   };
+  const hostReleaseFailed = () => { const result = hostReleaseResult(); return result?.kind === 'discover' && result.status === 'failed'; };
   async function openAboutLink(url: string) {
     if (!pageCurrent()) return;
     try {
@@ -261,12 +301,12 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     </View>
   </Scroll>
     <AboutUpdateSheet open={hostOpen() && pageCurrent()} onClose={closeHost} title={t('settings.yuri.about.hostUpdate.title')}
-      currentVersion={hostVersion()} version={hostConfirmation()?.version ?? updateTask()?.version}
+      currentVersion={hostVersion()} version={hostConfirmation()?.version ?? updateTask()?.version ?? discoveredRelease()?.version}
       description={t('settings.yuri.about.hostUpdate.description')}
       method={hostConfirmation() ? `${state().updateConfirm?.channel} · ${t(`settings.yuri.about.hostUpdate.kind.${hostConfirmation()!.kind}`)}` : undefined}
       notes={hostNotes()} warning={hostConfirmation()?.rollback ? t('settings.yuri.about.hostUpdate.downgrade') : undefined}
       status={updateLabel()} progress={updateTask()?.progress} busy={hostBusy() || state().updateBusy} progressID="about-host-progress"
-      error={state().updateFailed && !state().updateUncertain ? t('settings.yuri.about.hostUpdate.status.failed') : undefined}
+      error={state().updateFailed && !state().updateUncertain ? t('settings.yuri.about.hostUpdate.status.failed') : hostReleaseFailed() ? t('settings.yuri.about.toast.checkFailed') : undefined}
       action={hostConfirmation() ? { label: t('settings.yuri.about.hostUpdate.confirm'), testID: 'about-host-update',
         disabled: hostChecking() || !lifetime.current(), press: () => { void controller.confirmUpdate(); },
       } : updateTask()?.status === 'failed' && !state().updateUncertain ? { label: t('settings.voice.volcengine.retry'), testID: 'about-host-retry',

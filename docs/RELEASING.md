@@ -27,6 +27,7 @@ npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web` 
 | 默认新版本，纯 web 变更（`mode: "ota"`） | 桌面 macOS/Win/Linux + Android APK/AAB + npm + 同版本 OTA。**不上 iOS / TestFlight**。 | `vX.Y.Z-beta.N` | `release.yml`（含 `mobile-native-targets`） |
 | 新版本含原生壳变更（`mode: "native"`，即 break change） | 上行全部 + iOS 内测 TestFlight；端内检测抬 `minShellReleaseVersion` 引导重装 | `vX.Y.Z-beta.N` | `release.yml`（`build_ios` 由 plan mode 决定） |
 | 用户明确只要已装手机 App 的 web 热更、不要任何安装包 | 仅 web bundle OTA（无 iOS） | `mobile-beta/vX.Y.Z-beta.N` | `mobile-beta-ota.yml` |
+| 用户只更新已安装的 NSH Beta，且 NSH 壳指纹兼容 | 仅已签名的 NSH `.nshpkg` 和 Beta 清单 | `nsh-beta/vX.Y.Z-beta.N` | `release.yml` → `nsh-beta-ota-only` |
 | 稳定版 | 桌面 + Android APK/AAB + npm + 同版本 OTA + iOS TestFlight（关联外测组 + Beta App Review） | `vX.Y.Z` | `release.yml`（`build_ios: true`） |
 | 仅 Relay 服务（npm + Docker） | 只发 `@yuriai/relay-server`（含 Layer 1 与 Push CLI）与同一 immutable Relay Docker 镜像。**不**触发桌面、Android、iOS/TestFlight、OTA。 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml`（先跑包测试门禁，再复用 `relay-docker.yml`） |
 | 稳定通道同等判定 | 上表把 `beta` 换成 `stable`，默认新版本用无后缀 `vX.Y.Z`；仅热更用 `mobile-stable/vX.Y.Z` | 同上 | 同上 |
@@ -104,6 +105,12 @@ VERSION=1.15.8
    ```
 
 ## 触发发布
+
+### 仅 NSH Beta OTA
+
+使用 `nsh-beta/vX.Y.Z-beta.N`，先在 `main` 提交匹配的根版本和 CHANGELOG，再推送该标签。此入口和完整发布共用 `Release` 工作流的构建号序列及生产 OTA 锁，只调用 `Yuri NSH OTA` 构建签名包、归档并发布 EdgeOne Beta 清单。清单携带本版更新说明，并沿用当前代际的原生安装入口。现有 `mobile-beta/v*` 仍用于桌面与 Capacitor WebView OTA。
+
+标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。原生桥、能力或 SDK 变更用完整 `v*`，先为新壳提高 Beta 代际，再由正常流程发布签名包和旧壳安装入口。已有发布的重试沿用原标签及构建号。
 
 ### 明确不发布 OTA
 

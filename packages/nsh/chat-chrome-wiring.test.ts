@@ -12,7 +12,7 @@ test('preview and editor keep separate touch admission from the accessory dock',
   const output = ts.transpileModule(declaration.getText(file), { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS } }).outputText;
   type Node = { props: { style: Record<string, unknown> }; children: Node[] };
   const exports: { NativeComposerChrome?: (props: unknown) => Node } = {};
-  vm.runInNewContext(output, { exports, platform: { os: 'ios' }, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, reduceMotion: () => false, computed: (read: () => unknown) => read, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  vm.runInNewContext(output, { exports, platform: { os: 'ios' }, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
   function render(dock: number, expanded: boolean) {
     const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;

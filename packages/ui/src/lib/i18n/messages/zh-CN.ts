@@ -2365,7 +2365,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdHere': '按住鼠标语音输入文字',
   'chat.dictation.recordingPlaceholder': '开始说话 松开结束',
   'chat.dictation.releaseConfirm': '松开确认',
-  'chat.dictation.inputPlaceholder': '输入消息，按住转文字',
+  'chat.dictation.inputPlaceholder': '发消息，按住说话',
   'chat.dictation.edit': '编辑',
   'chat.dictation.send': '发送',
   'chat.dictation.cancelGesture': '取消',

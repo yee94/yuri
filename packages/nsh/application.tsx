@@ -91,6 +91,7 @@ import { ScheduledHome, ScheduledTaskDetail } from './schedules';
 import { NativeSessionSwitcherPage } from './session-switcher';
 import { SettingsHome } from './settings';
 import { createNativeAboutDiagnosticsRoot } from './settings-about-root';
+import { NativeClientUpdateNotice } from './settings-client-update';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { createNativeRetentionOwner } from './settings-retention';
 import {
@@ -486,6 +487,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       <NavStack state={nav} class="flex-1">
         {renderRoute}
       </NavStack>
+      <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
       <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={source => JSON.stringify([source.remote, source.directory])}>{value => {
         const source = value();
         return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openResourceFile(path, directory ?? source.directory, line, source.remote)); }} />;

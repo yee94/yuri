@@ -1569,7 +1569,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdHere': 'Przytrzymaj tutaj przycisk myszy, aby zamienić mowę na tekst.',
   'chat.dictation.recordingPlaceholder': 'Zacznij mówić, puść, aby zakończyć',
   'chat.dictation.releaseConfirm': 'Puść, aby potwierdzić',
-  'chat.dictation.inputPlaceholder': 'Wpisz wiadomość, przytrzymaj, aby zamienić mowę na tekst',
+  'chat.dictation.inputPlaceholder': 'Wiadomość, przytrzymaj, by mówić',
   'chat.dictation.edit': 'Edytuj',
   'chat.dictation.send': 'Wyślij',
   'chat.dictation.cancelGesture': 'Anuluj',

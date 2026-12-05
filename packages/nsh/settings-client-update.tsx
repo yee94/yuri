@@ -2,8 +2,9 @@ import { effect, locale, openUrl, signal, Storage, untracked } from 'nsh';
 import { AlertDialog } from 'nsh/base';
 import { checkForPackage, checkForUpdate, downloadPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
+import { readReleaseNotes } from './settings-about-release';
 import { AboutUpdateSheet } from './settings-about-update-view';
-import type { ToastMessage } from './error-notice';
+import { NativeToast, type ToastMessage } from './error-notice';
 
 type Offer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; update: AppUpdate };
 type Channel = 'stable' | 'beta';
@@ -12,6 +13,8 @@ const channel = signal<Channel | null>(null);
 const phase = signal<'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'checkFailed' | 'downloadFailed'>('idle');
 const offer = signal<Offer | null>(null);
 const progress = signal<number | undefined>(undefined);
+/** Display-only CHANGELOG fallback for signed manifests published without notes. */
+const releaseNotes = signal<{ key: string; notes: string | null } | null>(null);
 let reading: Promise<Channel> | undefined;
 
 export function createSettingsClientUpdate(active: () => boolean, notify: (message: ToastMessage) => void, fixture = false) {
@@ -31,6 +34,23 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   effect(() => {
     if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) phase.set('checkFailed'); }); });
   });
+  const runningVersion = () => runningPackage()?.version ?? shell?.version ?? undefined;
+  const notesQuery = () => {
+    const found = offer(), selected = channel(), from = runningVersion();
+    if (!open() || !active() || !found || found.update.notes || !selected || !from) return null;
+    return { key: JSON.stringify([from, found.update.version, selected]), from, to: found.update.version, channel: selected };
+  };
+  effect(() => {
+    const query = notesQuery();
+    if (!query) return;
+    untracked(() => {
+      if (releaseNotes()?.key === query.key) return;
+      releaseNotes.set({ key: query.key, notes: null });
+      void readReleaseNotes(query.from, query.to, query.channel).then(notes => { if (releaseNotes()?.key === query.key) releaseNotes.set({ key: query.key, notes }); },
+        () => { if (releaseNotes()?.key === query.key) releaseNotes.set(null); });
+    });
+  });
+  const fallbackNotes = () => { const query = notesQuery(), value = releaseNotes(); return query && value?.key === query.key ? value.notes : null; };
 
   async function check(next: Channel): Promise<Offer | null> {
     const options = { channel: next === 'beta' ? next : undefined, locale: language() === 'system' ? locale() : language() };
@@ -40,8 +60,9 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     return app ? { kind: 'installer', update: app } : null;
   }
 
-  async function refresh(changeChannel?: Channel) {
+  async function refresh(changeChannel?: Channel, silent = false) {
     if (busy() || phase() === 'ready' || !active()) return;
+    if (silent && !supported) return;
     phase.set('checking');
     offer.set(null);
     const save = async (value: Channel) => {
@@ -75,10 +96,10 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       offer.set(found);
       phase.set(found ? 'idle' : 'current');
       if (rollback && found && active()) { open.set(true); await apply(found); }
-      else if (!changeChannel && !found && active()) notify({ kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
+      else if (!silent && !changeChannel && !found && active()) notify({ kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
     } catch {
       phase.set('checkFailed');
-      if (active()) notify({ kind: 'error', title: t('settings.yuri.about.toast.checkFailed') });
+      if (!silent && active()) notify({ kind: 'error', title: t('settings.yuri.about.toast.checkFailed') });
     }
   }
 
@@ -128,7 +149,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   const dialog = () => {
     const selected = () => offer();
     return <AboutUpdateSheet open={open() && active()} onClose={() => open.set(false)} title={t('updateDialog.header.updateAvailable')}
-      currentVersion={runningPackage()?.version ?? shell?.version ?? undefined} version={selected()?.update.version} notes={selected()?.update.notes}
+      currentVersion={runningVersion()} version={selected()?.update.version} notes={selected()?.update.notes || fallbackNotes()}
       busy={phase() === 'downloading'} status={phase() === 'downloadFailed' ? undefined : status()} progress={progress()}
       progressID="about-client-progress" error={phase() === 'downloadFailed' ? status() : undefined}
       action={selected() && phase() !== 'downloading' && phase() !== 'ready' ? {
@@ -136,6 +157,51 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
         testID: 'about-client-confirm', press: () => { const found = selected(); if (found) void apply(found); },
       } : undefined} />;
   };
-  return { channel, busy, phase, status, offer, showUnsupported, actionLabel, dialog, pressUpdate,
+  async function checkSilently() {
+    await refresh(undefined, true);
+    return phase() === 'idle' ? offer() : null;
+  }
+  function updateNow() {
+    const found = offer();
+    if (!found || !active() || busy() || phase() === 'ready') return;
+    open.set(true);
+    void apply(found);
+  }
+  return { channel, busy, phase, status, offer, showUnsupported, actionLabel, dialog, pressUpdate, checkSilently, updateNow,
     changeChannel: (enabled: boolean) => refresh(enabled ? 'beta' : 'stable') };
+}
+
+const dismissedVersionKey = 'yuri.clientUpdate.dismissedVersion';
+let launchChecked = false;
+
+/** One silent check per process launch; the notice only offers what the About page would offer. */
+export function NativeClientUpdateNotice(props: { active: () => boolean; ready: () => boolean }) {
+  const notice = signal<ToastMessage | null>(null);
+  const client = createSettingsClientUpdate(props.active, () => {});
+  async function announce() {
+    const found = await client.checkSilently();
+    if (!found || !props.active()) return;
+    const version = found.update.version;
+    const dismissed = await Storage.getItem(dismissedVersionKey).catch(() => null);
+    if (dismissed === version || client.offer() !== found || !props.active()) return;
+    notice.set({
+      kind: 'info',
+      title: t('mobileUpdate.toast.available.title'),
+      description: t('mobileUpdate.ota.toast.available.description', { version }),
+      action: { label: t('settings.yuri.about.actions.update'), onPress: () => client.updateNow() },
+      dismiss: { label: t('mobileUpdate.toast.actions.dismiss'), onPress: () => {
+        notice.set(null);
+        void Storage.setItem(dismissedVersionKey, version).catch(() => {});
+      } },
+    });
+  }
+  effect(() => {
+    if (launchChecked || !props.active() || !props.ready()) return;
+    launchChecked = true;
+    untracked(() => { void announce(); });
+  });
+  return <>
+    <NativeToast testID="client-update-notice" message={notice()} active={props.active()} />
+    {client.dialog()}
+  </>;
 }

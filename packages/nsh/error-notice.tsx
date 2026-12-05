@@ -7,7 +7,8 @@ import { t } from './i18n';
 import { native } from './runtime';
 import theme from './theme.json';
 
-export type ToastMessage = { title: string; kind: 'success' | 'error'; action?: ToastAction };
+/** A message with `dismiss` stays until the user acts on it. */
+export type ToastMessage = { title: string; kind: 'success' | 'error' | 'info'; description?: string; action?: ToastAction; dismiss?: ToastAction };
 
 type ToastAction = { label: string; onPress: () => void };
 type ActionableToast = { title: string; deadline: number; duration: number; undo: ToastAction; secondary?: ToastAction };
@@ -52,7 +53,7 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
   const expired = signal<typeof props.message>(null);
   effect(() => {
     const message = props.message;
-    if (!message || 'deadline' in message) return;
+    if (!message || 'deadline' in message || message.dismiss) return;
     const timer = setTimeout(() => expired.set(message), 3500);
     return () => clearTimeout(timer);
   });
@@ -60,12 +61,14 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
   const actionable = () => { const message = visible(); return message && 'undo' in message ? message : null; };
   const status = () => { const message = visible(); return message && 'kind' in message ? message.kind : undefined; };
   const action = () => { const message = visible(); return message && 'kind' in message ? message.action : undefined; };
+  const dismiss = () => { const message = visible(); return message && 'kind' in message ? message.dismiss : undefined; };
+  const description = () => { const message = visible(); return message && 'kind' in message ? message.description : undefined; };
   const inset = () => {
     const area = safeArea();
     return Math.max(Math.max(area.left, area.right) + 16, (windowSize().width - 320) / 2);
   };
   const actionClass = 'shrink-0 h-[26px] px-2 rounded-md flex-row items-center gap-1 active:bg-accent';
-  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), pointerEvents: action() || actionable() ? 'box-none' : 'none' }}>
+  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), pointerEvents: action() || dismiss() || actionable() ? 'box-none' : 'none' }}>
     <View testID={props.testID} role={status() === 'error' ? 'alert' : status() ? 'summary' : undefined} class="flex-row items-center" style={{
       borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, gap: 10, minHeight: actionable() ? 48 : undefined,
       ...(platform.os === 'android' ? androidMenuSurface() : {
@@ -73,8 +76,16 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
         boxShadow: theme.cssVars[colorScheme() === 'dark' ? 'dark' : 'light']['toast-shadow'],
       }),
     }}>
-      <If when={status()}><Icon name={status() === 'error' ? 'close-circle' : 'checkbox-circle'} size={20} color={token(status() === 'error' ? 'destructive' : 'success')} /></If>
-      <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: actionable() ? 1 : undefined }}>{message().title}</Text>
+      <If when={status()}><Icon name={status() === 'error' ? 'close-circle' : status() === 'info' ? 'download' : 'checkbox-circle'} size={20} color={token(status() === 'error' ? 'destructive' : status() === 'info' ? 'muted-foreground' : 'success')} /></If>
+      <View class="flex-1 min-w-0">
+        <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: actionable() ? 1 : undefined }}>{message().title}</Text>
+        <If when={description()}><Text class="text-xs text-muted-foreground">{description()}</Text></If>
+      </View>
+      <If when={dismiss()}>{close => <Button testID={`${props.testID}-dismiss`} class={actionClass} onPress={() => {
+        const onPress = close().onPress;
+        expired.set(message());
+        onPress();
+      }}><Text class="text-xs text-muted-foreground">{close().label}</Text></Button>}</If>
       <If when={action()}>{retry => <Button testID={`${props.testID}-action`} class={actionClass} onPress={() => {
         const onPress = retry().onPress;
         expired.set(message());

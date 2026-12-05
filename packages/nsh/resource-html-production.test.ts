@@ -81,7 +81,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
   const modules: Record<string, unknown> = {
     nsh: { View: 'View', Text: 'Text', Scroll: 'Scroll', Image: 'Image', List: 'List', signal: source, computed: (read: () => unknown) => read,
       effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
-      platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
+      platform: { os: 'ios' }, host: { on: () => () => {} }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
     './navigation-page': { NavPage: 'NavPage' },
     './runtime': { native, bindRequest: () => request }, './state': { app: { runtimeScope: receipt, connection }, epoch: () => 1 },
@@ -105,7 +105,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     '../ui/src/lib/filePreviewUnavailableArtwork': { filePreviewUnavailableArtwork },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
-    './gui-apps-sheet': { AndroidGuiPreviewContent: 'AndroidGuiPreviewContent' },
+    './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}) },
   };
@@ -212,9 +212,9 @@ test('session HTML falls back to its inline renderer after a failed GUI preview 
   f.guiResult.reject(new Error('Synthetic GUI presentation failure'));
   await flush();
   expect(f.guiClose).toHaveBeenCalledOnce();
-  expect(f.controller().state().mount).toBeNull();
+  expect(f.controller()?.state().mount ?? null).toBeNull();
   f.guiRetirement.resolve(undefined);
-  await flush();
+  await flush(); f.nodes(); await flush();
   expect(f.controller().state().mount?.presentation).toBe('inline');
   expect(f.find('HTMLNative').props.config).toMatchObject({ path: '/fixture/page.html' });
 });

@@ -15,6 +15,12 @@ export function peekNewSessionProviders(directory: string, scope: string | undef
   return scope ? nativeCatalogCache.peek<Providers>(catalogKey(scope, directory, 'providers'))?.providers ?? [] : [];
 }
 
+/** Publishes a complete catalog another reader already fetched; partial or invalid bodies never enter the picker cache. */
+export function rememberNewSessionProviders(directory: string, scope: string | undefined, body: Row) {
+  if (!scope || body.schemaVersion !== 1 || body.ok === false || body.failed === true || body.partial === true || body.complete === false || !Array.isArray(body.providers)) return;
+  nativeCatalogCache.write<Providers>(catalogKey(scope, directory, 'providers'), { providers: list(body.providers), partial: false, complete: true });
+}
+
 /** One present picker owns its reads. No session reads or selection mutations. */
 export function createNewSessionCatalog(directory: string, current: () => boolean, send: typeof request, scope?: string, remote = false) {
   const cache = scope ? nativeCatalogCache : createNativeCatalogCache();

@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - 'nsh-beta/v*-beta.*'
   workflow_dispatch:
     inputs:
       version:
@@ -60,7 +61,7 @@ permissions:
 
 jobs:
   create-release:
-    if: ${{ !inputs.relay_only }}
+    if: ${{ !inputs.relay_only && !startsWith(github.ref, 'refs/tags/nsh-beta/') }}
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.recovery.outputs.release_id || steps.create_release.outputs.id }}
@@ -624,6 +625,18 @@ jobs:
       release_tag: v${{ needs.create-release.outputs.version }}
       skip_ios: ${{ inputs.skip_ios || needs.create-release.outputs.recovered == 'true' }}
       source_ref: ${{ needs.create-release.outputs.source_sha }}
+    secrets: inherit
+
+  nsh-beta-ota-only:
+    if: ${{ startsWith(github.ref, 'refs/tags/nsh-beta/') }}
+    uses: ./.github/workflows/nsh-ota.yml
+    with:
+      channel: beta
+      version: ''
+      build: ${{ github.run_number }}
+      source_ref: ${{ github.sha }}
+      release_tag: ''
+      ota_only: true
     secrets: inherit
 
   nsh-ota:

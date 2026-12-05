@@ -35,6 +35,8 @@ import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
 import { assistantQueueFrom, queuedAssistantMessage, type AssistantQueue } from './assistants-presentation';
+import { compareContactMessageKeyset, isContactVisiblePart } from '../ui/src/queries/assistantContactMessages';
+import { parseAssistantReadPosition, parseAssistantReadResponse, type AssistantReadPosition } from '../ui/src/queries/assistantDTO';
 
 const notificationCatalogAuthority = signal<NotificationCatalogState>({ scope: null, refreshGeneration: 0, complete: false, domains: { projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' }, error: null });
 const catalogSources: { projects?: readonly Project[]; sessions?: readonly Session[]; bots?: readonly Row[]; tasks?: readonly Row[] } = {};
@@ -555,7 +557,7 @@ export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Pr
   return flight;
 }
 let nextChatOwner = 0;
-export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean } = {}) {
+export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined; canMarkAssistantRead?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean } = {}) {
   const detached = dependencies.detachedFirstSend === true;
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
   if (remote) {
@@ -911,6 +913,42 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   }
   const foreground = () => current() && (active() || syncActive()) && lifecycle() === 'active' && chatOwners().at(-1) === owner;
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
+  let assistantRead: { lane: OperationLane; writing: boolean; confirmed?: AssistantReadPosition; failed?: { position: AssistantReadPosition; retryAt: number } } | undefined;
+  async function confirmAssistantRead(lane: OperationLane, page: ReturnType<typeof messagesFrom>, bot: Row) {
+    if (!active() || !laneForeground(lane) || !dependencies.canMarkAssistantRead?.() || hasGap()
+      || page.generation === undefined || typeof bot.unreadCount !== 'number' || bot.unreadCount <= 0) return;
+    const generation = page.generation;
+    let tip: AssistantReadPosition, watermark: AssistantReadPosition;
+    try {
+      tip = parseAssistantReadPosition(bot.readTip);
+      watermark = parseAssistantReadPosition(bot.readWatermark);
+    } catch { return; }
+    if (generation !== tip.generation || generation !== watermark.generation) return;
+    const row = page.messages.findLast(message => {
+      const raw = message.contextRaw;
+      return raw?.assistantID === target.id && raw.status === 'complete' && (raw.role === 'assistant' || raw.role === 'peer')
+        && typeof message.ordinal === 'number' && Number.isSafeInteger(message.ordinal) && message.ordinal > 0
+        && message.content?.some(part => isContactVisiblePart({ type: text(part.type), text: text(part.text) }));
+    });
+    if (!row || row.ordinal === undefined) return;
+    const position = { generation, ordinal: row.ordinal, messageID: row.id };
+    if (compareContactMessageKeyset(watermark, position) >= 0 || compareContactMessageKeyset(position, tip) > 0) return;
+    if (assistantRead?.lane !== lane) assistantRead = { lane, writing: false };
+    const state = assistantRead;
+    if (state.writing || (state.confirmed?.generation === generation && compareContactMessageKeyset(state.confirmed, position) >= 0)) return;
+    if (state.failed?.position.generation === generation && compareContactMessageKeyset(state.failed.position, position) === 0 && Date.now() < state.failed.retryAt) return;
+    state.writing = true;
+    try {
+      const response = parseAssistantReadResponse(await lane.request(assistantPath(target.id, 'contact/read'), 'POST', position));
+      if (response.assistantID !== target.id || response.readWatermark.generation !== generation
+        || compareContactMessageKeyset(response.readWatermark, position) < 0) throw new Error('invalid_response');
+      state.confirmed = response.readWatermark;
+      state.failed = undefined;
+    } catch {
+      // Let the existing foreground snapshot cycle retry without dropping the Host badge.
+      state.failed = { position, retryAt: Date.now() + 15_000 };
+    } finally { state.writing = false; }
+  }
   const firstSendCurrent = () => firstSendLease?.current() === true && lifecycle() === 'active';
   function captureOperation() {
     const lane = operationLane;
@@ -975,7 +1013,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   const goalCore = createGoalController({ sessionID: target.kind === 'session' ? target.id : '', directory: target.directory }, {
     get: scope => createGoalTransport(operationLane.request).get(scope),
     command: (scope, command) => createGoalTransport(operationLane.request).command(scope, command),
-  }, () => !remote && target.kind === 'session' && !!operationLane.scope && (firstSendCurrent() || active() && foreground()) && referenceCurrent(), () => goalRevision.set(++goalNotice), dependencies.onGoalError);
+  }, () => !remote && target.kind === 'session' && !!operationLane.scope && (firstSendCurrent() || active() && foreground()) && referenceCurrent(), () => goalRevision.set(++goalNotice));
   const goalState = () => { goalRevision(); const state = goalCore.state(); return current() && (sending() || historyBusy()) ? { ...state, busy: true } : state; };
   let goalArmCapture: { submissionID: string; snapshot: GoalArmSnapshot } | undefined;
   const projectTasks = createTasksProjection(), taskSnapshot = signal<readonly NativeTask[]>([]);
@@ -1394,6 +1432,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     });
     let historyReadFailed = false;
     let adoptedMessages = false;
+    let assistantReadPage: ReturnType<typeof messagesFrom> | undefined, assistantReadSnapshot: Row | undefined;
     let historyValidation: { revision: number; at: number } | undefined;
     const sessionStatusRead = !older && target.kind === 'session' && selected.includes('status') ? apply(async () => {
       try {
@@ -1561,6 +1600,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
             });
              afterOlderHistoryCommit?.();
              snapshotCommitted();
+             if (!older && target.kind === 'assistant') assistantReadPage = page;
              if (!historyReadFailed) {
                rememberHistory();
                if (!older) historyValidation = { revision: validationAtStart, at: Date.now() };
@@ -1591,6 +1631,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
                if (revision < assistantQueueRevision) return;
                assistantQueueRevision = revision;
              } else if (assistantQueueRevision >= 0 || Array.isArray(bot.activeContactTurns)) return;
+             assistantReadSnapshot = bot;
              const previous = assistantQueue(), next = assistantQueueFrom(bot);
              if (next?.head !== previous?.head || next && previous && (next.waiting.size !== previous.waiting.size
                || [...next.waiting].some(([id, turn]) => previous.waiting.get(id) !== turn))) assistantQueue.set(next);
@@ -1602,6 +1643,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
           ...(selected.includes('forms') ? [apply(async () => { const value = rowsFrom(await request(scoped('form'))); if (valid() && blockingAtStart === blockingRevision) forms.set(value); })] : []),
         ] : []),
       ]);
+      if (valid() && assistantReadPage && assistantReadSnapshot && assistantReadPage.generation === contactGeneration) {
+        void confirmAssistantRead(lane, assistantReadPage, assistantReadSnapshot);
+      }
         if (valid() && historyValidation?.revision === historyValidationRevision && laneForeground(lane)
            && !olderLoading() && !initialHistoryPending()
           && !pendingRefresh.has('messages')) rememberHistory(historyValidation.at);

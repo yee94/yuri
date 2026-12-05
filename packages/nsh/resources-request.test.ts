@@ -80,7 +80,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
     './resource-html-native': { ResourceHTMLView: 'HTMLNative', ResourceHTMLPresentationAnchor: 'HTMLPresentationAnchor' },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './appearance': { nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}), nativeAppearance: { current: () => null } },
     './resources-gui': { createResourceGuiFile }, './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: guiFactory },
-    './gui-apps-sheet': { AndroidGuiPreviewContent: 'AndroidGuiPreviewContent' },
+    './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './model': { id: () => 'fixture-read-id', record: (value: unknown) => value },
   };
   const render = (type: string | ((props: Record<string, unknown>) => Node), props: Record<string, unknown> | null, ...children: unknown[]): Node => {
@@ -115,8 +115,8 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
   };
 }
 const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
-test.each([true, false])('Android resource sheet requests an embedded GUI before reading source, registry match=%s', async matched => {
-  const f = fixture(undefined, 'android'), sheetClose = vi.fn();
+test.each([['android', true], ['android', false], ['ios', true], ['ios', false]] as const)('%s resource sheet requests an embedded GUI before reading source, registry match=%s', async (os, matched) => {
+  const f = fixture(undefined, os), sheetClose = vi.fn();
   let finish!: (result: { closed: true; matched: boolean }) => void;
   const waiting = new Promise<{ closed: true; matched: boolean }>(resolve => { finish = resolve; });
   f.call.mockImplementationOnce(() => waiting);

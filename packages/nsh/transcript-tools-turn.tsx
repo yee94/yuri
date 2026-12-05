@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, locale, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
+import { batch, cleanup, computed, createMotion, effect, locale, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
@@ -13,22 +13,30 @@ import { androidMotionInFlight } from './glass-surface';
 import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_MS, STATUS_FADE_IN_MS, STATUS_FADE_OUT_MS } from '../ui/src/components/chat/lib/assistantStatusLabel';
 import { formatDuration } from '../ui/src/lib/formatDuration';
 
-/** One catalog read per page; it labels historical IDs, never supplies their identity. */
-export function createNativeTurnModelNames(current: () => boolean, directory: string, seed: ReturnType<typeof list> = []) {
+/**
+ * One catalog read per page; it labels historical IDs, never supplies their identity.
+ * With `awaitCatalog`, an unseeded page returns an empty label until that read settles, so the header never
+ * paints an ID-derived guess that the catalog name then replaces. A failed read still falls back to the ID label.
+ */
+export function createNativeTurnModelNames(current: () => boolean, directory: string, seed: ReturnType<typeof list> = [], options: { awaitCatalog?: boolean; remember?: (body: ReturnType<typeof record>) => void } = {}) {
   const operations = createPageOperations(current);
   const catalog = signal<ReturnType<typeof list>>(seed);
+  const settled = signal(seed.length > 0 || !options.awaitCatalog);
   effect(() => {
     const lane = operations.operation();
     if (!lane?.current()) return;
     let cancelled = false;
     void lane.request(`/api/config/catalog/providers?${query(directory)}`).then(value => {
-      const providers = record(value).providers;
-      if (!Array.isArray(providers)) return;
-      if (!cancelled && lane.current()) catalog.set(list(providers));
-    }).catch(() => { /* A missing catalog label never replaces historical identity. */ });
+      if (cancelled || !lane.current()) return;
+      const body = record(value);
+      batch(() => {
+        if (Array.isArray(body.providers)) { catalog.set(list(body.providers)); options.remember?.(body); }
+        settled.set(true);
+      });
+    }).catch(() => { if (!cancelled && lane.current()) settled.set(true); /* A missing catalog label never replaces historical identity. */ });
     return () => { cancelled = true; };
   });
-  return (message: Pick<Message, 'modelID' | 'providerID'>) => nativeTurnModelName(message, catalog());
+  return (message: Pick<Message, 'modelID' | 'providerID'>) => settled() ? nativeTurnModelName(message, catalog()) : '';
 }
 
 export function NativeTurnHeader(props: { message: Message; modelName: string; identityKey?: string }) {
@@ -44,7 +52,7 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   const modelStyle = () => { const style = nativeChatTextStyle('uiHeader'); return { ...style, lineHeight: Number(style.fontSize) * 1.25, letterSpacing: -0.3 }; };
   return <View testID={`turn-header-${props.message.id}`} class="mb-1.5 flex-row items-center gap-2">
     <NativeModelLogo modelID={identity().modelID} providerID={identity().providerID} size={16} />
-    <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || t('commandPalette.message.assistant')}</Text>
+    <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || (identity().modelID ? '' : t('commandPalette.message.assistant'))}</Text>
     <If when={!!variant()}><Text class="text-xs text-muted-foreground">{variant()}</Text></If>
     <If when={!!identity().agent}><View class="flex-row items-center gap-1 px-1 rounded" style={{ backgroundColor: nativeAgentAccent(identity().agent) + '20' }}>
       <NativeAgentAvatar name={identity().agent} size={10} />

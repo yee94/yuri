@@ -235,6 +235,65 @@ describe('production session attachment citations', () => {
   });
 });
 
+describe('native assistant read receipts', () => {
+  it('confirms a loaded reply only while viewing the latest messages and deduplicates stale snapshots', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const position = (ordinal: number, messageID: string, generation = 1) => ({ generation, ordinal, messageID });
+    const read = position(3, 'loaded-reply');
+    let unread = position(5, 'not-loaded');
+    const normal = handle;
+    const row = (ordinal: number, messageID: string, content: string, status = 'complete') => ({
+      ordinal, messageID, assistantID: 'bot', role: 'assistant', status, parts: [{ type: 'text', text: content }],
+    });
+    let generation = 1, viewingLatest = false, nextReply = false, writeFailed = false;
+    handle = (path, method, body) => {
+      if (path.endsWith('/contact/read')) {
+        if (writeFailed) throw new Error('Host unavailable');
+        return { assistantID: 'bot', changed: true, unreadCount: 1, readWatermark: body, readTip: unread, revision: 6 };
+      }
+      if (path.endsWith('/assistants/snapshot')) return { revision: 5, assistants: [{ id: 'bot', unreadCount: 2, readWatermark: position(2, 'prior'), readTip: unread }] };
+      if (path.includes('/contact/messages')) return { generation, revision: 5, complete: true,
+        messages: [row(3, 'loaded-reply', 'Hello'), row(4, 'streaming', 'In progress', 'streaming'), row(5, 'settle', 'oc.settle.done'),
+          ...(nextReply ? [row(6, 'next-reply', 'Next')] : [])] };
+      return normal(path, method, body);
+    };
+    const chat = state.createChat({ kind: 'assistant', id: 'bot', title: 'Bot', directory: '' },
+      { canMarkAssistantRead: () => viewingLatest });
+    const receipts = () => requests().filter(input => input.path.endsWith('/contact/read'));
+    await flush();
+    expect(chat.messages().some(message => message.id === 'loaded-reply')).toBe(true);
+    expect(receipts()).toEqual([]);
+
+    viewingLatest = true;
+    generation = 2;
+    await chat.load(); await flush();
+    expect(receipts()).toEqual([]);
+    generation = 1;
+    const reopened = state.createChat({ kind: 'assistant', id: 'bot', title: 'Bot', directory: '' },
+      { canMarkAssistantRead: () => viewingLatest });
+    await flush();
+    expect(receipts()).toEqual([expect.objectContaining({
+      method: 'POST', path: '/api/yuri/assistants/bot/contact/read', body: read, expectedHost: fixtureScope,
+    })]);
+    for (let index = 0; index < 50; index++) await reopened.load();
+    expect(receipts()).toHaveLength(1);
+
+    nextReply = true; unread = position(6, 'next-reply');
+    harness.lifecycle = 'inactive';
+    await reopened.load(); await flush();
+    expect(receipts()).toHaveLength(1);
+    harness.lifecycle = 'active'; writeFailed = true;
+    await reopened.load(); await flush();
+    expect(receipts().map(input => input.body)).toEqual([read, unread]);
+    writeFailed = false;
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(receipts()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await reopened.load(); await flush();
+    expect(receipts().map(input => input.body)).toEqual([read, unread, unread]);
+  });
+});
+
 describe('production contact attachment pipeline', () => {
   const botTarget = { kind: 'assistant' as const, id: 'bot', title: 'Bot', directory: '' };
   const descriptor = (mime: string, filename: string) => ({ type: 'file' as const, attachmentID: `att_${filename.replace(/\W/g, '_')}`, sha256: 'a'.repeat(64), size: 12, mime, filename, generation: 1 });

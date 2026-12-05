@@ -2395,7 +2395,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdHere': 'ここをマウスで長押しして、音声を文字に変換。',
   'chat.dictation.recordingPlaceholder': '話し始めてください 離すと終了',
   'chat.dictation.releaseConfirm': '離して確定',
-  'chat.dictation.inputPlaceholder': 'メッセージを入力、長押しで文字起こし',
+  'chat.dictation.inputPlaceholder': 'メッセージ、長押しで音声入力',
   'chat.dictation.edit': '編集',
   'chat.dictation.send': '送信',
   'chat.dictation.cancelGesture': 'キャンセル',

@@ -2105,7 +2105,7 @@ export const dict = {
   'chat.dictation.holdHere': 'Maintenez le clic ici pour transcrire votre voix.',
   'chat.dictation.recordingPlaceholder': 'Parlez, relâchez pour terminer',
   'chat.dictation.releaseConfirm': 'Relâchez pour confirmer',
-  'chat.dictation.inputPlaceholder': 'Saisir un message, maintenir pour transcrire',
+  'chat.dictation.inputPlaceholder': 'Message, maintenir pour parler',
   'chat.dictation.edit': 'Modifier',
   'chat.dictation.send': 'Envoyer',
   'chat.dictation.cancelGesture': 'Annuler',

@@ -1626,7 +1626,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdHere': 'Clique e segure aqui para converter fala em texto.',
   'chat.dictation.recordingPlaceholder': 'Comece a falar, solte para terminar',
   'chat.dictation.releaseConfirm': 'Solte para confirmar',
-  'chat.dictation.inputPlaceholder': 'Digite uma mensagem, segure para transcrever',
+  'chat.dictation.inputPlaceholder': 'Mensagem, segure para falar',
   'chat.dictation.edit': 'Editar',
   'chat.dictation.send': 'Enviar',
   'chat.dictation.cancelGesture': 'Cancelar',

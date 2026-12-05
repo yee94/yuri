@@ -27,7 +27,7 @@ import type { ResourceHtmlDialog, ResourceHtmlGui, ResourceHtmlInput, ResourceHt
 import { t, language } from './i18n';
 import { nativeChatTextStyle, nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
-import { AndroidGuiPreviewContent } from './gui-apps-sheet';
+import { GuiAppsLoading, GuiPreviewContent } from './gui-apps-sheet';
 import { createResourceGuiFile, type ResourceGuiState } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import type { ResourceRetirementOwner } from './resource-retirement';
@@ -344,7 +344,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined
     && (!remote || !/\.html?$/i.test(name()))
     && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
-  const inlineOwner = platform.os === 'android' && fs() && sheetClose ? viewerOwner : undefined;
+  const inlineOwner = fs() && sheetClose ? viewerOwner : undefined;
   const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
   const inlineTicket = signal<string | null>(null);
   if (inlineOwner) cleanup(host.on('plugins.preview.sheet', value => {
@@ -693,10 +693,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     </If>
     <If when={waitingForGui()}>
       <Each of={inlineTicket() ? [inlineTicket()!] : []}>{ticket =>
-        <AndroidGuiPreviewContent testID="resource-gui-inline" ticket={ticket()} class="flex-1" />
+        <GuiPreviewContent testID="resource-gui-inline" ticket={ticket()} class="flex-1" />
       }</Each>
       <If when={!inlineTicket()}>
         {previewHeader(null)}
+        <GuiAppsLoading testID="resource-gui-loading" label={t('guiPlugins.preview.loadingTitle')} />
       </If>
     </If>
   </View>;

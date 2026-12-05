@@ -132,6 +132,7 @@ describe('new-session composer selection notification (no native engine)', () =>
     const factory = componentClosures('new-session-page.tsx', 'NewSessionBody', '', {
       ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
       createNativeSendFlight: () => ({}), createNativeReplyStatusPresentation: () => ({}), createChatModeAdapter: () => ({}),
+      createNewSessionVoice: () => ({ cancel: () => {}, touch: null, overlay: null }),
     });
     factory({ ownership: { owner: { directory, current: () => currentHost, selection: readSelection, durable: { draft } } }, active: () => active, switching: () => switching, onSelection: publish });
     return { run: effects[0], dispose: cleanups[0], publish, request, draft, readSelection, untracked,

@@ -1626,7 +1626,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdHere': 'Утримуйте тут кнопку миші, щоб перетворити мовлення на текст.',
   'chat.dictation.recordingPlaceholder': 'Почніть говорити, відпустіть, щоб завершити',
   'chat.dictation.releaseConfirm': 'Відпустіть, щоб підтвердити',
-  'chat.dictation.inputPlaceholder': 'Введіть повідомлення, утримуйте для перетворення мовлення на текст',
+  'chat.dictation.inputPlaceholder': 'Повідомлення, утримуйте, щоб говорити',
   'chat.dictation.edit': 'Редагувати',
   'chat.dictation.send': 'Надіслати',
   'chat.dictation.cancelGesture': 'Скасувати',

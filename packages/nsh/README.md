@@ -81,7 +81,7 @@ bun run --cwd packages/nsh android:build
 
 ## 生产 OTA
 
-「设置 → 关于」将客户端检查与 Feedback 放在同一行，Host 的检查入口位于 Yuri Service 版本旁。Beta 偏好保存在设备上，同时选择客户端与当前 Host 的检查渠道。客户端下载签名包后，退出并重新打开 App 即可应用。启动失败时，NSH 从最近健康包或内置包继续启动。没有配置更新源的开发构建在点按客户端检查时显示原因，仍可切换 Host 的检查渠道。
+「设置 → 关于」将客户端检查与 Feedback 放在同一行，Host 的检查入口位于 Yuri Service 版本旁。Beta 偏好保存在设备上，同时选择客户端与当前 Host 的检查渠道。客户端下载签名包后，退出并重新打开 App 即可应用。启动失败时，NSH 从最近健康包或内置包继续启动。没有配置更新源的开发构建在点按客户端检查时显示原因，仍可切换 Host 的检查渠道。签名清单没有 notes 时，客户端更新半浮层从目标版本标签的 CHANGELOG 读取当前版本之后的更新内容。Host 不支持自动更新时，Host 半浮层仍会显示可用版本和更新内容，供用户通过安装方式或服务管理器手动更新。
 
 1. 用 `node packages/nsh/scripts/build-ota-sdk.mjs ios` 和 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从同一个锁定的 nightly 提交构建 SDK，分别将输出目录设为对应构建的 `NSH_DIST`。`NSH_BIN` 指向该提交的 CLI，签名包的最低运行时字段仍是 `0.8.0`，原生壳兼容性由 OTA 代际检查。SDK 构建需要 Rust 和目标平台工具链。Android 可在命令后指定 ABI 做单设备验证，生产 APK 默认构建全部 ABI。
 2. 配置 `YURI_NSH_OTA_BASE=https://<EdgeOne>/nsh-ota/<壳代际>`、`YURI_NSH_OTA_MANIFEST_KEY`、`YURI_NSH_OTA_PACKAGE_ROOT`、`YURI_NSH_RELEASE_VERSION`、`YURI_NSH_RELEASE_BUILD`，走原有 iOS／Android 构建入口。商店分发若只提供原生更新，构建时设置 `YURI_NSH_OTA_FEED_ONLY=1`，客户端仍可检查签名清单并打开安装入口。iOS 分发签名使用 `NSH_IOS_SIGNING_MODE=app-store`、`NSH_SIGN_IDENTITY` 和正式 profile。Android 直装分发使用 `NSH_ANDROID_KEYSTORE`、`NSH_ANDROID_KEY_ALIAS`、`NSH_ANDROID_STORE_PASSWORD` 和 `NSH_ANDROID_KEY_PASSWORD`。
@@ -89,6 +89,8 @@ bun run --cwd packages/nsh android:build
 4. 上线时先发布两个渠道的初始签名清单。原生桥、能力声明和 SDK 变更需要提高壳代际并先发布安装器，然后用 `native_only` 和 `previous_epoch` 更新老壳的安装入口。纯 TSX／包内资源走 OTA。构建号跨渠道严格递增。若要把已经成功启动的新包回退到较早内容，以更高构建号重新签发较早内容并发布到目标渠道。Beta 切回 stable 时，只有 stable 提供更高构建号的稳定包，客户端才会提示应用该包。
 
 Beta 先升级壳时，用 `YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` 配置新代际。完整发布可通过 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH` 为旧代际的 Beta 渠道另签一份仅含安装链接的清单，同时给新壳发布签名包。稳定版继续读取通用代际配置。
+
+兼容现有 Beta 壳的改动可通过 `nsh-beta/vX.Y.Z-beta.N` 只发 NSH OTA。它与完整发布共用构建号，复用签名包和 EdgeOne 分发验证流程。标签和版本准备见[发布手册](../../docs/RELEASING.md#仅-nsh-beta-ota)。
 
 发布产物是 GitHub prerelease 下的签名 `.nshpkg`。EdgeOne 校验大小和 SHA-256 后提供静态下载及 Range 续传，客户端使用安装包中固定的公钥验证清单和包签名。发布共享现有 `mobile-ota-production` 串行锁。
 

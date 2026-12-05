@@ -51,11 +51,12 @@ function appsLoadingArtwork() {
   );
 }
 
-function GuiAppsLoading() {
-  return <View testID="gui-apps-loading" role="progressbar" accessibilityLabel={t('guiPlugins.loading')}
+export function GuiAppsLoading(props: { testID?: string; label?: string } = {}) {
+  const label = () => props.label ?? t('guiPlugins.loading');
+  return <View testID={props.testID ?? 'gui-apps-loading'} role="progressbar" accessibilityLabel={label()}
     class="min-h-60 flex-1 items-center justify-center px-6 py-4">
     <Image testID="gui-apps-loading-artwork" accessible={false} src={appsLoadingArtwork()} style={{ width: 96, height: 96 }} />
-    <Text class="mt-4 text-center text-muted-foreground" style={nativeChatTextStyle('uiLabel')}>{t('guiPlugins.loading')}</Text>
+    <Text class="mt-4 text-center text-muted-foreground" style={nativeChatTextStyle('uiLabel')}>{label()}</Text>
   </View>;
 }
 
@@ -95,7 +96,7 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
   }}</Each>;
 }
 
-export const AndroidGuiPreviewContent = nativeComponent<{ ticket: string }>('yuri.gui.previewContent', { props: ['ticket'] });
+export const GuiPreviewContent = nativeComponent<{ ticket: string }>('yuri.gui.previewContent', { props: ['ticket'] });
 
 export function AndroidGuiPreviewSheet() {
   const ticket = signal<string | null>(null);
@@ -127,7 +128,7 @@ export function AndroidGuiPreviewSheet() {
             <Icon name="close" size={18} />
           </Button>
         </View></If>
-        <AndroidGuiPreviewContent ticket={id} class="flex-1" />
+        <GuiPreviewContent ticket={id} class="flex-1" />
       </View>
     </NativeSheet>;
   }}</Each>;

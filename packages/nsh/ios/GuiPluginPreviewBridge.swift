@@ -15,6 +15,8 @@ struct GuiPluginPreviewIntent {
     let path: String?
     let context: GuiPluginNativeContext?
     let remote: [String: Any]?
+    /// Resource sheet owner that embeds this file preview; never sent to the plugin document.
+    let inlineOwner: String?
     private let explicitKind: Bool
 
     var isCatalog: Bool { if case .catalog = kind { return true }; return false }
@@ -29,9 +31,13 @@ struct GuiPluginPreviewIntent {
         explicitKind = args["kind"] != nil
         switch args["kind"] ?? "file" {
         case let name as String where name == "file":
-            guard fields.isSubset(of: ["path", "sessionId"]), let path = args["path"] as? String, Self.valid(path) else { throw GuiPluginPreviewFailure.invalid }
+            guard fields.isSubset(of: ["path", "sessionId", "inlineOwner"]), let path = args["path"] as? String, Self.valid(path) else { throw GuiPluginPreviewFailure.invalid }
             kind = .file
             self.path = path
+            if let raw = args["inlineOwner"] {
+                guard let owner = raw as? String, owner.range(of: "^[a-zA-Z0-9_-]{1,128}$", options: .regularExpression) != nil else { throw GuiPluginPreviewFailure.invalid }
+                inlineOwner = owner
+            } else { inlineOwner = nil }
             if let raw = args["sessionId"] {
                 guard let session = raw as? String, !session.isEmpty, session.utf16.count <= 1024,
                       !session.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { throw GuiPluginPreviewFailure.invalid }
@@ -41,12 +47,12 @@ struct GuiPluginPreviewIntent {
             guard fields == ["inventoryOnly"], let value = args["inventoryOnly"] as? NSNumber,
                   CFGetTypeID(value) == CFBooleanGetTypeID() else { throw GuiPluginPreviewFailure.invalid }
             kind = .catalog(inventoryOnly: value.boolValue)
-            path = nil; sessionID = nil
+            path = nil; sessionID = nil; inlineOwner = nil
         case let name as String where name == "page":
             guard fields == ["key"], let key = args["key"] as? String else { throw GuiPluginPreviewFailure.invalid }
             _ = try GuiPluginAppCatalog.pluginID(for: key)
             kind = .page(key: key)
-            path = nil; sessionID = nil
+            path = nil; sessionID = nil; inlineOwner = nil
         default: throw GuiPluginPreviewFailure.invalid
         }
         if let raw = args["directory"] {
@@ -783,6 +789,9 @@ import Network
     private var operation: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
     private var completion: CheckedContinuation<Any?, Error>?
+    /// A matched resource-sheet file preview, embedded by the `yuri.gui.previewContent` component instead of a modal.
+    private var inline: (id: String, owner: String, attached: Bool)?
+    var sendEvent: ((String, [String: Any]) -> Bool)?
     init(controller: UIViewController, capture: @escaping (RuntimeHostScope, [String: Any]?, String?) throws -> GuiPluginPreviewCapture) {
         self.controller = controller; self.capture = capture
     }
@@ -882,6 +891,10 @@ import Network
             terminate(ticket, result: .success(["closed": true, "matched": false]), animated: false)
             return
         }
+        if let inlineOwner = intent.inlineOwner {
+            try mountInline(ticket, owner: inlineOwner)
+            return
+        }
         try await presentNavigation(UINavigationController(rootViewController: surface), from: controller, current: current)
     }
     private func presentNavigation(_ nav: UINavigationController, from controller: UIViewController, current: () -> Bool) async throws {
@@ -899,6 +912,34 @@ import Network
             throw GuiPluginPreviewFailure.busy
         }
         nav.presentationController?.delegate = self
+    }
+    /// Asks the resource sheet owner to mount this ticket in place; the sheet keeps its own presentation.
+    private func mountInline(_ ticket: GuiPluginPreviewOwnership.Ticket, owner: String) throws {
+        let id = UUID().uuidString
+        inline = (id, owner, false)
+        guard sendEvent?("plugins.preview.sheet", ["ticket": id, "open": true, "inlineOwner": owner]) == true else {
+            inline = nil; throw GuiPluginPreviewFailure.unavailable
+        }
+        deadline = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            guard let self, self.inline?.id == id, self.inline?.attached == false else { return }
+            self.terminate(ticket, result: .failure(GuiPluginPreviewFailure.unavailable), animated: false)
+        }
+    }
+    /// Called by the embedding component whenever its ticket or window changes.
+    func attachInline(_ ticketID: String?, in container: UIView) {
+        guard let mount = inline, mount.id == ticketID, container.window != nil, let surface, let ticket = ownership.active, ownership.matches(ticket) else { return }
+        if mount.attached { return }
+        var responder: UIResponder? = container
+        while let next = responder, !(next is UIViewController) { responder = next.next }
+        guard let parent = responder as? UIViewController else { return }
+        parent.addChild(surface)
+        surface.view.frame = container.bounds
+        surface.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(surface.view)
+        surface.didMove(toParent: parent)
+        inline?.attached = true
+        deadline?.cancel(); deadline = nil
     }
     private func presenter(from root: UIViewController) -> UIViewController? {
         guard root.viewIfLoaded?.window != nil else { return nil }
@@ -978,6 +1019,11 @@ import Network
         let pending = completion; completion = nil
         let old = surface; surface = nil
         let nav = navigation; navigation = nil
+        if let mount = inline {
+            inline = nil
+            if let old, old.parent != nil { old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent() }
+            _ = sendEvent?("plugins.preview.sheet", ["ticket": mount.id, "open": false, "inlineOwner": mount.owner])
+        }
         old?.stop(); nav?.presentationController?.delegate = nil; work?.cancel()
         let settled = { [self] in if ownership.retire(ticket) { pending?.resume(with: result) } }
         let dismiss = {
@@ -1307,7 +1353,10 @@ import Network
             var value = bootstrap.json
             value["network"] = ["ready": documentAdmittedNetwork && networkReady && network?.port != nil]
             value["intent"] = intent.json
-            value["labels"] = ["loading": labels.loading, "failed": labels.failed, "retry": labels.retry, "source": source, "preview": preview]
+            var documentLabels = ["loading": labels.loading, "failed": labels.failed, "retry": labels.retry, "source": source, "preview": preview]
+            // An embedded file preview has no native bar: the document header carries title, actions and close in one row.
+            if intent.inlineOwner != nil { documentLabels["close"] = labels.close }
+            value["labels"] = documentLabels
             reply(value, nil); return
         }
         guard let expectedHost = try? RuntimeHostScope(args["expectedHost"]), expectedHost == lease.expectedHost else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
@@ -1529,6 +1578,10 @@ import Network
 import NativeShell
 extension GuiPluginPreviewBridge {
     func install(on app: NshAppView) {
+        sendEvent = { [weak app] name, payload in
+            guard let app else { return false }
+            app.send(name, payload); return true
+        }
         app.handle("plugins.preview.present") { [weak self] input async throws -> Any? in
             guard let self else { throw GuiPluginPreviewFailure.unavailable }; return try await self.present(input)
         }

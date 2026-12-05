@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, platform, reduceMotion, safeArea, signal, Text, token, View, type GestureResponderEvent, type JSX, type ViewStyle } from 'nsh';
+import { batch, cleanup, computed, effect, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ViewRef, type ViewStyle } from 'nsh';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
@@ -99,7 +99,23 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   const material = computed(() => platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface);
   const height = signal(120);
   const fullscreen = () => props.fullscreenTop !== undefined;
-  const editorVisible = () => props.expanded || fullscreen();
+  // The preview pill grows into the editor (and shrinks back) on a native spring; the slot clips to the pill's radius meanwhile.
+  const shown = signal(props.expanded);
+  const clipped = signal(false);
+  let slot: ViewRef | null = null, unclip: ReturnType<typeof setTimeout> | undefined;
+  effect(() => {
+    const next = props.expanded;
+    if (next === untracked(shown)) return;
+    if (!untracked(reduceMotion) && !untracked(fullscreen)) {
+      slot?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 });
+      clipped.set(true);
+      clearTimeout(unclip);
+      unclip = setTimeout(() => clipped.set(false), 400);
+    }
+    shown.set(next);
+  });
+  cleanup(() => clearTimeout(unclip));
+  const editorVisible = () => shown() || fullscreen();
   const dockOpacity = () => 1 - props.state.dock;
   const dockStyle = () => ({ opacity: dockOpacity(), transitionProperty: 'opacity' as const, transitionDuration: reduceMotion() ? 0 : 180 });
   // The 16pt overhang matches the List's inset above the dock, so the latest message stays unwashed at rest.
@@ -126,7 +142,7 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
         style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', pointerEvents: dockOpacity() < 1 ? 'none' : 'box-none' }}>
         {props.accessories}
       </View>
-      <View class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined }}>
+      <View ref={node => { slot = node; }} class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined, ...(clipped() ? { overflow: 'hidden' as const, borderRadius: nativeComposerSurface.borderRadius } : {}) }}>
         <View testID="chat-composer-expanded" accessibilityElementsHidden={!editorVisible()}
           class={!editorVisible() ? 'absolute inset-x-0 bottom-0' : fullscreen() ? 'flex-1 min-h-0' : undefined}
           style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>

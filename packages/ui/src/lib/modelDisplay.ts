@@ -31,6 +31,7 @@ const truncate = (value: string, maxLength?: number): string => {
 const TOKEN_LABELS: Record<string, string> = {
   ai: 'AI',
   api: 'API',
+  cc: 'CC',
   ernie: 'ERNIE',
   glm: 'GLM',
   gpt: 'GPT',

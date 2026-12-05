@@ -2399,7 +2399,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdHere': '여기를 마우스로 길게 눌러 음성을 텍스트로 변환하세요.',
   'chat.dictation.recordingPlaceholder': '말씀하세요 놓으면 종료됩니다',
   'chat.dictation.releaseConfirm': '놓아서 확인',
-  'chat.dictation.inputPlaceholder': '메시지 입력, 길게 눌러 음성을 텍스트로 변환',
+  'chat.dictation.inputPlaceholder': '메시지, 길게 눌러 말하기',
   'chat.dictation.edit': '편집',
   'chat.dictation.send': '보내기',
   'chat.dictation.cancelGesture': '취소',

@@ -275,6 +275,7 @@ import CryptoKit
                 })
                 self.guiPluginPreview = guiPluginPreview
                 guiPluginPreview.install(on: surface)
+                guiPluginPreview.installInlineContent(on: surface)
                 let speech = SpeechPlaybackBridge(app: surface, captureVoices: { [weak bridge] expected in
                     guard let bridge else { throw CancellationError() }
                     let captured = try bridge.resourceTransport(expectedHost: expected)

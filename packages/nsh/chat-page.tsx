@@ -92,7 +92,7 @@ import { id, nameOf, record, text, type ChatTarget, type ContactAttachment, type
 import { hasFixedNavigationBack, NavPage } from './navigation-page';
 import { NativeImagePreview } from './native-image-preview';
 import type { NativeNewSessionPageHandoff } from './new-session';
-import { peekNewSessionProviders } from './new-session-selection';
+import { peekNewSessionProviders, rememberNewSessionProviders } from './new-session-selection';
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { createPageOperations } from './page-operations';
@@ -128,7 +128,6 @@ import {
   nativeTurnHeaderMessage,
   nativeUserActionsVisible,
 } from './transcript-tools-turn-model';
-import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { ResourceCard } from './workspace-surfaces';
 
 export type ChatPageProps = {
@@ -201,6 +200,7 @@ export function Chat(props: ChatPageProps) {
     },
     pendingModelWrite: () => pendingModelWrite,
     onGoalError: () => showChatError('chat.goal.toast.actionFailed'),
+    ...(session ? {} : { canMarkAssistantRead: () => isRouteOnTop() && scroll?.following() === true && !overlays.searchOpen() && !overlays.liveContentBlocked() }),
     onQuotesAdmitted: quotes => {
       const staged = conversationQuotes();
       if (staged.length === quotes.length && staged.every((quote, index) => quote === quotes[index])) {
@@ -267,8 +267,10 @@ export function Chat(props: ChatPageProps) {
 
   const headerSelection = signal<Row>({});
   // Seed from the picker catalog so a new session's first header keeps the name its draft painted.
+  const catalogScope = app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined;
   const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory,
-    remote ? [] : peekNewSessionProviders(props.target.directory, app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined));
+    remote ? [] : peekNewSessionProviders(props.target.directory, catalogScope),
+    { awaitCatalog: !remote, remember: body => rememberNewSessionProviders(props.target.directory, catalogScope, body) });
   const changesGenerationContext = () => {
     const selected = headerSelection(), model = record(selected.model);
     return {
@@ -1341,12 +1343,7 @@ export function Chat(props: ChatPageProps) {
             onChange={dispatch.setComposerText}
             holdToTalk={<If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID="composer-voice-hold" /></If>}
           >
-            <If when={voice.voiceEnabled()}>
-              <Button testID="bot-composer-dictation" class="size-9 rounded-full items-center justify-center active:bg-accent" accessibilityLabel={t(overlays.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={voice.pressDictation}>
-                <NativeVoiceActivityIcon kind="mic" active={overlays.recording()} size={18} />
-              </Button>
-            </If>
-            <NativeComposerSend canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+            <NativeComposerSend testIDPrefix="bot-" dictation={composerDictation} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
           </AssistantComposerField>
         </View>
       </If>

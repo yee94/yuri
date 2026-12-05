@@ -46,6 +46,10 @@ on:
       native_only:
         type: boolean
         default: false
+      ota_only:
+        description: Build from an NSH beta OTA tag for the currently installed shell
+        type: boolean
+        default: false
       previous_epoch:
         type: string
 
@@ -58,13 +62,14 @@ concurrency:
 
 jobs:
   release:
-    if: (github.ref == 'refs/heads/main' || inputs.source_ref != '') && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    if: github.ref == 'refs/heads/main' || inputs.source_ref != ''
     runs-on: macos-26
     env:
       CHANNEL: ${{ inputs.channel }}
       YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
       YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}
       YURI_NSH_OTA_NATIVE_ONLY: ${{ inputs.native_only && '1' || '0' }}
+      OTA_ONLY: ${{ inputs.ota_only && '1' || '0' }}
       OTA_EPOCH: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH }}
       PREVIOUS_EPOCH: ${{ inputs.previous_epoch }}
       OTA_ORIGIN: ${{ vars.YURI_OTA_MIRROR_URL }}
@@ -91,8 +96,33 @@ jobs:
       - name: Validate EdgeOne and release target
         env:
           EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
+          YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
         run: |
           set -euo pipefail
+          if [[ "$YURI_RELEASE_IDENTITIES_VERIFIED" != true ]]; then
+            echo 'Release blocked: complete docs/RELEASING.md ownership checks first.' >&2
+            exit 1
+          fi
+          if [[ "$OTA_ONLY" == 1 ]]; then
+            [[ "$CHANNEL" == beta && "$GITHUB_REF" == refs/tags/nsh-beta/v* && -z "$RELEASE_TAG" && -z "$PREVIOUS_EPOCH" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]
+            export YURI_NSH_RELEASE_VERSION=${GITHUB_REF#refs/tags/nsh-beta/v}
+            [[ "$YURI_NSH_RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$ ]]
+            if [[ "$(node packages/nsh/scripts/ota-shell-fingerprint.mjs)" != "$YURI_NSH_OTA_SHELL_FINGERPRINT" ]]; then
+              echo 'NSH OTA requires the current beta shell fingerprint. Use a full v* release for native changes.' >&2
+              exit 1
+            fi
+            node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const { YURI_NSH_RELEASE_VERSION: version, GITHUB_ENV, RUNNER_TEMP } = process.env;
+          if (JSON.parse(readFileSync('package.json', 'utf8')).version !== version) throw new Error('The tag and root package version must match');
+          const section = readFileSync('CHANGELOG.md', 'utf8').split(/^## /m).find(value => value.startsWith(`[${version}]`));
+          if (!section) throw new Error(`Missing CHANGELOG section for ${version}`);
+          const notes = join(RUNNER_TEMP, 'nsh-ota-notes.md');
+          writeFileSync(notes, `## ${section.trim()}\n`);
+          appendFileSync(GITHUB_ENV, `YURI_NSH_RELEASE_VERSION=${version}\nYURI_NSH_OTA_NOTES=${notes}\n`);
+          NODE
+          fi
           if [[ -n "$RELEASE_TAG" ]]; then
             [[ "$RELEASE_TAG" == "v$YURI_NSH_RELEASE_VERSION" ]]
           fi
@@ -119,6 +149,21 @@ jobs:
           fi
           previous=$(git show FETCH_HEAD:deploy/update-service/nsh-ota/last-build 2>/dev/null || printf '0')
           [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
+          if [[ "$OTA_ONLY" == 1 ]]; then
+            manifest="$RUNNER_TEMP/current-nsh-beta.json"
+            git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/beta/latest.json" > "$manifest"
+            node --input-type=module - "$manifest" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { compareReleaseVersions } from './deploy/update-service/lib/semver.js';
+          const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const versionOrder = compareReleaseVersions(process.env.YURI_NSH_RELEASE_VERSION, manifest.version);
+          const sameBuild = manifest.package?.build === Number(process.env.YURI_NSH_RELEASE_BUILD);
+          if (!(versionOrder > 0 || (versionOrder === 0 && sameBuild))) throw new Error('NSH beta OTA must advance the active version or resume its own build');
+          NODE
+            YURI_NSH_ANDROID_INSTALL_URL=$(jq -r '.platforms.android.url // empty' "$manifest")
+            YURI_NSH_IOS_INSTALL_URL=$(jq -r '.platforms.ios.url // empty' "$manifest")
+            export YURI_NSH_ANDROID_INSTALL_URL YURI_NSH_IOS_INSTALL_URL
+          fi
           if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
             existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
             sibling=stable
