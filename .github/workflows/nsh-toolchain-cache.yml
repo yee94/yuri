@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   warm:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/nsh-nightly-2e42bb9-cache')
     strategy:
       fail-fast: false
       matrix:
