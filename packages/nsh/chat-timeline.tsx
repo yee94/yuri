@@ -127,8 +127,7 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
     <NativeSheetSearch testID="chat-timeline-search" value={search()} disabled={disabled()} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')}
       onChange={event => { if (!disabled()) { search.set(event.value); selected.set(null); } }} onClear={() => { if (!disabled()) { search.set(''); selected.set(null); } }} onCompositionChange={event => { if (presentation.interactive()) composing.set(event.composing); }} />
     <If when={props.more() || !!props.historyError()}><Button testID="chat-timeline-older" disabled={disabled() || props.olderLoading()} class="min-h-11 items-center justify-center bg-secondary rounded-xl" style={nativeDensity().forms.quiet} onPress={() => { void older(); }}><Text class="text-foreground">{t(props.historyError() ? 'chat.questionDelegate.retry' : 'chat.history.loadOlder')}</Text></Button></If>
-    <If when={!!props.historyError()}><Text role="alert" class="text-destructive" style={nativeTextStyle('micro')}>{t('chat.history.loadOlderFailed')}</Text></If>
-    <If when={!!state().error}><Text testID="chat-timeline-error" role="alert" class="text-destructive" style={nativeTextStyle('micro')}>{state().error instanceof Error ? (state().error as Error).message : t('miniChat.actions.failed')}</Text></If>
+    <If when={!!props.historyError() || !!state().error}><Text testID="chat-timeline-error" role="alert" class="text-muted-foreground" style={nativeTextStyle('micro')}>{t(props.historyError() ? 'chat.history.loadOlderFailed' : 'common.unavailable')}</Text></If>
     <List testID="chat-timeline-list" class="flex-1" each={ids()} keyExtractor={id => id} ref={node => list.set(node)} keyboardDismissMode="interactive" maintainVisibleContentPosition={{}}>
       {id => <If when={byID().has(id())}>{() => {
         const entry = () => byID().get(id())!;

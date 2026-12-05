@@ -11,11 +11,19 @@ export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; in
 const Presentation = nativeComponent<{ generation: number; detents: readonly number[]; initialDetent: number; viewportDetents: boolean; dismissible: boolean; diagnostic?: NativeSheetDiagnostic }, {
   ready: { generation: number };
   opened: { generation: number };
+  dismissing: { generation: number; interactive: boolean };
   dismissed: { generation: number; interactive: boolean };
   cancel: { generation: number };
-}>('yuri.sheet.presentation', { props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
+}>('yuri.sheet.presentation', { props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
 
-export type NativeSheetProps = Omit<SheetProps, 'detents'> & { detents?: readonly number[]; initialDetent?: number; viewportDetents?: boolean; diagnostic?: NativeSheetDiagnostic };
+export type NativeSheetProps = Omit<SheetProps, 'detents'> & {
+  detents?: readonly number[]; initialDetent?: number; viewportDetents?: boolean; diagnostic?: NativeSheetDiagnostic;
+  /**
+   * iOS only: the close is committed and the panel is leaving; content stays until `onClose`.
+   * A committed swipe arrives here before its `onOpenChange`. Other platforms only report `onClose`.
+   */
+  onDismissing?: (event: { interactive: boolean }) => void;
+};
 
 const androidGrabberStyle = { width: 44, height: 6, marginVertical: 8 };
 export const androidSheetGrabberHeight = androidGrabberStyle.height + androidGrabberStyle.marginVertical * 2;
@@ -65,8 +73,12 @@ export function NativeSheet(props: NativeSheetProps) {
     // Configure the first frame before the registration view can reach its UIKit controller.
     const opening = untracked(() => systemSheetOpeningDetents(props.detents, props.initialDetent,
       Number.parseInt(platform.version, 10), props.viewportDetents ? windowSize().height : undefined));
-    let finished = false;
+    let finished = false, leaving = false;
     const dismiss = () => native()?.command('dismiss', { generation: id });
+    const leave = (interactive: boolean) => {
+      if (finished || leaving) return;
+      leaving = true; props.onDismissing?.({ interactive });
+    };
     const finish = (interactive: boolean) => {
       if (finished) return;
       finished = true;
@@ -92,6 +104,7 @@ export function NativeSheet(props: NativeSheetProps) {
         ref={ref => native.set(ref)} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}
         onReady={event => { if (event.generation === id) ready.set(true); }}
         onOpened={event => { if (event.generation === id && owner.opened(id)) props.onOpen?.(); }}
+        onDismissing={event => { if (event.generation === id) leave(event.interactive); }}
         onDismissed={event => { if (event.generation === id) finish(event.interactive); }}
         onCancel={() => props.onCancel?.()} />
       <View testID={props.testID} class={`flex-1 ${(props.popupClass ?? '').split(/\s+/).filter(name => !/^rounded(?:-|$)/.test(name)).join(' ')}`}

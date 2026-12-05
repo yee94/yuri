@@ -628,7 +628,7 @@ jobs:
 
   nsh-ota:
     needs: [create-release, finalize-release, mobile-native-targets]
-    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.mobile-native-targets.result == 'success' && needs.create-release.outputs.nsh_android_required == 'true' && !inputs.skip_ota }}
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.create-release.outputs.nsh_android_required == 'true' && !inputs.dry_run && !inputs.skip_ota }}
     uses: ./.github/workflows/nsh-ota.yml
     with:
       channel: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
@@ -636,15 +636,36 @@ jobs:
       build: ${{ fromJSON(needs.create-release.outputs.build_number) }}
       source_ref: ${{ needs.create-release.outputs.source_sha }}
       release_tag: v${{ needs.create-release.outputs.version }}
+      previous_epoch: ${{ needs.create-release.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_PREVIOUS_EPOCH || '' }}
     secrets: inherit
+
+  ota-origin-check:
+    name: Check OTA origin availability
+    needs: [create-release, finalize-release]
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && !inputs.dry_run && !inputs.skip_ota }}
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.probe.outputs.available }}
+    steps:
+      - id: probe
+        env:
+          OTA_BASE_URL: ${{ vars.YURI_OTA_BASE_URL }}
+          CHANNEL: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+        run: |
+          if status=$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "${OTA_BASE_URL%/}/ota/channels/$CHANNEL.json") && [[ "$status" == 2?? ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::Vercel OTA origin is unavailable. Shared OTA publication is deferred.'
+          fi
 
   # After a native mobile release, publish the matching web bundle as active OTA
   # and move nativeTargets. Fresh installs must never be rolled back to an older
   # activeBundle. Does not touch desktop latest feeds or /releases/latest.
   mobile-native-targets:
     name: Publish shared desktop and mobile OTA
-    needs: [create-release, finalize-release]
-    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && (github.event_name != 'workflow_dispatch' || (!inputs.dry_run && !inputs.skip_ota)) }}
+    needs: [create-release, finalize-release, ota-origin-check]
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.ota-origin-check.outputs.available == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
       group: mobile-ota-production
@@ -943,8 +964,6 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.create-release.outputs.version }}
-          CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
-          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
           VERCEL_MIRROR_URL: ${{ vars.YURI_OTA_BASE_URL }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -981,8 +1000,14 @@ jobs:
             --cwd deploy/update-service
           rm -rf deploy/update-service/.vercel
           node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$VERCEL_MIRROR_URL"
-          node scripts/mobile-ota/verify-detectability.mjs --base "$VERCEL_MIRROR_URL" \
-            --channel "$CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
+
+      - name: Verify Vercel client update detectability
+        env:
+          VERCEL_MIRROR_URL: ${{ vars.YURI_OTA_BASE_URL }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
+          CHANNEL: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+        run: node scripts/mobile-ota/verify-detectability.mjs --base "$VERCEL_MIRROR_URL" --channel "$CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
 
   publish-relay-docker-manual:
     name: Publish only the Relay Docker image

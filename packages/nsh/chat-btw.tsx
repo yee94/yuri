@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, keyboardFrame, platform, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
+import { cleanup, Clipboard, computed, createAnimatedValue, effect, Image, keyboardFrame, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
@@ -28,6 +28,49 @@ export function createNativeBtwOwner(scope: BtwScope, current: () => boolean) {
   effect(() => { const active = current(); if (!active) untracked(owner.close); });
   cleanup(owner.retire);
   return { owner, state: computed(() => { revision(); return owner.snapshot(); }) };
+}
+
+function btwEmptyArtworkSource() {
+  const foreground = token('foreground'), muted = token('muted-foreground'), background = token('background'), card = token('card');
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="112" viewBox="0 0 180 112" fill="none">`
+    + `<line x1="34" y1="16" x2="34" y2="96" stroke="${muted}" stroke-opacity="0.26" stroke-width="2" stroke-linecap="round"/>`
+    + `<circle cx="34" cy="26" r="3.5" fill="${muted}" fill-opacity="0.34"/>`
+    + `<rect x="46" y="22.5" width="32" height="7" rx="3.5" fill="${muted}" fill-opacity="0.16"/>`
+    + `<circle cx="34" cy="86" r="3.5" fill="${muted}" fill-opacity="0.34"/>`
+    + `<rect x="46" y="82.5" width="44" height="7" rx="3.5" fill="${muted}" fill-opacity="0.16"/>`
+    + `<circle cx="34" cy="56" r="8" fill="${foreground}" fill-opacity="0.07"/>`
+    + `<circle cx="34" cy="56" r="4.2" fill="${background}" stroke="${foreground}" stroke-opacity="0.78" stroke-width="2"/>`
+    + `<path d="M38.5 56 C 58 56, 62 42, 82 42" stroke="${foreground}" stroke-opacity="0.48" stroke-width="1.8" stroke-dasharray="3.5 3.5" stroke-linecap="round"/>`
+    + '<g transform="translate(84, 18)">'
+    + `<path d="M14 4 h44 a14 14 0 0 1 14 14 v20 a14 14 0 0 1 -14 14 h-54 a4 4 0 0 1 -4 -4 v-30 a14 14 0 0 1 14 -14 z" fill="${foreground}" fill-opacity="0.06"/>`
+    + `<path d="M14 0 h44 a14 14 0 0 1 14 14 v20 a14 14 0 0 1 -14 14 h-54 a4 4 0 0 1 -4 -4 v-30 a14 14 0 0 1 14 -14 z" fill="${card}" stroke="${foreground}" stroke-opacity="0.58" stroke-width="1.75" stroke-dasharray="5 3.5" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<path d="M19 31 L25 17" stroke="${foreground}" stroke-opacity="0.82" stroke-width="2.2" stroke-linecap="round"/>`
+    + `<rect x="31" y="18.5" width="24" height="4.5" rx="2.25" fill="${foreground}" fill-opacity="0.44"/>`
+    + `<rect x="31" y="26.5" width="16" height="4.5" rx="2.25" fill="${foreground}" fill-opacity="0.22"/>`
+    + '</g>'
+    + '</svg>',
+  );
+}
+
+function NativeBtwEmpty() {
+  const reduced = reduceMotion();
+  const opacity = createAnimatedValue(reduced ? 1 : 0);
+  const translateY = createAnimatedValue(reduced ? 0 : 6);
+  if (!reduced) {
+    void opacity.timing(1, { duration: 220, easing: 'easeOut' });
+    void translateY.timing(0, { duration: 240, easing: 'easeOut' });
+  }
+  cleanup(() => {
+    void opacity.stop();
+    void translateY.stop();
+  });
+  return <View testID="chat-btw-empty" class="flex-1 items-center justify-center" style={{ paddingHorizontal: 24, paddingBottom: 24 }}>
+    <View style={{ alignItems: 'center', opacity, transform: [{ translateY }] }}>
+      <Image testID="chat-btw-empty-artwork" accessible={false} src={btwEmptyArtworkSource()} style={{ width: 180, height: 112 }} />
+      <Text class="text-center text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), marginTop: 14, maxWidth: 280 }}>{t('chat.btw.emptyHint')}</Text>
+    </View>
+  </View>;
 }
 
 type BtwContext = { speech?: NativeSpeech; model?: { providerID?: string; modelID: string; label: string }; onOpenLink?: (href: string) => void; target?: ChatTarget };
@@ -79,10 +122,10 @@ function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => Re
   const turns = computed(() => state().turns);
   let scroll: ScrollRef | undefined, following = true;
   return <View class="flex-1">
-    <Scroll testID="chat-btw-history" class="flex-1" contentClass="px-4" contentStyle={{ paddingTop: androidNavigationHeaderTopInset() + 12, paddingBottom: 12 }} keyboardShouldPersistTaps="handled" ref={value => { scroll = value; }}
+    <Scroll testID="chat-btw-history" class="flex-1" contentClass="grow px-4" contentStyle={{ paddingTop: androidNavigationHeaderTopInset() + 12, paddingBottom: 12 }} keyboardShouldPersistTaps="handled" ref={value => { scroll = value; }}
       onScroll={event => { following = event.contentSize.height - event.size.height - event.offset.y < 48; }}>
-      <View class="gap-5" onLayout={() => { if (following) scroll?.scrollToEnd({ animated: false }); }}>
-        <If when={!turns().length}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.description')}</Text></If>
+      <View class="gap-5" style={{ flexGrow: turns().length ? 0 : 1 }} onLayout={() => { if (following) scroll?.scrollToEnd({ animated: false }); }}>
+        <If when={!turns().length}><NativeBtwEmpty /></If>
         <Each of={turns()} key={turn => turn.id}>{turn => <NativeBtwTurn turn={turn()} id={`btw:${owner.diagnosticID}:${turn().id}`} active={props.active}
           speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} retry={turn().id === latest()?.id && !pending() ? press('retry') : undefined} />}</Each>
       </View>

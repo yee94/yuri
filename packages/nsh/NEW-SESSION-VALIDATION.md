@@ -198,6 +198,7 @@ Main 窗口可用后：`new-session-ui-steps.ts` 的三个场景分别提供草�
 - 页面点击发送时立即显示首条消息，完成 staging/transfer 后，在同一 `NavPage` 内将稳定 inputID 和 handoff 交给 Chat。首发由 `new-session-admission.ts` 负责 single flight、一次自动尝试及明确 retry；已确认 admission 与源 CAS 清理分开，清理失败只重试清理。
 - Chat 销毁时等待进行中的 admission 再释放；覆盖、临时 inactive 不调用 release。首发未确认前允许继续编辑但不能另发一条，保留原 pending/新文本。
 - 生产接线后的定向引擎、UIKit、真实 Host 与输入性能验收仍待执行；不触发付费模型调用来凑验收。原各项 full parity 缺口不因接线自动关闭。
+- 2026-12-05 首发交接去闪动：提交即卸载项目/分支栏；预览行补齐不可点 footer 与 28pt 间距，几何与 Chat 一致；草稿页与 Chat 共用 `nativeSessionReplyStatus(..., establishing)`，首发全程「正在建立对话」；Chat 模型名用 `peekNewSessionProviders` 取种子。已跑 22 个相关 Vitest 文件，`nsh:check` 未在改动文件报错；UIKit、模拟器、真机交接录像未验证。
 
 ## 隔离 UIKit 拖删除复验
 

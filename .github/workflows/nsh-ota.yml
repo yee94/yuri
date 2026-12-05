@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       previous_epoch:
-        description: Also publish native installer links for this previous shell epoch
+        description: Also publish an installer-only manifest for this previous shell epoch
         type: string
         required: false
   workflow_call:
@@ -65,12 +65,12 @@ jobs:
       YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
       YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}
       YURI_NSH_OTA_NATIVE_ONLY: ${{ inputs.native_only && '1' || '0' }}
-      OTA_EPOCH: ${{ vars.YURI_NSH_OTA_EPOCH }}
+      OTA_EPOCH: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH }}
       PREVIOUS_EPOCH: ${{ inputs.previous_epoch }}
       OTA_ORIGIN: ${{ vars.YURI_OTA_MIRROR_URL }}
       YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
-      YURI_NSH_OTA_SHELL_FINGERPRINT: ${{ vars.YURI_NSH_OTA_SHELL_FINGERPRINT }}
+      YURI_NSH_OTA_SHELL_FINGERPRINT: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH && vars.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT) || ((inputs.channel != 'beta' || !vars.YURI_NSH_OTA_BETA_EPOCH) && vars.YURI_NSH_OTA_SHELL_FINGERPRINT) || '' }}
       YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL }}
       YURI_NSH_ANDROID_INSTALL_URL: ${{ vars.YURI_NSH_ANDROID_INSTALL_URL }}
       RELEASE_TAG: ${{ inputs.release_tag }}
@@ -114,7 +114,8 @@ jobs:
           [[ "$YURI_NSH_RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]]
           git fetch origin main
           if [[ -n "$PREVIOUS_EPOCH" ]]; then
-            [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 && "$PREVIOUS_EPOCH" =~ ^[1-9][0-9]*$ && "$PREVIOUS_EPOCH" -lt "$OTA_EPOCH" ]]
+            [[ "$PREVIOUS_EPOCH" =~ ^[1-9][0-9]*$ && "$PREVIOUS_EPOCH" -lt "$OTA_EPOCH" ]]
+            [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 || -n "$RELEASE_TAG" ]]
           fi
           previous=$(git show FETCH_HEAD:deploy/update-service/nsh-ota/last-build 2>/dev/null || printf '0')
           [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
@@ -148,6 +149,12 @@ jobs:
             [[ "$YURI_NSH_RELEASE_BUILD" -gt "$previous" ]]
           fi
           node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
+          if [[ -n "$PREVIOUS_EPOCH" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+            YURI_NSH_OTA_NATIVE_ONLY=1 \
+              YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$PREVIOUS_EPOCH" \
+              YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/$PREVIOUS_EPOCH/bundles" \
+              node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-previous"
+          fi
       - name: Publish immutable NSH asset
         if: ${{ !inputs.native_only }}
         env:
@@ -179,7 +186,11 @@ jobs:
           if [[ -n "$PREVIOUS_EPOCH" ]]; then
             previous="deploy/update-service/nsh-ota/$PREVIOUS_EPOCH/$CHANNEL"
             mkdir -p "$previous"
-            cp "$folder/latest.json" "$folder/latest.json.sig" "$previous/"
+            previous_manifest="$folder"
+            if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+              previous_manifest="$RUNNER_TEMP/nsh-previous/manifest"
+            fi
+            cp "$previous_manifest/latest.json" "$previous_manifest/latest.json.sig" "$previous/"
             git add "$previous"
           fi
           printf '%s\n' "$YURI_NSH_RELEASE_BUILD" > deploy/update-service/nsh-ota/last-build

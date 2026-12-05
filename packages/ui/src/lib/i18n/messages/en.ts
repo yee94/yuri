@@ -112,6 +112,7 @@ export const dict = {
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'Answer generation failed. Please retry.',
   'chat.btw.description': 'Ask about the conversation while keeping its history unchanged.',
+  'chat.btw.emptyHint': 'Off the record. Ask away.',
   'chat.btw.placeholder': 'Ask in BTW…',
   'chat.btw.removeQuoteAria': 'Remove quote',
   'chat.message.conversationQuotesLabel': 'Quoted from the conversation',

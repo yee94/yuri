@@ -1,4 +1,4 @@
-import { cleanup, computed, host, nativeComponent, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View } from 'nsh';
+import { cleanup, computed, host, Image, nativeComponent, platform, safeArea, Scroll, signal, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { GuiApp, GuiAppsController } from './gui-apps';
@@ -40,6 +40,25 @@ function GuiAppCard(props: { app: GuiApp; onSelect: (key: string) => void }) {
   </Button>;
 }
 
+/** Mirrors the native page placeholder drawn by the iOS/Android GUI preview bridges. */
+function appsLoadingArtwork() {
+  const muted = token('muted-foreground'), fill = token('muted');
+  const tile = (x: number, y: number, solid = false) => solid
+    ? `<rect x="${x}" y="${y}" width="30" height="30" rx="9" fill="${muted}" opacity=".35"/>`
+    : `<rect x="${x + .75}" y="${y + .75}" width="28.5" height="28.5" rx="8.25" fill="${fill}" stroke="${muted}" stroke-width="1.5" opacity=".7"/>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none">${tile(14, 14)}${tile(52, 14)}${tile(14, 52)}${tile(52, 52, true)}</svg>`,
+  );
+}
+
+function GuiAppsLoading() {
+  return <View testID="gui-apps-loading" role="progressbar" accessibilityLabel={t('guiPlugins.loading')}
+    class="min-h-60 flex-1 items-center justify-center px-6 py-4">
+    <Image testID="gui-apps-loading-artwork" accessible={false} src={appsLoadingArtwork()} style={{ width: 96, height: 96 }} />
+    <Text class="mt-4 text-center text-muted-foreground" style={nativeChatTextStyle('uiLabel')}>{t('guiPlugins.loading')}</Text>
+  </View>;
+}
+
 export function GuiAppsSheet(props: { apps: GuiAppsController }) {
   const cards = computed(() => {
     const state = props.apps.state();
@@ -56,12 +75,7 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
       detents={[.5, .98]} onOpen={() => props.apps.onSheetOpened(catalog)}
       onOpenChange={event => { if (!event.open) props.apps.dismiss(catalog); }}
       onClose={() => { void props.apps.onSheetClosed(catalog); }}>
-      <If when={phase() === 'loading'}>
-        <View testID="gui-apps-loading" role="progressbar" accessibilityLabel={t('guiPlugins.loading')}
-          class="min-h-40 flex-row items-center justify-center gap-2 px-4">
-          <View class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View>
-        </View>
-      </If>
+      <If when={phase() === 'loading'}><GuiAppsLoading /></If>
       <If when={phase() === 'error' || (phase() === 'ready' && cards().length === 0)}>
         <NativeFilePreviewUnavailable testID={phase() === 'error' ? 'gui-apps-error' : 'gui-apps-empty'} error={phase() === 'error'}
           alignTop={platform.os === 'android'}

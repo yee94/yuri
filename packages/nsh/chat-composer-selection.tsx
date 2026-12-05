@@ -70,6 +70,8 @@ export function NativeComposerSelection(props: {
   open: 'model' | 'agent' | null;
   onOpenChange: (value: 'model' | 'agent' | null) => void;
   onClosed?: () => void;
+  /** The closed selector is leaving; follow-up work can overlap its exit. */
+  onDismissing?: () => void;
   onSelection?: (authority: Row) => void;
   onModelWrite?: (pending: Promise<boolean> | undefined) => void;
 }) {
@@ -83,6 +85,9 @@ export function NativeComposerSelection(props: {
   let catalogScope: string | undefined, selectionKey: string | undefined;
   let modelWrites = Promise.resolve(true), preferencesWrites = Promise.resolve(), latestModelWrite = 0;
   const sheet = createModelPickerSheet(() => props.onOpenChange(null), platform.os === 'android');
+  // A committed swipe closes the intent early; its content stays until the sheet is gone.
+  const leaving = signal<'model' | 'agent' | null>(null);
+  const shown = () => props.active ? props.open ?? leaving() : null;
   effect(() => { if (!sheet.native && props.open === null) sheet.reset(); });
   let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false;
   let timer: ReturnType<typeof setTimeout> | undefined, labelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,8 +124,8 @@ export function NativeComposerSelection(props: {
       ready.set(true);
       if (!preserveError) error.set('');
       return true;
-    } catch (cause) {
-      if (current(ticket) && attempt === serial && !preserveError) error.set(cause instanceof Error ? cause.message : t('common.unavailable'));
+    } catch {
+      if (current(ticket) && attempt === serial && !preserveError && !ready()) error.set(t('common.unavailable'));
       return false;
     } finally { if (current(ticket) && attempt === serial) selectionLoading.set(false); }
   }
@@ -224,9 +229,9 @@ export function NativeComposerSelection(props: {
       if (!current(ticket) || operation !== mutation) return;
       // A completed write is not the display authority; always read it back.
       if (!await load()) throw new Error(t('assistants.composer.selectionSaveFailed'));
-    } catch (cause) {
+    } catch {
       if (current(ticket) && operation === mutation) {
-        error.set(cause instanceof Error ? cause.message : String(cause));
+        error.set(t('common.unavailable'));
         await load(true);
       }
     } finally { if (current(ticket) && operation === mutation) pending.set(false); }
@@ -237,13 +242,18 @@ export function NativeComposerSelection(props: {
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
     modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
     <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
+      onDismissing={event => {
+        if (event.interactive && props.open !== null) { leaving.set(props.open); props.onOpenChange(null); }
+        if (props.open === null) props.onDismissing?.();
+      }}
       onClose={() => {
+        leaving.set(null);
         if (props.open !== null) return;
         if (sheet.native) sheet.reset();
         props.onClosed?.();
       }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
-      <If when={props.open !== null && props.active}>
-        <ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
+      <If when={shown() !== null}>
+        <ChatModels target={props.target} initialTab={shown() || 'model'} embedded sheet={sheet} sessionSelection={shown() === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>
     </Sheet>
   </NativeComposerSelectionControls>;

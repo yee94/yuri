@@ -285,7 +285,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
         accessibilityLabel={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')}
         registration={draft ? <NativeNewSessionInputAX field="selection" label={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')} /> : undefined}
         clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} /></If>
-      <If when={loadError()}><Text class="text-sm text-destructive">{loadError()}</Text><Button testID="model-picker-retry" class={rowClass + ' bg-secondary rounded-xl'} disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+      <If when={loadError()}><Text testID="model-picker-error" role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text><Button testID="model-picker-retry" class={rowClass + ' bg-secondary rounded-xl'} disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
     <View class={`flex-1 flex-row gap-1 ${modelInset}`}>

@@ -114,6 +114,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.btw.title': 'BTW',
   'chat.btw.failed': '回答の生成に失敗しました。再試行してください。',
   'chat.btw.description': '会話の履歴をそのまま保ち、現在の会話について質問します。',
+  'chat.btw.emptyHint': 'ちょっと寄り道、履歴はそのまま',
   'chat.btw.placeholder': 'BTW で質問…',
   'chat.btw.removeQuoteAria': '引用を削除',
   'chat.message.conversationQuotesLabel': '会話からの引用',

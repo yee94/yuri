@@ -1,5 +1,5 @@
-import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
-type QuotaAccount = NonNullable<NonNullable<ProviderResult['usage']>['accounts']>[number];
+import type { ProviderResult, QuotaProviderId } from '../ui/src/types/quota';
+import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
 import type {
   UsageAnalyticsCurrency,
   UsageAnalyticsGroupBy,
@@ -7,27 +7,17 @@ import type {
   UsageAnalyticsResponse,
 } from '../ui/src/types/usageAnalytics';
 import { createSettingsLaneOwner, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
-import { createSettingsUsage, type UsageState } from './settings-usage-core';
+import { createSettingsUsage, usageAccountRows, type UsageState } from './settings-usage-core';
 
 const USD_TO_CNY_RATE = 7.25;
 
 export type UsageInsightsSegment = 'overview' | 'limits';
 export type UsageLimitsFilter = 'all' | 'low' | 'magpie';
 
-export interface NshRankedWindow {
-  key: string;
-  label: string;
-  window: UsageWindow;
-  remainingPercent: number | null;
-  usedPercent: number | null;
-}
-
-export interface NshRankedProviderCard {
+interface QuotaCard {
+  id: QuotaProviderId;
   result: ProviderResult;
-  primaryWindows: NshRankedWindow[];
-  accounts: QuotaAccount[];
-  modelCount: number;
-  minRemainingPercent: number | null;
+  rows: ReturnType<typeof usageAccountRows>;
   hasLowQuota: boolean;
   isMagpie: boolean;
 }
@@ -47,6 +37,8 @@ export interface UsageInsightsState {
   analyticsRefreshing: boolean;
   analyticsError: boolean;
   usage: UsageState;
+  quotaCards: QuotaCard[];
+  hasUnreadLowQuota: boolean;
 }
 
 export function clampUsagePercent(value: number | null | undefined): number | null {
@@ -87,105 +79,30 @@ export function formatInsightsShare(share: number): string {
   return `${Math.round(pct)}%`;
 }
 
-function collectProviderWindows(result: ProviderResult): NshRankedWindow[] {
-  const raw = result.usage?.windows ?? {};
-  const entries = Object.entries(raw);
-  if (entries.length > 0) {
-    return entries.map(([key, win]) => ({
-      key,
-      label: win.label || key,
-      window: win,
-      remainingPercent: clampUsagePercent(win.remainingPercent),
-      usedPercent: clampUsagePercent(win.usedPercent),
-    }));
-  }
-
-  const accounts = result.usage?.accounts ?? [];
-  if (accounts.length === 1) {
-    return Object.entries(accounts[0].windows ?? {}).map(([key, win]) => ({
-      key,
-      label: win.label || key,
-      window: win,
-      remainingPercent: clampUsagePercent(win.remainingPercent),
-      usedPercent: clampUsagePercent(win.usedPercent),
-    }));
-  }
-
-  if (accounts.length > 1) {
-    const tightest = new Map<string, NshRankedWindow>();
-    for (const acc of accounts) {
-      for (const [key, win] of Object.entries(acc.windows ?? {})) {
-        const rem = clampUsagePercent(win.remainingPercent);
-        const prev = tightest.get(key);
-        if (!prev || (rem !== null && (prev.remainingPercent === null || rem < prev.remainingPercent))) {
-          tightest.set(key, {
-            key,
-            label: win.label || key,
-            window: win,
-            remainingPercent: rem,
-            usedPercent: clampUsagePercent(win.usedPercent),
-          });
-        }
-      }
-    }
-    return [...tightest.values()];
-  }
-
-  return [];
-}
-
-/** Rank configured quota providers by least remaining % first (urgency-first). */
-export function rankQuotaProviders(results: readonly ProviderResult[]): NshRankedProviderCard[] {
-  const cards: NshRankedProviderCard[] = [];
+export function orderQuotaCards(results: readonly ProviderResult[], savedOrder: unknown): QuotaCard[] {
+  const order = Array.isArray(savedOrder) ? savedOrder.filter((id): id is string => typeof id === 'string') : [];
+  const cards: QuotaCard[] = [];
   for (const result of results) {
     if (!result.configured) continue;
-    const primaryWindows = collectProviderWindows(result);
-    const accounts = result.usage?.accounts ?? [];
-    const unlimitedOnly = primaryWindows.length > 0
-      && primaryWindows.every((w) => w.window.valueLabel === '∞' && w.remainingPercent === null && w.usedPercent === null)
-      && accounts.length === 0;
+    const rows = usageAccountRows(result);
+    const windows = rows.flatMap((row) => row.windows.map(([, window]) => window));
+    const unlimitedOnly = !result.usage?.accounts?.length && windows.length > 0
+      && windows.every((window) => window.valueLabel === '∞' && window.remainingPercent == null && window.usedPercent == null);
     if (result.ok && unlimitedOnly) continue;
 
-    let minRem: number | null = null;
-    for (const w of primaryWindows) {
-      if (w.remainingPercent !== null) {
-        minRem = minRem === null ? w.remainingPercent : Math.min(minRem, w.remainingPercent);
-      }
-    }
-    for (const acc of accounts) {
-      for (const win of Object.values(acc.windows ?? {})) {
-        const rem = clampUsagePercent(win.remainingPercent);
-        if (rem !== null) {
-          minRem = minRem === null ? rem : Math.min(minRem, rem);
-        }
-      }
-    }
-
     cards.push({
+      id: result.providerId,
       result,
-      primaryWindows,
-      accounts,
-      modelCount: Object.keys(result.usage?.models ?? {}).length,
-      minRemainingPercent: minRem,
-      hasLowQuota: minRem !== null && minRem <= 20,
+      rows,
+      hasLowQuota: windows.some((window) => {
+        const remaining = clampUsagePercent(window.remainingPercent);
+        return remaining !== null && remaining <= 20;
+      }),
       isMagpie: result.source === 'magpie' || result.providerId.startsWith('magpie:'),
     });
   }
-
-  cards.sort((a, b) => {
-    if (a.minRemainingPercent !== null && b.minRemainingPercent !== null) {
-      if (a.minRemainingPercent !== b.minRemainingPercent) {
-        return a.minRemainingPercent - b.minRemainingPercent;
-      }
-    } else if (a.minRemainingPercent !== null) {
-      return -1;
-    } else if (b.minRemainingPercent !== null) {
-      return 1;
-    }
-    return a.result.providerName.localeCompare(b.result.providerName);
-  });
-
-  return cards;
+  const defaults = [...QUOTA_PROVIDERS.map((provider) => provider.id), ...cards.filter((card) => card.isMagpie).map((card) => card.id)];
+  return orderQuotaProviders(cards, [...order, ...defaults]);
 }
 
 export function buildUsageAnalyticsRequestPath(
@@ -230,7 +147,11 @@ export interface UsageInsightsDependencies {
   directory?: string;
   changed?: (next: UsageInsightsState) => void;
   tzOffsetMinutes?: number;
+  identityKey?: string;
+  defaultCurrency?: UsageAnalyticsCurrency;
 }
+
+let currentReadQuota: { identityKey: string; providers: Set<QuotaProviderId> } | undefined;
 
 /** Single-owner NSH state controller for Usage Analytics + Subscription Limits. */
 export function createUsageInsightsController(dependencies: UsageInsightsDependencies) {
@@ -239,6 +160,11 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   let disposed = false;
   let requestSeq = 0;
   let backfillTimer: ReturnType<typeof setTimeout> | undefined;
+  const identityKey = dependencies.identityKey;
+  if (identityKey && currentReadQuota?.identityKey !== identityKey) {
+    currentReadQuota = { identityKey, providers: new Set() };
+  }
+  const readProviders = identityKey && currentReadQuota ? currentReadQuota.providers : new Set<QuotaProviderId>();
 
   const usageOwner = createSettingsUsage({
     send: dependencies.send,
@@ -247,8 +173,19 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     defaultsEnabled: false,
     displayClock: true,
     changed: (nextUsage) => {
-      const nextMode = nextUsage.settings?.usageDisplayMode === 'usage' ? 'usage' : state.limitsDisplayMode;
-      publish({ usage: nextUsage, limitsDisplayMode: nextMode });
+      const nextMode = nextUsage.settings?.usageDisplayMode;
+      const order = nextUsage.settings?.usageProviderOrder;
+      const quotaCards = nextUsage.results !== state.usage.results || order !== state.usage.settings?.usageProviderOrder
+        ? orderQuotaCards(nextUsage.results, order)
+        : state.quotaCards;
+      const hasUnreadLowQuota = quotaCards !== state.quotaCards || nextUsage.errors !== state.usage.errors
+        ? updateQuotaAlerts(nextUsage, quotaCards, state.segment)
+        : state.hasUnreadLowQuota;
+      publish({
+        usage: nextUsage, quotaCards, hasUnreadLowQuota,
+        ...(nextMode !== state.usage.settings?.usageDisplayMode && (nextMode === 'usage' || nextMode === 'remaining')
+          ? { limitsDisplayMode: nextMode } : {}),
+      });
     },
   });
 
@@ -259,7 +196,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     provider: null,
     model: null,
     project: null,
-    currency: 'USD',
+    currency: dependencies.defaultCurrency ?? 'USD',
     limitsFilter: 'all',
     limitsDisplayMode: 'remaining',
     analytics: null,
@@ -267,7 +204,26 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     analyticsRefreshing: false,
     analyticsError: false,
     usage: usageOwner.state(),
+    quotaCards: [],
+    hasUnreadLowQuota: false,
   };
+
+  function updateQuotaAlerts(usage: UsageState, cards: QuotaCard[], segment: UsageInsightsSegment): boolean {
+    const visible = active && segment === 'limits' && transport.capture()?.current();
+    let unread = false;
+    for (const card of cards) {
+      if (card.hasLowQuota) {
+        if (visible) readProviders.add(card.id);
+        else if (!readProviders.has(card.id)) unread = true;
+        continue;
+      }
+      const { result } = card;
+      if (!readProviders.has(card.id) || !result.ok || !result.usage) continue;
+      if (usage.errors[card.id] || (result.sourceId && usage.errors[result.sourceId])) continue;
+      if (!card.rows.some((row) => row.stale || row.error)) readProviders.delete(card.id);
+    }
+    return unread;
+  }
 
   function publish(patch: Partial<UsageInsightsState>) {
     if (disposed) return;
@@ -348,6 +304,9 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
       clearBackfillTimer();
       return;
     }
+    if (state.segment === 'limits' && state.hasUnreadLowQuota) {
+      publish({ hasUnreadLowQuota: updateQuotaAlerts(state.usage, state.quotaCards, state.segment) });
+    }
     if (!state.analytics && !state.analyticsLoading) {
       void fetchAnalytics(false);
     } else {
@@ -382,7 +341,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
 
   function setSegment(segment: UsageInsightsSegment) {
     if (state.segment === segment) return;
-    publish({ segment });
+    publish({ segment, hasUnreadLowQuota: updateQuotaAlerts(state.usage, state.quotaCards, segment) });
   }
 
   function setRange(range: UsageAnalyticsRange) {

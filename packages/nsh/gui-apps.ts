@@ -14,6 +14,10 @@ export type GuiAppsSource = {
   createOwner(scope: RuntimeScope): GuiAppsOwner;
   /** Inputs besides the Host lease that change registered page titles, such as the locale. */
   catalogVariant?(): string;
+  /** Device-durable catalog for the Host. Opening a page stays the authority that can disprove it. */
+  cachedApps?(scope: RuntimeScope, variant: string): readonly GuiApp[] | undefined;
+  remember?(scope: RuntimeScope, variant: string, catalog: { apps: readonly GuiApp[]; enabledPluginCount: number }): void;
+  forget?(scope: RuntimeScope): void;
 };
 
 type Catalog = {
@@ -43,8 +47,9 @@ export function createGuiAppsController(input: {
   const known = signal<{ scope: RuntimeScope; variant: string; apps: readonly GuiApp[] } | null>(null);
   const variant = () => input.source.catalogVariant?.() ?? '';
   const cached = (scope: RuntimeScope) => {
-    const value = known();
-    return value && sameRuntimeScope(value.scope, scope) && value.variant === variant() ? value.apps : undefined;
+    const value = known(), current = variant();
+    if (value && sameRuntimeScope(value.scope, scope) && value.variant === current) return value.apps;
+    return input.source.cachedApps?.(scope, current);
   };
   let disposed = false;
 
@@ -63,7 +68,10 @@ export function createGuiAppsController(input: {
       const owner = ticket.catalog.owner ??= input.source.createOwner(ticket.catalog.scope);
       const result = await owner.list(signal);
       if (!canPublish()) return;
-      if (untracked(variant) === captured) known.set({ scope: ticket.catalog.scope, variant: captured, apps: result.apps });
+      if (untracked(variant) === captured) {
+        known.set({ scope: ticket.catalog.scope, variant: captured, apps: result.apps });
+        input.source.remember?.(ticket.catalog.scope, captured, result);
+      }
       state.set({ phase: 'ready', apps: result.apps });
     } catch {
       if (canPublish()) state.set({ phase: 'error' });
@@ -135,7 +143,14 @@ export function createGuiAppsController(input: {
       await target.owner.open(target.selected);
       if (target.presenting) void retire(target);
     } catch {
-      if (target.presenting) void retire(target, 'error');
+      if (target.presenting) {
+        // A failed page disproves the reused catalog; the retry reads the Host again.
+        if (current(target)) {
+          if (sameRuntimeScope(untracked(known)?.scope ?? null, target.scope)) known.set(null);
+          input.source.forget?.(target.scope);
+        }
+        void retire(target, 'error');
+      }
     }
   }
 

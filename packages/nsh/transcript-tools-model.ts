@@ -125,7 +125,7 @@ export type NativeQuestionBody =
   | { kind: 'questions'; items: { header: string; question: string; options: string[] }[] }
   | { kind: 'awaiting' };
 
-/** Web ToolPart question-tool body: parsed Q&A, else the asked questions from input, else awaiting. Errors keep the generic error block. */
+/** Web ToolPart question-tool body: parsed Q&A, else the asked questions from input, else awaiting. Failed calls have no question body. */
 export function nativeQuestionBody(details: ReturnType<typeof nativeToolDetails>): NativeQuestionBody | null {
   if (details.name !== 'question') return null;
   if (details.status === 'completed' && details.output) {

@@ -446,7 +446,7 @@ function CompactionSeparator(props: { part: SessionCompactionPart; body: BodyPro
   return <View testID={`compaction-${props.part.messageID}`}>
     <View class="min-h-7 flex-row items-center gap-3" accessibilityLiveRegion={running() ? 'polite' : undefined}>
       <View class="flex-1 border-t border-border" accessibilityElementsHidden />
-      <If when={!!summary()} else={<Text class={failed() ? 'text-destructive' : 'text-muted-foreground'}
+      <If when={!!summary()} else={<Text class="text-muted-foreground"
         accessibilityLabel={failure()?.text ?? label()} style={{ ...nativeChatTextStyle('meta'), opacity: failed() ? 0.85 : 1 }}>{label()}</Text>}>
         <View role="button" accessible testID={`compaction-toggle-${props.part.messageID}`} class="min-h-7 px-2 flex-row items-center gap-1 rounded-lg active:bg-foreground/6"
           accessibilityLabel={label()} accessibilityState={{ expanded: expanded() }} onPress={() => {
@@ -538,7 +538,7 @@ function ContactBody(props: { body: BodyProps }) {
       <Each of={parts()} key={part => part.key}>{(part, index) => <Part part={part()} body={body} inActivity={false} filesHidden={false} onClamp={() => {}}
         joinedBefore={index() === 0 ? body.row.contact?.joinedBefore : isContactBubblePart(parts()[index() - 1])}
         joinedAfter={index() === parts().length - 1 ? body.row.contact?.joinedAfter : isContactBubblePart(parts()[index() + 1])} />}</Each>
-    </>}><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{message().error || t('assistants.contact.sendFailed')}</Text></If>
+    </>}><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{t('assistants.contact.sendFailed')}</Text></If>
   </View>;
 }
 
@@ -637,7 +637,7 @@ function SessionBody(props: BodyProps) {
       <If when={activityNodes().length > 0}><View><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
       <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} role={fill()?.failed ? 'alert' : undefined} class="min-h-9 ml-5 flex-row items-center gap-2">
         <If when={fill()?.loading} else={<If when={fill()?.failed} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}>
-          <Text class="text-destructive flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>
+          <Text class="text-muted-foreground flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>
           <Button testID={`activity-fill-retry-${props.row.key}`} class="min-h-9 px-2 rounded-lg active:bg-accent" onPress={() => requestOutput(false, true)}><Text class="text-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputRetry')}</Text></Button>
         </If>}><NativeToolOrb current={props.current} /></If>
       </View></If>

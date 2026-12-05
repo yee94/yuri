@@ -217,12 +217,65 @@ test('old Host results cannot populate or retire the replacement Host', async ()
   } finally { app.dispose(); }
 });
 `);
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'Apps.test.ts', '--junit', 'results.xml'], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    writeFileSync(path.join(directory, 'CachedApp.tsx'), `
+import { host, mount, signal, Text, View } from 'nsh';
+import { createGuiAppsController } from ${JSON.stringify(path.join(root, 'gui-apps'))};
+import { GuiAppsButton, GuiAppsSheet } from ${JSON.stringify(path.join(root, 'gui-apps-sheet'))};
+import { language } from ${JSON.stringify(path.join(root, 'i18n'))};
+
+function App() {
+  const scope = signal({ hostID: 'A', lease: 'cold-start' });
+  const durable = signal({ count: 1, apps: [{ key: 'kept', pluginId: 'fixture', title: 'Remembered app' }] });
+  const audit = signal(''), log = value => audit.set(audit() + value + ' ');
+  let finishList;
+  const apps = createGuiAppsController({
+    scope, active: () => true,
+    source: {
+      enabledPluginCount: () => durable().count,
+      catalogVariant: () => 'en',
+      cachedApps: (_scope, variant) => variant === 'en' ? durable().apps : undefined,
+      remember: (_scope, _variant, catalog) => { log('remember-' + catalog.apps.length); durable.set({ count: catalog.enabledPluginCount, apps: catalog.apps }); },
+      forget: () => { log('forget'); durable.set({ count: durable().count, apps: undefined }); },
+      createOwner() {
+        return {
+          list() { log('list'); return new Promise(resolve => { finishList = resolve; }); },
+          open(key) { log('open-' + key); return Promise.reject(new Error('fixture page missing')); },
+          close: () => Promise.resolve(),
+        };
+      },
+    },
+  });
+  language.set('en');
+  host.on('fixture.apps.list', data => finishList({ apps: data, enabledPluginCount: data.length ? 1 : 0 }));
+  return <View class="flex-1"><GuiAppsButton apps={apps} /><Text testID="audit">{audit()}</Text><GuiAppsSheet apps={apps} /></View>;
+}
+mount(App);
+`);
+    writeFileSync(path.join(directory, 'CachedApps.test.ts'), `
+import { expect, open, test } from 'nsh/test';
+test('a remembered catalog shows at once and a failed page reads the Host again', async () => {
+  const app = await open('./CachedApp.tsx');
+  const audit = value => app.waitUntil(() => app.texts().join(' ').includes(value));
+  try {
+    await app.waitFor('id:projects-open-gui-apps');
+    await app.press('id:projects-open-gui-apps'); await app.waitFor('id:gui-app-kept');
+    expect(app.shows('id:gui-apps-loading')).toBe(false);
+    expect(app.texts().join(' ')).not.toContain('list');
+    await app.press('id:gui-app-kept'); await audit('open-kept'); await audit('forget');
+    await app.waitFor('id:gui-apps-error');
+    await app.press('id:gui-apps-retry'); await app.waitFor('id:gui-apps-loading'); await app.waitFor('id:gui-apps-loading-artwork');
+    await audit('list');
+    await app.host.send('fixture.apps.list', []); await app.waitFor('id:gui-apps-empty'); await audit('remember-0');
+  } finally { app.dispose(); }
+});
+`);
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', '.', '--junit', 'results.xml'], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
     const report = readFileSync(path.join(directory, 'results.xml'), 'utf8');
     expect(report).toContain('name="loading, retry, lease catalog reuse, empty catalog, open and exact close"');
     expect(report).toContain('name="old Host results cannot populate or retire the replacement Host"');
+    expect(report).toContain('name="a remembered catalog shows at once and a failed page reads the Host again"');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

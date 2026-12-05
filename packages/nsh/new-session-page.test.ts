@@ -74,7 +74,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const imports: Record<string, unknown> = {
     nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
-      expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
+      expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
       return name;
     }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: keyboardDismiss }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
     'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
@@ -567,6 +567,24 @@ describe('production page → system sheet native leaf callback boundary (not UI
     call(native, 'onDismissed', { generation: native.props.generation, interactive: reason === 'swipe' || reason === 'keyboard-hidden' });
     page.runEffects();
     expect(page.keyboard.focus).toHaveBeenCalledTimes(reason === 'select' || reason === 'swipe' ? 1 : 0);
+    page.unmount();
+  });
+  it.each(['select', 'swipe'] as const)('restores the draft keyboard as soon as the model sheet starts leaving, keeping its content until dismissal (%s)', async reason => {
+    const page = await pageFixture(), input = page.find('new-session-composer');
+    call(input, 'onFocus'); page.keyboardHeight.set(300);
+    call(page.find('new-session-model'), 'onPress'); page.runEffects();
+    const native = nativeNode(page); opened(page, native);
+    call(input, 'onBlur'); page.keyboardHeight.set(0);
+    const models = modalNode(page, 'Models');
+    if (reason === 'select') { call(models, 'onDone'); page.runEffects(); }
+    expect(page.keyboard.focus).not.toHaveBeenCalled();
+    call(native, 'onDismissing', { generation: native.props.generation, interactive: reason === 'swipe' }); page.runEffects();
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(1);
+    expect(modalNode(page, 'NativeSheet').props.open).toBe(false);
+    expect(modalNode(page, 'Models')).toBe(models); expect((models.props.active as () => boolean)()).toBe(false);
+    call(native, 'onDismissed', { generation: native.props.generation, interactive: reason === 'swipe' }); page.runEffects();
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(1);
+    expect(page.render().some(node => node.type === 'Dialog')).toBe(false);
     page.unmount();
   });
   it('real Agent long-press → select-close → Model open repeats without any public Dialog.onClose', async () => {

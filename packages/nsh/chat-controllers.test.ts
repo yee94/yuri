@@ -318,6 +318,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     const readOnlyPrompt = mockNsh.signal(false);
     const goalEnabled = mockNsh.signal(true);
     const editorFocused = mockNsh.signal(false);
+    const keyboardElsewhere = mockNsh.signal(false);
     const selectedQuote = mockNsh.signal<unknown>(null);
     const chromeDock = mockNsh.signal(0);
     const onGoalDisabled = vi.fn();
@@ -332,6 +333,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       goalEnabled,
       onGoalDisabled,
       editorFocused,
+      keyboardElsewhere,
       selectedQuote,
       chromeDock,
       bodyRows: () => [],
@@ -346,12 +348,23 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       readOnlyPrompt,
       goalEnabled,
       editorFocused,
+      keyboardElsewhere,
       selectedQuote,
       chromeDock,
       onGoalDisabled,
       onRevealSearchHit,
     };
   }
+
+  it('does not pin the composer for a keyboard owned by a question answer', () => {
+    const { coordinator, keyboardElsewhere } = setupOverlay();
+    mockNsh.keyboardFrame.set({ height: 300, duration: 250 });
+    expect(coordinator.composerPinned()).toBe(true);
+    keyboardElsewhere.set(true);
+    expect(coordinator.composerPinned()).toBe(false);
+    keyboardElsewhere.set(false);
+    mockNsh.keyboardFrame.set({ height: 0, duration: 0 });
+  });
 
   it('pins the editor only for editing surfaces and blocks swipe for all active overlays', () => {
     const { coordinator, editorFocused } = setupOverlay();

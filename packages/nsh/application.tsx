@@ -6,6 +6,7 @@ import {
   keymap,
   lifecycle,
   platform,
+  reduceMotion,
   safeArea,
   Scroll,
   signal,
@@ -13,6 +14,7 @@ import {
   untracked,
   View,
   type JSX,
+  type ViewRef,
 } from 'nsh';
 import { NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
@@ -172,6 +174,29 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
   </>;
 }
 
+const HOME_REVEAL_START_HEIGHT = 120;
+
+/** Startup reveal: the connected home opens from the splash logo's height to the full page. */
+function HomeReveal(props: { children: JSX.Element }) {
+  const full = signal(0);
+  const opened = signal(reduceMotion());
+  let clip: ViewRef | undefined;
+  const height = () => opened() ? full() : Math.min(full(), HOME_REVEAL_START_HEIGHT);
+  return <View testID="home-reveal" class="absolute inset-0 justify-center" style={{ pointerEvents: 'box-none' }}
+    onLayout={event => full.set(event.bounds.size.height)}>
+    <View ref={node => { clip = node; }} style={{ height: height(), overflow: 'hidden', pointerEvents: 'box-none' }}
+      onLayout={event => {
+        if (opened() || full() <= 0 || event.bounds.size.height <= 0) return;
+        clip?.animateLayout({ type: 'spring', stiffness: 260, damping: 30, mass: 1 });
+        opened.set(true);
+      }}>
+      <View style={{ position: 'absolute', left: 0, right: 0, top: '50%', height: full(), marginTop: -full() / 2, pointerEvents: 'box-none' }}>
+        {props.children}
+      </View>
+    </View>
+  </View>;
+}
+
 function Home(props: { guiApps?: GuiAppsController }) {
   const tabBarHeight = signal(0);
   const assistantAvatarSeed = computed(() => {
@@ -203,10 +228,8 @@ function Home(props: { guiApps?: GuiAppsController }) {
       <If when={surface().phase === 'welcome'}>
         <MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} />
       </If>
-      <If when={surface().phase === 'connected'}>
+      <If when={surface().phase === 'connected'}><HomeReveal>
         <Each of={app.connection() ? [app.connection()!] : []} key={connection => JSON.stringify([connection.id, connection.url, connection.authorizationID])}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
-      </If>
-      <If when={surface().phase === 'connected'}>
         <NativeTabBar
           testID="main-tabs"
           onHeight={height => { if (height > 0 && height !== tabBarHeight()) tabBarHeight.set(height); }}
@@ -220,7 +243,7 @@ function Home(props: { guiApps?: GuiAppsController }) {
             { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' },
           ]}
         />
-      </If>
+      </HomeReveal></If>
     </NavPage>
   );
 }

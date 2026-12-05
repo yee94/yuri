@@ -88,6 +88,8 @@ bun run --cwd packages/nsh android:build
 3. 用 `nsh keygen` 分别建立清单签名密钥、离线包根密钥和发布密钥。用 `nsh certify` 将发布密钥授权给 `com.yee94.yuri.nsh`。GitHub Actions `Yuri NSH OTA` 使用 `YURI_NSH_OTA_MANIFEST_SECRET`、`YURI_NSH_OTA_RELEASE_SECRET` 和 `YURI_NSH_OTA_RELEASE_CERT` Secrets，根私钥保留离线。仓库变量 `YURI_NSH_OTA_EPOCH` 对应壳代际，`YURI_NSH_OTA_SHELL_FINGERPRINT` 记录构建该代际安装包时运行 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 得到的值。安装目标由 `YURI_NSH_IOS_INSTALL_URL`、`YURI_NSH_ANDROID_INSTALL_URL` 提供。
 4. 上线时先发布两个渠道的初始签名清单。原生桥、能力声明和 SDK 变更需要提高壳代际并先发布安装器，然后用 `native_only` 和 `previous_epoch` 更新老壳的安装入口。纯 TSX／包内资源走 OTA。构建号跨渠道严格递增。若要把已经成功启动的新包回退到较早内容，以更高构建号重新签发较早内容并发布到目标渠道。Beta 切回 stable 时，只有 stable 提供更高构建号的稳定包，客户端才会提示应用该包。
 
+Beta 先升级壳时，用 `YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` 配置新代际。完整发布可通过 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH` 为旧代际的 Beta 渠道另签一份仅含安装链接的清单，同时给新壳发布签名包。稳定版继续读取通用代际配置。
+
 发布产物是 GitHub prerelease 下的签名 `.nshpkg`。EdgeOne 校验大小和 SHA-256 后提供静态下载及 Range 续传，客户端使用安装包中固定的公钥验证清单和包签名。发布共享现有 `mobile-ota-production` 串行锁。
 
 SDK 产物根目录的 `yuri-ota-sdk-{ios,android}` 记录 NSH 版本和对应平台的补丁配方哈希（`node packages/nsh/scripts/build-ota-sdk.mjs --source-hash ios` 或 `--source-hash android`）。`android:build` 和非 Dev 的 `ios:build` 无论是否配置 OTA，都会核对该标记，遇到官方原版或补丁过期的 SDK 时直接报错，以免原生补丁（如半浮层手势交接）被旧 SDK 悄悄丢掉；配方变化后需重新构建对应平台的 SDK。GitHub Actions `Yuri NSH SDK recipe` 在配方或构建脚本变化时分别运行 `--verify-source ios` 和 `--verify-source android`，把两套补丁应用到固定校验值的上游源码上，并跑标记测试，但不编译 Rust 或 Java。

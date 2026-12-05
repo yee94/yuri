@@ -114,6 +114,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.btw.title': '問一嘴',
   'chat.btw.failed': '產生回答失敗，請重試。',
   'chat.btw.description': '根據目前對話回答，主會話歷史保持原樣。',
+  'chat.btw.emptyHint': '開個小差，不寫進歷史',
   'chat.btw.placeholder': '問一嘴…',
   'chat.btw.removeQuoteAria': '移除引用',
   'chat.message.conversationQuotesLabel': '對話中的引用',

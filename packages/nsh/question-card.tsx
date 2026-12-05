@@ -22,6 +22,8 @@ export type QuestionScope = {
   perform: (work: () => Promise<void>, failure: (message: string) => void) => Promise<void>;
   /** Host automatic answering; Web enables it for local chats only. */
   delegation?: boolean;
+  /** The custom answer owns the keyboard; the page composer must stay unfocused and docked. */
+  onAnswerFocusChange?: (focused: boolean) => void;
 };
 
 // Drafts outlive the card, like Web's questionDraftStore: remounting the transcript must not lose answers.
@@ -78,6 +80,14 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
   const interact = () => delegation?.interaction();
   const disabled = () => props.scope.disabled() || !!delegation?.locked();
   const setTab = (tab: string) => { interact(); patchDraft(scope(), current => ({ ...current, activeTab: tab })); };
+  let answerFocused = false;
+  const reportAnswerFocus = (focused: boolean) => {
+    if (answerFocused === focused) return;
+    answerFocused = focused;
+    props.scope.onAnswerFocusChange?.(focused);
+  };
+  cleanup(() => reportAnswerFocus(false));
+  effect(() => { if (!custom() || summary()) untracked(() => reportAnswerFocus(false)); });
 
   function next() {
     const target = nextUnansweredIndex(questions().length, unanswered(), draft());
@@ -193,7 +203,8 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
                   autoFocus
                   value={draft().customText[index()] ?? ''}
                   disabled={disabled()}
-                  onFocus={interact}
+                  onFocus={() => { reportAnswerFocus(true); interact(); }}
+                  onBlur={() => reportAnswerFocus(false)}
                   onCompositionChange={event => { if (event.composing) interact(); }}
                   onChange={event => { interact(); patchDraft(scope(), current => setCustomText(current, index(), event.value)); }}
                   placeholder={t('chat.questionCard.yourAnswer')}
@@ -204,7 +215,7 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
           </If>
         </View>
         <If when={!!failure()}>
-          <Text testID="question-failure" class="px-2.5 pt-2 text-xs text-destructive">{`${failure()} · ${t('chat.questionCard.tryAgain')}`}</Text>
+          <Text testID="question-failure" class="px-2.5 pt-2 text-xs text-muted-foreground">{`${failure()} · ${t('chat.questionCard.tryAgain')}`}</Text>
         </If>
         <View class="flex-row items-center gap-2 pl-2.5 pr-0.5 pt-1">
           <If when={!!delegation && !notice()} else={<Text testID="question-notice" class="flex-1 min-w-0 text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>{notice()}</Text>}>

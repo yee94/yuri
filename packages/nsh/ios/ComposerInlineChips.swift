@@ -95,7 +95,11 @@ import NativeShell
               let host = registration.superview, let owner = host.superview,
               owner.accessibilityIdentifier == plan.ownerID,
               host.window === window, owner.window === window else { return nil }
-        let containers = owner.subviews.filter { $0 !== host && $0.accessibilityIdentifier == plan.inputID }
+        // NSH before #4054 tags the Input wrapper; later builds tag the hosted UITextView.
+        let containers = owner.subviews.filter { container in
+            container !== host && (container.accessibilityIdentifier == plan.inputID
+                || container.subviews.contains { $0 is UITextView && $0.accessibilityIdentifier == plan.inputID })
+        }
         guard containers.count == 1, let container = containers.first,
               container.superview === owner, container.window === window else { return nil }
         let editors = container.subviews.filter { $0 is UITextView }

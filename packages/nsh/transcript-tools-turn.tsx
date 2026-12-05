@@ -6,7 +6,7 @@ import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-id
 import { formatEffortLabel } from '../ui/src/components/chat/mobileControlsUtils';
 import { Icon } from './Icon';
 import { nativeChatTextStyle } from './appearance';
-import { nativeTurnErrorPresentation, nativeTurnModelName, type NativeReplyStatus } from './transcript-tools-turn-model';
+import { nativeTurnInterruption, nativeTurnModelName, type NativeReplyStatus } from './transcript-tools-turn-model';
 import type { NativeBodyRow } from './transcript-body-model';
 import { language, t } from './i18n';
 import { androidMotionInFlight } from './glass-surface';
@@ -126,10 +126,9 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
   const retryActive = computed(() => !!read()?.retry);
   const retryAttempt = computed(() => read()?.retry?.attempt);
   const retryDeadline = computed(() => read()?.retry?.next);
-  const retryReason = computed(() => read()?.retry?.message);
   effect(() => {
     const nextLabel = label(), nextTurn = turnID(), isGeneric = generic(), started = turnStartedAt(), permission = waiting();
-    const retry = retryActive() ? { attempt: retryAttempt(), next: retryDeadline(), message: retryReason() } : undefined;
+    const retry = retryActive() ? { attempt: retryAttempt(), next: retryDeadline() } : undefined;
     // Subscribe to presentation facts only. Token deltas with the same label
     // cannot restart a timer, publish to the List, or touch the animation.
     const allowAnimation = animate();
@@ -214,12 +213,10 @@ export function NativeSessionReplyFooter(props: { followsChanges?: boolean; chil
   </View>;
 }
 
-export function NativeTurnError(props: { row: NativeBodyRow; executionError?: string }) {
-  const presentation = computed(() => nativeTurnErrorPresentation(props.row, key => t(key), props.executionError));
-  const showDiagnostics = () => presentation()?.variant !== 'muted';
-  return <If when={!!presentation()}><View class={`gap-1${props.row.head.role === 'assistant' ? ' mt-2' : ''}`}>
-    <View class="flex-row items-center gap-2"><Icon name={presentation()!.icon} size={14} /><Text class={`shrink min-w-0 ${presentation()!.variant === 'error' ? 'text-destructive' : 'text-muted-foreground'}`} style={{ ...nativeChatTextStyle('meta'), numberOfLines: showDiagnostics() ? undefined : 1 }}>{presentation()!.text}</Text></View>
-    <If when={showDiagnostics() && !!presentation()?.detail}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.detail}</Text></If>
-    <If when={showDiagnostics() && !!presentation()?.rawMessage}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.rawMessage}</Text></If>
+export function NativeTurnInterruption(props: { row: NativeBodyRow; executionError?: string }) {
+  const presentation = computed(() => nativeTurnInterruption(props.row, key => t(key), props.executionError));
+  return <If when={!!presentation()}><View class={`min-h-5 flex-row items-center gap-1.5${props.row.head.role === 'assistant' ? ' my-1.5' : ''}`}>
+    <Icon name={presentation()!.icon} size={14} />
+    <Text class="shrink min-w-0 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1 }}>{presentation()!.text}</Text>
   </View></If>;
 }

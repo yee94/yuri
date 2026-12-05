@@ -118,7 +118,7 @@ gh workflow run release.yml --repo yee94/yuri --ref <release-branch> \
 
 ### OTA 源站不可用时自动跳过
 
-EdgeOne 构建要从 Vercel 源站（`YURI_OTA_BASE_URL`）镜像全部 OTA 产物，源站不可用时两端都无法发布新 OTA。`release.yml` 在 `mobile-native-targets` 之前先运行 `ota-origin-check`，探测本通道的 `/ota/channels/<channel>.json`；非 2xx（如 Vercel 额度用尽返回 402）时输出 warning 并跳过 `mobile-native-targets`，安装包、npm 与 Relay 照常发布，Release 不因此失败。源站恢复后，在该次 run 中重跑 `Check OTA origin availability` job，依赖它的 OTA job 会随之重跑；不要为补发 OTA 重新推送同版本 tag。
+EdgeOne 从 GitHub 取共享 OTA ZIP。共享 OTA 仍需通过 EdgeOne 与 Vercel 的客户端可检测性验证。`release.yml` 在 `mobile-native-targets` 之前运行 `ota-origin-check`，探测本通道的 `/ota/channels/<channel>.json`。非 2xx（例如 Vercel 返回 402）时跳过共享 OTA，安装包、npm、Relay 和使用独立签名清单的 NSH OTA 照常发布。源站恢复后，在原 run 中重跑 `Check OTA origin availability` job 及其下游任务，沿用原版本和 tag。
 
 ### 明确不发布 TestFlight
 

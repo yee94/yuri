@@ -10,6 +10,8 @@ export function NativeNewSessionModal<T extends string>(props: {
   active: () => boolean;
   onClose: () => void;
   onDismiss?: (value: T) => void;
+  /** iOS only: this generation's close is committed and leaving; `onDismiss` still follows. */
+  onDismissing?: (value: T) => void;
   dismissible?: boolean;
   height: number;
   children: (value: T, active: () => boolean, close: () => void, sheet: ModelPickerSheet) => JSX.Element;
@@ -36,6 +38,10 @@ export function NativeNewSessionModal<T extends string>(props: {
       detents={picker ? [.72, .98] : [.5, 1]}
       onOpen={() => { owner.dialogOpened(id); owner.sheetOpened(id); }}
       onOpenChange={event => { if (!event.open) close(); }} onClose={finish}
+      onDismissing={event => {
+        if (event.interactive) close();
+        if (presentation()?.generation === id) props.onDismissing?.(value);
+      }}
       footer={fixedActions ? <Each of={sheet.footer() ? [sheet.footer()!] : []}>{entry => entry().render()}</Each> : undefined} footerClass="bg-background"
       popupClass="bg-background" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: picker ? sheet.height() : props.height }}>
       <Each of={[id]}>{() => <>{props.children(value, active, close, sheet)}</>}</Each>

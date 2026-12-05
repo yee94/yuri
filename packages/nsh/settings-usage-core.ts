@@ -9,7 +9,7 @@ const valueHelpers = createUsageQuotaHelpers({ t: key => key, formatTimeForPrefe
 export function usageAccountRows(result: ProviderResult) {
   const usage = result.usage;
   if (!usage) return [];
-  if (usage.accounts) return usage.accounts.map(account => ({ ...account, windows: Object.entries(account.windows), account: true }));
+  if (usage.accounts?.length) return usage.accounts.map(account => ({ ...account, windows: Object.entries(account.windows), account: true }));
   return Object.keys(usage.windows ?? {}).length ? [{ id: result.providerId, name: '', user: '', plan: '', kind: '', from: '', balance: '', readAt: null, stale: false, error: '', windows: Object.entries(usage.windows), account: false }] : [];
 }
 export function usageValueLabel(window: UsageWindow, mode: 'usage' | 'remaining' = 'usage'): string {

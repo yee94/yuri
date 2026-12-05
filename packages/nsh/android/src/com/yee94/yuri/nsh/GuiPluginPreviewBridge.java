@@ -22,7 +22,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.longbridge.nsh.NshComponent;
@@ -1010,6 +1009,7 @@ public final class GuiPluginPreviewBridge {
     private NshHostReply completion;
     private Sheet sheet;
     private Surface surface;
+    private SheetContent content;
     private Runnable deadline;
 
     private static final class Sheet {
@@ -1129,6 +1129,8 @@ public final class GuiPluginPreviewBridge {
                 main.post(() -> terminate(ticket, null, failure));
             }
         });
+        // A chosen app page opens its sheet at once; SheetContent shows the loading banner until the surface exists.
+        if (ticket.intent.kind == Intent.Kind.PAGE) show(ticket);
     }
 
     private void prepare(Ownership.Ticket ticket, Response entry) {
@@ -1141,6 +1143,7 @@ public final class GuiPluginPreviewBridge {
             if (captured.readGui == null) throw ResourceFailure.unsupported();
             surface = new Surface(ticket, entry, current);
             surface.load();
+            if (content != null) content.attachContent();
         } catch (Exception failure) {
             terminate(ticket, null, failure);
         }
@@ -1162,6 +1165,7 @@ public final class GuiPluginPreviewBridge {
 
     private final class SheetContent extends FrameLayout implements NshComponent {
         private String id;
+        private View placeholder;
 
         SheetContent() { super(activity); }
 
@@ -1182,12 +1186,106 @@ public final class GuiPluginPreviewBridge {
             Sheet requested = sheet;
             Surface mounted = surface;
             if (requested == null || !requested.id.equals(id) || !isAttachedToWindow()
-                    || !ownership.matches(requested.ticket) || mounted == null || mounted.getParent() != null) return;
+                    || !ownership.matches(requested.ticket)) return;
+            content = this;
+            if (mounted == null) {
+                if (placeholder == null && requested.ticket.intent.kind == Intent.Kind.PAGE) {
+                    Capture captured = requested.ticket.captured;
+                    boolean dark = captured.bootstrap != null && "dark".equals(captured.bootstrap.mode);
+                    placeholder = loadingBanner(getContext(), captured.labels == null ? "" : captured.labels.loading, dark);
+                    LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+                    params.gravity = Gravity.CENTER;
+                    addView(placeholder, params);
+                    clearDeadline();
+                }
+                return;
+            }
+            if (mounted.getParent() != null) return;
+            if (placeholder != null) {
+                removeView(placeholder);
+                placeholder = null;
+            }
             addView(mounted, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             clearDeadline();
         }
 
-        @Override public void destroy() { removeAllViews(); }
+        @Override public void destroy() {
+            if (content == this) content = null;
+            placeholder = null;
+            removeAllViews();
+        }
+    }
+
+    /** Large app-grid artwork plus one caption, matching the JS `gui-apps-loading` banner. */
+    static LinearLayout loadingBanner(android.content.Context context, String caption, boolean dark) {
+        float density = context.getResources().getDisplayMetrics().density;
+        int muted = dark ? 0xFF8E8E93 : 0xFF8A8A8E;
+        LinearLayout banner = new LinearLayout(context);
+        banner.setOrientation(LinearLayout.VERTICAL);
+        banner.setGravity(Gravity.CENTER);
+        banner.setContentDescription(caption);
+        View artwork = new View(context);
+        artwork.setBackground(new AppsArtwork(muted));
+        int size = Math.round(96 * density);
+        banner.addView(artwork, new LinearLayout.LayoutParams(size, size));
+        TextView label = new TextView(context);
+        label.setText(caption);
+        label.setTextColor(muted);
+        label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+        label.setGravity(Gravity.CENTER);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelParams.topMargin = Math.round(16 * density);
+        banner.addView(label, labelParams);
+        // The system animator scale disables the pulse when the user turns animations off.
+        android.animation.ObjectAnimator pulse = android.animation.ObjectAnimator.ofFloat(artwork, View.ALPHA, 1f, .45f);
+        pulse.setDuration(900);
+        pulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        pulse.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+        artwork.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) { pulse.start(); }
+            @Override public void onViewDetachedFromWindow(View view) { pulse.cancel(); view.setAlpha(1f); }
+        });
+        return banner;
+    }
+
+    private static final class AppsArtwork extends android.graphics.drawable.Drawable {
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final int muted;
+
+        AppsArtwork(int muted) { this.muted = muted; }
+
+        private static int alpha(int color, float alpha) {
+            return (Math.round(((color >>> 24) & 0xff) * alpha) << 24) | (color & 0x00ffffff);
+        }
+
+        @Override public void draw(android.graphics.Canvas canvas) {
+            android.graphics.Rect bounds = getBounds();
+            float scale = bounds.width() / 96f;
+            float[][] origins = {{14, 14}, {52, 14}, {14, 52}, {52, 52}};
+            for (int index = 0; index < origins.length; index++) {
+                float left = bounds.left + origins[index][0] * scale, top = bounds.top + origins[index][1] * scale;
+                android.graphics.RectF tile = new android.graphics.RectF(left, top, left + 30 * scale, top + 30 * scale);
+                if (index == 3) {
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    paint.setColor(alpha(muted, .35f));
+                    canvas.drawRoundRect(tile, 9 * scale, 9 * scale, paint);
+                    continue;
+                }
+                tile.inset(.75f * scale, .75f * scale);
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setColor(alpha(muted, .12f));
+                canvas.drawRoundRect(tile, 8.25f * scale, 8.25f * scale, paint);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(1.5f * scale);
+                paint.setColor(alpha(muted, .7f));
+                canvas.drawRoundRect(tile, 8.25f * scale, 8.25f * scale, paint);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) {}
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
     private static Object closedResult(Ownership.Ticket ticket) {
@@ -1255,7 +1353,7 @@ public final class GuiPluginPreviewBridge {
         private final Response initial;
         private final Current current;
         private final Intent intent;
-        private final ProgressBar spinner;
+        private final LinearLayout loading;
         private final TextView failureLabel;
         private final Button retry;
         private final LinearLayout status;
@@ -1284,12 +1382,12 @@ public final class GuiPluginPreviewBridge {
             status = new LinearLayout(statusTheme);
             status.setOrientation(LinearLayout.VERTICAL);
             status.setGravity(Gravity.CENTER);
-            spinner = new ProgressBar(statusTheme);
+            loading = loadingBanner(statusTheme, labels.loading, "dark".equals(captured.bootstrap.mode));
             failureLabel = new TextView(statusTheme);
             failureLabel.setText(labels.failed);
             retry = new Button(statusTheme);
             retry.setText(labels.retry);
-            status.addView(spinner);
+            status.addView(loading);
             status.addView(failureLabel);
             status.addView(retry);
             LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1312,7 +1410,7 @@ public final class GuiPluginPreviewBridge {
             String handshake = UUID.randomUUID().toString();
             entryURL = origin + ENTRY;
             status.setVisibility(android.view.View.VISIBLE);
-            spinner.setVisibility(android.view.View.VISIBLE);
+            loading.setVisibility(android.view.View.VISIBLE);
             failureLabel.setVisibility(android.view.View.GONE);
             retry.setVisibility(android.view.View.GONE);
             WebView created = new WebView(getContext()) {
@@ -1743,7 +1841,7 @@ public final class GuiPluginPreviewBridge {
                 return;
             }
             status.setVisibility(View.VISIBLE);
-            spinner.setVisibility(android.view.View.GONE);
+            loading.setVisibility(android.view.View.GONE);
             failureLabel.setVisibility(android.view.View.VISIBLE);
             retry.setVisibility(android.view.View.VISIBLE);
         }

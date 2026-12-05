@@ -166,7 +166,8 @@ test('drag-cancelled Agent gesture neither cycles nor opens its sheet', () => {
 test('failed Agent write rereads authority without a false label reveal and can be retried', () => {
   run([
     'await app.press("id:chat-agent-selection");',
-    'await app.waitFor("text:HTTP 503: Agent update rejected");',
+    'await app.waitFor("text:Unavailable");',
+    'expect(app.texts().join("\\n")).not.toMatch(/Agent update rejected/);',
     'expect(app.shows("label:build")).toBe(true);',
     'expect(app.shows("id:chat-agent-cycle-label")).toBe(false);',
     'await app.press("id:chat-agent-selection");',

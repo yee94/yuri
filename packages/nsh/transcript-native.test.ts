@@ -213,6 +213,21 @@ test('production transcript keeps redo outside the removed history and preserves
   ]);
 }, 75_000);
 
+test.each(['macos', 'android'])('production session keeps the transcript readable during parallel OpenCode failures (%s)', platform => {
+  const entry = path.join(temporary, 'unavailable-host-entry.js');
+  const host = path.join(temporary, 'unavailable-host.js');
+  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = () => createTranscriptHost({ openCodeUnavailable: true });\n`);
+  const result = spawnSync('bun', ['build', entry, '--target=browser', '--outfile', host], { cwd: directory, encoding: 'utf8' });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  run([
+    'await app.waitFor("text:Historical answer");',
+    'await app.clock.runFor(1000);',
+    'expect(app.texts().join("\\n")).not.toMatch(/HTTP 503|OpenCode service unavailable|Provider authentication failed|Fixture provider diagnostic|provider\\.auth/);',
+    'expect(app.shows("text:Historical answer")).toBe(true);',
+    'expect(app.shows("id:composer")).toBe(true);',
+  ], host, true, platform);
+}, 75_000);
+
 test('production workspace Changes opens the native sheet and restores the same unsent composer (fixture only)', () => {
   run([
     'await app.type("id:composer", "Unsent workspace changes draft");',
@@ -268,11 +283,11 @@ test('production session clears the composer during dispatch, keeps sending feed
   ]);
 }, 75_000);
 
-function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false, promptResponseDelay = 0) {
+function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false, promptResponseDelay = 0, executionFailure = false) {
   const entry = path.join(temporary, 'live-status-host.ts'), host = path.join(temporary, 'live-status-host.js');
   writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};
 export function createHost(player) {
-  const base = createTranscriptHost({ liveStatus: true }, player);
+  const base = createTranscriptHost({ liveStatus: true, executionFailure: ${executionFailure} }, player);
   let initialReads = 2, dispatched = false;
   return { call(name, input) {
     if (${rejectPrompt} && name === 'runtime.request' && input.method === 'POST' && input.path.startsWith('/api/session/ses_1/prompt?')) {
@@ -354,11 +369,24 @@ test('production transcript status follows reasoning, tool, retry, resumed text 
     'await app.press("id:send");',
     'await app.waitFor("text:Thinking");',
     'await app.waitFor("text:Reading file");',
-    'await app.waitUntil(() => app.texts().some(text => text.startsWith("Retrying") && text.includes("attempt 1") && text.includes("Fixture rate limit")));',
+    'await app.waitUntil(() => app.texts().some(text => text.startsWith("Retrying") && text.includes("attempt 1")));',
+    'expect(app.texts().join("\\n")).not.toMatch(/Fixture rate limit/);',
     'await app.waitFor("text:Composing");',
     'await app.waitFor("text:The final reply");',
     'expect(app.shows("id:session-reply-status")).toBe(false);',
   ], liveStatusHost());
+}, 75_000);
+
+test('production session settles a live OpenCode failure without printing it above the history or in the turn', () => {
+  run([
+    'await app.type("id:composer", "Fail during model execution");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Thinking");',
+    'await app.waitUntil(() => !app.shows("id:session-reply-status"));',
+    'expect(app.texts().join("\\n")).not.toMatch(/Fixture live execution diagnostic|provider\\.transport/);',
+    'expect(app.shows("text:Fail during model execution")).toBe(true);',
+    'expect(app.shows("id:chat-send-retry")).toBe(false);',
+  ], liveStatusHost(0, false, 0, true));
 }, 75_000);
 
 test('opening a production session with an assistant-only tail automatically loads its user message', () => {

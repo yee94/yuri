@@ -117,7 +117,7 @@ import {
   createNativeReplyStatusPresentation,
   createNativeTurnModelNames,
   NativeSessionReplyStatus,
-  NativeTurnError,
+  NativeTurnInterruption,
   NativeTurnHeader,
 } from './transcript-tools-turn';
 import {
@@ -169,6 +169,9 @@ export function Chat(props: ChatPageProps) {
   const conversationQuotes = signal<readonly string[]>(EMPTY_COMPOSER_QUOTES);
   const showReasoningFeedback = () => nativeAppearance.current()?.showReasoningTraces !== false;
   const editorFocused = signal(false);
+  const focusedAnswers = signal(0);
+  // A question's custom answer owns the keyboard: the composer stays unfocused, collapsed and out of the keyboard's way.
+  const answerOwnsKeyboard = () => focusedAnswers() > 0 && keyboardFrame().height > 0;
   const contactComposing = signal(false);
   const recording = signal(false);
   const attaching = signal(false);
@@ -452,6 +455,7 @@ export function Chat(props: ChatPageProps) {
     goalEnabled,
     onGoalDisabled: () => chat.goal.controller.setArmed(false),
     editorFocused,
+    keyboardElsewhere: answerOwnsKeyboard,
     selectedQuote: () => selection.selectedQuote(),
     bodyRows,
     workspaceDirectories,
@@ -719,7 +723,7 @@ export function Chat(props: ChatPageProps) {
       const snapshot = attachmentFrom(file, { hostID: lane.scope.hostID, target: props.target });
       if (snapshot.kind !== 'contact') return;
       nav.push({ kind: 'contact-attachment-preview', file: Object.freeze(snapshot), expectedHost: Object.freeze({ ...lane.scope }) });
-    } catch { chat.error.set(t('common.unavailable')); }
+    } catch { showChatError('common.unavailable'); }
   }
   function previewMessageAttachment(file: Row) {
     const lane = operations.operation();
@@ -979,11 +983,6 @@ export function Chat(props: ChatPageProps) {
       />
       <NativeToast testID="chat-toast" active={current() && chat.active() && !overlays.goalPanel()} message={chatToast()} topInset={mode.headerBottom()} />
       <If when={forkStage()}>{stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}</If>
-      <If when={!!chat.error()}>
-        <View class="px-3 py-2">
-          <Text class="text-sm text-destructive">{chat.error()}</Text>
-        </View>
-      </If>
       <If when={!readOnlyPrompt() && !chat.sending() && !firstAdmissionPending() && ((!!chat.pendingSend() && !uncertainGoal()) || ['unconfirmed', 'error'].includes(dispatch.admissionState()))}>
         <Button
           testID="chat-send-retry"
@@ -1006,7 +1005,7 @@ export function Chat(props: ChatPageProps) {
       <View class="flex-1" accessibilityElementsHidden={sessionSheet.modal() || infoModal()} {...sessionSheet.transcript}>
         <If when={coldHistoryError()}>
           <View testID="chat-history-load-error" class="flex-1 items-center justify-center px-6 gap-2" style={{ paddingBottom: scroll.composerHeight() }}>
-            <View class="size-10 rounded-full bg-secondary items-center justify-center mb-2"><Icon name="error-warning" size={20} color={token('destructive')} /></View>
+            <View class="size-10 rounded-full bg-secondary items-center justify-center mb-2"><Icon name="error-warning" size={20} color={token('muted-foreground')} /></View>
             <Text role="alert" class="text-base font-semibold text-foreground text-center">{t(session ? 'chat.history.loadFailedTitle' : 'assistants.contact.loadFailed')}</Text>
             <If when={session}><Text class="text-sm text-muted-foreground text-center">{t('chat.history.loadFailedDescription')}</Text></If>
             <Button class="flex-row items-center justify-center gap-2 rounded-xl bg-secondary px-4 py-2 mt-3" onPress={() => { void chat.load(false, ['messages']); }}><Icon name="refresh" size={16} /><Text class="text-sm text-foreground">{t('chat.history.retry')}</Text></Button>
@@ -1065,7 +1064,8 @@ export function Chat(props: ChatPageProps) {
                     <If when={statusInListFooter()}>{renderReplyStatus()}</If>
                   </SessionReplyMotionTail>
                 </If>
-                <BlockingRequests chat={chat} delegation={session && !remote} onNotice={message => { if (operations.current()) chatToast.set(message); }} />
+                <BlockingRequests chat={chat} delegation={session && !remote} onNotice={message => { if (operations.current()) chatToast.set(message); }}
+                  onAnswerFocusChange={focused => focusedAnswers.set(Math.max(0, focusedAnswers() + (focused ? 1 : -1)))} />
                 <If when={!session}>
                   <SessionReplyMotionTail motion={replyMotion} enabled gap={0}>
                     <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} /></If>
@@ -1201,7 +1201,7 @@ export function Chat(props: ChatPageProps) {
                     </AssistantTranscriptRow>
                     <If when={session && nativeUserActionsVisible(row())}>{renderActions()}</If>
                     <If when={hasPendingHeader()}><View style={{ marginTop: 28 }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
-                    <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
+                    <If when={session}><NativeTurnInterruption row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
                     <If when={cardTurn()}>{turn => (
                       <View class={row().head.role === 'assistant' ? 'mt-2' : ''}>
                         <NativeTurnChangesCard
@@ -1307,9 +1307,10 @@ export function Chat(props: ChatPageProps) {
             paddingLeft: safeArea().left + 12,
             paddingRight: safeArea().right + 12,
             paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 8px)' : 'calc(env(safe-area-inset-bottom) + 8px)',
-            opacity: voice.holdToTalk.held() ? .02 : 1,
-            pointerEvents: 'box-none',
+            opacity: answerOwnsKeyboard() ? 0 : voice.holdToTalk.held() ? .02 : 1,
+            pointerEvents: answerOwnsKeyboard() ? 'none' : 'box-none',
           }}
+          accessibilityElementsHidden={answerOwnsKeyboard()}
           onLayout={event => { if (event.bounds.size.height > 0) scroll.composerHeight.set(event.bounds.size.height); }}
         >
           <NativeChatQueue chat={chat} />
@@ -1353,7 +1354,7 @@ export function Chat(props: ChatPageProps) {
         <NativeComposerChrome
           state={scroll.chromeState()}
           expanded={editorExpanded()}
-          covered={selection.selectionBar()}
+          covered={selection.selectionBar() || answerOwnsKeyboard()}
           voiceHeld={voice.holdToTalk.held()}
           bottomPadding={keyboardFrame().height > 0
             ? 'calc(env(keyboard-inset-height) + 12px)'
@@ -1496,6 +1497,7 @@ export function Chat(props: ChatPageProps) {
                     active={chat.active()}
                     open={overlays.modelPicker()}
                     onOpenChange={setComposerSelectionPicker}
+                    onDismissing={restoreModelKeyboard}
                     onClosed={restoreModelKeyboard}
                     onModelWrite={pending => { pendingModelWrite = pending; }}
                     onSelection={authority => {

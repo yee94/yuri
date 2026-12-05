@@ -69,9 +69,8 @@ const liveActivityItemsSignature = (items) => items
 /**
  * Recompute one entry's snapshot from the authoritative session-state snapshot.
  * Returns `{ items }` (unix seconds) when something changed, `null` to skip.
- * Rows for sessions with no live server state are preserved as-is (never guess
- * terminal from missing data); new busy/retry sessions join only when the
- * injected resolver confirms sidebar visibility.
+ * Confirmed hidden rows are removed. Without live server state, other rows
+ * are preserved as-is. New busy/retry sessions require confirmed visibility.
  */
 export const computeLiveActivityRefreshSnapshot = async (input) => {
   const { entry, sessionStates, resolveSession, nowMs } = input;
@@ -79,10 +78,19 @@ export const computeLiveActivityRefreshSnapshot = async (input) => {
   const previous = Array.isArray(entry.snapshot) ? entry.snapshot : [];
   const items = [];
   const seen = new Set();
+  const readCandidate = async (sessionId) => {
+    try {
+      return await resolveSession(sessionId);
+    } catch {
+      return null;
+    }
+  };
 
   for (const item of previous) {
     if (!item || typeof item.sessionId !== 'string') continue;
     seen.add(item.sessionId);
+    const candidate = await readCandidate(item.sessionId);
+    if (candidate?.visible === false) continue;
     const state = sessionStates[item.sessionId];
     if (!state) {
       items.push(item); // no authoritative state → keep the last known row
@@ -109,12 +117,7 @@ export const computeLiveActivityRefreshSnapshot = async (input) => {
     if (seen.has(sessionId)) continue;
     const mapped = mapSessionStatusToRowStatus(state?.status);
     if (mapped === null || mapped === 'complete') continue;
-    let candidate = null;
-    try {
-      candidate = await resolveSession(sessionId);
-    } catch {
-      candidate = null;
-    }
+    const candidate = await readCandidate(sessionId);
     if (!candidate || candidate.visible !== true) continue;
     additions.push({
       sessionId,
@@ -151,11 +154,17 @@ export const createLiveActivityRefreshRuntime = (deps) => {
     try {
       const sessionStates = getSessionStateSnapshot();
       const nowMs = Date.now();
+      const candidates = new Map();
       await refreshLiveActivityTokens({
         computeSnapshot: (entry) => computeLiveActivityRefreshSnapshot({
           entry,
           sessionStates,
-          resolveSession,
+          resolveSession: (sessionId) => {
+            if (!candidates.has(sessionId)) {
+              candidates.set(sessionId, Promise.resolve().then(() => resolveSession(sessionId)));
+            }
+            return candidates.get(sessionId);
+          },
           nowMs,
         }),
       });

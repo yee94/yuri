@@ -96,17 +96,16 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
     // A sync failure must never invite re-committing a confirmed successful commit.
     if (current() && actions.state().committed && message() === draft) generation.clear();
   }
-  const actionError = () => status().error === 'mobile.changes.noRemote' ? t('mobile.changes.noRemote') : status().error === 'gitView.toast.commitOrStashBeforeSync' ? t('gitView.toast.commitOrStashBeforeSync') : status().error;
+  const actionError = () => t(status().error === 'mobile.changes.noRemote' ? 'mobile.changes.noRemote' : status().error === 'gitView.toast.commitOrStashBeforeSync' ? 'gitView.toast.commitOrStashBeforeSync' : 'common.unavailable');
   const dirtyBehind = () => (snapshot()?.behind ?? 0) > 0 && (snapshot()?.files.length ?? 0) > 0;
   const syncLabel = () => dirtyBehind() ? t('gitView.sync.commitOrStashTooltip') : !remotes()?.length ? t('gitView.sync.noRemoteTooltip') : (snapshot()?.ahead ?? 0) > 0 || (snapshot()?.behind ?? 0) > 0 ? t('gitView.sync.syncChangesTooltip', { ahead: snapshot()?.ahead ?? 0, behind: snapshot()?.behind ?? 0 }) : t('gitView.sync.syncChanges');
   return <View class="flex-1">
     <View class="px-4 py-2 gap-2">
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{state().snapshot?.current || reader.source.directory}</Text><Button testID="changes-sync" class={iconAction} disabled={disabled() || dirtyBehind() || !remotes()?.length || !!remoteError()} accessibilityLabel={syncLabel()} onPress={() => { void actions.sync(); }}><Icon name={status().pending ? 'loader-4' : 'refresh'} size={16} /></Button><Button testID="changes-refresh" class={iconAction} disabled={state().loading || status().pending} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => { void reader.refresh(); void refreshRemotes(); }}><Icon name="refresh" size={18} /></Button></View>
-      <If when={!!state().error}><Text role="alert" class="text-sm text-destructive">{state().error}</Text></If>
-      <If when={!!remoteError()}><Text role="alert" class="text-sm text-destructive">{remoteError()}</Text></If>
-      <If when={!!status().error}><Text role="alert" class="text-sm text-destructive">{actionError()}</Text></If>
-      <If when={status().unknown}><Text testID="changes-write-unknown" role="alert" class="text-sm text-destructive">{t('chat.questionDelegate.uncertain')}</Text></If>
-      <If when={!!generated().error}><Text testID="changes-generation-error" role="alert" class="text-sm text-destructive">{generated().error === 'gitView.toast.generateCommitMessageFailed' ? t('gitView.toast.generateCommitMessageFailed') : generated().error}</Text></If>
+      <If when={!!state().error || !!remoteError()}><Text role="alert" class="text-sm text-muted-foreground">{t('gitView.toast.refreshRepositoryFailed')}</Text></If>
+      <If when={!!status().error && !status().unknown}><Text role="alert" class="text-sm text-muted-foreground">{actionError()}</Text></If>
+      <If when={status().unknown}><Text testID="changes-write-unknown" role="alert" class="text-sm text-muted-foreground">{t('chat.questionDelegate.uncertain')}</Text></If>
+      <If when={!!generated().error}><Text testID="changes-generation-error" role="alert" class="text-sm text-muted-foreground">{t('gitView.toast.generateCommitMessageFailed')}</Text></If>
       <If when={status().failedPaths.length > 0}><Button testID="changes-retry-failed" class={action} disabled={disabled()} onPress={() => { void revert(status().failedPaths); }}><Text>{t('diffView.actions.retry')}</Text></Button></If>
     </View>
     <If when={deferred()}><View testID="changes-deferred" class="flex-1 px-6 gap-3 items-center justify-center"><Text class="text-sm text-muted-foreground">{t('gitView.changes.deferredStagedCount', { count: deferredCounts().staged })} · {t('gitView.changes.deferredUnstagedCount', { count: deferredCounts().working })}</Text><Text class="text-sm text-muted-foreground">{t('gitView.changes.deferredHint')}</Text><Button testID="changes-load-deferred" class={action} onPress={() => deferredLoaded.set(true)}><Text class="text-sm text-foreground">{t('gitView.changes.deferredLoadAction')}</Text></Button></View></If>

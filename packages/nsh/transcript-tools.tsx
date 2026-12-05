@@ -365,10 +365,6 @@ export function NativeToolRow(props: NativeToolRowProps) {
             </If>
           </View>
         </If>
-        <If when={!!details().error}><View class="gap-1">
-          <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.error')}</Text>
-          <Text class="text-destructive" style={shellStyle()}>{details().error}</Text>
-        </View></If>
       </View></If>
       <If when={!shell()}>
     <Each of={details().files} key={file => file.path}>{file => <View class="gap-1">
@@ -397,12 +393,10 @@ export function NativeToolRow(props: NativeToolRowProps) {
              renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} />
          </If></If>
         <If when={!details().slim && !details().output && details().status === 'completed'}><Text class="text-xs text-muted-foreground">{t('chat.toolPart.noOutputProduced')}</Text></If>
-        <If when={!!details().error}><Text class="text-muted-foreground font-medium" style={rowStyle()}>{t('chat.toolPart.error')}</Text><View selectable class="p-2 rounded-xl bg-destructive/10"><Text class="text-destructive" style={rowStyle()}>{details().error}</Text></View></If>
       </Scroll>
       </If>
     </If>
-    <If when={navigation() && !details().task && !!details().error}><View selectable class="ml-2 pl-3 border-l py-1" style={nativeToolRailStyle()}><Text class="text-destructive" style={rowStyle()}>{details().error}</Text></View></If>
-    <If when={!!failure()}><Text class="text-sm text-destructive">{failure()}</Text></If>
+    <If when={!!failure()}><Text role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
     <If when={readPreview()}>{preview => {
       const value = preview();
       const active = () => readCurrent(value.scope, value.toolID, value.path);

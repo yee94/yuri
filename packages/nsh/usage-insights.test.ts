@@ -9,8 +9,9 @@ import {
   createUsageInsightsController,
   formatInsightsCompact,
   formatInsightsCurrency,
-  rankQuotaProviders,
+  orderQuotaCards,
 } from './usage-insights-core';
+import { usageResult, usageWindow } from './settings-usage-fixture-data';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -92,7 +93,7 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(pages[1]).toBe('usage-insights');
   });
 
-  it('sorts quota providers by urgency (lowest remaining % first)', () => {
+  it('uses the saved header order and preserves account boundaries and low quota indicators', () => {
     const results: ProviderResult[] = [
       {
         providerId: 'openai',
@@ -111,7 +112,7 @@ describe('NSH usage-insights core & Settings entry', () => {
         usage: { windows: { '5h': { usedPercent: 92, remainingPercent: 8, windowSeconds: 18000, resetAfterSeconds: 1800, resetAt: null, resetAtFormatted: null, resetAfterFormatted: '30m' } } },
       },
       {
-        providerId: 'gemini',
+        providerId: 'google',
         providerName: 'Gemini',
         ok: true,
         configured: false,
@@ -120,10 +121,67 @@ describe('NSH usage-insights core & Settings entry', () => {
       },
     ];
 
-    const ranked = rankQuotaProviders(results);
-    expect(ranked.map((c) => c.result.providerId)).toEqual(['claude', 'openai']);
-    expect(ranked[0].hasLowQuota).toBe(true);
-    expect(ranked[1].hasLowQuota).toBe(false);
+    const windows = { '5h': usageWindow({ remainingPercent: 10, usedPercent: 90 }) };
+    const account = { id: 'first', name: 'First', user: '', plan: '', kind: '', from: '', balance: '', readAt: null, stale: false, windows };
+    results.push(usageResult({
+      providerId: 'magpie:host:claude', source: 'magpie',
+      usage: { windows: { flattened: usageWindow() }, accounts: [account, { ...account, id: 'second', name: 'Second' }] },
+    }));
+    const cards = orderQuotaCards(results, ['openai', 'magpie:host:claude', 'claude']);
+    expect(cards.map((card) => card.id)).toEqual(['openai', 'magpie:host:claude', 'claude']);
+    expect(cards.map((card) => card.hasLowQuota)).toEqual([false, true, true]);
+    expect(cards[1].rows.map((row) => [row.name, row.windows[0][0]])).toEqual([['First', '5h'], ['Second', '5h']]);
+    expect(orderQuotaCards(results, undefined).map((card) => card.id)).toEqual(['claude', 'magpie:host:claude', 'openai']);
+  });
+
+  it('clears the unread dot on viewing Limits, keeps it read on reopen, and rearms after recovery', async () => {
+    let remainingPercent = 12;
+    let failQuota = false;
+    const send = vi.fn(async (path: string) => {
+      if (path.startsWith('/api/usage/analytics')) return makeAnalytics();
+      if (path === '/api/config/settings') return { usageDisplayMode: 'usage' };
+      if (path.startsWith('/api/quota/magpie')) return { sources: [] };
+      if (path === '/api/quota/claude') {
+        if (failQuota) throw new Error('quota offline');
+        return usageResult({ providerId: 'claude', usage: { windows: { '5h': usageWindow({ remainingPercent }) } } });
+      }
+      return usageResult({ providerId: path.split('/').at(-1) as ProviderResult['providerId'], configured: false });
+    });
+    const open = (identityKey: string) => {
+      const controller = createUsageInsightsController({ send, current: () => true, identityKey });
+      controller.setActive(true);
+      return controller;
+    };
+    const first = open('fixture-instance');
+    await first.refreshAll();
+    expect(first.state().hasUnreadLowQuota).toBe(true);
+    first.setSegment('limits');
+    expect(first.state().hasUnreadLowQuota).toBe(false);
+    expect(first.state().quotaCards[0].hasLowQuota).toBe(true);
+    first.setLimitsDisplayMode('remaining');
+    await first.refreshAll();
+    expect(first.state().limitsDisplayMode).toBe('remaining');
+    first.dispose();
+
+    const reopened = open('fixture-instance');
+    await reopened.refreshAll();
+    expect(reopened.state().hasUnreadLowQuota).toBe(false);
+    failQuota = true;
+    await reopened.refreshAll();
+    expect(reopened.state().hasUnreadLowQuota).toBe(false);
+    failQuota = false;
+    remainingPercent = 80;
+    await reopened.refreshAll();
+    remainingPercent = 12;
+    await reopened.refreshAll();
+    expect(reopened.state().hasUnreadLowQuota).toBe(true);
+    reopened.setSegment('limits');
+    reopened.dispose();
+
+    const other = open('other-instance');
+    await other.refreshAll();
+    expect(other.state().hasUnreadLowQuota).toBe(true);
+    other.dispose();
   });
 
   it('fetches analytics with filters and preserves prior data when a refresh fails', async () => {
@@ -145,7 +203,12 @@ describe('NSH usage-insights core & Settings entry', () => {
       send,
       current: () => true,
       tzOffsetMinutes: -480,
+      defaultCurrency: 'CNY',
     });
+
+    expect(controller.state().currency).toBe('CNY');
+    controller.setCurrency('USD');
+    expect(controller.state().currency).toBe('USD');
 
     controller.setActive(true);
     await new Promise((r) => setTimeout(r, 20));

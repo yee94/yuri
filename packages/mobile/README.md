@@ -457,6 +457,8 @@ The native stream carries the App locale in `Accept-Language` for direct and rel
 
 ## Native iOS Live Activity
 
+Live Activity rows follow the session sidebar's root visibility rules. Scheduled-task sessions and other hidden background sessions are excluded, including legacy sessions with reserved background titles.
+
 - `YuriLiveActivity` is an iOS-only Capacitor plugin. `canUseNativeIosLiveActivity` is Capacitor iOS + plugin registration only — not gated by `yuri.iosNativeUi`. Runtime support is **iOS 17.0+** (the `YuriWidget` deployment target) and `ActivityAuthorizationInfo.areActivitiesEnabled`. The App target stays at **15.5** and compiles behind `canImport(ActivityKit)` + `@available(iOS 17.0, *)`. `isSupported` / `start` / `update` / `end` all use that same floor; `update` and `end` below it reject as unsupported instead of succeeding silently.
 - One Live Activity for all live working sessions, not just the currently selected top-level session. JS starts it after work stays busy for 5 seconds. The lock screen and expanded Dynamic Island show `{n} working` plus a row per session (title, checkmark or spinner, elapsed `{n}m`). Each row is a `Link` to that session. `Activity.request` uses `pushType: .token` so APNs can update that existing Live Activity (token available since iOS 16.1; this is not 17.2 push-to-start). The push token belongs to that Activity instance, not the app-wide device token; native code forwards `{activityId, sessionId, token}` on `pushToken`, including rotations.
 - While the App is active, semantic updates apply immediately through the local ActivityKit bridge. When it is not, APNs remote updates the existing Live Activity, and the server compensates terminal complete/error states if the process never resumes.

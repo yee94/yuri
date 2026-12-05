@@ -130,6 +130,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'Помилка створення відповіді. Спробуйте ще раз.',
   'chat.btw.description': 'Запитайте про розмову, зберігаючи її історію без змін.',
+  'chat.btw.emptyHint': 'Короткий відступ, історія без змін.',
   'chat.btw.placeholder': 'Запитайте в BTW…',
   'chat.btw.removeQuoteAria': 'Видалити цитату',
   'chat.message.conversationQuotesLabel': 'Цитата з розмови',

@@ -118,7 +118,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
       </If>
       <If when={message().role !== 'user'}><NativeTurnMetrics tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} /></If>
     </View>
-    <If when={!!error()}><Text class="text-sm text-destructive">{error()}</Text></If>
+    <If when={!!error()}><Text role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
   </View>;
 }
 
@@ -310,7 +310,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
         <Button testID="history-draft-recover" class={action} disabled={pending() || chat.draftStatus() !== 'ready' || chat.sending() || !!chat.pendingSend() || !!chat.queueEdit()} onPress={() => { void recover(); }}><Text class="text-foreground">{t('chat.revertPopover.restore')}</Text></Button>
         <Button testID="history-draft-discard" class={action} disabled={pending()} onPress={() => { void discard(); }}><Text class="text-foreground">{t('filesView.unsaved.discard')}</Text></Button>
       </View></If>
-      <If when={!!error()}><Text class="text-sm text-destructive">{error()}</Text></If>
+      <If when={!!error()}><Text role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
     </View>;
   }
   // Capture the page-operation at invocation, never manufacture a selected tail row.

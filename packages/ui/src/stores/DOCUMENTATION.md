@@ -206,6 +206,8 @@ Web/desktop/mobile share Host authority; VS Code keeps local directory ordering.
 `globalSessions.ts` follows the authoritative V2 cursor even when a returned page
 is short or empty: a Host can filter a project page down to one physical directory
 while recovering symlink aliases. Page length alone cannot establish exhaustion.
+Sidebar, retention and Live Activity use the framework-neutral session visibility
+rules in `lib/session-retention-policy.ts`.
 
 `packages/ui/src/stores` contains app-level Zustand stores for persistent UI state, runtime state, and feature caches.
 

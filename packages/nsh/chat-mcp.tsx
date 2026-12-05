@@ -11,9 +11,9 @@ import { nativeAppearance, nativeDensity } from './appearance';
 function statusLabel(value: ChatMcpStatus | undefined) {
   if (!value) return t('mcpDropdown.status.unknown');
   if (value.status === 'connected') return t('mcpDropdown.status.connected');
-  if (value.status === 'failed') return t('mcpDropdown.status.failed', { error: value.error || t('mcpDropdown.status.unknownError') });
+  if (value.status === 'failed') return t('common.unavailable');
   if (value.status === 'needs_auth') return t('mcpDropdown.status.needsAuth');
-  if (value.status === 'needs_client_registration') return t('mcpDropdown.status.needsRegistration', { error: value.error || '' });
+  if (value.status === 'needs_client_registration') return t('common.unavailable');
   return value.status;
 }
 
@@ -46,7 +46,7 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
       <Button testID="chat-mcp-refresh" class="size-11 items-center justify-center disabled:opacity-40" disabled={!operations.current() || state().loading} accessibilityLabel={t('mcpDropdown.actions.refreshAria')} onPress={() => { void model.refresh(); }}><Icon name="refresh" size={20} /></Button>
       <Button testID="chat-mcp-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={20} /></Button>
     </View>
-    <Each of={state().errors}>{error => <Text role="alert" class="text-sm text-destructive px-4">{error()}</Text>}</Each>
+    <If when={!!state().errors.length && !state().unconfirmed.length}><Text role="alert" class="text-sm text-muted-foreground px-4">{t('common.unavailable')}</Text></If>
     <If when={state().unconfirmed.length > 0}><Text testID="chat-mcp-unconfirmed" role="alert" class="text-sm text-muted-foreground px-4">{t('mcpDropdown.status.unconfirmed')}</Text></If>
     <Scroll class="flex-1" contentClass="gap-1 pt-3" contentStyle={{ paddingBottom: Math.max(safeArea().bottom, 12 + 16 * nativeDensity().scale) }}>
       <Each of={state().names}>{name => <View testID={`chat-mcp-row-${name()}`} class="flex-row items-center gap-2 px-4 py-3 rounded-lg">

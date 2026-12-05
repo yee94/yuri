@@ -78,6 +78,8 @@ export type ChatOverlayCoordinatorDeps = {
   goalEnabled: () => boolean;
   onGoalDisabled?: () => void;
   editorFocused: () => boolean;
+  /** Another page input (a question's custom answer) owns the keyboard, so it must not pin the composer. */
+  keyboardElsewhere?: () => boolean;
   selectedQuote: () => unknown;
   chromeDock?: () => number;
   bodyRows: () => readonly NativeBodyRow[];
@@ -373,7 +375,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
   const composerPinned = () =>
     resizedComposer()
     || deps.editorFocused()
-    || keyboardFrame().height > 0
+    || keyboardFrame().height > 0 && !deps.keyboardElsewhere?.()
     || tapRecording()
     || !!modelPicker();
 

@@ -20,6 +20,7 @@ type Scope = {
     failure: (message: string) => void,
   ) => Promise<void>;
   delegation: boolean;
+  onAnswerFocusChange?: (focused: boolean) => void;
 };
 const action =
   "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
@@ -598,6 +599,7 @@ export function BlockingRequests(props: {
   /** Host automatic answering applies to local chats; remote chats keep manual answers only, as on Web. */
   delegation?: boolean;
   onNotice?: (message: ToastMessage) => void;
+  onAnswerFocusChange?: (focused: boolean) => void;
 }) {
   const chat = props.chat,
     captured = epoch(),
@@ -630,7 +632,7 @@ export function BlockingRequests(props: {
     }
   }
   const delegation = props.delegation === true;
-  const scope: Scope = { chat, disabled, perform, delegation };
+  const scope: Scope = { chat, disabled, perform, delegation, onAnswerFocusChange: props.onAnswerFocusChange };
   // Web ChatContainer order: question cards, permissions, then generic forms. Question-tool forms never fall back to FormRequest.
   const questions = () => chat.forms().filter(isQuestionForm);
   const generic = () => chat.forms().filter((item) => !isQuestionForm(item));

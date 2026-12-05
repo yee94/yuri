@@ -3,6 +3,7 @@ import {
   buildNativeLiveActivityCatalog, createInitialNativeLiveActivityState, NATIVE_LIVE_ACTIVITY_ID,
   runNativeLiveActivityStep, type NativeLiveActivityPlugin,
 } from '../ui/src/lib/live-activity-state';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import { createSessionStatusEventFence, eventSessionID, record, sessionWorkLifecycleEvent, text, unwrap, type RuntimeEvent, type Session } from './model';
 import { nativeNotificationAuthorization, nativeNotificationScope } from './notification-runtime';
 import { notificationIdentifier } from './notification-core';
@@ -53,7 +54,7 @@ export function installIosLiveActivity(open: (target: ExternalDestination) => vo
       const indexed = app.sessions();
       const sessions = new Map(indexed.map(session => [session.id, session]));
       for (const [id, session] of snapshot.identities) if (!sessions.has(id)) sessions.set(id, { ...session, updated: 0 });
-      const rootSessionIds = new Set([...sessions.values()].filter(session => !session.parentID).map(session => session.id));
+      const rootSessionIds = new Set([...sessions.values()].filter(session => isVisibleGlobalSession(session)).map(session => session.id));
       const sessionTitles = Object.fromEntries([...sessions.values()].map(session => [session.id, session.title]));
       const statuses = Object.fromEntries([...retrying].map(id => [id, { type: 'retry' }]));
       const catalog = buildNativeLiveActivityCatalog({ runningIds: snapshot.running, statuses, sessions: [...sessions.values()] })

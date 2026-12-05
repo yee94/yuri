@@ -114,6 +114,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.btw.title': 'BTW',
   'chat.btw.failed': '답변 생성에 실패했습니다. 다시 시도하세요.',
   'chat.btw.description': '대화 기록을 그대로 유지하며 현재 대화에 관해 질문합니다.',
+  'chat.btw.emptyHint': '잠깐 옆길로, 기록은 그대로',
   'chat.btw.placeholder': 'BTW에서 질문…',
   'chat.btw.removeQuoteAria': '인용 삭제',
   'chat.message.conversationQuotesLabel': '대화에서 인용',

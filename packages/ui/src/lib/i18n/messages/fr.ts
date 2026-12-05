@@ -113,6 +113,7 @@ export const dict = {
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'La génération de la réponse a échoué. Veuillez réessayer.',
   'chat.btw.description': 'Posez une question sur la conversation en conservant son historique intact.',
+  'chat.btw.emptyHint': 'Petit détour, historique intact.',
   'chat.btw.placeholder': 'Posez une question dans BTW…',
   'chat.btw.removeQuoteAria': 'Retirer la citation',
   'chat.message.conversationQuotesLabel': 'Cité depuis la conversation',

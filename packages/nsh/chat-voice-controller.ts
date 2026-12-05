@@ -233,14 +233,14 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     busy: value => deps.attaching.set(value),
     failed: (phase, failure, retirement) => {
       const code = String(failure ?? '');
-      const message = t(code.includes('attachment_original_authorization_unavailable') ? 'chat.attachments.originalAuthorizationUnavailable'
+      const key = code.includes('attachment_original_authorization_unavailable') ? 'chat.attachments.originalAuthorizationUnavailable'
         : code.includes('attachment_upload_pending_capacity') ? 'chat.attachments.pendingCapacity'
         : code.includes('attachment_receipt_storage_failed') ? 'chat.attachments.receiptStorageFailed'
         : /attachment_(capture|upload)_not_dispatched/.test(code) ? 'chat.attachments.notDispatched'
         : phase === 'cancel' ? 'chat.attachments.retirementPending'
-        : /attachment_upload_unknown|networkConnectionLost|lost ACK/.test(code) ? 'chat.attachments.receiptPending' : 'common.unavailable');
-      if (current() && chat.active()) chat.error.set(message);
+        : /attachment_upload_unknown|networkConnectionLost|lost ACK/.test(code) ? 'chat.attachments.receiptPending' : 'common.unavailable';
       if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending');
+      else if (current() && chat.active()) deps.showChatError(key);
     },
   });
   effect(() => { deps.readOnlyPrompt(); chat.active(); lifecycle(); operations.operation(); untracked(attachmentPicker.sync); });
@@ -264,7 +264,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     const selection = chat.captureAttachment(lane, deps.referenceSelection());
     if (!selection.expectedHost || !sameRuntimeScope(selection.expectedHost, lane.scope) || selection.target.kind !== target.kind || selection.target.id !== target.id) {
       selection.retire();
-      chat.error.set(t('common.unavailable'));
+      deps.showChatError('common.unavailable');
       return;
     }
     const added = await attachmentPicker.pick(lane, kind, selection);

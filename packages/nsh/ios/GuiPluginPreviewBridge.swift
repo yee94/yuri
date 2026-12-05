@@ -833,6 +833,12 @@ import Network
             terminate(ticket, result: .success(["closed": true, "matched": false]), animated: false)
             return
         }
+        // A chosen app page opens its sheet at once; the plugin document replaces the placeholder when ready.
+        if intent.isPage {
+            let placeholder = GuiPluginPreviewPlaceholder(loading: labels.loading, close: labels.close)
+            placeholder.onClose = { [weak self] in self?.terminate(ticket, result: .success(intent.closedResult), animated: true) }
+            try await presentNavigation(UINavigationController(rootViewController: placeholder), from: controller, current: current)
+        }
         // Never generate an empty/static placeholder if the real browser entry is missing.
         let entry = try await captured.readAsset(GuiPluginPreviewScope.entry, GuiPluginPreviewScope.limit)
         try Task.checkCancellation(); guard current() else { throw GuiPluginPreviewFailure.stale }
@@ -858,6 +864,12 @@ import Network
                 return try await self.ownership.acquireNetwork(for: ticket, current: current)
             }
         }
+        if intent.isPage, let nav = navigation {
+            nav.setViewControllers([surface], animated: false)
+            _ = try await surface.prepare(frame: nav.view.bounds)
+            try Task.checkCancellation(); guard current() else { throw GuiPluginPreviewFailure.stale }
+            return
+        }
         let matched = try await surface.prepare(frame: controller.view.bounds)
         try Task.checkCancellation(); guard current(), canPresent(intent, from: controller) else { throw GuiPluginPreviewFailure.stale }
         if intent.isCatalog {
@@ -870,8 +882,10 @@ import Network
             terminate(ticket, result: .success(["closed": true, "matched": false]), animated: false)
             return
         }
+        try await presentNavigation(UINavigationController(rootViewController: surface), from: controller, current: current)
+    }
+    private func presentNavigation(_ nav: UINavigationController, from controller: UIViewController, current: () -> Bool) async throws {
         guard let host = await awaitPresenter(from: controller, current: current), !Task.isCancelled, current() else { throw GuiPluginPreviewFailure.stale }
-        let nav = UINavigationController(rootViewController: surface)
         navigation = nav; presenting = true
         host.present(nav, animated: true) { [self] in
             presenting = false
@@ -897,6 +911,7 @@ import Network
     }
     private func canPresent(_ intent: GuiPluginPreviewIntent, from controller: UIViewController) -> Bool {
         if intent.isCatalog { return true }
+        if intent.isPage, let navigation { return !navigation.isBeingDismissed }
         guard controller.viewIfLoaded?.window != nil else { return false }
         var current = controller
         while let presented = current.presentedViewController {
@@ -997,6 +1012,67 @@ import Network
     }
 }
 
+/// Large app-grid artwork plus one caption, matching the JS `gui-apps-loading` banner.
+@MainActor private final class GuiPluginPreviewLoadingView: UIView {
+    private final class Artwork: UIView {
+        override init(frame: CGRect) { super.init(frame: frame); isOpaque = false }
+        required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
+        override func draw(_ rect: CGRect) {
+            let scale = bounds.width / 96
+            for (index, origin) in [CGPoint(x: 14, y: 14), CGPoint(x: 52, y: 14), CGPoint(x: 14, y: 52), CGPoint(x: 52, y: 52)].enumerated() {
+                let tile = CGRect(x: origin.x * scale, y: origin.y * scale, width: 30 * scale, height: 30 * scale)
+                if index == 3 {
+                    UIColor.secondaryLabel.withAlphaComponent(0.35).setFill()
+                    UIBezierPath(roundedRect: tile, cornerRadius: 9 * scale).fill()
+                } else {
+                    let path = UIBezierPath(roundedRect: tile.insetBy(dx: 0.75 * scale, dy: 0.75 * scale), cornerRadius: 8.25 * scale)
+                    UIColor.tertiarySystemFill.setFill(); path.fill()
+                    path.lineWidth = 1.5 * scale
+                    UIColor.secondaryLabel.withAlphaComponent(0.7).setStroke(); path.stroke()
+                }
+            }
+        }
+    }
+    private let artwork = Artwork()
+    init(caption: String) {
+        super.init(frame: .zero)
+        backgroundColor = .systemBackground
+        isAccessibilityElement = true; accessibilityLabel = caption; accessibilityTraits = .updatesFrequently
+        let label = UILabel()
+        label.text = caption; label.textColor = .secondaryLabel; label.textAlignment = .center; label.numberOfLines = 2
+        label.font = .preferredFont(forTextStyle: .subheadline); label.adjustsFontForContentSizeCategory = true
+        let stack = UIStackView(arrangedSubviews: [artwork, label])
+        stack.axis = .vertical; stack.alignment = .center; stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false; addSubview(stack)
+        NSLayoutConstraint.activate([
+            artwork.widthAnchor.constraint(equalToConstant: 96), artwork.heightAnchor.constraint(equalToConstant: 96),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor), stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
+    override func didMoveToWindow() { super.didMoveToWindow(); restartPulse() }
+    override var isHidden: Bool { didSet { if isHidden != oldValue { restartPulse() } } }
+    private func restartPulse() {
+        artwork.layer.removeAllAnimations(); artwork.alpha = 1
+        guard window != nil, !isHidden, !UIAccessibility.isReduceMotionEnabled else { return }
+        UIView.animate(withDuration: 0.9, delay: 0, options: [.autoreverse, .repeat, .curveEaseInOut, .allowUserInteraction]) { self.artwork.alpha = 0.45 }
+    }
+}
+
+/// Presented immediately for a chosen app page until its plugin document exists.
+@MainActor private final class GuiPluginPreviewPlaceholder: UIViewController {
+    private let loading: String, close: String
+    var onClose: (() -> Void)?
+    init(loading: String, close: String) { self.loading = loading; self.close = close; super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
+    override func loadView() {
+        view = GuiPluginPreviewLoadingView(caption: loading)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
+        navigationItem.rightBarButtonItem?.accessibilityLabel = close
+    }
+}
+
 @MainActor private final class GuiPluginPreviewChannel: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply {
     weak var surface: GuiPluginPreviewSurface?
     init(_ surface: GuiPluginPreviewSurface) { self.surface = surface }
@@ -1028,7 +1104,7 @@ import Network
     private var schemes: [ObjectIdentifier: UUID] = [:]
     private var stopped = false
     private var bytes = 0, requests = 0
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private lazy var loadingView = GuiPluginPreviewLoadingView(caption: labels.loading)
     private let failureLabel = UILabel()
     private var retryButton: UIBarButtonItem?
     private var device: GuiPluginDeviceBridge?
@@ -1081,11 +1157,13 @@ import Network
         navigationItem.leftBarButtonItem?.accessibilityLabel = labels.back
         navigationItem.rightBarButtonItem?.accessibilityLabel = labels.close
         retryButton?.accessibilityLabel = labels.retry
-        spinner.accessibilityLabel = labels.loading
         failureLabel.text = labels.failed; failureLabel.numberOfLines = 2
         failureLabel.font = .preferredFont(forTextStyle: .caption1); failureLabel.adjustsFontForContentSizeCategory = true
-        spinner.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(spinner)
-        NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+        loadingView.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(loadingView)
+        NSLayoutConstraint.activate([
+            loadingView.leadingAnchor.constraint(equalTo: view.leadingAnchor), loadingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            loadingView.topAnchor.constraint(equalTo: view.topAnchor), loadingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
         reloadDocument()
     }
     static func compileProxyRules() async -> WKContentRuleList? {
@@ -1150,13 +1228,13 @@ import Network
     private func reloadDocument() {
         entryNavigation = nil
         cancelAll(); bytes = 0; requests = 0; documentGeneration = UUID(); owner = Self.documentOwner(for: intent.expectedHost); documentAdmittedNetwork = false
-        navigationItem.titleView = spinner; spinner.startAnimating(); navigationItem.rightBarButtonItems = [navigationItem.rightBarButtonItem].compactMap { $0 }
+        navigationItem.titleView = nil; loadingView.isHidden = false; navigationItem.rightBarButtonItems = [navigationItem.rightBarButtonItem].compactMap { $0 }
         if let url = URL(string: GuiPluginPreviewScope.scheme + "://" + owner + GuiPluginPreviewScope.entry) { entryNavigation = web?.load(URLRequest(url: url)) }
     }
     private func failed() {
         if intent.isPage { match.finish(.success(false)) }
         else { match.finish(.failure(GuiPluginPreviewFailure.response)) }
-        spinner.stopAnimating(); navigationItem.titleView = failureLabel
+        loadingView.isHidden = true; navigationItem.titleView = failureLabel
         // Native system controls supply localized labels; raw plugin errors never cross to UIKit.
         if let close = navigationItem.rightBarButtonItems?.first, let retryButton { navigationItem.rightBarButtonItems = [close, retryButton] }
     }
@@ -1299,8 +1377,8 @@ import Network
                 match.finish(.failure(CancellationError()))
                 onClose?()
             }
-            if phase == "loading" { spinner.startAnimating() }
-            else { spinner.stopAnimating(); navigationItem.titleView = nil }
+            if phase == "loading" { loadingView.isHidden = false }
+            else { loadingView.isHidden = true; navigationItem.titleView = nil }
             if phase == "error" || phase == "unmatched" { failed() }
             reply(true, nil); return
         }

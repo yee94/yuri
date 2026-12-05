@@ -94,7 +94,7 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
       <If when={colorScheme() === 'dark'}><View accessible={false} class="absolute inset-0 bg-foreground" style={{ opacity: .04, pointerEvents: 'none' }} /></If>
       <View class="px-1.5 py-1">
       <If when={hasQueue()}><View testID="chat-queue">
-        <If when={!!chat.queueError()}><Text role="alert" class="px-1 text-xs text-destructive">{t('chat.chatInput.toast.queueOperationFailed')}</Text></If>
+        <If when={!!chat.queueError()}><Text role="alert" class="px-1 text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationFailed')}</Text></If>
         <Scroll testID="chat-queue-list" ref={view => { listView = view; }} class="max-h-48" keyboardShouldPersistTaps="always">
           <Each of={items()} key={item => text(item.id)}>{item => {
             const id = text(item().id);

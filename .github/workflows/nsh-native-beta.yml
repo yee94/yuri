@@ -91,7 +91,7 @@ jobs:
           WIDGET_PROFILE: ${{ secrets.NSH_IOS_LIVE_ACTIVITY_PROFILE_BASE64 }}
           YURI_NSH_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           YURI_NSH_RELEASE_BUILD: ${{ steps.version.outputs.build }}
-          YURI_NSH_OTA_BASE: ${{ (inputs.release_tag || github.event_name == 'workflow_dispatch') && format('{0}/nsh-ota/{1}', vars.YURI_OTA_MIRROR_URL, vars.YURI_NSH_OTA_EPOCH) || '' }}
+          YURI_NSH_OTA_BASE: ${{ (inputs.release_tag || github.event_name == 'workflow_dispatch') && format('{0}/nsh-ota/{1}', vars.YURI_OTA_MIRROR_URL, (contains(steps.version.outputs.version, '-') && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH) || '' }}
           YURI_NSH_OTA_MANIFEST_KEY: ${{ (inputs.release_tag || github.event_name == 'workflow_dispatch') && vars.YURI_NSH_OTA_MANIFEST_KEY || '' }}
           YURI_NSH_OTA_PACKAGE_ROOT: ${{ (inputs.release_tag || github.event_name == 'workflow_dispatch') && vars.YURI_NSH_OTA_PACKAGE_ROOT || '' }}
           NSH_IOS_NON_EXEMPT_ENCRYPTION: 'false'
@@ -155,7 +155,7 @@ jobs:
     env:
       YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
       YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}
-      YURI_NSH_OTA_BASE: ${{ format('{0}/nsh-ota/{1}', vars.YURI_OTA_MIRROR_URL, vars.YURI_NSH_OTA_EPOCH) }}
+      YURI_NSH_OTA_BASE: ${{ format('{0}/nsh-ota/{1}', vars.YURI_OTA_MIRROR_URL, (contains(inputs.version, '-') && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH) }}
       YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
     steps:

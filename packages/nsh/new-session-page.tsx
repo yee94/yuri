@@ -169,6 +169,12 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     Keyboard.dismiss();
     panel.set(value);
   }
+  function restoreModelPanelKeyboard(value: string) {
+    if (value !== 'model' || panel()) return;
+    const shouldRestore = restoreModelKeyboard;
+    restoreModelKeyboard = false;
+    if (shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus();
+  }
   const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project);
   const branches = createDraftBranchCatalog(owner, branchRoot, current);
   const pickerLabelStyle = { fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 } as const;
@@ -410,12 +416,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <If when={!!keyboard.trigger() && !!anchor() && !panel()}><Overlay testID="new-session-reference-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
       </View>
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
-    <NativeNewSessionModal value={panel()} active={selectionEnabled} dismissible={!branchBusy()} onClose={() => panel.set(null)} onDismiss={value => {
-      if (value === 'model' && !panel()) {
-        const shouldRestore = restoreModelKeyboard;
-        restoreModelKeyboard = false;
-        if (shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus();
-      }
+    <NativeNewSessionModal value={panel()} active={selectionEnabled} dismissible={!branchBusy()} onClose={() => panel.set(null)} onDismissing={restoreModelPanelKeyboard} onDismiss={value => {
+      restoreModelPanelKeyboard(value);
       if (value !== 'project' && value !== 'branch') return;
       if (addProjectRequested) { addProjectRequested = false; if (selectionEnabled() && !panel()) addingProject.set(true); return; }
       const choice = pendingProject; pendingProject = undefined;

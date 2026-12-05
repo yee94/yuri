@@ -24,7 +24,8 @@ export function createHost(options = {}, player) {
     { type: 'tool', id: 'shell-fixture', tool: 'bash', state: { status: 'completed', input: { command: 'pwd' }, output: 'Neutral shell result' } },
   ] };
   // Ordinary completed tools still require a model follow-up before terminal stop.
-  const finalAnswer = { id: 'history-final-answer', type: 'assistant', model: answer.model, agent: answer.agent, finish: 'stop', time: { created: 3300, streamed: 4300, completed: 5300 }, tokens: { output: 6, reasoning: 4 }, content: [
+  const finalAnswer = { id: 'history-final-answer', type: 'assistant', model: answer.model, agent: answer.agent, finish: 'stop', time: { created: 3300, streamed: 4300, completed: 5300 }, tokens: { output: 6, reasoning: 4 },
+    ...(options.openCodeUnavailable ? { error: { type: 'provider.auth', message: 'Fixture provider diagnostic', status: 401 } } : {}), content: [
     { type: 'text', text: 'Historical answer' },
   ] };
   let splitReads = 0;
@@ -51,6 +52,9 @@ export function createHost(options = {}, player) {
     if (name !== 'runtime.request') return base.call(name, input);
     assertFixtureRequestScope(input, base.call('connection.list', {}).runtimeScope);
     const { path, method, body } = input;
+    if (options.openCodeUnavailable && method === 'GET' && ['/api/session/active', '/api/session/ses_1/inbox', '/api/permission/request', '/api/session/ses_1/form'].some(resource => path.split('?')[0] === resource)) {
+      return { status: 503, body: { error: 'OpenCode service unavailable' } };
+    }
     if (options.splitTurn && path.startsWith('/api/session/ses_1/message?')) {
       const cursor = /[?&]cursor=([^&]+)/.exec(path)?.[1];
       if (cursor === 'latest-user') {
@@ -89,6 +93,13 @@ export function createHost(options = {}, player) {
       liveStatus = 'busy';
       setTimeout(() => emit('session.execution.started'), 40);
       setTimeout(() => emit('session.reasoning.delta', { ordinal: 0, delta: 'Considering the fixture' }), 360);
+      if (options.executionFailure) {
+        setTimeout(() => {
+          liveStatus = 'failed';
+          emit('session.execution.failed', { error: { type: 'provider.transport', message: 'Fixture live execution diagnostic' } });
+        }, 1400);
+        return { status: 200, body: { ...submitted, sessionID: 'ses_1', delivery: body.delivery } };
+      }
       setTimeout(() => {
         emit('session.reasoning.ended', { ordinal: 0, text: 'Considering the fixture' });
         emit('session.tool.called', { id: 'read-fixture', name: 'read', input: {} });

@@ -21,7 +21,11 @@ struct NativeComposerSpellcheckTree<Node: AnyObject> {
     func resolve(_ registration: Node, config: NativeComposerSpellcheckConfig) -> Node? {
         guard let window = window(registration), let host = parent(registration), let owner = parent(host),
               identifier(owner) == config.ownerID, self.window(host) === window, self.window(owner) === window else { return nil }
-        let containers = children(owner).filter { $0 !== host && identifier($0) == config.inputID }
+        // NSH before #4054 tags the Input wrapper; later builds tag the hosted multiline editor.
+        let containers = children(owner).filter { container in
+            container !== host && (identifier(container) == config.inputID
+                || children(container).contains { editorKind($0) == "multiline" && identifier($0) == config.inputID })
+        }
         guard containers.count == 1, let container = containers.first,
               parent(container) === owner, self.window(container) === window else { return nil }
         let editors = children(container).filter { editorKind($0) != nil }

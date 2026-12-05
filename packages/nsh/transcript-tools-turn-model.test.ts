@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applySessionContent, messageFrom, messagesFrom, type Message } from './model';
 import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnPresentation } from './transcript-tools-turn-model';
-import { createNativePendingHeaders, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnErrorPresentation } from './transcript-tools-turn-model';
+import { createNativePendingHeaders, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { createHost } from './tests/transcript-host.js';
 const message = (raw: Record<string, unknown>) => messageFrom(raw)!;
@@ -117,7 +117,7 @@ describe('authoritative native turn identity and settle metadata', () => {
     const live = { live: true, sending: false, sessionID: 'session', translate: (key: string) => key };
     const failedStep = row({ error: { message: 'Temporary failure' } });
     const retry = { at: 5000, attempt: 1, error: { message: 'Temporary failure' } };
-    expect(nativeSessionReplyStatus(failedStep, { ...live, retry })).toMatchObject({ retry: { next: 5000, attempt: 1, message: 'Temporary failure' } });
+    expect(nativeSessionReplyStatus(failedStep, { ...live, retry })?.retry).toEqual({ next: 5000, attempt: 1 });
     const tool = row({ content: [{ type: 'tool', tool: 'edit', state: { status: 'running' } }] });
     expect(nativeSessionReplyStatus(tool, { ...live, retry, permission: true })).toMatchObject({ label: 'chat.assistantStatus.waitingForPermission', waiting: true });
     expect(nativeSessionReplyStatus(tool, { ...live, live: false })).toMatchObject({ label: '' });
@@ -178,25 +178,25 @@ describe('authoritative native turn identity and settle metadata', () => {
     expect(nativeTurnPresentation([stopped]).get('stopped')?.footer).toBe(true);
   });
   it.each([
-    [{ type: 'aborted', message: 'Step interrupted' }, 'chat.response.interrupted', 'muted'],
-    [{ type: 'provider.auth', message: 'Provider diagnostic', status: 401 }, 'chat.response.auth', 'error'],
-  ])('shows the same step outcome in the live transcript and history for $type', (error, label, variant) => {
+    [{ type: 'aborted', message: 'Step interrupted' }, { text: 'chat.response.interrupted', icon: 'pause-circle' }],
+    [{ type: 'provider.auth', message: 'Provider diagnostic', status: 401 }, undefined],
+  ])('applies the same interruption display to live and historical steps', (error, expected) => {
     const user = message({ id: 'u', type: 'user', text: 'Question' });
     const assistant = message({ id: 'a', type: 'assistant', parentID: 'u', content: [{ type: 'text', text: 'Partial reply' }] });
     const live = applySessionContent(assistant, { key: 'chat', type: 'session.step.failed', body: { sessionID: 's', assistantMessageID: 'a', error } })!;
     const history = message({ id: 'a', type: 'assistant', parentID: 'u', error });
     expect(live.text).toBe('Partial reply');
-    const liveStatus = nativeTurnErrorPresentation(nativeBodyRows([user, live]).at(-1)!, key => key);
-    expect(liveStatus).toMatchObject({ text: label, variant });
-    expect(liveStatus).toEqual(nativeTurnErrorPresentation(nativeBodyRows([user, history]).at(-1)!, key => key));
+    const liveStatus = nativeTurnInterruption(nativeBodyRows([user, live]).at(-1)!, key => key);
+    expect(liveStatus).toEqual(expected);
+    expect(liveStatus).toEqual(nativeTurnInterruption(nativeBodyRows([user, history]).at(-1)!, key => key));
   });
-  it('suppresses a recovered attempt even across a visible notice and retains diagnostics for the final failure', () => {
-    const failed = message({ id: 'failed', type: 'assistant', error: { type: 'provider.auth', message: 'Provider diagnostic', status: 401 } });
+  it('suppresses an earlier interruption after recovery even across a visible notice', () => {
+    const stopped = message({ id: 'stopped', type: 'assistant', error: { type: 'aborted', message: 'Session interrupted by user' } });
     const notice = message({ id: 'notice', type: 'synthetic', description: 'Continuing after restart' });
     const final = message({ id: 'final', type: 'assistant', content: [{ type: 'text', text: 'Recovered' }], finish: 'stop' });
-    const rows = nativeBodyRows([failed, notice, final]);
-    expect(nativeTurnErrorPresentation(rows[0]!, key => key)).toBeUndefined();
-    expect(nativeTurnErrorPresentation(nativeBodyRows([failed])[0]!, key => key)).toMatchObject({ text: 'chat.response.auth', rawMessage: 'Provider diagnostic', detail: 'provider.auth · 401', variant: 'error' });
+    const rows = nativeBodyRows([stopped, notice, final]);
+    expect(nativeTurnInterruption(rows[0]!, key => key)).toBeUndefined();
+    expect(nativeTurnInterruption(nativeBodyRows([stopped])[0]!, key => key)).toEqual({ text: 'chat.response.stopped', icon: 'stop-circle' });
   });
   it('stacks rows split inside the same turn with 0pt while preserving 28pt user and 32pt turn cadence', () => {
     const u1 = message({ id: 'u1', type: 'user', text: 'First question' });

@@ -128,7 +128,8 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
         </View>
         <Each of={failed()} key={([directory]) => directory}>{item => {
           const [directory, owner] = item();
-          return <View class="gap-1 px-4 pb-2"><Text role="alert" class="text-xs text-destructive">{labels ? `${labels.get(directory) ?? directory} · ${owner.state().error}` : owner.state().error}</Text><Button testID={multi ? `composer-changes-retry-${directory}` : 'composer-changes-expanded-retry'} class={action} disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></View>;
+          const label = labels ? labels.get(directory) ?? directory : '';
+          return <View class="gap-1 px-4 pb-2"><Text role="alert" class="text-xs text-muted-foreground">{label ? `${label} · ` : ''}{t('gitView.toast.refreshRepositoryFailed')}</Text><Button testID={multi ? `composer-changes-retry-${directory}` : 'composer-changes-expanded-retry'} class={action} disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></View>;
         }}</Each>
         <List testID="composer-changes-list" class="flex-1 px-2" contentInset={{ bottom: safeArea().bottom }} each={fileKeys()} keyExtractor={key => key}>{key => {
           const file = () => filesByKey().get(key());
@@ -313,7 +314,7 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   }
   const image = () => isImageFile(state().path);
   // Raw failure text stays diagnostic state; a retained diff keeps only a localized inline notice.
-  const inlineError = () => state().diffError && state().diff ? t('diffView.state.failedToLoadDiff') : viewError() || wrapError();
+  const inlineError = () => (state().diffError && state().diff) || viewError() ? t('diffView.state.failedToLoadDiff') : wrapError() ? t('common.unavailable') : '';
   const textDiff = () => !!state().diff && !state().diff?.isBinary && !image();
   const isNew = computed(() => nativeDiffIsNew(reader.source, state().snapshot, state().path, state().diff));
   const layoutChoice = signal(diffLayoutOverride);
@@ -339,7 +340,7 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
         message={t(state().diffUnavailable ? 'mobile.changes.diffDetail.historyUnavailable' : 'diffView.state.failedToLoadDiff')}
         retry={state().diffUnavailable ? undefined : () => { void reader.retryDiff(); }} retryTestID="changes-diff-refresh" retryLabel={t('diffView.actions.retry')} />
     </If>
-    <If when={!!inlineError()}><Text role="alert" class="px-4 text-sm text-destructive">{inlineError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
+    <If when={!!inlineError()}><Text role="alert" class="px-4 text-sm text-muted-foreground">{inlineError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
     <If when={state().diff?.isBinary}><Text class="p-4 text-muted-foreground">{t('diffView.binary.unavailable')}</Text></If>
     <If when={!!state().diff && !state().diff?.isBinary && image()}>
       <If when={reader.source.kind === 'turn' && [state().diff?.before, state().diff?.after].some(value => typeof value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value))} else={<Text testID="changes-image-unavailable" class="p-4 text-muted-foreground">{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>

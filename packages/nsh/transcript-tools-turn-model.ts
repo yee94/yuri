@@ -1,4 +1,4 @@
-import { record, text, type Message, type Row } from './model';
+import type { Message, Row } from './model';
 import { computeAssistantTps, formatAssistantTps } from '../ui/src/components/chat/message/assistantTps';
 import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
 import { nativeBodyRows, nativeMessageEntry, nativeMessageRole, nativeRowTurns, type NativeBodyRow } from './transcript-body-model';
@@ -75,12 +75,13 @@ export function nativeSessionRowGap(rows: readonly NativeBodyRow[], index: numbe
   if (next && (next.turn && next.turn === row.turn || isRestartNotice(nativeMessageEntry(next.head).info))) return 0;
   return 32;
 }
-export function nativeTurnErrorPresentation(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
+export function nativeTurnInterruption(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
   const last = row.turn?.assistantMessageIds.at(-1);
   const inline = nativeMessageRole(row.tail) === 'assistant' && (!last || row.tail.id === last)
     ? resolveAssistantErrorPresentation(nativeMessageEntry(row.tail).info.error, translate) : undefined;
-  return inline ?? (executionError && row.isLastTurn && (!last || row.tail.id === last)
+  const outcome = inline ?? (executionError && row.isLastTurn && (!last || row.tail.id === last)
     ? resolveAssistantErrorPresentation({ message: executionError }, translate) : undefined);
+  return outcome?.variant === 'muted' ? { text: outcome.text, icon: outcome.icon } : undefined;
 }
 export function nativePendingHeader(row: NativeBodyRow, live: boolean, hasStreaming: boolean) {
   const turn = row.turn;
@@ -90,7 +91,7 @@ export function nativePendingHeader(row: NativeBodyRow, live: boolean, hasStream
   });
 }
 
-export type NativeReplyStatus = { turnID?: string; label: string; generic: boolean; turnStartedAt?: number; retry?: AssistantRetryInfo; waiting?: true };
+export type NativeReplyStatus = { turnID?: string; label: string; generic: boolean; turnStartedAt?: number; retry?: Pick<AssistantRetryInfo, 'attempt' | 'next'>; waiting?: true };
 type NativeReplyStatusInput = {
   sending: boolean; pendingID?: string; live: boolean; sessionID: string; translate: Parameters<typeof createParsedStatus>[2];
   retry?: Row | null; permission?: boolean; executionFailed?: boolean;
@@ -117,7 +118,6 @@ export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: 
     return { ...specific('chat.assistantStatus.retrying'), retry: {
       attempt: typeof attempt === 'number' && Number.isFinite(attempt) ? attempt : undefined,
       next: typeof deadline === 'number' && Number.isFinite(deadline) ? deadline : undefined,
-      message: text(record(state.retry.error).message) || text(state.retry.message),
     } };
   }
   if (turn?.completionDisposition === 'abnormal' || row?.tail.error || state.executionFailed) return null;
