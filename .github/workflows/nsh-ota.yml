@@ -167,7 +167,7 @@ jobs:
           test "$(wc -c < "$artifact")" -lt 25165824
           tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" "$artifact" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package"
+            gh release create "$tag" "$artifact" --prerelease --latest=false --target "$GITHUB_SHA" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package built from $(git rev-parse HEAD)"
           else
             gh release download "$tag" --pattern "$(basename "$artifact")" --output "$RUNNER_TEMP/published.nshpkg"
             cmp "$artifact" "$RUNNER_TEMP/published.nshpkg"
