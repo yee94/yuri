@@ -1,17 +1,9 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.14",
+  "version": "0.4.0-beta.16",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.14/YuriNative-0.4.0-beta.14-android.apk"
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.16/YuriNative-0.4.0-beta.16-android.apk"
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.14",
-    "build": 1113,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/7/bundles/yuri-nsh-beta-1113.nshpkg",
-    "sha256": "faf3e29855d60b777a354829046b4f9ab7eb5bea31ae31f72f17e5867ba83268",
-    "size": 21446639,
-    "minRuntime": "0.8.0"
   }
 }
