@@ -52,7 +52,7 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 
 ## iOS Native Beta
 
-完整 `vX.Y.Z-beta.N` 发布会调用这条流程，以同一发布的构建号上传 NSH，并在 TestFlight 内测组关联成功后发布 GitHub Release。
+自 `v0.4.0-beta.2` 起，完整发布使用同一版本和构建号签名并上传 NSH iOS 到 TestFlight 内测，同时把签名 `YuriNative-<version>-android.apk` 放进 GitHub Release。桌面与移动发布完成后，同一流水线把 NSH 签名 `.nshpkg` 也附到该 Release，并验证 EdgeOne 的清单、包哈希和 Range 下载。预发布只推进 NSH beta 通道。
 
 把 `nsh-native/vX.Y.Z-beta.N` 标签推到要发的提交，`Yuri NSH Native Beta` 会在 macOS runner 构建并签名主 App 和 Live Activity 扩展，上传 TestFlight，再回读确认内测组关联。标签可指向发布分支。`N` 是 Apple 构建号，须高于先前的 NSH 构建号。上传成功后，若只有分发失败，可在 Actions 重跑失败的 job。
 

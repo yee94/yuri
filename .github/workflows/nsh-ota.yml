@@ -22,6 +22,28 @@ on:
         description: Also publish native installer links for this previous shell epoch
         type: string
         required: false
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      build:
+        required: true
+        type: number
+      source_ref:
+        required: true
+        type: string
+      release_tag:
+        required: true
+        type: string
+      native_only:
+        type: boolean
+        default: false
+      previous_epoch:
+        type: string
 
 permissions:
   contents: write
@@ -32,7 +54,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main' && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    if: (github.ref == 'refs/heads/main' || inputs.source_ref != '') && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
     runs-on: macos-26
     env:
       CHANNEL: ${{ inputs.channel }}
@@ -47,10 +69,11 @@ jobs:
       YURI_NSH_OTA_SHELL_FINGERPRINT: ${{ vars.YURI_NSH_OTA_SHELL_FINGERPRINT }}
       YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL }}
       YURI_NSH_ANDROID_INSTALL_URL: ${{ vars.YURI_NSH_ANDROID_INSTALL_URL }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -86,18 +109,18 @@ jobs:
           set -euo pipefail
           [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
           [[ "$YURI_NSH_RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]]
+          git fetch origin main
           if [[ -n "$PREVIOUS_EPOCH" ]]; then
             [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 && "$PREVIOUS_EPOCH" =~ ^[1-9][0-9]*$ && "$PREVIOUS_EPOCH" -lt "$OTA_EPOCH" ]]
           fi
-          previous=0
-          if [[ -f deploy/update-service/nsh-ota/last-build ]]; then previous=$(cat deploy/update-service/nsh-ota/last-build); fi
+          previous=$(git show FETCH_HEAD:deploy/update-service/nsh-ota/last-build 2>/dev/null || printf '0')
           [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
           if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
             existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
             sibling=stable
             if [[ "$CHANNEL" == stable ]]; then sibling=beta; fi
-            if [[ ! -f "$existing" ]]; then existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$sibling/latest.json"; fi
-            jq -e --arg version "$YURI_NSH_RELEASE_VERSION" '.version == $version and .package == null' "$existing" >/dev/null
+            manifest=$(git show "FETCH_HEAD:$existing" 2>/dev/null || git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/$sibling/latest.json")
+            jq -e --arg version "$YURI_NSH_RELEASE_VERSION" '.version == $version and .package == null' <<< "$manifest" >/dev/null
           fi
           node scripts/mobile-ota/trigger-edgeone-deploy.mjs --check
           umask 077
@@ -112,6 +135,9 @@ jobs:
           unset MANIFEST_SECRET RELEASE_SECRET RELEASE_CERT
           export YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH"
           export YURI_NSH_OTA_ARTIFACT_BASE="$YURI_NSH_OTA_BASE/bundles"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            export YURI_NSH_ANDROID_INSTALL_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/YuriNative-$YURI_NSH_RELEASE_VERSION-android.apk"
+          fi
           tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
           if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]] && gh release view "$tag" >/dev/null 2>&1; then
             export YURI_NSH_OTA_EXISTING_PACKAGE="$RUNNER_TEMP/existing.nshpkg"
@@ -135,11 +161,16 @@ jobs:
             gh release download "$tag" --pattern "$(basename "$artifact")" --output "$RUNNER_TEMP/published.nshpkg"
             cmp "$artifact" "$RUNNER_TEMP/published.nshpkg"
           fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            gh release upload "$RELEASE_TAG" "$artifact" --clobber
+          fi
       - name: Publish signed channel and verify EdgeOne
         env:
           YURI_EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
         run: |
           set -euo pipefail
+          git fetch origin main
+          git checkout --detach FETCH_HEAD
           folder="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL"
           mkdir -p "$folder"
           cp "$RUNNER_TEMP/nsh-release/manifest/latest.json" "$RUNNER_TEMP/nsh-release/manifest/latest.json.sig" "$folder/"

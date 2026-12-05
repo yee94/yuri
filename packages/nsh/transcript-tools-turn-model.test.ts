@@ -177,6 +177,19 @@ describe('authoritative native turn identity and settle metadata', () => {
     expect(nativeTurnPresentation([fatal]).get('failed')?.footer).toBe(false);
     expect(nativeTurnPresentation([stopped]).get('stopped')?.footer).toBe(true);
   });
+  it.each([
+    [{ type: 'aborted', message: 'Step interrupted' }, 'chat.response.interrupted', 'muted'],
+    [{ type: 'provider.auth', message: 'Provider diagnostic', status: 401 }, 'chat.response.auth', 'error'],
+  ])('shows the same step outcome in the live transcript and history for $type', (error, label, variant) => {
+    const user = message({ id: 'u', type: 'user', text: 'Question' });
+    const assistant = message({ id: 'a', type: 'assistant', parentID: 'u', content: [{ type: 'text', text: 'Partial reply' }] });
+    const live = applySessionContent(assistant, { key: 'chat', type: 'session.step.failed', body: { sessionID: 's', assistantMessageID: 'a', error } })!;
+    const history = message({ id: 'a', type: 'assistant', parentID: 'u', error });
+    expect(live.text).toBe('Partial reply');
+    const liveStatus = nativeTurnErrorPresentation(nativeBodyRows([user, live]).at(-1)!, key => key);
+    expect(liveStatus).toMatchObject({ text: label, variant });
+    expect(liveStatus).toEqual(nativeTurnErrorPresentation(nativeBodyRows([user, history]).at(-1)!, key => key));
+  });
   it('suppresses a recovered attempt even across a visible notice and retains diagnostics for the final failure', () => {
     const failed = message({ id: 'failed', type: 'assistant', error: { type: 'provider.auth', message: 'Provider diagnostic', status: 401 } });
     const notice = message({ id: 'notice', type: 'synthetic', description: 'Continuing after restart' });

@@ -11,6 +11,12 @@ on:
       build:
         required: true
         type: string
+      release_tag:
+        required: true
+        type: string
+      skip_ios:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ concurrency:
 
 jobs:
   upload:
-    if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true' && !inputs.skip_ios
     runs-on: xcode-27
     timeout-minutes: 90
     outputs:
@@ -37,20 +43,21 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
-      - name: Parse Native Beta tag
+      - name: Resolve NSH release version and build
         id: version
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_BUILD: ${{ inputs.build }}
         run: |
           set -euo pipefail
-          pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.([1-9][0-9]{0,8})$'
+          core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
           if [[ -z "$RELEASE_VERSION" ]]; then
             [[ "$GITHUB_REF_NAME" == nsh-native/v* ]]
             RELEASE_VERSION=${GITHUB_REF_NAME#nsh-native/v}
-            [[ "$RELEASE_VERSION" =~ $pattern ]]
+            [[ "$RELEASE_VERSION" =~ ^${core}-beta\.([1-9][0-9]{0,8})$ ]]
             RELEASE_BUILD=${BASH_REMATCH[4]}
           fi
+          pattern="^${core}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
           [[ "$RELEASE_VERSION" =~ $pattern && "$RELEASE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
           printf 'version=%s\nbuild=%s\n' "$RELEASE_VERSION" "$RELEASE_BUILD" >> "$GITHUB_OUTPUT"
       - name: Verify iOS release SDK
@@ -88,17 +95,24 @@ jobs:
           printf 'NSH_DIST=%s\n' "$dist" >> "$GITHUB_ENV"
       - name: Build and sign the iOS app and Live Activity extension
         env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
           CERTIFICATE: ${{ secrets.NSH_IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.NSH_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
           APP_PROFILE: ${{ secrets.NSH_IOS_APP_PROFILE_BASE64 }}
           WIDGET_PROFILE: ${{ secrets.NSH_IOS_LIVE_ACTIVITY_PROFILE_BASE64 }}
           YURI_NSH_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           YURI_NSH_RELEASE_BUILD: ${{ steps.version.outputs.build }}
+          YURI_NSH_OTA_BASE: ${{ inputs.release_tag && format('{0}/nsh-ota/{1}', vars.YURI_OTA_MIRROR_URL, vars.YURI_NSH_OTA_EPOCH) || '' }}
+          YURI_NSH_OTA_MANIFEST_KEY: ${{ inputs.release_tag && vars.YURI_NSH_OTA_MANIFEST_KEY || '' }}
+          YURI_NSH_OTA_PACKAGE_ROOT: ${{ inputs.release_tag && vars.YURI_NSH_OTA_PACKAGE_ROOT || '' }}
           NSH_IOS_NON_EXEMPT_ENCRYPTION: 'false'
         run: |
           set -euo pipefail
           umask 077
           : "${CERTIFICATE:?}" "${CERTIFICATE_PASSWORD:?}" "${APP_PROFILE:?}" "${WIDGET_PROFILE:?}"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            : "${YURI_NSH_OTA_MANIFEST_KEY:?}" "${YURI_NSH_OTA_PACKAGE_ROOT:?}"
+          fi
           signing=$(mktemp -d "$RUNNER_TEMP/nsh-signing.XXXXXX")
           keychain="$signing/build.keychain-db"
           trap 'security delete-keychain "$keychain"; rm -rf "$signing"' EXIT
@@ -140,6 +154,80 @@ jobs:
           printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 -D > "$key"
           xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/YuriNative.ipa" \
             --api-key "$APP_STORE_CONNECT_KEY_ID" --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" --p8-file-path "$key"
+
+  android:
+    if: inputs.release_tag != '' && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
+      YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}
+      YURI_NSH_OTA_BASE: ${{ format('{0}/nsh-ota/{1}', vars.YURI_OTA_MIRROR_URL, vars.YURI_NSH_OTA_EPOCH) }}
+      YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
+      YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - name: Read pinned NSH revision
+        id: nsh
+        run: node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(`revision=${nshRevision}`)' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: longbridge/nsh
+          ref: ${{ steps.nsh.outputs.revision }}
+          path: nsh-upstream
+          persist-credentials: false
+      - name: Build pinned NSH CLI and Android SDK
+        env:
+          NSH_CHANNEL: nightly
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -d "$ANDROID_NDK_HOME" ]]; then
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$sdkmanager" --licenses > /dev/null || true
+            "$sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.3.13750724'
+          fi
+          (cd nsh-upstream && cargo build --locked -p nsh-cli)
+          dist=$(node packages/nsh/scripts/build-ota-sdk.mjs android | tee /dev/stderr | tail -n 1)
+          [[ -f "$dist/yuri-ota-sdk-android" ]]
+          printf 'NSH_BIN=%s/nsh-upstream/target/debug/nsh\nNSH_DIST=%s\n' "$GITHUB_WORKSPACE" "$dist" >> "$GITHUB_ENV"
+      - name: Sign and verify NSH APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          NSH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NSH_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NSH_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          NSH_ANDROID_BUILD_OUTPUT: ${{ runner.temp }}/nsh-android
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE:?}" "${YURI_NSH_OTA_MANIFEST_KEY:?}" "${YURI_NSH_OTA_PACKAGE_ROOT:?}"
+          export NSH_ANDROID_KEYSTORE
+          NSH_ANDROID_KEYSTORE=$(mktemp "$RUNNER_TEMP/nsh-android-key.XXXXXX")
+          trap 'rm -f "$NSH_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -D > "$NSH_ANDROID_KEYSTORE"
+          unset KEYSTORE
+          bun run --cwd packages/nsh android:build
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk"
+          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android.apk"
+      - name: Upload NSH APK to the matching GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android.apk" --clobber
 
   distribute:
     needs: upload

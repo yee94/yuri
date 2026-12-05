@@ -4,6 +4,11 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.2] - 2026-12-05
+
+- 📱 新增 Yuri Native Android 安装包。Yuri Native 的「设置 → 关于」可检查签名客户端更新。
+- 修复 Yuri Native 收到回复中断事件后，提示要等刷新历史才显示的问题。
+
 ## [0.4.0-beta.1] - 2026-12-05
 
 - 📱 Yuri Native 现可连接本地和远程 Yuri Host，在原生界面查看项目、会话、助手和计划。支持 iOS 系统通知、锁屏实时活动和灵动岛。

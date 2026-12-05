@@ -235,8 +235,11 @@ export function applySessionContent(previous: Message | undefined, event: Runtim
   const message: Message = previous ?? { id: messageID, role: 'assistant', text: '', reasoning: '', tools: [], cards: [], files: [], error: '', content: [], contextRaw: { id: messageID, type: 'assistant' }, contextOrigin: 'stream' };
   if (event.type.startsWith('session.step.')) {
     if (event.type === 'session.step.failed') {
-      const error = text(record(body.error).message) || text(body.error);
-      return error === message.error ? message : { ...message, error, contextLive: true };
+      const stepError = record(body.error);
+      const error = text(stepError.message) || text(body.error);
+      const projectionError = Object.keys(stepError).length ? stepError : undefined;
+      if (error === message.error && JSON.stringify(projectionError) === JSON.stringify(message.projectionInfo?.error)) return message;
+      return { ...message, error, projectionInfo: { ...message.projectionInfo, error: projectionError }, contextLive: true };
     }
     return message;
   }
