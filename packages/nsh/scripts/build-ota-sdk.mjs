@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '72a4fa21a262623828b5372891c56b55376b9e1aa975e7a77739bdbd1b17ff12';
+const archiveHash = 'f708f2a201a271a49383f152352bddc3c6c0b7ed783c00d2d9a6c26368ddde52';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
