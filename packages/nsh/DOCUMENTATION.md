@@ -104,7 +104,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `appearance*.ts*` / `native-font-projection.ts` / `ios/AppearanceBridge.swift` / `ios/NativeFont*.swift` | 单根 Host 外观同步、固定 Web 字体的版本/SHA 下载注册、字体独立投影与原生 token 应用；合同及 UIKit 边界见 `tests/native-fonts/README.md` |
 | `native-density.ts` | 同一 canonical appearance 的 padding 校验与显式 spacing 几何；当前实际消费者、固定 px/环境边界与 UIKit 未验项见 `tests/appearance-density-contract.md` |
 
-NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页在 Android 使用 `sqrt(padding / 100)`，iOS 再乘 1.06。设置卡片间距、行内纵向留白、共用图标和应用自绘控件使用较大的移动基线。安全区和实测 inset 由各页面继续消费。iOS 宿主从启动设定 1.06 倍字号与行高，Android 使用 `Configuration.fontScale × 1.02` 并响应系统配置变化。两端切换 Host 时保持各自的宿主倍率，Host 字号百分比仍由语义字号消费。
+NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页使用 `sqrt(padding / 100)`，iOS 再乘 1.06，Android 再乘 0.98 以收紧间距。设置卡片间距、行内纵向留白、共用图标和应用自绘控件使用较大的移动基线。安全区和实测 inset 由各页面继续消费。iOS 宿主从启动设定 1.06 倍字号与行高，Android 使用 `Configuration.fontScale × 0.98` 并响应系统配置变化。两端切换 Host 时保持各自的宿主倍率，Host 字号百分比仍由语义字号消费。
 | `transcript-body*.ts*` | 原始 content 顺序、真实 head/tail 的 assistant 行投影、Activity 与内部 process 工具两层折叠 |
 | `ios/ConnectionStore.swift` / `ios/connection-editor.swift` | 原子 Keychain 连接存储、原授权退休与精确 transport tuple -> opaque UUID 映射；旧记录原子补齐后才公开 transportID，损坏/写失败不发布临时身份 |
 | `ios/RuntimeBridge.swift` / `android/.../RuntimeBridge.java` | 同源请求、配对（直连 3s 短超时 + 1.2s headstart 与 Relay 并发竞速，配对成功后复用已握手的 E2EE Relay 隧道并跳过冗余 settings 校验）、凭据、事件流与连接生命周期 |
