@@ -1,17 +1,18 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.6",
+  "version": "0.4.0-beta.8",
+  "notes": "## [0.4.0-beta.8] - 2026-12-05\n\n- 🧠 Yuri Native 切换模型后立即生效并关闭面板，不再等待网络写入。写入失败时静默回到原选择，不显示错误横幅。选完模型直接发送会稍等片刻，使用刚选的模型。\n- 💬 发送失败的消息会保留在对话里并标出失败状态，点按或在空输入框回车即可重发，也可以编辑后再发。\n- 📊 会话用量面板在刷新失败但已有额度时继续显示额度，只在没有额度可显示时提示失败。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.6/YuriNative-0.4.0-beta.6-android.apk"
     }
   },
   "package": {
-    "version": "0.4.0-beta.6",
-    "build": 1105,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/3/bundles/yuri-nsh-beta-1105.nshpkg",
-    "sha256": "bd595902b416030ef5403d1aad742cc25329882cf5a1c57e45fec970fe4e9561",
-    "size": 21297143,
+    "version": "0.4.0-beta.8",
+    "build": 1107,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/3/bundles/yuri-nsh-beta-1107.nshpkg",
+    "sha256": "0ec8769060d7ee757261f0c865daee12b5050a4bdcf459215ab1d819573f2222",
+    "size": 21315131,
     "minRuntime": "0.8.0"
   }
 }
