@@ -78,33 +78,10 @@ jobs:
           sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
           [[ "$sdk_version" =~ ^[0-9]+(\.[0-9]+)*$ ]] && (( ${sdk_version%%.*} >= 27 ))
       - run: bun install --frozen-lockfile
-      - name: Read pinned NSH revision
-        id: nsh
-        run: node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(`revision=${nshRevision}`)' >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: ./.github/actions/nsh-release-toolchain
         with:
-          repository: longbridge/nsh
-          ref: ${{ steps.nsh.outputs.revision }}
-          path: nsh-upstream
-          persist-credentials: false
-      - name: Build pinned NSH CLI and generate test declarations
-        env:
-          NSH_CHANNEL: nightly
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: |
-          set -euo pipefail
-          (cd nsh-upstream && cargo build --locked -p nsh-cli)
-          nsh="$GITHUB_WORKSPACE/nsh-upstream/target/debug/nsh"
-          "$nsh" init "$RUNNER_TEMP/nsh-test-scaffold" --template ts
-          cp -R "$RUNNER_TEMP/nsh-test-scaffold/.nsh" packages/nsh/.nsh
-          printf 'NSH_BIN=%s\n' "$nsh" >> "$GITHUB_ENV"
+          platform: ios
       - run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.ts
-      - name: Build patched iOS SDK
-        run: |
-          set -euo pipefail
-          dist=$(node packages/nsh/scripts/build-ota-sdk.mjs ios | tee /dev/stderr | tail -n 1)
-          [[ -f "$dist/yuri-ota-sdk-ios" ]]
-          printf 'NSH_DIST=%s\n' "$dist" >> "$GITHUB_ENV"
       - name: Build and sign the iOS app and Live Activity extension
         env:
           REQUIRE_OTA: ${{ (inputs.release_tag || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
@@ -186,6 +163,13 @@ jobs:
         with:
           ref: ${{ inputs.source_ref }}
           persist-credentials: false
+      - name: Checkout the current toolchain action
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .nsh-ci
+          sparse-checkout: .github/actions/nsh-release-toolchain
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -193,35 +177,9 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      - name: Read pinned NSH revision
-        id: nsh
-        run: node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(`revision=${nshRevision}`)' >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: ./.nsh-ci/.github/actions/nsh-release-toolchain
         with:
-          repository: longbridge/nsh
-          ref: ${{ steps.nsh.outputs.revision }}
-          path: nsh-upstream
-          persist-credentials: false
-      - name: Build pinned NSH CLI and Android SDK
-        env:
-          NSH_CHANNEL: nightly
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: |
-          set -euo pipefail
-          : "${ANDROID_HOME:?}"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
-          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -d "$ANDROID_NDK_HOME" ]]; then
-            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-            yes | "$sdkmanager" --licenses > /dev/null || true
-            "$sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.3.13750724'
-          fi
-          (cd nsh-upstream && cargo build --locked -p nsh-cli)
-          nsh="$GITHUB_WORKSPACE/nsh-upstream/target/debug/nsh"
-          "$nsh" init "$RUNNER_TEMP/nsh-android-scaffold" --template ts
-          cp -R "$RUNNER_TEMP/nsh-android-scaffold/.nsh" packages/nsh/.nsh
-          dist=$(node packages/nsh/scripts/build-ota-sdk.mjs android | tee /dev/stderr | tail -n 1)
-          [[ -f "$dist/yuri-ota-sdk-android" ]]
-          printf 'NSH_BIN=%s\nNSH_DIST=%s\n' "$nsh" "$dist" >> "$GITHUB_ENV"
+          platform: android
       - name: Sign and verify NSH APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

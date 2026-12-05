@@ -94,6 +94,8 @@ SDK 产物根目录的 `yuri-ota-sdk-{ios,android}` 记录 NSH 版本和对应�
 
 SDK 构建在 `.nsh/ota-sdk-cache/{ios,android}` 下各维护一份源码和 Cargo `target`。同一平台每次只运行一个构建，Android 的各 ABI 由 Cargo 分目录复用。源码版本、归档校验值或补丁变化时重建该平台缓存。每次构建清除临时打包文件，成功导出的 SDK 路径仍可用作 `NSH_DIST`。如果进程被强制终止并遗留 `build.lock`，确认该平台的构建进程全部退出后可用 `rmdir` 移除空锁目录。
 
+发布 CI 缓存固定版本的 NSH CLI 和未签名的 iOS XCFramework、Android AAR。`Warm NSH release toolchain cache` 在 `main` 上检测工具链或补丁配方变更后预热，也可手动运行。发布和重跑按上游提交、平台、架构、补丁配方和编译工具链精确命中，恢复后重新校验 CLI 版本、SDK 标记和 Android 三个 ABI。每次发布仍使用当前版本源码、构建号和信任配置重新打包及签名。
+
 验证过的链路包括 iOS Simulator 和 Android Emulator 的本地签名 Beta 清单、下载、冷启动转正及启动失败回退。测试使用隔离设备和临时密钥。生产域名、商店签名和实际分发需要在首次启用时验证。
 
 ## 验证

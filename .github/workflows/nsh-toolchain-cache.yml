@@ -1,0 +1,38 @@
+name: Warm NSH release toolchain cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/actions/nsh-release-toolchain/action.yml
+      - .github/workflows/nsh-toolchain-cache.yml
+      - packages/nsh/scripts/build-ota-sdk.mjs
+      - packages/nsh/scripts/nsh-toolchain.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: xcode-27
+          - platform: android
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/nsh-release-toolchain
+        with:
+          platform: ${{ matrix.platform }}
