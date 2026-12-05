@@ -97,7 +97,7 @@ export function SettingsPreferenceChoiceField(props: {
           class="flex-col active:bg-accent focus:bg-accent disabled:opacity-40"
           style={nativeDensity().settings.option}
           onPress={() => choose(option().value)}>
-          <View accessible={false} class="flex-row items-center" style={{ gap: nativeDensity().settings.option.gap }}>
+          <View accessible={false} class="flex-row items-center" style={{ gap: nativeDensity().settings.rowColumns.gap }}>
             <Text class="flex-1 min-w-0" style={{ ...settingsType('label'), fontWeight: '600', color: settingsPalette().label }}>{t(option().title)}</Text>
             <SettingsSelectionMark selected={selected(option().value)} />
           </View>
@@ -149,7 +149,7 @@ function PreferenceRenderPreview(props: { mode: string; phase: number; animate: 
   const visible = (index: number) => props.mode === 'live' ? progress(index) > 0 : props.phase >= (index + 1) * 3;
   const mark = () => props.selected ? settingsPalette().accentLine : settingsPalette().insetLine;
   return <View testID={`settings-preference-preview-${props.mode}`} accessible={false} class="flex-col"
-    style={{ ...nativeDensity().settings.preview, marginTop: nativeDensity().settings.option.gap, backgroundColor: settingsPalette().inset }}>
+    style={{ ...nativeDensity().settings.preview, backgroundColor: settingsPalette().inset }}>
     <Each of={[0, 1, 2]}>{index => <View testID={`settings-preference-preview-${props.mode}-row-${index()}`} class="flex-row items-center gap-2" style={{ height: 8, opacity: visible(index()) ? 1 : 0, transform: [{ translateY: visible(index()) ? 0 : 4 }], transitionProperty: 'opacity, transform', transitionDuration: props.animate ? 300 : 0, transitionTimingFunction: 'ease' }}>
       <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: mark() }} />
       <View class="flex-1"><View testID={`settings-preference-preview-${props.mode}-line-${index()}`} style={{ height: 6, borderRadius: 3, backgroundColor: mark(), width: `${progress(index())}%`, transitionProperty: 'width', transitionDuration: props.animate ? 300 : 0, transitionTimingFunction: 'ease' }} /></View>

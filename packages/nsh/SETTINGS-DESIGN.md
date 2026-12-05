@@ -13,6 +13,16 @@
 | 右侧内容宽度上限 60%、320pt；紧凑控件 36pt、圆角 10、横向 8；静止透明，聚焦用交互填充 | 行内列以 NSH 行内容区计算 60% 并另限 320pt；用 `SettingsTextInput` / `SettingsSelect` / `SettingsValue numeric`。短输入使用 Web 的 160pt 默认宽度并允许收缩；堆叠输入可用 `fullWidth`，不用本地定宽 |
 | Boolean 为同宽 Off／On，各最小 44×36，轨道圆角 12 / padding 3 / gap 2，滑块圆角 9；显示当前值且重选无操作 | `SettingsToggleRow` 负责左侧行操作。iOS 用同名 AX 容器内两个独立的 radio 触控区域；其他平台用原生 RadioGroup，在支持的桌面和 Web 平台保留方向键与单一 Tab 入口。单独 `SettingsSwitch` 可用于分组 actions |
 
+单选类控件共用同一套材质，不再各自画边框和圆点，二、三级页的嵌套不超过「分组卡片 → 行」两层可见边界：
+
+| 场景 | 呈现 | 入口 |
+| --- | --- | --- |
+| 少量互斥选项（Auto／WebSocket／SSE、主题模式、Keymap） | 下沉轨道 + 选中凹起滑块，选中字重 600；占满行宽的版本等分选项宽度 | `settingsSegmentedTrack` / `settingsSegmentedOption` / `settingsSegmentedText`，`SettingsSwitch` 使用同一组 |
+| 纯文字单选列表（Diff 布局） | 整行可点，右端强调色对勾，未选中留空位不挪动文字；行间用内缩细分隔线 | `SettingsCheckMark` |
+| 带示意图的选项（聊天渲染模式） | 选项是整行 `flush` 行：标题 + 右端选中圆标，下方示意图为无边框下沉填充；选中项的示意线条染强调色 | `SettingsSelectionMark`、`palette.inset` / `insetLine` / `accentLine` |
+
+按压、聚焦和选中状态都不额外加描边。次要操作按钮（`settingsAction`）与图标操作按钮统一为胶囊／圆形。
+
 iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 倍移动基线计算。行最小高度以 `52 × sqrt(padding / 100)` 计算，iOS 再乘 1.06。
 
 ```tsx
@@ -39,5 +49,11 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 - 设置首页搜索在 iOS 使用 `UISearchTextField`，iOS 26 使用交互式 `UIGlassEffect`，旧版 iOS 使用系统模糊材质。UIKit 在聚焦和失焦时收放搜索框和取消按钮，并遵循「减少动态效果」。NSH 继续负责设置索引、结果导航和返回时保留查询。未注册 UIKit 控件的宿主继续使用 NSH 搜索输入。
 - 独立字段用 `SettingsField`，字段名只显示一次；短辅助信息留在行内，长说明用 `descriptionPlacement="outside"`。复杂编辑器用 `layout="stacked"`；无行内标签、需要贴卡边的独立编辑器用 `layout="flush"`。`footer` 跨列，邻接操作放同一控件列。
 - `SettingsTarget`、本地／Host 权限、ready/busy、原请求、提交、回读和重试沿用页面 owner；不要将初始未知值当作 Off。保持控制自身的 AX 名称及测试 ID。`SettingsGroup title`、`SettingsInput`、`SettingsChoice`、`SettingsToggle` 为迁移前的兼容入口，新页面统一采用 `label` 与上述行控件。
+
+## 用量与套餐页（`usage-insights.tsx`）
+
+- 「用量统计」收敛为三张卡：花费主卡（卡内 24时/7天/30天/90天 范围、渐变堆叠柱图与服务商比例色带，点柱查看单时段，Token 明细默认收起）、全年活跃热力图（服务端 371 天 `heatmap` 一屏画在单个 `Canvas` 上，可切换放大横滑，点按任意一天显示当天花费与会话）、消耗分布（服务商/模型/项目切换即 `groupBy`，行首为 `usage-brand-mark.tsx` 的品牌原色图标，点行筛选）。品牌图标放在中性底的 Squircle 上并保留原生配色（Claude 橙色星芒、OpenAI/Codex 黑白花结随主题、Gemini 蓝、DeepSeek 蓝鲸、Kimi 黑底），消耗分布、筛选面板与套餐卡共用；未收录的服务商回退到单色 `HeaderProviderLogo`。
+- 币种与服务商/项目筛选收进右上角「币种与筛选」`NativeSheet`。币种由 `usage-currency.ts` 统一持有：默认随语言（中文为人民币），用户选择与语言默认不同时写入 `Storage`（`yuri.mobile.usageCurrency`）并同时作用于本页和底部 `UsageDockBar` 的金额。
+- 「套餐额度」保留原有计量条、节奏与模型额度明细，仅升级卡片材质，并改用上述品牌原色图标。额度窗口的时间进度画成刻度条上的一根竖线标记，不再在下方另画一条细线（会被误认成滚动条），脚注使用 NSH 专用的 `usageInsights.limits.footnoteMarker`，Web 原文案不变。
 
 参考页面：`settings-design-fixture.tsx`。`settings-design.test.ts` 使用 NSH headless 引擎验证 350pt 布局，以及 402pt iOS 模式下的两个 radio、checked/disabled、分段边缘与左标签交互。UIKit 后续复测以两个独立 AX 节点的 frame 为准；从计数 0 开始，点击 On、On、Off、左侧标签，预期计数依次为 1、1、2、3，点击下方禁用分段仍为 3。

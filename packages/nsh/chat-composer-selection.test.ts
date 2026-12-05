@@ -66,6 +66,25 @@ test.each([false, true])('cached model rows stay usable during refresh and a mod
   ], rejected, false, false, 'warm');
 }, 75_000);
 
+test('a new pick while an older model write is pending is written at once and owns the final display', () => {
+  const pick = (id: number) => [
+    'await app.press("id:chat-selection");',
+    `await app.type("id:model-search", "Extra model ${id}");`,
+    `await app.waitUntil(() => app.enabled("id:model-fixture-extra-${id}"));`,
+    `await app.press("id:model-fixture-extra-${id}");`,
+    'await app.waitFor("id:model-search", { state: "gone" });',
+    `await app.waitFor("label:Extra model ${id}");`,
+  ];
+  run([
+    'await app.waitFor("label:Fixture model");',
+    ...pick(137), ...pick(2),
+    // Releases only the latest write; the older one never answers and must not hold the display.
+    'await app.press("id:fixture-release");',
+    'await app.waitUntil(() => app.enabled("id:chat-agent-selection"));',
+    'await app.waitFor("label:Extra model 2");',
+  ], false, false, false, 'warm');
+}, 75_000);
+
 test('cold model control stays disabled, without a loading caption, until the provider catalog is available', () => {
   run([
     'await app.waitFor("id:chat-selection");',

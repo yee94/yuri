@@ -7,7 +7,7 @@ import { settingsAction, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, 
 
 export function AboutAction(props: { label: string; icon?: 'refresh' | 'loader' | 'download' | 'question'; disabled?: boolean; testID?: string; onPress(): void }) {
   return <Button testID={props.testID} disabled={props.disabled} onPress={props.onPress}
-    class="min-h-9 shrink flex-row items-center justify-center gap-1.5 rounded-lg bg-secondary px-2.5 py-1.5 active:bg-accent disabled:opacity-50">
+    class="min-h-9 shrink flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-3.5 py-1.5 active:bg-accent disabled:opacity-50">
     <If when={props.icon}>{icon => <View class={icon() === 'loader' && !reduceMotion() ? 'animate-spin shrink-0' : 'shrink-0'}><Icon name={icon()} size={16} /></View>}</If>
     <SettingsValue>{props.label}</SettingsValue>
   </Button>;

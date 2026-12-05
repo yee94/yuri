@@ -3,7 +3,7 @@ import { Button } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeTimeFormat } from './appearance';
 import { Icon } from './Icon';
-import { HeaderProviderLogo } from './chat-header-provider-logo';
+import { UsageBrandTile } from './usage-brand-mark';
 import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
 import { NativeSheet } from './native-sheet';
 import { navigationIconActionClass } from './navigation-actions';
@@ -391,11 +391,13 @@ function DualTrackNativeMeter(props: {
               {t(props.mode === 'remaining' ? 'usageInsights.limits.leftShort' : 'usageInsights.limits.usedShort')}
             </Text>
           </If>
-          <View style={{ flex: 1, height: props.wide() ? 15 : 9, borderRadius: 3, overflow: 'hidden' }}>
-            <Canvas accessible={false} style={{ width: '100%', height: props.wide() ? 15 : 9 }} draw={(cx, { width, height }) => {
+          <View style={{ flex: 1, height: props.wide() ? 21 : 15 }}>
+            <Canvas accessible={false} style={{ width: '100%', height: props.wide() ? 21 : 15 }} draw={(cx, { width, height }) => {
               const u = props.u();
               const step = 6.5;
               const tickWidth = 3.5;
+              // Ticks sit inside a 3pt band so the time marker can overhang them instead of drawing a second track.
+              const inset = 3;
               const count = Math.max(1, Math.ceil(width / step));
               const filled = (animatedPercent() ?? 0) * width / 100;
               const fill = cx.createLinearGradient(0, 0, Math.max(1, width), 0);
@@ -406,31 +408,24 @@ function DualTrackNativeMeter(props: {
                 const w = Math.min(tickWidth, width - x);
                 if (w <= 0) break;
                 cx.fillStyle = u.fill2;
-                cx.fillRect(x, 0, w, height);
+                cx.fillRect(x, inset, w, height - inset * 2);
                 if (filled > x) {
                   cx.fillStyle = fill;
-                  cx.fillRect(x, 0, Math.min(filled - x, w), height);
+                  cx.fillRect(x, inset, Math.min(filled - x, w), height - inset * 2);
                 }
+              }
+              const time = timeFill();
+              if (time !== null) {
+                const markerWidth = 2;
+                const x = Math.max(0, Math.min(width - markerWidth, time * width / 100 - markerWidth / 2));
+                cx.fillStyle = u.l1;
+                cx.beginPath();
+                cx.roundRect(x, 0, markerWidth, height, 1);
+                cx.fill();
               }
             }} />
           </View>
         </View>
-
-        <If when={timeFill() !== null}>
-          <View class="flex-row items-center" style={{ gap: props.wide() ? 9 : 0 }}>
-            <If when={props.wide()}>
-              <Text style={{ fontSize: 10.5, color: props.u().l3, width: 26 }}>
-                {t('usageInsights.limits.trackTime')}
-              </Text>
-            </If>
-            <View
-              accessible={false}
-              style={{ flex: 1, height: props.wide() ? 3.5 : 3, borderRadius: 99, backgroundColor: props.u().fill2, overflow: 'hidden' }}
-            >
-              <View style={{ height: '100%', width: `${timeFill()!}%`, borderRadius: 99, backgroundColor: props.u().l3 }} />
-            </View>
-          </View>
-        </If>
       </View>
     </If>
 
@@ -626,7 +621,7 @@ function SpendBarPlot(props: {
                     }}
                   >
                     <Each of={segments()} key={segment => segment.key}>{(segment) =>
-                      <View style={{ width: '100%', height: segment().height, borderRadius: 99, backgroundImage: linear(segment().gradient) }} />
+                      <View style={{ width: '100%', height: segment().height, borderRadius: 2, backgroundImage: linear(segment().gradient) }} />
                     }</Each>
                   </View>
                 </If>
@@ -681,20 +676,21 @@ function YearHeatmap(props: {
   const monthFormatter = computed(() => new Intl.DateTimeFormat(intlLocale(), { month: 'short', timeZone: 'UTC' }));
   const dayFormatter = computed(() => new Intl.DateTimeFormat(intlLocale(), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }));
 
-  const monthMarks = (step: number, limit: number) => {
+  const monthMarks = (step: number, limit: number, spacing: number) => {
     const marks: Array<{ key: string; x: number; label: string }> = [];
     let lastX = -Infinity;
     weeks().forEach((week, index) => {
       const first = week.find((cell) => cell?.date.endsWith('-01'));
       const x = index * step;
-      if (!first || x - lastX < 30 || x > limit) return;
+      if (!first || x - lastX < spacing || x > limit) return;
       lastX = x;
       marks.push({ key: first.date, x, label: monthFormatter().format(new Date(`${first.date}T00:00:00Z`)) });
     });
     return marks;
   };
-  const yearMarks = computed(() => monthMarks(yearCell() + YEAR_GAP, width() - 24));
-  const zoomMarks = computed(() => monthMarks(ZOOM_CELL + ZOOM_GAP, zoomWidth() - 20));
+  // Every other month on the year overview, every month once zoomed.
+  const yearMarks = computed(() => monthMarks(yearCell() + YEAR_GAP, width() - 24, (yearCell() + YEAR_GAP) * 7.5));
+  const zoomMarks = computed(() => monthMarks(ZOOM_CELL + ZOOM_GAP, zoomWidth() - 20, 30));
 
   const paint = (cx: CanvasContext, cell: number, gap: number) => {
     const palette = props.u();
@@ -839,14 +835,23 @@ function BreakdownRowView(props: {
     }}
     onPress={() => props.row().onPress()}
   >
-    <View
-      class="items-center justify-center"
-      style={{ width: 36, height: 36, borderRadius: 11, flexShrink: 0, backgroundImage: linear(props.gradient(), '145deg') }}
+    <If
+      when={props.row().providerId}
+      else={<View
+        class="items-center justify-center"
+        style={{ width: 36, height: 36, borderRadius: 11, flexShrink: 0, backgroundImage: linear(props.gradient(), '145deg') }}
+      >
+        <Icon name="folder-3" size={16} color="#ffffff" />
+      </View>}
     >
-      <If when={props.row().providerId} else={<Icon name="folder-3" size={16} color="#ffffff" />}>
-        {(providerId) => <HeaderProviderLogo providerID={providerId()} size={19} color="#ffffff" />}
-      </If>
-    </View>
+      {(providerId) => <UsageBrandTile
+        providerID={providerId()}
+        size={36}
+        dark={props.u() === INSIGHTS_DARK}
+        ink={props.u().l1}
+        border={props.u().cardBd}
+      />}
+    </If>
     <View class="flex-1 min-w-0" style={{ gap: 6 }}>
       <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
         <Text style={{ flexShrink: 1, fontSize: 15, fontWeight: '600', color: props.u().l1, numberOfLines: 1 }}>{props.row().label}</Text>
@@ -965,9 +970,13 @@ function UsageFilterSheet(props: {
             label={item().label}
             selected={props.provider() === item().id}
             first={false}
-            leading={<View class="items-center justify-center" style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: props.u().fill2 }}>
-              <HeaderProviderLogo providerID={item().id} size={16} color={props.u().l1} />
-            </View>}
+            leading={<UsageBrandTile
+              providerID={item().id}
+              size={26}
+              dark={props.u() === INSIGHTS_DARK}
+              ink={props.u().l1}
+              border={props.u().cardBd}
+            />}
             onPress={() => props.onProvider(item().id)}
             u={props.u}
           />
@@ -1850,22 +1859,13 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                         gap: wide() ? 12 : 10,
                       }}
                     >
-                      <View
-                        class="items-center justify-center"
-                        style={{
-                          width: 38,
-                          height: 38,
-                          borderRadius: 12,
-                          backgroundImage: linear(seriesGradient(u(), card().hasLowQuota ? 1 : 0), '145deg'),
-                          flexShrink: 0,
-                        }}
-                      >
-                        <HeaderProviderLogo
-                          providerID={card().id}
-                          size={21}
-                          color="#ffffff"
-                        />
-                      </View>
+                      <UsageBrandTile
+                        providerID={card().id}
+                        size={38}
+                        dark={u() === INSIGHTS_DARK}
+                        ink={u().l1}
+                        border={u().cardBd}
+                      />
 
                       <View class="flex-1 min-w-0">
                         <Text
@@ -2082,7 +2082,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 <Icon name="information" size={13} color={u().l3} />
               </View>
               <Text style={{ flex: 1, fontSize: wide() ? 11.5 : 11, color: u().l3, lineHeight: 17 }}>
-                {t('usageInsights.limits.footnote')}
+                {t('usageInsights.limits.footnoteMarker')}
               </Text>
             </View>
           </View>

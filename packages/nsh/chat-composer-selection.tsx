@@ -84,8 +84,7 @@ export function NativeComposerSelection(props: {
   const ready = signal(false), pending = signal(false), labelVisible = signal(false);
   const scope = { ...props.target };
   let catalogScope: string | undefined, selectionKey: string | undefined;
-  type ModelPick = { next: Row; ref: ModelRef; agent: string; operation: ReturnType<typeof captureHostOperation>; catalog: ReturnType<typeof createNewSessionCatalog> };
-  let modelFlight: Promise<boolean> | undefined, wantedModel: ModelPick | null = null, preferencesWrites = Promise.resolve(), modelLane = 0;
+  let modelWrite: Promise<boolean> | undefined, preferencesWrites = Promise.resolve();
   const sheet = createModelPickerSheet(() => props.onOpenChange(null), platform.os === 'android');
   // A committed swipe closes the intent early; its content stays until the sheet is gone.
   const leaving = signal<'model' | 'agent' | null>(null);
@@ -142,7 +141,7 @@ export function NativeComposerSelection(props: {
       const lane = operations.capture();
       const nextScope = JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
       if (nextScope !== catalogScope) {
-        modelFlight = undefined; wantedModel = null; preferencesWrites = Promise.resolve(); modelLane++;
+        modelWrite = undefined; preferencesWrites = Promise.resolve();
         optimisticModel.set(null); props.onModelWrite?.(undefined); error.set(''); agents.set([]);
         catalogScope = nextScope;
         selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]);
@@ -193,30 +192,30 @@ export function NativeComposerSelection(props: {
     const modelCatalog = catalog(), hostOperation = captureHostOperation(scope.remote);
     if (!current() || !ready() || !modelCatalog || !hostOperation.current()) return;
     const next = { providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) };
-    const write = ++latestModelWrite, agentName = agent(), writeScope = catalogScope;
-    const memory = openModelVariantMemory(hostOperation.scope ? { hostID: scope.remote ? JSON.stringify([hostOperation.scope.hostID, scope.remote.hubId, scope.remote.hostId, scope.remote.instanceId]) : hostOperation.scope.hostID, directory: scope.directory, sessionID: scope.id } : null);
+    const agentName = agent();
     serial++; optimisticModel.set(next); error.set('');
-    modelWrites = modelWrites.then(async () => {
-      let confirmed = false;
-      try {
-        await hostOperation.request(`${sessionPath(scope.id, 'model')}?${query(scope.directory)}`, 'POST', { model: next });
-        confirmed = true;
-        if (alive && hostOperation.current()) applyAuthority({ ...selected(), model: next });
+    // The write starts at once; only the latest one is awaited by send and may settle the display.
+    const write = hostOperation.request(`${sessionPath(scope.id, 'model')}?${query(scope.directory)}`, 'POST', { model: next }).then(() => true, () => false);
+    modelWrite = write;
+    props.onModelWrite?.(write);
+    props.onOpenChange(null);
+    void write.then(confirmed => {
+      if (!alive || modelWrite !== write) return;
+      modelWrite = undefined;
+      if (confirmed && hostOperation.current()) {
+        applyAuthority({ ...selected(), model: next });
+        const memory = openModelVariantMemory(hostOperation.scope ? { hostID: scope.remote ? JSON.stringify([hostOperation.scope.hostID, scope.remote.hubId, scope.remote.hostId, scope.remote.instanceId]) : hostOperation.scope.hostID, directory: scope.directory, sessionID: scope.id } : null);
         const persist = async () => {
           if (!hostOperation.current()) return;
           await Promise.all([memory.save(agentName, ref, hostOperation.current), modelCatalog.persistPreference('recent', ref, hostOperation.current, hostOperation.request)]);
         };
         preferencesWrites = preferencesWrites.then(persist).catch(() => {});
-      } catch { /* Reconcile with the last confirmed selection. */ }
-      if (alive && writeScope === catalogScope && write === latestModelWrite) {
-        optimisticModel.set(null);
-        props.onModelWrite?.(undefined);
-        if (current()) void load();
       }
-      return confirmed;
+      // A failed switch falls back to the Host's selection without a notice.
+      optimisticModel.set(null);
+      props.onModelWrite?.(undefined);
+      if (current()) void load();
     });
-    props.onModelWrite?.(modelWrites);
-    props.onOpenChange(null);
   }
   async function cycleAgent() {
     if (!operations.current() || pending() || optimisticModel() || !ready() || props.open !== null) return;

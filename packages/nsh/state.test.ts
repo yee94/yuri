@@ -673,16 +673,20 @@ describe('native chat authority and lifecycle', () => {
     handle = (path, method, body) => path.includes('/prompt?') ? { id: (body as Record<string, unknown>).id, sessionID: 's', type: 'user' } : normal(path, method, body);
     const prompts = () => requests().filter(input => input.method === 'POST' && input.path.includes('/prompt?'));
     chat.draft.set('Use the selected model');
-    const sending = chat.send(); await flush();
+    const onPromptPreview = vi.fn();
+    const sending = chat.send({ onPromptPreview }); await flush();
     if (outcome === 'queued') {
       expect(prompts()).toEqual([expect.objectContaining({ body: expect.objectContaining({ delivery: 'queue' }) })]);
     } else {
+      // The send button shows loading; the message has not been staged yet.
       expect(chat.sending()).toBe(true);
+      expect(onPromptPreview).not.toHaveBeenCalled();
       expect(prompts()).toHaveLength(0);
     }
     modelWrite.resolve(outcome === 'confirmed');
     expect(await sending).toBe(outcome !== 'rejected');
     expect(prompts()).toHaveLength(outcome === 'rejected' ? 0 : 1);
+    if (outcome !== 'queued') expect(onPromptPreview).toHaveBeenCalledTimes(outcome === 'confirmed' ? 1 : 0);
     if (outcome === 'rejected') {
       expect(chat.draft()).toBe('Use the selected model');
       expect(chat.pendingSend()).toBeNull();

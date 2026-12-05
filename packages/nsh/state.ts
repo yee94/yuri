@@ -1980,14 +1980,15 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
           }, quotes: captured.quotes });
         }
       });
+      // A model switch still in flight holds the send button in its loading state; the message leaves once the switch lands.
+      if (pendingModelWrite && newInput && !goalPanel && submission.delivery === 'steer' && submission.inputMode === 'normal') {
+        if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
+        if (!current() || !foreground()) return false;
+      }
       if (options.onPromptPreview && target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell'
         && !submission.command && !submission.uncertain && (newInput || retryPending) && foreground()) {
         // Staged attachments preview from their device copies; upload continues behind the optimistic message.
         try { options.onPromptPreview(promptPreview(submission, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
-      }
-      if (pendingModelWrite && newInput && !goalPanel && submission.delivery === 'steer' && submission.inputMode === 'normal') {
-        if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
-        if (!current() || !foreground()) return false;
       }
       const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell'
         && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));

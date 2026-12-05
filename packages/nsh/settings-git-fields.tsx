@@ -14,7 +14,7 @@ const icons = [
   { key: 'graduation', icon: 'graduation-cap' },
   { key: 'code', icon: 'code' },
 ] as const;
-const paletteButton = 'size-9 rounded-lg items-center justify-center active:bg-accent disabled:opacity-40';
+const paletteButton = 'size-9 rounded-full items-center justify-center active:bg-accent disabled:opacity-40';
 
 export function gitIdentityColor(value: string) {
   const mode = colorScheme();

@@ -1,0 +1,1999 @@
+import { signal, component } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Folder,
+  Sparkles,
+  Calendar,
+  Settings,
+  SlidersHorizontal,
+  Sun,
+  Moon,
+  Columns2,
+  X,
+  TrendingDown,
+  TrendingUp,
+  Flame,
+  AlertCircle,
+  Clock,
+  FolderGit2,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Appearance = 'light' | 'dark';
+type ViewLayout = 'single' | 'compare';
+type TopSegment = 'usage' | 'limits';
+type RangeKey = '24h' | '7d' | '30d' | '90d';
+type BreakdownTab = 'provider' | 'model' | 'project';
+type HeatmapMode = 'year' | 'zoom';
+type Currency = 'USD' | 'CNY';
+
+interface BreakdownRow {
+  id: string;
+  name: string;
+  monogram: string;
+  sub: string;
+  costUsd: number;
+  share: number;
+  grad: [string, string];
+  darkGrad: [string, string];
+  barColor: string;
+  darkBarColor: string;
+  providerId?: string;
+}
+
+interface RangeDataset {
+  label: string;
+  totalUsd: number;
+  tokensLabel: string;
+  deltaPct: number;
+  sessions: number;
+  turns: number;
+  avgCostPerSession: number;
+  inputLabel: string;
+  outputLabel: string;
+  reasoningLabel: string;
+  cacheHitPct: number;
+  sparkline: number[];
+  yMax: number;
+  buckets: {
+    label: string;
+    tick?: string;
+    total: number;
+    claude: number;
+    codex: number;
+    gemini: number;
+    other: number;
+  }[];
+  providers: BreakdownRow[];
+  models: BreakdownRow[];
+  projects: BreakdownRow[];
+}
+
+const USD_TO_CNY = 7.25;
+
+const PROVIDER_GRAD: Record<string, { light: [string, string]; dark: [string, string] }> = {
+  claude: { light: ['#60A5FA', '#2563EB'], dark: ['#93C5FD', '#3B82F6'] },
+  codex: { light: ['#FDBA74', '#EA580C'], dark: ['#FED7AA', '#F97316'] },
+  gemini: { light: ['#4ADE80', '#16A34A'], dark: ['#86EFAC', '#22C55E'] },
+  cursor: { light: ['#C084FC', '#7E22CE'], dark: ['#D8B4FE', '#A855F7'] },
+  deepseek: { light: ['#FDE047', '#CA8A04'], dark: ['#FEF08A', '#EAB308'] },
+};
+
+const DATASETS: Record<RangeKey, RangeDataset> = {
+  '24h': {
+    label: '今日花费',
+    totalUsd: 294.6,
+    tokensLabel: '1.12B tokens',
+    deltaPct: -42.8,
+    sessions: 104,
+    turns: 7193,
+    avgCostPerSession: 2.83,
+    inputLabel: '17.3M',
+    outputLabel: '2.3M',
+    reasoningLabel: '1.5M',
+    cacheHitPct: 98.4,
+    sparkline: [18, 42, 68, 22, 14, 19, 54, 72, 61, 38],
+    yMax: 50,
+    buckets: [
+      { label: '00:00', tick: '00:00', total: 8.4, claude: 7.2, codex: 1.2, gemini: 0, other: 0 },
+      { label: '01:00', total: 1.6, claude: 1.6, codex: 0, gemini: 0, other: 0 },
+      { label: '02:00', total: 2.1, claude: 0.9, codex: 1.2, gemini: 0, other: 0 },
+      { label: '03:00', total: 11.2, claude: 9.8, codex: 1.4, gemini: 0, other: 0 },
+      { label: '04:00', total: 43.2, claude: 35.1, codex: 8.1, gemini: 0, other: 0 },
+      { label: '05:00', total: 48.5, claude: 40.4, codex: 8.1, gemini: 0, other: 0 },
+      { label: '06:00', tick: '06:00', total: 14.8, claude: 5.2, codex: 9.6, gemini: 0, other: 0 },
+      { label: '07:00', total: 1.2, claude: 0, codex: 1.2, gemini: 0, other: 0 },
+      { label: '08:00', total: 2.0, claude: 0.4, codex: 1.6, gemini: 0, other: 0 },
+      { label: '09:00', total: 1.8, claude: 0, codex: 1.8, gemini: 0, other: 0 },
+      { label: '10:00', total: 1.5, claude: 0, codex: 1.1, gemini: 0.4, other: 0 },
+      { label: '11:00', total: 1.6, claude: 0, codex: 1.2, gemini: 0.4, other: 0 },
+      { label: '12:00', tick: '12:00', total: 2.4, claude: 0.8, codex: 1.2, gemini: 0.4, other: 0 },
+      { label: '13:00', total: 1.9, claude: 0.5, codex: 1.0, gemini: 0.4, other: 0 },
+      { label: '14:00', total: 4.5, claude: 2.2, codex: 1.8, gemini: 0.5, other: 0 },
+      { label: '15:00', total: 2.6, claude: 0.9, codex: 1.1, gemini: 0.6, other: 0 },
+      { label: '16:00', total: 29.8, claude: 10.6, codex: 17.8, gemini: 1.0, other: 0.4 },
+      { label: '17:00', total: 12.1, claude: 4.9, codex: 6.4, gemini: 0.8, other: 0 },
+      { label: '18:00', tick: '18:00', total: 38.4, claude: 20.1, codex: 16.5, gemini: 1.2, other: 0.6 },
+      { label: '19:00', total: 14.2, claude: 6.1, codex: 7.3, gemini: 0.8, other: 0 },
+      { label: '20:00', total: 32.6, claude: 18.2, codex: 11.4, gemini: 2.4, other: 0.6 },
+      { label: '21:00', total: 18.4, claude: 9.8, codex: 3.1, gemini: 4.8, other: 0.7 },
+      { label: '22:00', total: 2.2, claude: 0.8, codex: 0.4, gemini: 0.7, other: 0.3 },
+      { label: '现在', tick: '现在', total: 8.6, claude: 3.6, codex: 0.8, gemini: 3.2, other: 1.0 },
+    ],
+    providers: [
+      { id: 'claude', name: 'Claude', monogram: 'C', sub: '61% · 66 会话', costUsd: 179.1, share: 0.61, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'codex', name: 'Codex', monogram: 'X', sub: '32% · 61 会话', costUsd: 93.5, share: 0.32, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'gemini', name: 'Gemini', monogram: 'G', sub: '6% · 8 会话', costUsd: 17.6, share: 0.06, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+      { id: 'cursor', name: 'Cursor', monogram: '⌘', sub: '1% · 4 会话', costUsd: 3.59, share: 0.012, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC', providerId: 'cursor' },
+      { id: 'deepseek', name: 'DeepSeek', monogram: 'D', sub: '<1% · 2 会话', costUsd: 0.78, share: 0.003, grad: ['#FACC15', '#CA8A04'], darkGrad: ['#FDE047', '#EAB308'], barColor: '#CA8A04', darkBarColor: '#FACC15', providerId: 'deepseek' },
+    ],
+    models: [
+      { id: 'opus', name: 'Claude Opus 4.6', monogram: 'O', sub: '43% · 39 会话', costUsd: 126.7, share: 0.43, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'gpt54', name: 'GPT-5.4 Codex', monogram: '5', sub: '32% · 61 会话', costUsd: 93.5, share: 0.32, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'sonnet', name: 'Claude Sonnet 4.6', monogram: 'S', sub: '18% · 27 会话', costUsd: 52.4, share: 0.18, grad: ['#60A5FA', '#2563EB'], darkGrad: ['#93C5FD', '#3B82F6'], barColor: '#3B82F6', darkBarColor: '#93C5FD', providerId: 'claude' },
+      { id: 'gemini3', name: 'Gemini 3.1 Pro', monogram: 'G', sub: '6% · 8 会话', costUsd: 17.6, share: 0.06, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+    ],
+    projects: [
+      { id: 'yuri-nsh', name: 'yuri-nsh', monogram: 'Y', sub: '54% · 52 会话', costUsd: 159.1, share: 0.54, grad: ['#38BDF8', '#0284C7'], darkGrad: ['#7DD3FC', '#0EA5E9'], barColor: '#0284C7', darkBarColor: '#38BDF8' },
+      { id: 'opencode', name: 'opencode', monogram: 'O', sub: '28% · 31 会话', costUsd: 82.5, share: 0.28, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C' },
+      { id: 'relay-core', name: 'relay-core', monogram: 'R', sub: '12% · 14 会话', costUsd: 35.4, share: 0.12, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80' },
+      { id: 'design-lab', name: 'design-lab', monogram: 'D', sub: '6% · 7 会话', costUsd: 17.6, share: 0.06, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC' },
+    ],
+  },
+  '7d': {
+    label: '近 7 天花费',
+    totalUsd: 1842.5,
+    tokensLabel: '6.84B tokens',
+    deltaPct: 14.2,
+    sessions: 612,
+    turns: 41280,
+    avgCostPerSession: 3.01,
+    inputLabel: '104.2M',
+    outputLabel: '14.8M',
+    reasoningLabel: '9.4M',
+    cacheHitPct: 97.9,
+    sparkline: [58, 76, 94, 52, 84, 48, 78],
+    yMax: 420,
+    buckets: [
+      { label: '周一', tick: '周一', total: 215, claude: 132, codex: 64, gemini: 15, other: 4 },
+      { label: '周二', tick: '周二', total: 288, claude: 178, codex: 88, gemini: 18, other: 4 },
+      { label: '周三', tick: '周三', total: 365, claude: 224, codex: 112, gemini: 22, other: 7 },
+      { label: '周四', tick: '周四', total: 194, claude: 118, codex: 58, gemini: 14, other: 4 },
+      { label: '周五', tick: '周五', total: 312, claude: 192, codex: 95, gemini: 20, other: 5 },
+      { label: '周六', tick: '周六', total: 174, claude: 102, codex: 54, gemini: 14, other: 4 },
+      { label: '今天', tick: '今天', total: 294.6, claude: 179.1, codex: 93.5, gemini: 17.6, other: 4.4 },
+    ],
+    providers: [
+      { id: 'claude', name: 'Claude', monogram: 'C', sub: '61% · 374 会话', costUsd: 1125.1, share: 0.61, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'codex', name: 'Codex', monogram: 'X', sub: '31% · 189 会话', costUsd: 564.5, share: 0.31, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'gemini', name: 'Gemini', monogram: 'G', sub: '6.5% · 39 会话', costUsd: 120.6, share: 0.065, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+      { id: 'cursor', name: 'Cursor', monogram: '⌘', sub: '1.8% · 10 会话', costUsd: 32.3, share: 0.018, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC', providerId: 'cursor' },
+    ],
+    models: [
+      { id: 'opus', name: 'Claude Opus 4.6', monogram: 'O', sub: '44% · 220 会话', costUsd: 810.7, share: 0.44, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'gpt54', name: 'GPT-5.4 Codex', monogram: '5', sub: '31% · 189 会话', costUsd: 564.5, share: 0.31, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'sonnet', name: 'Claude Sonnet 4.6', monogram: 'S', sub: '17% · 154 会话', costUsd: 314.4, share: 0.17, grad: ['#60A5FA', '#2563EB'], darkGrad: ['#93C5FD', '#3B82F6'], barColor: '#3B82F6', darkBarColor: '#93C5FD', providerId: 'claude' },
+      { id: 'gemini3', name: 'Gemini 3.1 Pro', monogram: 'G', sub: '6.5% · 39 会话', costUsd: 120.6, share: 0.065, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+    ],
+    projects: [
+      { id: 'yuri-nsh', name: 'yuri-nsh', monogram: 'Y', sub: '52% · 312 会话', costUsd: 958.1, share: 0.52, grad: ['#38BDF8', '#0284C7'], darkGrad: ['#7DD3FC', '#0EA5E9'], barColor: '#0284C7', darkBarColor: '#38BDF8' },
+      { id: 'opencode', name: 'opencode', monogram: 'O', sub: '29% · 178 会话', costUsd: 534.3, share: 0.29, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C' },
+      { id: 'relay-core', name: 'relay-core', monogram: 'R', sub: '13% · 84 会话', costUsd: 239.5, share: 0.13, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80' },
+      { id: 'design-lab', name: 'design-lab', monogram: 'D', sub: '6% · 38 会话', costUsd: 110.6, share: 0.06, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC' },
+    ],
+  },
+  '30d': {
+    label: '近 30 天花费',
+    totalUsd: 6940.0,
+    tokensLabel: '25.9B tokens',
+    deltaPct: 21.6,
+    sessions: 2310,
+    turns: 158400,
+    avgCostPerSession: 3.0,
+    inputLabel: '392.4M',
+    outputLabel: '54.1M',
+    reasoningLabel: '36.8M',
+    cacheHitPct: 98.1,
+    sparkline: [45, 62, 74, 58, 86, 92, 71, 66, 81, 74],
+    yMax: 450,
+    buckets: Array.from({ length: 15 }, (_, i) => {
+      const vals = [180, 240, 310, 265, 190, 340, 395, 290, 220, 315, 360, 275, 330, 280, 294.6];
+      const v = vals[i];
+      const tick = i === 0 ? '30天前' : i === 5 ? '20天前' : i === 10 ? '10天前' : i === 14 ? '今天' : undefined;
+      return {
+        label: `第 ${i * 2 + 1} 天`,
+        tick,
+        total: v,
+        claude: Number((v * 0.6).toFixed(1)),
+        codex: Number((v * 0.31).toFixed(1)),
+        gemini: Number((v * 0.07).toFixed(1)),
+        other: Number((v * 0.02).toFixed(1)),
+      };
+    }),
+    providers: [
+      { id: 'claude', name: 'Claude', monogram: 'C', sub: '60% · 1,386 会话', costUsd: 4164, share: 0.6, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'codex', name: 'Codex', monogram: 'X', sub: '31% · 716 会话', costUsd: 2151, share: 0.31, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'gemini', name: 'Gemini', monogram: 'G', sub: '7% · 162 会话', costUsd: 486, share: 0.07, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+      { id: 'cursor', name: 'Cursor', monogram: '⌘', sub: '2% · 46 会话', costUsd: 139, share: 0.02, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC', providerId: 'cursor' },
+    ],
+    models: [
+      { id: 'opus', name: 'Claude Opus 4.6', monogram: 'O', sub: '42% · 840 会话', costUsd: 2915, share: 0.42, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'gpt54', name: 'GPT-5.4 Codex', monogram: '5', sub: '31% · 716 会话', costUsd: 2151, share: 0.31, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'sonnet', name: 'Claude Sonnet 4.6', monogram: 'S', sub: '18% · 546 会话', costUsd: 1249, share: 0.18, grad: ['#60A5FA', '#2563EB'], darkGrad: ['#93C5FD', '#3B82F6'], barColor: '#3B82F6', darkBarColor: '#93C5FD', providerId: 'claude' },
+      { id: 'gemini3', name: 'Gemini 3.1 Pro', monogram: 'G', sub: '7% · 162 会话', costUsd: 486, share: 0.07, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+    ],
+    projects: [
+      { id: 'yuri-nsh', name: 'yuri-nsh', monogram: 'Y', sub: '55% · 1,270 会话', costUsd: 3817, share: 0.55, grad: ['#38BDF8', '#0284C7'], darkGrad: ['#7DD3FC', '#0EA5E9'], barColor: '#0284C7', darkBarColor: '#38BDF8' },
+      { id: 'opencode', name: 'opencode', monogram: 'O', sub: '27% · 624 会话', costUsd: 1874, share: 0.27, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C' },
+      { id: 'relay-core', name: 'relay-core', monogram: 'R', sub: '12% · 277 会话', costUsd: 833, share: 0.12, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80' },
+      { id: 'design-lab', name: 'design-lab', monogram: 'D', sub: '6% · 139 会话', costUsd: 416, share: 0.06, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC' },
+    ],
+  },
+  '90d': {
+    label: '近 90 天花费',
+    totalUsd: 18920.0,
+    tokensLabel: '71.4B tokens',
+    deltaPct: 34.5,
+    sessions: 6480,
+    turns: 432900,
+    avgCostPerSession: 2.92,
+    inputLabel: '1.08B',
+    outputLabel: '148M',
+    reasoningLabel: '98.2M',
+    cacheHitPct: 97.6,
+    sparkline: [42, 48, 56, 53, 66, 63, 75, 71, 82, 88],
+    yMax: 2400,
+    buckets: Array.from({ length: 12 }, (_, i) => {
+      const vals = [1120, 1280, 1450, 1390, 1620, 1540, 1780, 1690, 1840, 1720, 1650, 1840];
+      const v = vals[i];
+      const tick = i === 0 ? '12周前' : i === 4 ? '8周前' : i === 8 ? '4周前' : i === 11 ? '本周' : undefined;
+      return {
+        label: `第 ${i + 1} 周`,
+        tick,
+        total: v,
+        claude: Number((v * 0.59).toFixed(0)),
+        codex: Number((v * 0.32).toFixed(0)),
+        gemini: Number((v * 0.07).toFixed(0)),
+        other: Number((v * 0.02).toFixed(0)),
+      };
+    }),
+    providers: [
+      { id: 'claude', name: 'Claude', monogram: 'C', sub: '59% · 3,823 会话', costUsd: 11163, share: 0.59, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'codex', name: 'Codex', monogram: 'X', sub: '32% · 2,074 会话', costUsd: 6054, share: 0.32, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'gemini', name: 'Gemini', monogram: 'G', sub: '7% · 454 会话', costUsd: 1324, share: 0.07, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+      { id: 'cursor', name: 'Cursor', monogram: '⌘', sub: '2% · 129 会话', costUsd: 379, share: 0.02, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC', providerId: 'cursor' },
+    ],
+    models: [
+      { id: 'opus', name: 'Claude Opus 4.6', monogram: 'O', sub: '41% · 2,210 会话', costUsd: 7757, share: 0.41, grad: ['#3B82F6', '#1D4ED8'], darkGrad: ['#60A5FA', '#2563EB'], barColor: '#2563EB', darkBarColor: '#60A5FA', providerId: 'claude' },
+      { id: 'gpt54', name: 'GPT-5.4 Codex', monogram: '5', sub: '32% · 2,074 会话', costUsd: 6054, share: 0.32, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C', providerId: 'codex' },
+      { id: 'sonnet', name: 'Claude Sonnet 4.6', monogram: 'S', sub: '18% · 1,613 会话', costUsd: 3406, share: 0.18, grad: ['#60A5FA', '#2563EB'], darkGrad: ['#93C5FD', '#3B82F6'], barColor: '#3B82F6', darkBarColor: '#93C5FD', providerId: 'claude' },
+      { id: 'gemini3', name: 'Gemini 3.1 Pro', monogram: 'G', sub: '7% · 454 会话', costUsd: 1324, share: 0.07, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80', providerId: 'gemini' },
+    ],
+    projects: [
+      { id: 'yuri-nsh', name: 'yuri-nsh', monogram: 'Y', sub: '54% · 3,499 会话', costUsd: 10217, share: 0.54, grad: ['#38BDF8', '#0284C7'], darkGrad: ['#7DD3FC', '#0EA5E9'], barColor: '#0284C7', darkBarColor: '#38BDF8' },
+      { id: 'opencode', name: 'opencode', monogram: 'O', sub: '28% · 1,814 会话', costUsd: 5298, share: 0.28, grad: ['#FB923C', '#EA580C'], darkGrad: ['#FDBA74', '#F97316'], barColor: '#F97316', darkBarColor: '#FB923C' },
+      { id: 'relay-core', name: 'relay-core', monogram: 'R', sub: '12% · 778 会话', costUsd: 2270, share: 0.12, grad: ['#34D399', '#059669'], darkGrad: ['#6EE7B7', '#10B981'], barColor: '#16A34A', darkBarColor: '#4ADE80' },
+      { id: 'design-lab', name: 'design-lab', monogram: 'D', sub: '6% · 389 会话', costUsd: 1135, share: 0.06, grad: ['#A855F7', '#7E22CE'], darkGrad: ['#C084FC', '#9333EA'], barColor: '#9333EA', darkBarColor: '#C084FC' },
+    ],
+  },
+};
+
+// Full 52-week × 7-day = 364-day realistic coding activity year (deterministic organic rhythm)
+interface HeatDay {
+  date: string;
+  month: number;
+  level: 0 | 1 | 2 | 3 | 4;
+  costUsd: number;
+  sessions: number;
+}
+
+const FULL_YEAR_WEEKS: HeatDay[][] = (() => {
+  const end = new Date(Date.UTC(2026, 11, 5)); // 2026-12-05
+  const totalDays = 52 * 7;
+  const start = new Date(end.getTime() - (totalDays - 1) * 86400000);
+  const weeks: HeatDay[][] = [];
+  for (let w = 0; w < 52; w++) {
+    const col: HeatDay[] = [];
+    for (let d = 0; d < 7; d++) {
+      const idx = w * 7 + d;
+      const dt = new Date(start.getTime() + idx * 86400000);
+      const iso = dt.toISOString().slice(0, 10);
+      // Organic bursts: higher in recent months, lighter weekends, occasional sprints
+      const wave = Math.sin(w * 0.42 + d * 0.5) + Math.cos(w * 0.17) * 0.8 + (w > 34 ? 0.55 : 0);
+      const weekendDip = (d === 0 || d === 6) ? -0.55 : 0.25;
+      const hash = ((w * 31 + d * 17 + 13) % 11) / 11;
+      const score = wave + weekendDip + hash * 1.1;
+      let level: 0 | 1 | 2 | 3 | 4 = 0;
+      if (score > 1.85) level = 4;
+      else if (score > 1.25) level = 3;
+      else if (score > 0.65) level = 2;
+      else if (score > 0.1) level = 1;
+      // Keep the latest 9 days active to match streak=9
+      if (idx >= totalDays - 9 && level === 0) level = 2;
+      if (idx === totalDays - 1) level = 4;
+      const costUsd = level === 0 ? 0 : Number((level * 62 + ((idx * 37) % 58)).toFixed(1));
+      const sessions = level === 0 ? 0 : level * 19 + ((idx * 13) % 17);
+      col.push({ date: iso, month: dt.getUTCMonth() + 1, level, costUsd, sessions });
+    }
+    weeks.push(col);
+  }
+  return weeks;
+})();
+
+const YEAR_ACTIVE_DAYS = FULL_YEAR_WEEKS.flat().filter(d => d.level > 0).length;
+const YEAR_PEAK_USD = Math.max(...FULL_YEAR_WEEKS.flat().map(d => d.costUsd));
+
+const QUOTA_ACCOUNTS = [
+  {
+    id: 'claude-max',
+    provider: 'Claude Max',
+    monogram: 'C',
+    account: 'dev@example.com',
+    grad: ['#3B82F6', '#1D4ED8'] as [string, string],
+    darkGrad: ['#60A5FA', '#2563EB'] as [string, string],
+    windows: [
+      { label: '5 小时窗口', remainingPct: 16, reset: '1 小时 42 分后重置' },
+      { label: '7 天总额度', remainingPct: 64, reset: '周四 08:00 重置' },
+    ],
+  },
+  {
+    id: 'codex-pro',
+    provider: 'Codex Pro',
+    monogram: 'X',
+    account: 'team@example.com',
+    grad: ['#FB923C', '#EA580C'] as [string, string],
+    darkGrad: ['#FDBA74', '#F97316'] as [string, string],
+    windows: [
+      { label: '5 小时窗口', remainingPct: 78, reset: '3 小时 15 分后重置' },
+      { label: '7 天总额度', remainingPct: 82, reset: '周日 00:00 重置' },
+    ],
+  },
+  {
+    id: 'gemini-ultra',
+    provider: 'Gemini Advanced',
+    monogram: 'G',
+    account: 'user@example.com',
+    grad: ['#34D399', '#059669'] as [string, string],
+    darkGrad: ['#6EE7B7', '#10B981'] as [string, string],
+    windows: [
+      { label: '每日高速配额', remainingPct: 91, reset: '明天 00:00 重置' },
+    ],
+  },
+];
+
+// Global reactive signals
+const appearance = signal<Appearance>('light');
+const layout = signal<ViewLayout>('single');
+const segment = signal<TopSegment>('usage');
+const range = signal<RangeKey>('24h');
+const breakdownTab = signal<BreakdownTab>('provider');
+const heatmapMode = signal<HeatmapMode>('year');
+const currency = signal<Currency>('USD');
+const selectedProvider = signal<string | null>(null);
+const selectedBucketIdx = signal<number | null>(null);
+const selectedHeatDay = signal<HeatDay | null>(null);
+const tokenDetailsOpen = signal(false);
+const filterSheetOpen = signal(false);
+const limitsOnlyLow = signal(false);
+const limitsShowUsed = signal(false);
+
+function fmtCurrency(usd: number, cur: Currency, compact = false): string {
+  const val = cur === 'CNY' ? usd * USD_TO_CNY : usd;
+  const sym = cur === 'CNY' ? '¥' : '$';
+  if (compact) {
+    if (val >= 9950) return `${sym}${Math.round(val / 1000)}K`;
+    if (val >= 999.5) return `${sym}${(val / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+    return `${sym}${Math.round(val)}`;
+  }
+  if (val >= 1000) return `${sym}${Math.round(val).toLocaleString()}`;
+  if (val >= 100) return `${sym}${val.toFixed(1)}`;
+  return `${sym}${val.toFixed(2)}`;
+}
+
+function getOrbPalette(usd: number, dark: boolean) {
+  if (usd >= 650) {
+    return dark
+      ? { tint: 'rgba(251,113,133,0.30)', border: 'rgba(253,164,175,0.48)', ink: '#FFE4E6', bars: ['#FECDD3', '#F43F5E'] }
+      : { tint: 'rgba(244,63,94,0.24)', border: 'rgba(244,63,94,0.42)', ink: '#881337', bars: ['#FB7185', '#E11D48'] };
+  }
+  if (usd >= 250) {
+    return dark
+      ? { tint: 'rgba(251,191,36,0.30)', border: 'rgba(253,224,71,0.48)', ink: '#FEF9C3', bars: ['#FEF08A', '#F97316'] }
+      : { tint: 'rgba(245,158,11,0.26)', border: 'rgba(245,158,11,0.46)', ink: '#7C2D12', bars: ['#F59E0B', '#EA580C'] };
+  }
+  if (usd >= 50) {
+    return dark
+      ? { tint: 'rgba(56,189,248,0.30)', border: 'rgba(125,211,252,0.48)', ink: '#E0F2FE', bars: ['#BAE6FD', '#0EA5E9'] }
+      : { tint: 'rgba(10,132,255,0.24)', border: 'rgba(10,132,255,0.42)', ink: '#003D8C', bars: ['#38BDF8', '#0066E6'] };
+  }
+  return dark
+    ? { tint: 'rgba(52,211,153,0.30)', border: 'rgba(110,231,183,0.48)', ink: '#D1FAE5', bars: ['#A7F3D0', '#10B981'] }
+    : { tint: 'rgba(16,185,129,0.24)', border: 'rgba(16,185,129,0.42)', ink: '#065F46', bars: ['#34D399', '#059669'] };
+}
+
+const PhonePreview = component(({ mode }: { mode: Appearance }) => {
+  const dark = mode === 'dark';
+  const ds = DATASETS[range.value];
+  const cur = currency.value;
+  const activeProv = selectedProvider.value;
+  const activeBucket = selectedBucketIdx.value !== null ? ds.buckets[selectedBucketIdx.value] : null;
+  const activeHeat = selectedHeatDay.value;
+
+  const providerFactor = activeProv
+    ? (ds.providers.find(p => p.id === activeProv)?.share ?? 1)
+    : 1;
+
+  const displayTotalUsd = activeBucket
+    ? (activeProv === 'claude'
+      ? activeBucket.claude
+      : activeProv === 'codex'
+        ? activeBucket.codex
+        : activeProv === 'gemini'
+          ? activeBucket.gemini
+          : activeBucket.total)
+    : ds.totalUsd * providerFactor;
+
+  const palette = dark
+    ? {
+      canvas: '#000000',
+      card: '#1C1C1E',
+      cardSubtle: '#2C2C2E',
+      hairline: 'rgba(255,255,255,0.09)',
+      label: '#FFFFFF',
+      secondary: 'rgba(235,235,245,0.62)',
+      tertiary: 'rgba(235,235,245,0.38)',
+      glass: 'rgba(36,36,40,0.76)',
+      glassBorder: 'rgba(255,255,255,0.15)',
+      segTrack: 'rgba(118,118,128,0.28)',
+      segThumb: 'rgba(99,99,102,0.62)',
+      green: '#30D158',
+      greenSoft: 'rgba(48,209,88,0.18)',
+      amber: '#FFD60A',
+      amberSoft: 'rgba(255,214,10,0.18)',
+      red: '#FF453A',
+      redSoft: 'rgba(255,69,58,0.20)',
+      accent: '#0A84FF',
+      heroMesh: 'radial-gradient(circle at 12% 0%, rgba(59,130,246,0.24) 0%, transparent 52%), radial-gradient(circle at 92% 10%, rgba(249,115,22,0.20) 0%, transparent 48%), radial-gradient(circle at 55% 100%, rgba(16,185,129,0.10) 0%, transparent 55%)',
+      blueDotColors: ['rgba(255,255,255,0.07)', 'rgba(56,189,248,0.28)', 'rgba(10,132,255,0.56)', '#0A84FF', '#60A5FA'],
+    }
+    : {
+      canvas: '#F2F2F7',
+      card: '#FFFFFF',
+      cardSubtle: '#F4F5F9',
+      hairline: 'rgba(60,60,67,0.10)',
+      label: '#000000',
+      secondary: 'rgba(60,60,67,0.64)',
+      tertiary: 'rgba(60,60,67,0.38)',
+      glass: 'rgba(255,255,255,0.80)',
+      glassBorder: 'rgba(0,0,0,0.07)',
+      segTrack: 'rgba(118,118,128,0.12)',
+      segThumb: '#FFFFFF',
+      green: '#16A34A',
+      greenSoft: 'rgba(22,163,74,0.13)',
+      amber: '#D97706',
+      amberSoft: 'rgba(217,119,6,0.13)',
+      red: '#DC2626',
+      redSoft: 'rgba(220,38,38,0.12)',
+      accent: '#007AFF',
+      heroMesh: 'radial-gradient(circle at 10% 0%, rgba(59,130,246,0.14) 0%, transparent 54%), radial-gradient(circle at 92% 6%, rgba(249,115,22,0.13) 0%, transparent 50%), radial-gradient(circle at 58% 100%, rgba(16,185,129,0.07) 0%, transparent 55%)',
+      blueDotColors: ['rgba(15,23,42,0.06)', 'rgba(56,189,248,0.34)', 'rgba(14,165,233,0.62)', '#007AFF', '#1D4ED8'],
+    };
+
+  const orb = getOrbPalette(DATASETS['24h'].totalUsd, dark);
+  const rows = breakdownTab.value === 'provider'
+    ? ds.providers
+    : breakdownTab.value === 'model'
+      ? ds.models
+      : ds.projects;
+
+  const lowQuotaCount = QUOTA_ACCOUNTS.reduce(
+    (acc, a) => acc + a.windows.filter(w => w.remainingPct <= 20).length,
+    0,
+  );
+
+  // Month tick anchors across the 52 weeks
+  const monthLabels: { col: number; label: string }[] = [];
+  let prevM = -1;
+  FULL_YEAR_WEEKS.forEach((week, col) => {
+    const m = week[0].month;
+    if (m !== prevM) {
+      if (col === 0 || col - (monthLabels.at(-1)?.col ?? -10) >= 6) {
+        monthLabels.push({ col, label: `${m}月` });
+      }
+      prevM = m;
+    }
+  });
+
+  return (
+    <div
+      style={{
+        width: 393,
+        height: 852,
+        borderRadius: 54,
+        backgroundColor: palette.canvas,
+        color: palette.label,
+        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", sans-serif',
+        boxShadow: dark
+          ? '0 32px 90px rgba(0,0,0,0.65), 0 0 0 10px #1F1F23, 0 0 0 11.5px rgba(255,255,255,0.12)'
+          : '0 32px 90px rgba(15,23,42,0.18), 0 0 0 10px #1C1C1E, 0 0 0 11.5px rgba(255,255,255,0.3)',
+        position: 'relative',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        flexShrink: 0,
+      }}
+    >
+      {/* Subtle Top Ambient Canvas Aura (Apple iOS 26 editorial warmth) */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: 0,
+          height: 220,
+          background: dark
+            ? 'radial-gradient(ellipse at 20% 0%, rgba(59,130,246,0.16), transparent 62%), radial-gradient(ellipse at 86% 0%, rgba(245,158,11,0.12), transparent 58%)'
+            : 'radial-gradient(ellipse at 20% 0%, rgba(59,130,246,0.09), transparent 62%), radial-gradient(ellipse at 86% 0%, rgba(245,158,11,0.08), transparent 58%)',
+          pointerEvents: 'none',
+          zIndex: 1,
+        }}
+      />
+
+      {/* Status bar + Dynamic Island */}
+      <div
+        style={{
+          height: 54,
+          padding: '14px 28px 0',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          fontSize: 15,
+          fontWeight: 600,
+          letterSpacing: -0.2,
+          flexShrink: 0,
+          position: 'relative',
+          zIndex: 20,
+        }}
+      >
+        <span>02:48</span>
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: 11,
+            transform: 'translateX(-50%)',
+            width: 122,
+            height: 35,
+            borderRadius: 20,
+            backgroundColor: '#000000',
+          }}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <span>5G</span>
+          <div
+            style={{
+              width: 24,
+              height: 11.5,
+              borderRadius: 3.5,
+              border: `1.2px solid ${palette.label}`,
+              padding: 1.5,
+              display: 'flex',
+              alignItems: 'center',
+            }}
+          >
+            <div style={{ width: '82%', height: '100%', borderRadius: 1.5, backgroundColor: palette.label }} />
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: '6px 16px 116px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 15,
+          scrollbarWidth: 'none',
+          position: 'relative',
+          zIndex: 10,
+        }}
+      >
+        {/* Editorial Apple Large Title Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 4px 2px' }}>
+          <h1 style={{ fontSize: 32, fontWeight: 700, letterSpacing: -0.9, margin: 0, lineHeight: 1.15 }}>
+            用量与套餐
+          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              onClick={() => { filterSheetOpen.value = !filterSheetOpen.value; }}
+              title="币种与筛选"
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                border: `0.5px solid ${palette.glassBorder}`,
+                backgroundColor: palette.glass,
+                backdropFilter: 'blur(20px)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: activeProv ? palette.accent : palette.label,
+                cursor: 'pointer',
+                position: 'relative',
+                boxShadow: dark ? '0 4px 14px rgba(0,0,0,0.35)' : '0 4px 14px rgba(0,0,0,0.06)',
+              }}
+            >
+              <SlidersHorizontal size={17} strokeWidth={2} />
+              {(activeProv || cur === 'CNY') && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 8,
+                    right: 8,
+                    width: 6,
+                    height: 6,
+                    borderRadius: 3,
+                    backgroundColor: palette.accent,
+                  }}
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => { selectedBucketIdx.value = null; selectedHeatDay.value = null; }}
+              title="用量设置"
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                border: `0.5px solid ${palette.glassBorder}`,
+                backgroundColor: palette.glass,
+                backdropFilter: 'blur(20px)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: palette.label,
+                cursor: 'pointer',
+                boxShadow: dark ? '0 4px 14px rgba(0,0,0,0.35)' : '0 4px 14px rgba(0,0,0,0.06)',
+              }}
+            >
+              <Settings size={17} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+
+        {/* Clean Single Top Segmented Control */}
+        <div
+          style={{
+            height: 38,
+            borderRadius: 19,
+            padding: 3,
+            backgroundColor: palette.segTrack,
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 2,
+          }}
+        >
+          {([
+            { id: 'usage', label: '用量概览' },
+            { id: 'limits', label: '套餐额度' },
+          ] as const).map(tab => {
+            const active = segment.value === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => { segment.value = tab.id; }}
+                style={{
+                  border: 'none',
+                  borderRadius: 16,
+                  backgroundColor: active ? palette.segThumb : 'transparent',
+                  color: active ? palette.label : palette.secondary,
+                  fontSize: 14,
+                  fontWeight: active ? 600 : 500,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  boxShadow: active && !dark ? '0 2px 8px rgba(0,0,0,0.08)' : 'none',
+                  transition: 'all 180ms ease',
+                }}
+              >
+                <span>{tab.label}</span>
+                {tab.id === 'limits' && lowQuotaCount > 0 && (
+                  <span style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#F59E0B' }} />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active filter pill */}
+        {activeProv && segment.value === 'usage' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 2 }}>
+            <button
+              type="button"
+              onClick={() => { selectedProvider.value = null; }}
+              style={{
+                border: 'none',
+                borderRadius: 999,
+                padding: '5px 11px',
+                backgroundColor: dark ? 'rgba(10,132,255,0.22)' : 'rgba(0,122,255,0.12)',
+                color: palette.accent,
+                fontSize: 12.5,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                cursor: 'pointer',
+              }}
+            >
+              <span>仅看 {ds.providers.find(p => p.id === activeProv)?.name}</span>
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {segment.value === 'usage' ? (
+          <>
+            {/* 1. HERO SPEND CARD — Apple Card Chromatic Mesh + Gradient Screen-Time Chart */}
+            <div
+              style={{
+                backgroundColor: palette.card,
+                backgroundImage: palette.heroMesh,
+                borderRadius: 28,
+                padding: '20px 20px 16px',
+                border: `0.5px solid ${palette.hairline}`,
+                boxShadow: dark
+                  ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 14px 34px rgba(0,0,0,0.42)'
+                  : 'inset 0 1px 0 rgba(255,255,255,0.9), 0 10px 30px rgba(15,23,42,0.05)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 16,
+                position: 'relative',
+              }}
+            >
+              {/* Card Header: Period Label + Built-in Apple Time Range Picker */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600, color: palette.secondary }}>
+                  {activeBucket ? `${activeBucket.label} 消耗` : ds.label}
+                </span>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    padding: 2.5,
+                    borderRadius: 11,
+                    backgroundColor: dark ? 'rgba(0,0,0,0.34)' : 'rgba(15,23,42,0.06)',
+                    gap: 1,
+                  }}
+                >
+                  {(['24h', '7d', '30d', '90d'] as const).map(r => {
+                    const active = range.value === r;
+                    const text = r === '24h' ? '24时' : r === '7d' ? '7天' : r === '30d' ? '30天' : '90天';
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => {
+                          range.value = r;
+                          selectedBucketIdx.value = null;
+                        }}
+                        style={{
+                          border: 'none',
+                          borderRadius: 8.5,
+                          padding: '4px 9px',
+                          fontSize: 12,
+                          fontWeight: active ? 600 : 500,
+                          backgroundColor: active ? palette.segThumb : 'transparent',
+                          color: active ? palette.label : palette.secondary,
+                          cursor: 'pointer',
+                          boxShadow: active && !dark ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                          transition: 'all 150ms ease',
+                        }}
+                      >
+                        {text}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Giant Editorial Hero Metric */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                  <span
+                    style={{
+                      fontSize: 42,
+                      fontWeight: 700,
+                      letterSpacing: -1.5,
+                      lineHeight: 1.04,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {fmtCurrency(displayTotalUsd, cur)}
+                  </span>
+                  {activeBucket && (
+                    <button
+                      type="button"
+                      onClick={() => { selectedBucketIdx.value = null; }}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: palette.accent,
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      返回汇总
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 500, color: palette.secondary, fontVariantNumeric: 'tabular-nums' }}>
+                    {ds.tokensLabel}
+                  </span>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      padding: '2.5px 9px',
+                      borderRadius: 999,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      fontVariantNumeric: 'tabular-nums',
+                      backgroundColor: ds.deltaPct <= 0 ? palette.greenSoft : palette.amberSoft,
+                      color: ds.deltaPct <= 0 ? palette.green : palette.amber,
+                    }}
+                  >
+                    {ds.deltaPct <= 0 ? <TrendingDown size={12} /> : <TrendingUp size={12} />}
+                    {ds.deltaPct > 0 ? `+${ds.deltaPct}%` : `${ds.deltaPct}%`} 较上周期
+                  </span>
+                </div>
+              </div>
+
+              {/* Apple Card Proportional Color Ribbon (Rich instant provider mix bar!) */}
+              <div style={{ display: 'flex', height: 7, borderRadius: 99, overflow: 'hidden', gap: 2.5 }}>
+                {ds.providers.slice(0, 4).map(p => {
+                  const g = dark ? p.darkGrad : p.grad;
+                  return (
+                    <div
+                      key={p.id}
+                      style={{
+                        flexGrow: Math.max(2, Math.round(p.share * 100)),
+                        background: `linear-gradient(90deg, ${g[0]}, ${g[1]})`,
+                        borderRadius: 99,
+                        opacity: activeProv && activeProv !== p.id ? 0.25 : 1,
+                        transition: 'opacity 180ms ease',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Rich Gradient Stacked Bar Chart */}
+              <div style={{ position: 'relative', paddingTop: 12 }}>
+                {[0, 50, 100].map(pct => (
+                  <div
+                    key={pct}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 40,
+                      bottom: 24 + (pct / 100) * 116,
+                      borderBottom: `1px dashed ${palette.hairline}`,
+                      pointerEvents: 'none',
+                    }}
+                  />
+                ))}
+                {[
+                  { pct: 100, val: ds.yMax },
+                  { pct: 50, val: ds.yMax / 2 },
+                  { pct: 0, val: 0 },
+                ].map(mark => (
+                  <span
+                    key={mark.pct}
+                    style={{
+                      position: 'absolute',
+                      right: 0,
+                      bottom: 18 + (mark.pct / 100) * 116,
+                      fontSize: 10.5,
+                      color: palette.tertiary,
+                      fontVariantNumeric: 'tabular-nums',
+                      width: 34,
+                      textAlign: 'right',
+                    }}
+                  >
+                    {mark.val === 0 ? '0' : fmtCurrency(mark.val, cur, true)}
+                  </span>
+                ))}
+
+                <div
+                  style={{
+                    height: 124,
+                    marginRight: 40,
+                    display: 'flex',
+                    alignItems: 'flex-end',
+                    gap: ds.buckets.length > 16 ? 4 : ds.buckets.length > 10 ? 7 : 14,
+                  }}
+                >
+                  {ds.buckets.map((b, idx) => {
+                    const selected = selectedBucketIdx.value === idx;
+                    const dimmed = selectedBucketIdx.value !== null && !selected;
+                    const scale = 116 / ds.yMax;
+                    const grad = (key: string) => {
+                      const pair = PROVIDER_GRAD[key]?.[dark ? 'dark' : 'light'] ?? ['#60A5FA', '#2563EB'];
+                      return `linear-gradient(180deg, ${pair[0]}, ${pair[1]})`;
+                    };
+                    const segs = activeProv
+                      ? [{
+                        h: Math.max(3, (activeProv === 'claude' ? b.claude : activeProv === 'codex' ? b.codex : b.gemini) * scale),
+                        bg: grad(activeProv),
+                      }]
+                      : [
+                        { h: b.other * scale, bg: grad('cursor') },
+                        { h: b.gemini * scale, bg: grad('gemini') },
+                        { h: b.codex * scale, bg: grad('codex') },
+                        { h: b.claude * scale, bg: grad('claude') },
+                      ].filter(s => s.h >= 1.2);
+                    const totalH = Math.max(4, segs.reduce((a, s) => a + s.h, 0));
+                    return (
+                      <button
+                        key={b.label}
+                        type="button"
+                        onClick={() => { selectedBucketIdx.value = selected ? null : idx; }}
+                        title={`${b.label} · ${fmtCurrency(b.total, cur)}`}
+                        style={{
+                          flex: 1,
+                          height: '100%',
+                          padding: 0,
+                          border: 'none',
+                          background: 'transparent',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'flex-end',
+                          alignItems: 'center',
+                          cursor: 'pointer',
+                          opacity: dimmed ? 0.30 : 1,
+                          transition: 'opacity 160ms ease',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: '100%',
+                            maxWidth: ds.buckets.length <= 7 ? 24 : 10,
+                            height: Math.min(116, totalH),
+                            borderRadius: 99,
+                            overflow: 'hidden',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'flex-end',
+                            gap: 1.5,
+                            boxShadow: selected
+                              ? (dark ? '0 0 14px rgba(96,165,250,0.55)' : '0 4px 12px rgba(37,99,235,0.28)')
+                              : 'none',
+                            transform: selected ? 'scaleX(1.14)' : 'none',
+                            transition: 'transform 160ms ease, box-shadow 160ms ease',
+                          }}
+                        >
+                          {segs.map((s, si) => (
+                            <div
+                              key={si}
+                              style={{
+                                width: '100%',
+                                height: Math.max(2.5, s.h),
+                                background: s.bg,
+                                borderRadius: 99,
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Clean Sparse X-Axis Ticks */}
+                <div
+                  style={{
+                    height: 22,
+                    marginRight: 40,
+                    display: 'flex',
+                    alignItems: 'flex-end',
+                    justifyContent: 'space-between',
+                    fontSize: 11,
+                    color: palette.tertiary,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {ds.buckets.filter(b => b.tick).map(b => (
+                    <span key={b.tick}>{b.tick}</span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Clean Footer: Top-3 Colored Legend + Expandable Token Details */}
+              <div
+                style={{
+                  borderTop: `0.5px solid ${palette.hairline}`,
+                  paddingTop: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  {ds.providers.slice(0, 3).map(p => (
+                    <div key={p.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 500, color: palette.secondary }}>
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: 4,
+                          background: `linear-gradient(135deg, ${(dark ? p.darkGrad : p.grad)[0]}, ${(dark ? p.darkGrad : p.grad)[1]})`,
+                        }}
+                      />
+                      <span>{p.name}</span>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { tokenDetailsOpen.value = !tokenDetailsOpen.value; }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: palette.accent,
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  <span>{tokenDetailsOpen.value ? '收起明细' : 'Token 明细'}</span>
+                  {tokenDetailsOpen.value ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+              </div>
+
+              {tokenDetailsOpen.value && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(4, 1fr)',
+                    gap: 8,
+                    padding: '12px 12px',
+                    borderRadius: 16,
+                    backgroundColor: dark ? 'rgba(0,0,0,0.30)' : 'rgba(255,255,255,0.72)',
+                    border: `0.5px solid ${palette.hairline}`,
+                  }}
+                >
+                  {[
+                    { k: 'Input', v: ds.inputLabel, c: palette.label },
+                    { k: 'Output', v: ds.outputLabel, c: palette.label },
+                    { k: 'Reason', v: ds.reasoningLabel, c: palette.label },
+                    { k: '缓存命中', v: `${ds.cacheHitPct}%`, c: palette.green },
+                  ].map(item => (
+                    <div key={item.k} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: 10.5, color: palette.secondary }}>{item.k}</span>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: item.c, fontVariantNumeric: 'tabular-nums' }}>
+                        {item.v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. FULL-YEAR 365-DAY BLUE-DOT ACTIVITY HEATMAP (52 weeks × 7 days!) */}
+            <div
+              style={{
+                backgroundColor: palette.card,
+                backgroundImage: dark
+                  ? 'radial-gradient(circle at 0% 0%, rgba(10,132,255,0.14), transparent 55%)'
+                  : 'radial-gradient(circle at 0% 0%, rgba(0,122,255,0.07), transparent 55%)',
+                borderRadius: 28,
+                padding: '18px 18px 16px',
+                border: `0.5px solid ${palette.hairline}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              {/* Header with Vibrant Icon + Full Year Stats + View Mode Toggle */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 10,
+                      background: 'linear-gradient(145deg, #60A5FA, #2563EB)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#FFFFFF',
+                      boxShadow: '0 4px 12px rgba(37,99,235,0.30)',
+                    }}
+                  >
+                    <Flame size={15} strokeWidth={2.2} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 15.5, fontWeight: 600, letterSpacing: -0.2 }}>全年活跃热力</div>
+                    <div style={{ fontSize: 11.5, color: palette.secondary, fontVariantNumeric: 'tabular-nums' }}>
+                      近 1 年活跃 <strong style={{ color: palette.label }}>{YEAR_ACTIVE_DAYS}</strong> 天 · 连续 <strong style={{ color: '#F97316' }}>9</strong> 天
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    padding: 2,
+                    borderRadius: 9,
+                    backgroundColor: palette.segTrack,
+                  }}
+                >
+                  {([
+                    { id: 'year', label: '全览' },
+                    { id: 'zoom', label: '放大' },
+                  ] as const).map(m => {
+                    const active = heatmapMode.value === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => { heatmapMode.value = m.id; }}
+                        style={{
+                          border: 'none',
+                          borderRadius: 7,
+                          padding: '3px 8px',
+                          fontSize: 11.5,
+                          fontWeight: active ? 600 : 500,
+                          backgroundColor: active ? palette.segThumb : 'transparent',
+                          color: active ? palette.label : palette.secondary,
+                          cursor: 'pointer',
+                          boxShadow: active && !dark ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                        }}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 52 Weeks × 7 Days Full-Year Blue Dot Grid */}
+              {heatmapMode.value === 'year' ? (
+                /* Full 52-week year visible at a single glance (364 blue dots!) */
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(52, 1fr)',
+                      gap: 1.5,
+                    }}
+                  >
+                    {FULL_YEAR_WEEKS.map((week, wIdx) => (
+                      <div key={wIdx} style={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                        {week.map((day) => {
+                          const isSel = activeHeat?.date === day.date;
+                          return (
+                            <button
+                              key={day.date}
+                              type="button"
+                              onClick={() => { selectedHeatDay.value = isSel ? null : day; }}
+                              title={`${day.date} · ${fmtCurrency(day.costUsd, cur)} · ${day.sessions} 会话`}
+                              style={{
+                                width: '100%',
+                                aspectRatio: '1',
+                                padding: 0,
+                                border: isSel ? `1px solid ${palette.label}` : 'none',
+                                borderRadius: 2,
+                                backgroundColor: palette.blueDotColors[day.level],
+                                cursor: 'pointer',
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                  {/* Sparse Month Labels Across the Full Year */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 10,
+                      color: palette.tertiary,
+                      paddingTop: 1,
+                    }}
+                  >
+                    <span>12月</span>
+                    <span>2月</span>
+                    <span>4月</span>
+                    <span>6月</span>
+                    <span>8月</span>
+                    <span>10月</span>
+                    <span>今</span>
+                  </div>
+                </div>
+              ) : (
+                /* Zoomed Scrollable Full-Year 52 Weeks (Larger 10px Blue Dots!) */
+                <div
+                  style={{
+                    overflowX: 'auto',
+                    paddingBottom: 4,
+                    scrollbarWidth: 'none',
+                    direction: 'rtl',
+                  }}
+                >
+                  <div style={{ display: 'inline-flex', gap: 3.5, direction: 'ltr' }}>
+                    {FULL_YEAR_WEEKS.map((week, wIdx) => {
+                      const showMonth = wIdx === 0 || week[0].month !== FULL_YEAR_WEEKS[wIdx - 1][0].month;
+                      return (
+                        <div key={wIdx} style={{ display: 'flex', flexDirection: 'column', gap: 3.5 }}>
+                          <span style={{ height: 13, fontSize: 9.5, color: palette.tertiary, whiteSpace: 'nowrap' }}>
+                            {showMonth ? `${week[0].month}月` : ''}
+                          </span>
+                          {week.map(day => {
+                            const isSel = activeHeat?.date === day.date;
+                            return (
+                              <button
+                                key={day.date}
+                                type="button"
+                                onClick={() => { selectedHeatDay.value = isSel ? null : day; }}
+                                style={{
+                                  width: 10,
+                                  height: 10,
+                                  padding: 0,
+                                  border: isSel ? `1.5px solid ${palette.label}` : 'none',
+                                  borderRadius: 3,
+                                  backgroundColor: palette.blueDotColors[day.level],
+                                  cursor: 'pointer',
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Day Detail Strip or Intensity Legend */}
+              <div
+                style={{
+                  borderTop: `0.5px solid ${palette.hairline}`,
+                  paddingTop: 10,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 11.5,
+                  color: palette.secondary,
+                }}
+              >
+                {activeHeat ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <strong style={{ color: palette.label }}>{activeHeat.date}</strong> · {fmtCurrency(activeHeat.costUsd, cur)} · {activeHeat.sessions} 会话
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { selectedHeatDay.value = null; }}
+                      style={{ border: 'none', background: 'transparent', color: palette.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', padding: 0 }}
+                    >
+                      清除
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>单日峰值 {fmtCurrency(YEAR_PEAK_USD, cur)}</span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <span>少</span>
+                      {palette.blueDotColors.map((c, i) => (
+                        <span key={i} style={{ width: 9, height: 9, borderRadius: 2.5, backgroundColor: c }} />
+                      ))}
+                      <span>多</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* 4. UNIFIED BREAKDOWN CARD WITH RICH GRADIENT SQUIRCLE BADGES */}
+            <div
+              style={{
+                backgroundColor: palette.card,
+                borderRadius: 28,
+                padding: '18px 18px 8px',
+                border: `0.5px solid ${palette.hairline}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: -0.3 }}>消耗分布</span>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    padding: 2.5,
+                    borderRadius: 10,
+                    backgroundColor: palette.segTrack,
+                  }}
+                >
+                  {([
+                    { id: 'provider', label: '服务商' },
+                    { id: 'model', label: '模型' },
+                    { id: 'project', label: '项目' },
+                  ] as const).map(tab => {
+                    const active = breakdownTab.value === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => { breakdownTab.value = tab.id; }}
+                        style={{
+                          border: 'none',
+                          borderRadius: 8,
+                          padding: '3.5px 9px',
+                          fontSize: 12,
+                          fontWeight: active ? 600 : 500,
+                          backgroundColor: active ? palette.segThumb : 'transparent',
+                          color: active ? palette.label : palette.secondary,
+                          cursor: 'pointer',
+                          boxShadow: active && !dark ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                        }}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {rows.map((row, idx) => {
+                  const isFiltered = Boolean(row.providerId && activeProv === row.providerId);
+                  const g = dark ? row.darkGrad : row.grad;
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      onClick={() => {
+                        if (!row.providerId) return;
+                        selectedProvider.value = activeProv === row.providerId ? null : row.providerId;
+                      }}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: '12px 0',
+                        borderTop: idx > 0 ? `0.5px solid ${palette.hairline}` : 'none',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 12,
+                        textAlign: 'left',
+                        cursor: row.providerId ? 'pointer' : 'default',
+                        opacity: activeProv && row.providerId && !isFiltered ? 0.38 : 1,
+                        transition: 'opacity 150ms ease',
+                      }}
+                    >
+                      {/* Apple iOS 26 Gradient Squircle Badge */}
+                      <div
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 11,
+                          background: `linear-gradient(145deg, ${g[0]}, ${g[1]})`,
+                          color: '#FFFFFF',
+                          fontSize: 14,
+                          fontWeight: 700,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          boxShadow: dark ? 'inset 0 1px 0 rgba(255,255,255,0.28)' : '0 4px 10px rgba(15,23,42,0.12)',
+                        }}
+                      >
+                        {breakdownTab.value === 'project' ? <FolderGit2 size={15} strokeWidth={2.2} /> : row.monogram}
+                      </div>
+
+                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontSize: 15, fontWeight: 600, color: palette.label, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {row.name}
+                          </span>
+                          <span style={{ fontSize: 15, fontWeight: 700, color: palette.label, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                            {fmtCurrency(row.costUsd, cur)}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <div style={{ flex: 1, height: 5, borderRadius: 99, backgroundColor: palette.segTrack, overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${Math.max(4, Math.round(row.share * 100))}%`,
+                                height: '100%',
+                                borderRadius: 99,
+                                background: `linear-gradient(90deg, ${g[0]}, ${g[1]})`,
+                              }}
+                            />
+                          </div>
+                          <span style={{ fontSize: 11.5, color: palette.secondary, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                            {row.sub}
+                          </span>
+                        </div>
+                      </div>
+                      {row.providerId && <ChevronRight size={15} color={palette.tertiary} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        ) : (
+          /* SECOND TAB: LIMITS (Apple Wallet / Battery Rich Cards) */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+              <div style={{ display: 'inline-flex', gap: 8 }}>
+                {[
+                  { onlyLow: false, label: '全部账号' },
+                  { onlyLow: true, label: `告急 (${lowQuotaCount})` },
+                ].map(item => {
+                  const active = limitsOnlyLow.value === item.onlyLow;
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => { limitsOnlyLow.value = item.onlyLow; }}
+                      style={{
+                        border: 'none',
+                        borderRadius: 999,
+                        padding: '6px 13px',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        backgroundColor: active ? palette.label : palette.segTrack,
+                        color: active ? palette.canvas : palette.secondary,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => { limitsShowUsed.value = !limitsShowUsed.value; }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: palette.accent,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {limitsShowUsed.value ? '显示剩余' : '显示已用'}
+              </button>
+            </div>
+
+            {QUOTA_ACCOUNTS.filter(a => !limitsOnlyLow.value || a.windows.some(w => w.remainingPct <= 20)).map(acct => {
+              const g = dark ? acct.darkGrad : acct.grad;
+              const isLow = acct.windows.some(w => w.remainingPct <= 20);
+              return (
+                <div
+                  key={acct.id}
+                  style={{
+                    backgroundColor: palette.card,
+                    backgroundImage: isLow
+                      ? (dark ? 'radial-gradient(circle at 100% 0%, rgba(255,69,58,0.18), transparent 58%)' : 'radial-gradient(circle at 100% 0%, rgba(220,38,38,0.09), transparent 58%)')
+                      : 'none',
+                    borderRadius: 28,
+                    padding: '18px 18px',
+                    border: `0.5px solid ${palette.hairline}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 15,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 12,
+                          background: `linear-gradient(145deg, ${g[0]}, ${g[1]})`,
+                          color: '#FFFFFF',
+                          fontSize: 16,
+                          fontWeight: 700,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          boxShadow: '0 5px 14px rgba(15,23,42,0.16)',
+                        }}
+                      >
+                        {acct.monogram}
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 16, fontWeight: 700 }}>{acct.provider}</div>
+                        <div style={{ fontSize: 12, color: palette.secondary }}>{acct.account}</div>
+                      </div>
+                    </div>
+                    {isLow && (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '4px 10px',
+                          borderRadius: 999,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          backgroundColor: palette.redSoft,
+                          color: palette.red,
+                        }}
+                      >
+                        <AlertCircle size={12} /> 额度偏低
+                      </span>
+                    )}
+                  </div>
+
+                  {acct.windows.map(win => {
+                    const pct = limitsShowUsed.value ? 100 - win.remainingPct : win.remainingPct;
+                    const barGrad = win.remainingPct <= 20
+                      ? 'linear-gradient(90deg, #FB7185, #DC2626)'
+                      : win.remainingPct <= 45
+                        ? 'linear-gradient(90deg, #FBBF24, #EA580C)'
+                        : 'linear-gradient(90deg, #34D399, #16A34A)';
+                    const barText = win.remainingPct <= 20 ? palette.red : win.remainingPct <= 45 ? palette.amber : palette.green;
+                    return (
+                      <div key={win.label} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 500, color: palette.secondary }}>{win.label}</span>
+                          <span style={{ fontSize: 15, fontWeight: 700, color: barText, fontVariantNumeric: 'tabular-nums' }}>
+                            {limitsShowUsed.value ? `已用 ${pct}%` : `剩余 ${pct}%`}
+                          </span>
+                        </div>
+                        <div style={{ height: 8, borderRadius: 99, backgroundColor: palette.segTrack, overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              width: `${pct}%`,
+                              height: '100%',
+                              borderRadius: 99,
+                              background: barGrad,
+                              transition: 'width 240ms ease',
+                            }}
+                          />
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: palette.tertiary }}>
+                          <Clock size={11} /> {win.reset}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Filter & Currency Sheet */}
+      {filterSheetOpen.value && (
+        <div
+          onClick={() => { filterSheetOpen.value = false; }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.34)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 40,
+            display: 'flex',
+            alignItems: 'flex-end',
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              width: '100%',
+              borderTopLeftRadius: 30,
+              borderTopRightRadius: 30,
+              backgroundColor: palette.card,
+              padding: '14px 20px 36px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 18,
+              boxShadow: '0 -12px 40px rgba(0,0,0,0.22)',
+            }}
+          >
+            <div style={{ width: 38, height: 4.5, borderRadius: 3, backgroundColor: palette.tertiary, alignSelf: 'center' }} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 18, fontWeight: 700 }}>显示与筛选</span>
+              <button
+                type="button"
+                onClick={() => { filterSheetOpen.value = false; }}
+                style={{
+                  border: 'none',
+                  borderRadius: 999,
+                  padding: '6px 14px',
+                  backgroundColor: palette.accent,
+                  color: '#FFFFFF',
+                  fontSize: 13.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                完成
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: palette.secondary }}>结算货币</span>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                {(['USD', 'CNY'] as const).map(c => {
+                  const active = cur === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => { currency.value = c; }}
+                      style={{
+                        border: `1px solid ${active ? palette.accent : palette.hairline}`,
+                        borderRadius: 14,
+                        padding: '11px 12px',
+                        backgroundColor: active ? (dark ? 'rgba(10,132,255,0.18)' : 'rgba(0,122,255,0.08)') : palette.cardSubtle,
+                        color: active ? palette.accent : palette.label,
+                        fontSize: 14,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {c === 'USD' ? '美元 (USD $)' : '人民币 (CNY ¥)'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: palette.secondary }}>按服务商筛选</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {[{ id: null, name: '全部' }, ...ds.providers.slice(0, 4).map(p => ({ id: p.id, name: p.name }))].map(p => {
+                  const active = activeProv === p.id;
+                  return (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => { selectedProvider.value = p.id; }}
+                      style={{
+                        border: `1px solid ${active ? palette.accent : palette.hairline}`,
+                        borderRadius: 999,
+                        padding: '7px 14px',
+                        backgroundColor: active ? palette.accent : palette.cardSubtle,
+                        color: active ? '#FFFFFF' : palette.label,
+                        fontSize: 13.5,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Floating iOS 26 Liquid Glass TabBar + Detached Chromatic Usage Orb */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          padding: '22px 18px 20px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+          pointerEvents: 'none',
+          background: dark
+            ? 'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.72) 60%, rgba(0,0,0,0.92) 100%)'
+            : 'linear-gradient(180deg, rgba(242,242,247,0) 0%, rgba(242,242,247,0.75) 60%, rgba(242,242,247,0.94) 100%)',
+          zIndex: 30,
+        }}
+      >
+        <div
+          style={{
+            flex: 1,
+            height: 62,
+            borderRadius: 31,
+            backgroundColor: palette.glass,
+            border: `0.5px solid ${palette.glassBorder}`,
+            backdropFilter: 'blur(26px) saturate(190%)',
+            boxShadow: dark ? '0 12px 30px rgba(0,0,0,0.55)' : '0 8px 26px rgba(15,23,42,0.10)',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(4, 1fr)',
+            alignItems: 'center',
+            padding: '0 6px',
+            pointerEvents: 'auto',
+          }}
+        >
+          {[
+            { label: '项目', icon: Folder },
+            { label: '助理', icon: Sparkles },
+            { label: '计划', icon: Calendar },
+            { label: '设置', icon: Settings },
+          ].map(item => {
+            const IconComp = item.icon;
+            return (
+              <div
+                key={item.label}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 3,
+                  color: palette.secondary,
+                }}
+              >
+                <IconComp size={19} strokeWidth={1.9} />
+                <span style={{ fontSize: 10, fontWeight: 500 }}>{item.label}</span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Active Detached Interactive Liquid Glass Usage Orb */}
+        <div
+          style={{
+            width: 62,
+            height: 62,
+            borderRadius: 31,
+            backgroundColor: orb.tint,
+            border: `1px solid ${orb.border}`,
+            backdropFilter: 'blur(26px) saturate(200%)',
+            boxShadow: dark
+              ? 'inset 0 1px 0 rgba(255,255,255,0.32), 0 10px 26px rgba(0,0,0,0.55)'
+              : 'inset 0 1px 0 rgba(255,255,255,0.92), 0 8px 22px rgba(245,158,11,0.22)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 3,
+            pointerEvents: 'auto',
+            flexShrink: 0,
+            transform: 'scale(1.03)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 2.5, height: 15 }}>
+            {[8, 15, 11].map((h, i) => (
+              <div
+                key={i}
+                style={{
+                  width: 3.5,
+                  height: h,
+                  borderRadius: 2,
+                  background: `linear-gradient(180deg, ${orb.bars[0]}, ${orb.bars[1]})`,
+                }}
+              />
+            ))}
+          </div>
+          <span style={{ fontSize: 10.5, fontWeight: 700, color: orb.ink, letterSpacing: -0.2, fontVariantNumeric: 'tabular-nums' }}>
+            {fmtCurrency(DATASETS['24h'].totalUsd, cur, true)}
+          </span>
+        </div>
+      </div>
+
+      {/* Home Indicator */}
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          bottom: 7,
+          transform: 'translateX(-50%)',
+          width: 134,
+          height: 5,
+          borderRadius: 3,
+          backgroundColor: dark ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.82)',
+          zIndex: 50,
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+});
+
+const App = component(() => {
+  const isCompare = layout.value === 'compare';
+  const darkStudio = appearance.value === 'dark' && !isCompare;
+
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        backgroundColor: darkStudio ? '#0B0B0F' : '#EAEAF0',
+        color: darkStudio ? '#F5F5F7' : '#111827',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif',
+        padding: '24px 20px 44px',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 24,
+        transition: 'background-color 220ms ease',
+      }}
+    >
+      {/* Minimal Studio Controls */}
+      <div
+        style={{
+          width: '100%',
+          maxWidth: 920,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '12px 16px',
+          borderRadius: 18,
+          backgroundColor: darkStudio ? 'rgba(28,28,30,0.9)' : 'rgba(255,255,255,0.88)',
+          border: `1px solid ${darkStudio ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)'}`,
+          backdropFilter: 'blur(16px)',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: -0.3 }}>
+            Yuri Usage & Limits · 极简三卡版（花费趋势 + 全年蓝点 + 消耗分布）
+          </div>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>
+            砍掉冗余的会话数与缓存命中卡 · 首屏直达「花费极光主卡 + 全年 52 周蓝点热力图」· 下方统一服务商/模型/项目分布
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div
+            style={{
+              display: 'inline-flex',
+              padding: 3,
+              borderRadius: 11,
+              backgroundColor: darkStudio ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+              gap: 2,
+            }}
+          >
+            {[
+              { id: 'USD' as const, label: 'USD $' },
+              { id: 'CNY' as const, label: 'CNY ¥' },
+            ].map(c => {
+              const active = currency.value === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => { currency.value = c.id; }}
+                  style={{
+                    border: 'none',
+                    borderRadius: 8,
+                    padding: '5px 10px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    backgroundColor: active ? (darkStudio ? '#3A3A3C' : '#FFFFFF') : 'transparent',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            style={{
+              display: 'inline-flex',
+              padding: 3,
+              borderRadius: 11,
+              backgroundColor: darkStudio ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+              gap: 2,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => { layout.value = 'single'; appearance.value = 'light'; }}
+              style={{
+                border: 'none',
+                borderRadius: 8,
+                padding: '5px 10px',
+                fontSize: 12,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: !isCompare && appearance.value === 'light' ? '#FFFFFF' : 'transparent',
+                color: !isCompare && appearance.value === 'light' ? '#111827' : 'inherit',
+                cursor: 'pointer',
+              }}
+            >
+              <Sun size={13} /> 浅色
+            </button>
+            <button
+              type="button"
+              onClick={() => { layout.value = 'single'; appearance.value = 'dark'; }}
+              style={{
+                border: 'none',
+                borderRadius: 8,
+                padding: '5px 10px',
+                fontSize: 12,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: !isCompare && appearance.value === 'dark' ? '#3A3A3C' : 'transparent',
+                color: 'inherit',
+                cursor: 'pointer',
+              }}
+            >
+              <Moon size={13} /> 深色
+            </button>
+            <button
+              type="button"
+              onClick={() => { layout.value = 'compare'; }}
+              style={{
+                border: 'none',
+                borderRadius: 8,
+                padding: '5px 10px',
+                fontSize: 12,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: isCompare ? '#FFFFFF' : 'transparent',
+                color: isCompare ? '#111827' : 'inherit',
+                cursor: 'pointer',
+              }}
+            >
+              <Columns2 size={13} /> 双模式对比
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Phone Stage */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          alignItems: 'flex-start',
+          gap: 36,
+        }}
+      >
+        {isCompare ? (
+          <>
+            <PhonePreview mode="light" />
+            <PhonePreview mode="dark" />
+          </>
+        ) : (
+          <PhonePreview mode={appearance.value} />
+        )}
+      </div>
+    </div>
+  );
+});
+
+export default App;

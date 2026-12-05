@@ -65,7 +65,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
     <SettingsGroup label={t('settings.skills.page.section.supportingFiles')} actions={props.readOnly ? undefined : add()}>
       <Each of={files()} key={file => text(file.path)}>{(file, index) => <SettingsRow label={text(file().path)} separated={index() > 0}
         labelDisabled={state.busy() || props.disabled} onLabelPress={() => open(file())}>
-        <If when={!props.readOnly}><Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+        <If when={!props.readOnly}><Button class="size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
           accessibilityLabel={t('settings.common.actions.delete')} disabled={state.busy() || props.disabled} onPress={() => { void state.perform(async (operation) => {
         if (props.readOnly || props.disabled) return;
         const filePath = text(file().path);

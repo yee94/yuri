@@ -310,7 +310,7 @@ export function SettingsCollection(props: Props) {
   }
   const entityAction = (reload?: JSX.Element) => <>
     <If when={!creating && !committed() && !readOnly()}>
-      <Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40" accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button>
+      <Button class="size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button>
     </If>
     {reload}
     <If when={writePending()}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.voice.volcengine.retry')} icon="refresh" disabled={state.busy() || !current()} onPress={() => { void save(); }} /></If>
@@ -368,7 +368,7 @@ export function SettingsCollection(props: Props) {
             label={text(item().name) || text(item().spec) || text(item().filename) || text(item().id)}
             description={text(item().description) || text(item().scope)}
             onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
-            <If when={canManageRows}><Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+            <If when={canManageRows}><Button class="size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
               disabled={state.busy()} onPress={() => { void menu(item()); }} accessibilityLabel={text(item().name)}><Icon name="more" /></Button></If>
           </SettingsRow>}</Each>
         </SettingsGroup>}</Each>

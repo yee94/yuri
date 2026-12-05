@@ -15,6 +15,12 @@ const imports: string[] = [];
 let padding = 100;
 const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
 const exports = {} as typeof import('./settings-preferences-fields');
+const controlsMock = () => ({
+  SettingsRow: 'SettingsRow', SettingsSelectionMark: 'SettingsSelectionMark', SettingsCheckMark: 'SettingsCheckMark',
+  settingsPalette: () => ({ label: '#000', secondaryLabel: '#666', inset: '#eee', insetLine: '#ccc', accentLine: '#08f' }),
+  settingsType: () => ({}), settingsSegmentedText: () => ({}), settingsSegmentedTrack: () => ({}),
+  settingsSegmentedOption: () => ({ ...nativeLayoutDensity(padding).settings.switchOption }),
+});
 vm.runInNewContext(ts.transpileModule(source, {
   fileName: 'settings-preferences-fields.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
@@ -24,7 +30,7 @@ vm.runInNewContext(ts.transpileModule(source, {
   if (id === 'nsh/base') return { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup' };
   if (id === './i18n') return { t: (key: string) => key };
   if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
-  if (id === './settings-controls') return { SettingsRow: 'SettingsRow' };
+  if (id === './settings-controls') return controlsMock();
   throw new Error('Presentation imported side-effect dependency: ' + id);
 } });
 function nodes(value: unknown): Node[] {
@@ -74,7 +80,7 @@ test.each([50, 100, 105, 200])('actual preference controls consume %s%% without 
       for (const [index, button] of buttons.entries()) {
         const style = button.props.style as { paddingHorizontal?: number; minHeight: number };
         expect(style.minHeight).toBeGreaterThanOrEqual(36);
-        expect(style.paddingHorizontal).toBe(field.key === 'messageStreamTransport' ? 8 : 15);
+        expect(style.paddingHorizontal).toBe(field.key === 'messageStreamTransport' || field.key === 'fileEditorKeymap' ? 8 : 15);
         ((button.props.onPress ?? button.props.onChange) as () => void)();
         expect(fixture.onChange.mock.calls.at(-1)).toEqual([field.options![index].value]);
       }
@@ -214,14 +220,14 @@ function animatedFixture(key = 'chatRenderMode') {
     setInterval(work: () => void, period: number) { periods.push(period); retained.push(work); timers.set(++timerID, work); return timerID; },
     clearInterval(id: number) { timers.delete(id); },
     require(id: string) {
-      if (id === 'nsh') return { View: 'View', Text: 'Text', signal: <T>(value: T) => {
+      if (id === 'nsh') return { View: 'View', Text: 'Text', token: (name: string) => name, signal: <T>(value: T) => {
         const result = signal(value), set = result.set;
         result.set = next => { publications++; published.push(next); set(next); }; return result;
       }, effect, cleanup: (work: () => void) => finalizers.push(work), lifecycle, reduceMotion: reduced };
       if (id === 'nsh/base') return { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup' };
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
-      if (id === './settings-controls') return { SettingsRow: 'SettingsRow' };
+      if (id === './settings-controls') return controlsMock();
       throw new Error('Unexpected animated presentation import: ' + id);
     },
   });

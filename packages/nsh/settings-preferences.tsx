@@ -652,7 +652,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     <Each of={groups} key={group => group.key}>{group => <If when={visibleRows(group()).length > 0}>
       <SettingsGroup testID={`settings-preferences-group-${group().key}`} label={group().label ? t(group().label!) : undefined} description={groupDescription(group())}
         actions={group().key === 'theme' ? <>
-          <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} class="size-9 items-center justify-center rounded-lg active:bg-accent"
+          <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} class="size-9 items-center justify-center rounded-full active:bg-accent"
             onPress={() => { void AlertDialog.show({
               title: t('settings.yuri.visual.field.themeImportInfoAria'),
               description: t('settings.yuri.visual.field.themeImportInfoTooltip'),
@@ -707,7 +707,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                    </If>
                   <If when={field().kind !== 'boolean' && !!resetLabels[field().key]}>
                     <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')}
-                      class="size-9 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40" disabled={fieldUnavailable(field().key)}
+                      class="size-9 items-center justify-center rounded-full active:bg-accent disabled:opacity-40" disabled={fieldUnavailable(field().key)}
                       onPress={() => update(field().key, field().key === 'monoFont' ? DEFAULT_MONO_FONT : field().initial)}>
                       <Icon name="restart" size={14} />
                     </Button>
