@@ -8,7 +8,7 @@ export function nativePadding(value: unknown): number {
 
 export const nativeControlScale = 1.06;
 /** Android spacing reads looser than iOS at the same values; its explicit layout spacing is tightened. */
-export const nativeAndroidSpacingScale = 0.94;
+export const nativeAndroidSpacingScale = 0.98;
 
 export function nativeDensityScale(padding = 100, os?: string): number {
   const platformScale = os === 'ios' ? nativeControlScale : os === 'android' ? nativeAndroidSpacingScale : 1;

@@ -38,7 +38,7 @@ import java.util.Set;
  */
 public final class MainActivity extends Activity {
     private static final String TAG = "YuriNsh";
-    private static final float TEXT_DENSITY = 0.96f;
+    private static final float TEXT_DENSITY = 0.98f;
     private NshView nsh;
     private RuntimeBridge runtime;
     private NativeHandlers handlers;

@@ -7,23 +7,23 @@ const fonts = { uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistan
 const scope = { hostID: 'host-a', generation: 1, url: 'https://host.invalid' };
 
 describe('canonical padding geometry', () => {
-  it('enlarges both mobile platforms while preserving insets and touch floors', () => {
+  it('enlarges iOS, tightens Android spacing, and preserves insets and touch floors', () => {
     const android = nativeLayoutDensity(100, 'android');
     const ios = nativeLayoutDensity(100, 'ios');
     expect(android.settings.page.paddingHorizontal).toBe(16);
     expect(android.settings.page.gap).toBeCloseTo(21.2);
-    expect(ios.settings.page).toEqual(android.settings.page);
-    expect(android.settings.row.minHeight).toBe(52);
+    expect(ios.settings.page.gap).toBe(android.settings.page.gap);
+    expect(android.settings.row.minHeight).toBeCloseTo(50.96);
     expect(ios.settings.row.minHeight).toBeCloseTo(55.12);
     expect(android.settings.row.paddingVertical).toBeCloseTo(11.66);
-    expect(android.chat.transcript).toMatchObject({ gap: 20, paddingTop: 26 });
+    expect(android.chat.transcript).toMatchObject({ gap: 19.6, paddingTop: 26 });
     expect(ios.chat.transcript.gap).toBeCloseTo(21.2);
     expect(android.chat.input).toEqual(ios.chat.input);
     expect(nativeLayoutDensity(50, 'android').settings.field.minHeight).toBe(44);
-    expect(nativeLayoutDensity(200, 'android').scale).toBeCloseTo(Math.sqrt(2));
+    expect(nativeLayoutDensity(200, 'android').scale).toBeCloseTo(Math.sqrt(2) * 0.98);
     expect(nativeLayoutDensity(200, 'ios').scale).toBeCloseTo(Math.sqrt(2) * 1.06);
     const projects = projectHomeDensityGeometry(100, 'android');
-    expect(projects).toMatchObject({ pageGap: 20, pageInset: 18, rowHeight: 40, action: 36 });
+    expect(projects).toMatchObject({ pageGap: 19.6, pageInset: 18, rowHeight: 39.2, action: 36 });
     expect(projectHomeDensityGeometry(100, 'ios').rowHeight).toBeCloseTo(42.4);
   });
 
