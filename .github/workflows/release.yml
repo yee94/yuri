@@ -633,7 +633,7 @@ jobs:
     with:
       channel: beta
       version: ''
-      build: ${{ github.run_number }}
+      build: ${{ fromJSON(github.run_number) }}
       source_ref: ${{ github.sha }}
       release_tag: ''
       ota_only: true
