@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.4] - 2026-12-05
+
+- 缩短 Yuri Native 的 beta 构建与重试时间，发布流程复用已校验的 NSH CLI 和原生 SDK。
+
 ## [0.4.0-beta.3] - 2026-12-05
 
 - 🧠 恢复 OpenCode 2.4.5 下的智能摘要、会话标题、提交信息生成和助手推理，继续兼容旧版 OpenCode。
