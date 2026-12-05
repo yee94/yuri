@@ -57,6 +57,31 @@ export function formatInsightsCurrency(usd: number, currency: UsageAnalyticsCurr
   return `${symbol}${amount.toFixed(4)}`;
 }
 
+/** Ultra-compact spend label (<=5 chars) sized cleanly for the 62pt circular Usage Tab orb. */
+export function formatInsightsCompactOrbCurrency(usd: number, currency: UsageAnalyticsCurrency): string {
+  const safe = Number.isFinite(usd) ? Math.max(0, usd) : 0;
+  const amount = currency === 'CNY' ? safe * USD_TO_CNY_RATE : safe;
+  const symbol = currency === 'CNY' ? '¥' : '$';
+  const trim = (value: number) => value.toFixed(1).replace(/\.0$/, '');
+  if (amount >= 1_000_000) return `${symbol}${trim(amount / 1_000_000)}M`;
+  if (amount >= 9_950) return `${symbol}${Math.round(amount / 1000)}K`;
+  if (amount >= 999.5) return `${symbol}${trim(amount / 1000)}K`;
+  if (amount >= 9.95) return `${symbol}${Math.round(amount)}`;
+  if (amount >= 0.05) return `${symbol}${trim(amount)}`;
+  return `${symbol}0`;
+}
+
+export type UsageOrbTone = 'idle' | 'calm' | 'active' | 'warm' | 'peak';
+
+/** Maps today's 24h USD spend to a semantic chromatic glass temperature tier for the circular Usage Tab orb. */
+export function resolveUsageOrbTone(costUsd: number | null | undefined, hasAnalytics: boolean): UsageOrbTone {
+  if (!hasAnalytics || typeof costUsd !== 'number' || !Number.isFinite(costUsd)) return 'idle';
+  if (costUsd >= 650) return 'peak';
+  if (costUsd >= 250) return 'warm';
+  if (costUsd >= 50) return 'active';
+  return 'calm';
+}
+
 export function formatInsightsCompact(value: number): string {
   const n = Number.isFinite(value) ? value : 0;
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
@@ -228,6 +253,10 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   function publish(patch: Partial<UsageInsightsState>) {
     if (disposed) return;
     state = { ...state, ...patch };
+    if (identityKey && patch.analytics !== undefined && state.range === '24h' && !state.provider && !state.model && !state.project) {
+      const nextSummary = summarizeUsageHero(identityKey, state.analytics);
+      if (nextSummary) publishUsageHeroSummary(nextSummary);
+    }
     dependencies.changed?.(state);
   }
 
@@ -423,4 +452,61 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     setLimitsDisplayMode,
     dispose,
   };
+}
+
+export interface UsageHeroSummary {
+  identityKey: string;
+  fetchedAt: number;
+  hasAnalytics: boolean;
+  costUsd: number;
+  totalTokens: number;
+}
+
+const USAGE_HERO_CACHE_TTL_MS = 60_000;
+const usageHeroCache = new Map<string, UsageHeroSummary>();
+const usageHeroListeners = new Set<(summary: UsageHeroSummary) => void>();
+
+export function isUsageAnalyticsResponse(value: unknown): value is UsageAnalyticsResponse {
+  return isValidAnalyticsResponse(value);
+}
+
+/** Extract a compact, truthful 24h spend summary for the circular Usage Tab orb. */
+export function summarizeUsageHero(
+  identityKey: string,
+  analytics: UsageAnalyticsResponse | null,
+  fetchedAt = Date.now(),
+): UsageHeroSummary | null {
+  const hasAnalytics = Boolean(analytics && analytics.meta.emptyReason !== 'no_opencode_db');
+  if (!hasAnalytics) return null;
+
+  return {
+    identityKey,
+    fetchedAt,
+    hasAnalytics: true,
+    costUsd: analytics!.summary.costUsd,
+    totalTokens: analytics!.summary.totalTokens,
+  };
+}
+
+export function readCachedUsageHeroSummary(identityKey: string | null): UsageHeroSummary | null {
+  if (!identityKey) return null;
+  return usageHeroCache.get(identityKey) ?? null;
+}
+
+export function isUsageHeroSummaryFresh(summary: UsageHeroSummary | null, now = Date.now()): boolean {
+  return Boolean(summary && now - summary.fetchedAt < USAGE_HERO_CACHE_TTL_MS);
+}
+
+export function publishUsageHeroSummary(summary: UsageHeroSummary): void {
+  usageHeroCache.set(summary.identityKey, summary);
+  if (usageHeroCache.size > 12) {
+    const oldest = usageHeroCache.keys().next().value;
+    if (oldest !== undefined) usageHeroCache.delete(oldest);
+  }
+  for (const listener of usageHeroListeners) listener(summary);
+}
+
+export function subscribeUsageHeroSummary(listener: (summary: UsageHeroSummary) => void): () => void {
+  usageHeroListeners.add(listener);
+  return () => { usageHeroListeners.delete(listener); };
 }

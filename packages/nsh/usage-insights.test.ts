@@ -8,8 +8,13 @@ import {
   buildUsageAnalyticsRequestPath,
   createUsageInsightsController,
   formatInsightsCompact,
+  formatInsightsCompactOrbCurrency,
   formatInsightsCurrency,
   orderQuotaCards,
+  publishUsageHeroSummary,
+  readCachedUsageHeroSummary,
+  resolveUsageOrbTone,
+  summarizeUsageHero,
 } from './usage-insights-core';
 import { usageResult, usageWindow } from './settings-usage-fixture-data';
 
@@ -241,5 +246,40 @@ describe('NSH usage-insights core & Settings entry', () => {
     })).toContain('provider=claude');
 
     controller.dispose();
+  });
+
+  it('summarizes 24h spend for the circular Usage Tab orb and isolates cache by Host identity', () => {
+    const analytics = makeAnalytics(440);
+    const summary = summarizeUsageHero('host-a', analytics, 1_000);
+    expect(summary).toEqual({
+      identityKey: 'host-a',
+      fetchedAt: 1_000,
+      hasAnalytics: true,
+      costUsd: 440,
+      totalTokens: 2_400_000,
+    });
+
+    publishUsageHeroSummary(summary!);
+    expect(readCachedUsageHeroSummary('host-a')?.costUsd).toBe(440);
+    expect(readCachedUsageHeroSummary('host-other')).toBeNull();
+
+    // High daily spend abbreviation across all tiers (always <= 5 chars)
+    expect(formatInsightsCompactOrbCurrency(0, 'CNY')).toBe('¥0');
+    expect(formatInsightsCompactOrbCurrency(0.5, 'USD')).toBe('$0.5');
+    expect(formatInsightsCompactOrbCurrency(26.84, 'CNY')).toBe('¥195');
+    expect(formatInsightsCompactOrbCurrency(440, 'CNY')).toBe('¥3.2K');
+    expect(formatInsightsCompactOrbCurrency(1_800, 'CNY')).toBe('¥13K');
+    expect(formatInsightsCompactOrbCurrency(440, 'USD')).toBe('$440');
+    expect(formatInsightsCompactOrbCurrency(1_800, 'USD')).toBe('$1.8K');
+    expect(formatInsightsCompactOrbCurrency(210_000, 'CNY')).toBe('¥1.5M');
+
+    expect(resolveUsageOrbTone(null, false)).toBe('idle');
+    expect(resolveUsageOrbTone(0, true)).toBe('calm');
+    expect(resolveUsageOrbTone(49.9, true)).toBe('calm');
+    expect(resolveUsageOrbTone(50, true)).toBe('active');
+    expect(resolveUsageOrbTone(249.9, true)).toBe('active');
+    expect(resolveUsageOrbTone(440, true)).toBe('warm');
+    expect(resolveUsageOrbTone(650, true)).toBe('peak');
+    expect(resolveUsageOrbTone(1_800, true)).toBe('peak');
   });
 });

@@ -70,6 +70,8 @@ import { parseDirectOrPairingScan } from './mobile-init-model';
 import { MobileConnectionWelcome, StartupConnectionSplash } from './mobile-welcome';
 import { nameOf, record, text } from './model';
 import { NativeTabBar } from './native-tab-bar';
+import { UsageDockBar } from './usage-dock-bar';
+import { UsageInsightsPage } from './usage-insights';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
@@ -89,6 +91,7 @@ import { createRouteRenderer, type RouteContext, type RouteRenderers } from './r
 import { native } from './runtime';
 import { ScheduledHome, ScheduledTaskDetail } from './schedules';
 import { NativeSessionSwitcherPage } from './session-switcher';
+import { settingsCanvasStyle, settingsPalette } from './settings-controls';
 import { SettingsHome } from './settings';
 import { createNativeAboutDiagnosticsRoot } from './settings-about-root';
 import { NativeClientUpdateNotice } from './settings-client-update';
@@ -171,6 +174,9 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
       <If when={mounted(3)}><View class="flex-1 flex-col" style={{ display: shown(3) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(3)}>
         <SettingsHome {...settingsCallbacks} topInset={topInset()} bottomInset={props.bottomInset} active={active(3)} />
       </View></If>
+      <If when={mounted(4)}><View class="flex-1 flex-col" style={{ display: shown(4) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(4)}>
+        <UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={topInset()} bottomInset={props.bottomInset} active={active(4)} />
+      </View></If>
     </View>
   </>;
 }
@@ -237,6 +243,7 @@ function Home(props: { guiApps?: GuiAppsController }) {
           selectedIndex={app.tab()}
           onChange={index => app.tab.set(index)}
           avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
+          trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
           items={[
             { title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' },
             { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' },
@@ -453,7 +460,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     settings: (route, ctx) => route.route.page === 'assistants'
       ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} />
       : <SettingsOperationPage route={route} />,
-    'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1 bg-background"><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
+    'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
     'settings-quota': route => <SettingsQuotaOperationPage route={route} />,
     'setup-tour': route => <SetupTourRoutePage route={route} />,
     'setup-tour-detail': route => <SetupTourDetailRoutePage route={route} />,

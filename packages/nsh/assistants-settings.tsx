@@ -9,7 +9,7 @@ import { t } from './i18n';
 import { runtimeEventFrom, text, type Row } from './model';
 import { app } from './state';
 import { createPageOperations } from './page-operations';
-import { SettingsGroup, SettingsRow, SettingsSheetLoading, settingsAction, settingsPageContent, settingsPullToRefresh } from './settings-controls';
+import { settingsCanvasStyle, SettingsGroup, settingsPalette, SettingsRow, SettingsSheetLoading, settingsAction, settingsPageContent, settingsPullToRefresh } from './settings-controls';
 
 export type AssistantSettingsProps = { onCreate: () => void; onEdit: (bot: Row) => void; active?: boolean };
 
@@ -48,7 +48,7 @@ export function AssistantSettings(props: AssistantSettingsProps) {
   });
   cleanup(() => { alive = false; sequence++; stop(); if (timer) clearTimeout(timer); });
   const bots = () => enabled() && operations.displayCurrent() ? app.bots() : [];
-  return <NavPage title={t('assistants.title')} headerBackTitle="" overlayContent class="flex-1 bg-background">
+  return <NavPage title={t('assistants.title')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}>
     <Scroll testID="assistant-settings-catalog" class="flex-1" contentStyle={settingsPageContent()}
       onScrollDragEnd={settingsPullToRefresh(() => { if (!loading()) void load(); })}>
       <SettingsGroup testID="assistant-settings-group" label={t('assistants.settings.listTitle')} actions={

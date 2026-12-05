@@ -126,7 +126,7 @@ it('renders the production catalog, scrolls to a search target and saves or rese
     'await app.waitUntil(() => readAudit() !== null);',
     'expect(readAudit()).toEqual({ reads: 0, writes: [] });',
     'const git = app.layout("id:magic-catalog-git"), first = app.layout("id:magic-group-git.commit.generate"), second = app.layout("id:magic-group-git.pr.generate");',
-    'expect([git.x, git.width, first.x, first.width, second.y - first.y - first.height]).toEqual([18, 314, 19, 312, 1]);',
+    'expect([git.x, git.width, first.x, first.width, second.y - first.y - first.height]).toEqual([16, 318, 17, 317, 0]);',
     'expect(app.shows("id:magic-reset-all")).toBe(false);',
     'await app.press("id:magic-group-git.commit.generate");',
     'await app.waitFor("text:Failed to load Magic Prompts");',

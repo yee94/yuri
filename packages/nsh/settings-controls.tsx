@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
+import { cleanup, colorScheme, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle, type ViewStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
@@ -47,13 +47,217 @@ export function settingsPullToRefresh(refresh: () => void) {
 
 export type SettingsHeaderRegistration = (render: () => JSX.Element) => () => void;
 
+export type SettingsPalette = {
+  canvas: string;
+  card: string;
+  cardBorder: string;
+  androidCardBorder: string;
+  divider: string;
+  groupLabel: string;
+  label: string;
+  secondaryLabel: string;
+  value: string;
+  chevron: string;
+  rowHover: string;
+  rowPressed: string;
+  onlineBg: string;
+  onlineText: string;
+  onlineDot: string;
+  offlineBg: string;
+  offlineText: string;
+  offlineDot: string;
+  accent: string;
+  accentBg: string;
+  badgeDot: string;
+  switchTrack: string;
+  switchThumb: string;
+  searchFill: string;
+  searchBorder: string;
+};
+
+const SETTINGS_PALETTE_LIGHT: SettingsPalette = {
+  canvas: '#F2F2F7',
+  card: '#FFFFFF',
+  cardBorder: 'rgba(0, 0, 0, 0.04)',
+  androidCardBorder: 'rgba(60, 60, 67, 0.09)',
+  divider: 'rgba(60, 60, 67, 0.11)',
+  groupLabel: '#6E6E73',
+  label: '#1C1C1E',
+  secondaryLabel: '#6E6E73',
+  value: '#8E8E93',
+  chevron: '#C7C7CC',
+  rowHover: 'rgba(0, 0, 0, 0.025)',
+  rowPressed: 'rgba(0, 0, 0, 0.055)',
+  onlineBg: 'rgba(52, 199, 89, 0.13)',
+  onlineText: '#1E8E3E',
+  onlineDot: '#30D158',
+  offlineBg: 'rgba(255, 149, 0, 0.14)',
+  offlineText: '#B25E00',
+  offlineDot: '#FF9500',
+  accent: '#007AFF',
+  accentBg: 'rgba(0, 122, 255, 0.10)',
+  badgeDot: '#FF3B30',
+  switchTrack: 'rgba(120, 120, 128, 0.14)',
+  switchThumb: '#FFFFFF',
+  searchFill: 'rgba(255, 255, 255, 0.78)',
+  searchBorder: 'rgba(60, 60, 67, 0.10)',
+};
+
+const SETTINGS_PALETTE_DARK: SettingsPalette = {
+  canvas: '#000000',
+  card: '#1C1C1E',
+  cardBorder: 'rgba(255, 255, 255, 0.08)',
+  androidCardBorder: 'rgba(255, 255, 255, 0.08)',
+  divider: 'rgba(255, 255, 255, 0.10)',
+  groupLabel: '#8E8E93',
+  label: '#F5F5F7',
+  secondaryLabel: '#98989D',
+  value: '#8E8E93',
+  chevron: '#545458',
+  rowHover: 'rgba(255, 255, 255, 0.04)',
+  rowPressed: 'rgba(255, 255, 255, 0.08)',
+  onlineBg: 'rgba(48, 209, 88, 0.16)',
+  onlineText: '#30D158',
+  onlineDot: '#30D158',
+  offlineBg: 'rgba(255, 159, 10, 0.18)',
+  offlineText: '#FF9F0A',
+  offlineDot: '#FF9F0A',
+  accent: '#0A84FF',
+  accentBg: 'rgba(10, 132, 255, 0.18)',
+  badgeDot: '#FF453A',
+  switchTrack: 'rgba(118, 118, 128, 0.28)',
+  switchThumb: '#3A3A3C',
+  searchFill: 'rgba(44, 44, 46, 0.80)',
+  searchBorder: 'rgba(255, 255, 255, 0.10)',
+};
+
+export function settingsPalette(dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false): SettingsPalette {
+  return dark ? SETTINGS_PALETTE_DARK : SETTINGS_PALETTE_LIGHT;
+}
+
+export function settingsCanvasStyle(dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false): ViewStyle {
+  return { backgroundColor: settingsPalette(dark).canvas };
+}
+
+export function settingsCardStyle(radius?: number): ViewStyle {
+  const dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  const palette = settingsPalette(dark);
+  const { groupMaterial } = nativeDensity().settings;
+  return {
+    borderRadius: radius ?? groupMaterial.borderRadius,
+    borderWidth: groupMaterial.borderWidth,
+    backgroundColor: palette.card,
+    borderColor: platform.os === 'android' ? palette.androidCardBorder : palette.cardBorder,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+        borderCurve: 'continuous' as const,
+        boxShadow: dark ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.07)' : '0 1px 2px rgba(0, 0, 0, 0.028)',
+      }),
+  };
+}
+
+export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
+  const dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  const palette = settingsPalette(dark);
+  return {
+    height: 44,
+    borderRadius: 22,
+    paddingHorizontal: 14,
+    gap: 8,
+    borderWidth: 0.5,
+    backgroundColor: platform.os === 'android' ? palette.card : palette.searchFill,
+    borderColor: platform.os === 'android' ? palette.androidCardBorder : palette.searchBorder,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+        borderCurve: 'continuous' as const,
+        backdropFilter: 'blur(20px) saturate(180%)',
+        boxShadow: dark
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+          : 'inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 14px -4px rgba(0, 0, 0, 0.06)',
+      }),
+    ...(focused ? { outlineColor: token('ring'), outlineWidth: 2 } : {}),
+  };
+}
+
+/** iOS 26 gradient squircle tile palette for every Settings destination. */
+export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, string]>> = {
+  instances: ['#3498FF', '#007AFF'],
+  'usage-insights': ['#34C759', '#1FA849'],
+  appearance: ['#6366F1', '#4F46E5'],
+  chat: ['#38BDF8', '#0284C7'],
+  notifications: ['#FF5E57', '#FF3B30'],
+  sessions: ['#2DD4BF', '#0D9488'],
+  'archived-sessions': ['#94A3B8', '#64748B'],
+  'summary-ai': ['#A855F7', '#7E22CE'],
+  projects: ['#3B82F6', '#1D4ED8'],
+  git: ['#FB923C', '#EA580C'],
+  providers: ['#06B6D4', '#0284C7'],
+  agents: ['#8B5CF6', '#6D28D9'],
+  assistants: ['#60A5FA', '#2563EB'],
+  behavior: ['#F43F5E', '#E11D48'],
+  commands: ['#475569', '#1E293B'],
+  mcp: ['#10B981', '#059669'],
+  plugins: ['#F59E0B', '#D97706'],
+  'magic-prompts': ['#EC4899', '#BE185D'],
+  'skills.installed': ['#EAB308', '#CA8A04'],
+  usage: ['#22C55E', '#15803D'],
+  voice: ['#F43F5E', '#DC2626'],
+  about: ['#64748B', '#475569'],
+};
+
+export function SettingsIconTile(props: {
+  icon: Parameters<typeof Icon>[0]['name'];
+  gradient: readonly [string, string];
+  size?: number;
+  iconSize?: number;
+  radius?: number;
+  statusDotColor?: string;
+}) {
+  const tileSize = () => props.size ?? 30;
+  const radius = () => props.radius ?? 8.5;
+  const iconSize = () => props.iconSize ?? 16;
+  const dark = () => typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  const tileStyle = (): ViewStyle => ({
+    width: tileSize(),
+    height: tileSize(),
+    borderRadius: radius(),
+    backgroundColor: props.gradient[1],
+    backgroundImage: `linear-gradient(180deg, ${props.gradient[0]} 0%, ${props.gradient[1]} 100%)`,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+        borderCurve: 'continuous' as const,
+        boxShadow: dark()
+          ? 'inset 0 0.75px 0.5px rgba(255, 255, 255, 0.34), 0 1px 2px rgba(0, 0, 0, 0.35)'
+          : 'inset 0 0.75px 0.5px rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.10)',
+      }),
+  });
+  return <View accessible={false} class="shrink-0 items-center justify-center relative" style={tileStyle()}>
+    <Icon name={props.icon} size={iconSize()} color="#FFFFFF" strokeWidth={2.05} />
+    <If when={!!props.statusDotColor}>{() => (
+      <View accessible={false} style={{
+        position: 'absolute', right: -2, bottom: -2, width: 14, height: 14, borderRadius: 7,
+        backgroundColor: props.statusDotColor,
+        borderWidth: 2.5, borderColor: settingsPalette(dark()).card,
+      }} />
+    )}</If>
+  </View>;
+}
+
 export function createSettingsHeader() {
   const actions = signal<(() => JSX.Element) | null>(null);
   const register: SettingsHeaderRegistration = render => {
     actions.set(render);
     return () => { if (untracked(actions) === render) actions.set(null); };
   };
-  return { register, render: () => actions()?.() };
+  return {
+    register,
+    render: () => actions()?.(),
+    canvasStyle: () => settingsCanvasStyle(),
+    fadeColor: () => settingsPalette().canvas,
+  };
 }
 
 export function SettingsPageActions(props: { register?: SettingsHeaderRegistration; children: JSX.Element }) {
@@ -92,8 +296,11 @@ function settingsInteraction() {
 function settingsType(role: 'section' | 'label' | 'helper', label?: string): TextStyle {
   const { fontFamily, fontSize } = nativeChatTextStyle('uiLabel');
   if (role === 'label') return { fontFamily, fontSize, lineHeight: 22, fontWeight: '400' };
-  const latin = role === 'section' && !!label && /^[\p{Script=Latin}\p{Number}\p{Punctuation}\p{Separator}]+$/u.test(label);
-  return { fontFamily, fontSize: latin ? 13 : 12, lineHeight: 16, fontWeight: '400' };
+  if (role === 'section') {
+    const latin = !!label && /^[\p{Script=Latin}\p{Number}\p{Punctuation}\p{Separator}]+$/u.test(label);
+    return { fontFamily, fontSize: latin ? 13 : 12.5, lineHeight: 16, fontWeight: '600' };
+  }
+  return { fontFamily, fontSize: 12, lineHeight: 16, fontWeight: '400' };
 }
 
 type SettingsGroupProps = { children?: JSX.Element; testID?: string } & (
@@ -113,12 +320,17 @@ export function SettingsActionHeader(props: { children?: JSX.Element; actions: J
 }
 
 export function SettingsGroup(props: SettingsGroupProps) {
-  if (props.title !== undefined) return <View testID={props.testID} class="gap-2" style={nativeDensity().settings.section}><Text class="text-xs text-muted-foreground px-1" style={nativeDensity().settings.label}>{props.title}</Text><View class="rounded-2xl bg-card p-4 gap-3" style={nativeDensity().settings.card}>{props.children}</View></View>;
-  const label = () => <If when={!!props.label}><Text class="text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label) }}>{props.label}</Text></If>;
+  if (props.title !== undefined) {
+    return <View testID={props.testID} class="gap-2" style={nativeDensity().settings.section}>
+      <Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.title), color: settingsPalette().groupLabel }}>{props.title}</Text>
+      <View class="p-4 gap-3" style={{ ...settingsCardStyle(), ...nativeDensity().settings.card }}>{props.children}</View>
+    </View>;
+  }
+  const label = () => <If when={!!props.label}><Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label), color: settingsPalette().groupLabel }}>{props.label}</Text></If>;
   return <View testID={props.testID} class="flex-col min-w-0" style={nativeDensity().settings.group}>
     <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.actions}>{label()}</SettingsActionHeader></If>
-    <View class="flex-col min-w-0 overflow-hidden" style={{ ...nativeDensity().settings.groupMaterial, borderColor: settingsBorder(), backgroundColor: settingsMix(token('muted'), .55, token('card')) }}>{props.children}</View>
-    <If when={!!props.description}><Text class="text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('helper') }}>{props.description}</Text></If>
+    <View class="flex-col min-w-0 overflow-hidden" style={settingsCardStyle()}>{props.children}</View>
+    <If when={!!props.description}><Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{props.description}</Text></If>
   </View>;
 }
 
@@ -129,6 +341,7 @@ type SettingsRowProps = {
   footer?: JSX.Element;
   layout?: 'inline' | 'stacked' | 'flush';
   separated?: boolean;
+  dividerInset?: number;
   testID?: string;
 };
 
@@ -142,14 +355,24 @@ export function SettingsRow(props: SettingsRowProps & {
   const flush = () => props.layout === 'flush';
   const inline = () => !props.layout || props.layout === 'inline';
   const rowStyle = () => {
-    const { row, dividerWidth } = nativeDensity().settings;
-    return { ...(flush() ? {} : row), ...(props.separated ? { borderTopWidth: dividerWidth, borderColor: settingsBorder(true) } : {}) };
+    const { row } = nativeDensity().settings;
+    return flush() ? {} : row;
   };
+  const separatorStyle = (): ViewStyle => ({
+    position: 'absolute',
+    top: 0,
+    left: props.dividerInset ?? nativeDensity().settings.dividerInset,
+    right: 0,
+    height: nativeDensity().settings.dividerWidth,
+    backgroundColor: settingsPalette().divider,
+    pointerEvents: 'none',
+  });
   const copy = () => <View class="flex-col min-w-0" style={nativeDensity().settings.rowCopy}>
-    <If when={!!props.label}><Text class="text-foreground" style={settingsType('label')}>{props.label}</Text></If>
-    <If when={!!props.description}><Text class="text-muted-foreground" style={settingsType('helper')}>{props.description}</Text></If>
+    <If when={!!props.label}><Text style={{ ...settingsType('label'), color: settingsPalette().label }}>{props.label}</Text></If>
+    <If when={!!props.description}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{props.description}</Text></If>
   </View>;
-  return <View testID={props.testID} class="flex-col min-w-0" style={rowStyle()}>
+  return <View testID={props.testID} class="flex-col min-w-0 relative" style={rowStyle()}>
+    <If when={!!props.separated}><View accessible={false} style={separatorStyle()} /></If>
     <View class={inline() ? 'flex-row items-center min-w-0' : 'flex-col min-w-0'} style={inline() ? nativeDensity().settings.rowColumns : nativeDensity().settings.rowValue}>
       <If when={!!props.label || !!props.description}>
         <View class={inline() ? 'flex-1 min-w-0' : 'min-w-0'}>
@@ -180,7 +403,7 @@ export function SettingsField(props: SettingsRowProps & { descriptionPlacement?:
 }
 
 export function SettingsValue(props: { children?: JSX.Element; numeric?: boolean }) {
-  return <Text class="shrink min-w-0 text-foreground" style={{ ...settingsType('label'), textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined }}>{props.children}</Text>;
+  return <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined }}>{props.children}</Text>;
 }
 
 /** Controlled editor; no value coercion, write or document lifecycle here. */
@@ -205,7 +428,7 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
 
 export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; testID?: string }) {
   const open = signal(false);
-  const interaction = () => props.disabled ? undefined : { backgroundColor: settingsInteraction(), borderRadius: nativeDensity().settings.control.borderRadius };
+  const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: nativeDensity().settings.control.borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable}
     testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
     class="shrink min-w-0" onOpenChange={event => open.set(event.open)}
@@ -213,8 +436,11 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
     onChange={event => { if (event.value != null) props.onChange(event.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{
       ...nativeDensity().settings.control, borderWidth: 1, borderColor: 'transparent',
-      backgroundColor: open() && !props.disabled ? settingsInteraction() : 'transparent',
-    }}><Text class="shrink min-w-0 text-foreground" style={{ ...settingsType('label'), numberOfLines: 1 }}>{props.items.find(item => item.value === props.value)?.title ?? (props.value || props.label)}</Text></View>} />;
+      backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent',
+    }}>
+      <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1 }}>{props.items.find(item => item.value === props.value)?.title ?? (props.value || props.label)}</Text>
+      <Icon name="arrow-right-s" size={14} color={settingsPalette().chevron} />
+    </View>} />;
 }
 
 type SettingsSwitchProps = { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; accessibilityLabel: string; testID?: string };
@@ -223,17 +449,18 @@ const settingsSwitchOptions = [false, true] as const;
 /** Accessible two-choice Boolean control, with native roving focus outside UIKit. */
 export function SettingsSwitch(props: SettingsSwitchProps) {
   const dark = () => colorScheme() === 'dark';
+  const palette = () => settingsPalette(dark());
   const selected = (value: boolean) => value === props.checked;
   const select = (value: boolean) => { if (!props.disabled && !selected(value)) props.onChange(value); };
   const pill = () => ({
-    backgroundColor: dark() ? settingsMix(token('accent-foreground'), .16, token('card')) : token('card'),
-    ...(platform.os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark() ? 3 : 2, color: dark() ? '#00000073' : settingsMix(token('foreground'), .08) }] }),
+    backgroundColor: palette().switchThumb,
+    ...(platform.os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark() ? 3 : 2, color: dark() ? '#00000073' : '#00000018' }] }),
   });
-  const track = () => ({ ...nativeDensity().settings.switchTrack, backgroundColor: settingsMix(token('foreground'), .05, token('muted')), opacity: props.disabled ? .5 : 1 });
+  const track = () => ({ ...nativeDensity().settings.switchTrack, backgroundColor: palette().switchTrack, opacity: props.disabled ? .5 : 1 });
   const option = (value: boolean) => ({ ...nativeDensity().settings.switchOption, ...(selected(value) ? pill() : {}) });
   const label = (value: boolean) => t(value ? 'settings.switch.on' : 'settings.switch.off');
   const id = (value: boolean) => props.testID ? `${props.testID}-${value ? 'on' : 'off'}` : undefined;
-  const text = (value: boolean) => ({ ...settingsType('label'), color: selected(value) ? token(dark() ? 'accent-foreground' : 'card-foreground') : token('muted-foreground') });
+  const text = (value: boolean) => ({ ...settingsType('label'), fontWeight: selected(value) ? '600' as const : '400' as const, color: selected(value) ? palette().label : palette().secondaryLabel });
   if (platform.os === 'ios') {
     // A named RadioGroup mounts as one AX element in UIKit. Keep a semantic
     // container and make each radio's painted frame its own press/AX target.

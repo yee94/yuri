@@ -366,6 +366,7 @@ import CryptoKit
             NativeComposerSpellcheck.install(on: surface)
             NativeAssistantComposerGlass.install(on: surface)
             NativeSessionComposerGlass.install(on: surface)
+            NativeUsageOrbGlass.install(on: surface)
             NativeComposerInlineChips.install(on: surface)
             NativeSendRowSnapshot.install(on: surface)
             #if YURI_NSH_DEV

@@ -28,6 +28,7 @@ function AndroidDetailHeader(props: {
   headerBackVisible?: boolean;
   fixedBack?: FixedBack;
   inSheet?: boolean;
+  fadeColor?: string;
   onBack: () => void;
 }) {
   const layout = androidChatHeaderLayout;
@@ -50,7 +51,7 @@ function AndroidDetailHeader(props: {
   }}>
     <View testID="nav-header-fade" accessible={false} accessibilityElementsHidden style={{
       position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none',
-      ...headerFadeStyle(fadeHeight(), fadeSafeTop()),
+      ...headerFadeStyle(fadeHeight(), fadeSafeTop(), props.fadeColor),
     }} />
     <View testID="nav-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap, pointerEvents: 'box-none' }}>
       <View class="items-start justify-center shrink-0" style={{ minWidth: layout.leadingColumn, pointerEvents: 'box-none' }}>{leading()}</View>
@@ -65,7 +66,7 @@ function AndroidDetailHeader(props: {
 }
 
 /** UIKit owns the page and swipe. Its visible back button lives outside the moving page. */
-export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayContent?: boolean }) {
+export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayContent?: boolean; fadeColor?: string }) {
   if (hasAndroidOverlayHeader()) {
     const inSheet = androidNavigationInSheet();
     const visible = () => props.headerVisible !== false;
@@ -78,7 +79,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       if (props.popOnBack === false) { props.onBackPress?.(); return; }
       void host.call('navigation.back').catch(() => props.onBackPress?.());
     }
-    const [, pageProps] = split(props, ['fixedBack', 'overlayContent']);
+    const [, pageProps] = split(props, ['fixedBack', 'overlayContent', 'fadeColor']);
     return <BaseNavPage {...pageProps} headerVisible={false} headerTransparent headerLeft={undefined} headerRight={undefined} headerTitle={undefined}>
       <AndroidNavigationHeaderInsetProvider value={() => overlayContent() ? headerHeight() : 0}>
         <View class="flex-1" style={visible() && !overlayContent() ? { paddingTop: headerHeight() } : undefined}>
@@ -87,11 +88,12 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       </AndroidNavigationHeaderInsetProvider>
       <If when={visible()}>
         <AndroidDetailHeader title={props.title} headerTitle={props.headerTitle} headerLeft={props.fixedBack ? undefined : props.headerLeft}
-          headerRight={props.headerRight} headerBackVisible={props.headerBackVisible} fixedBack={props.fixedBack} inSheet={inSheet} onBack={back} />
+          headerRight={props.headerRight} headerBackVisible={props.headerBackVisible} fixedBack={props.fixedBack} inSheet={inSheet} fadeColor={props.fadeColor} onBack={back} />
       </If>
     </BaseNavPage>;
   }
-  if (!hasFixedNavigationBack()) return <BaseNavPage {...props} />;
+  const [, baseProps] = split(props, ['fixedBack', 'overlayContent', 'fadeColor']);
+  if (!hasFixedNavigationBack()) return <BaseNavPage {...baseProps} />;
   const fixed = () => !!props.fixedBack || (props.headerVisible !== false && props.headerBackVisible !== false && !props.headerLeft);
   let button: NativeComponentRef | undefined;
   function back() {
@@ -101,8 +103,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
     props.onBackPress?.();
     if (shouldPop) button?.command('pop');
   }
-  const [, pageProps] = split(props, ['fixedBack', 'overlayContent']);
-  return <BaseNavPage {...pageProps} headerBackVisible={fixed() ? false : props.headerBackVisible} headerLeft={props.fixedBack ? undefined : props.headerLeft}>
+  return <BaseNavPage {...baseProps} headerBackVisible={fixed() ? false : props.headerBackVisible} headerLeft={props.fixedBack ? undefined : props.headerLeft}>
     <If when={fixed()}>
       <NativeChatBackButton
         identifier={props.fixedBack?.id ?? 'navigation-back'} label={props.fixedBack?.label ?? t('header.actions.backAria')}
