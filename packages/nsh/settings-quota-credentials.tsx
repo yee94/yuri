@@ -83,7 +83,7 @@ export function SettingsQuotaCredentials(props: SettingsQuotaCredentialsProps & 
       <SettingsRow testID={`quota-${props.providerId}-status`} description={statusLabel(state())}>
         <Button testID={`quota-${props.providerId}-manage`} class={settingsAction} disabled={!props.active || state().loading || (!state().status && state().error !== 'load')}
           onPress={() => { if (state().error === 'load') void refresh(); else props.onManage(); }}>
-          <Text class="text-foreground">{t(state().error === 'load' ? 'settings.providers.quota.retry' : 'settings.providers.quota.manage')}</Text>
+          <Text class="text-sm font-medium text-foreground">{t(state().error === 'load' ? 'settings.providers.quota.retry' : 'settings.providers.quota.manage')}</Text>
         </Button>
       </SettingsRow>
     </SettingsGroup>
@@ -116,7 +116,7 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
         <SettingsRow testID="quota-form-status" description={statusLabel(state())} />
       </SettingsGroup>
       <If when={state().error === 'load' || state().recovery !== null}>
-        <Button testID="quota-form-read" class={settingsAction} disabled={state().loading || !!state().busy || !props.active} onPress={() => { void refresh(); }}><Text class="text-foreground">{t('settings.providers.quota.retry')}</Text></Button>
+        <Button testID="quota-form-read" class={settingsAction} disabled={state().loading || !!state().busy || !props.active} onPress={() => { void refresh(); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.quota.retry')}</Text></Button>
       </If>
       <If when={state().notice === 'validate'}><Text testID="quota-form-validated" class="text-sm text-muted-foreground">{t('settings.providers.quota.validated')}</Text></If>
       <If when={state().open}>
@@ -127,14 +127,14 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
               autoCapitalize="none" autoCorrect={false} onChange={value => controller.change(field(), value)} />
           </SettingsRow>}</Each>
         </SettingsGroup>
-        <If when={props.providerId === 'cursor'}><Button testID="quota-form-import" class={settingsAction} disabled={blocked()} onPress={() => { void perform('import'); }}><Text class="text-foreground">{t('settings.providers.quota.importCursor')}</Text></Button></If>
+        <If when={props.providerId === 'cursor'}><Button testID="quota-form-import" class={settingsAction} disabled={blocked()} onPress={() => { void perform('import'); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.quota.importCursor')}</Text></Button></If>
         <If when={state().status?.configured === true}>
-          <Button testID="quota-form-validate" class={settingsAction} disabled={blocked()} onPress={() => { void perform('validate'); }}><Text class="text-foreground">{t('settings.providers.page.openCodeGo.validate')}</Text></Button>
-          <Button testID="quota-form-delete" class={settingsAction} disabled={blocked()} onPress={() => controller.confirmDelete(!state().confirmDelete)}><Text class="text-destructive">{t('settings.providers.page.openCodeGo.delete')}</Text></Button>
+          <Button testID="quota-form-validate" class={settingsAction} disabled={blocked()} onPress={() => { void perform('validate'); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.openCodeGo.validate')}</Text></Button>
+          <Button testID="quota-form-delete" class={settingsAction} disabled={blocked()} onPress={() => controller.confirmDelete(!state().confirmDelete)}><Text class="text-sm font-medium text-destructive">{t('settings.providers.page.openCodeGo.delete')}</Text></Button>
         </If>
         <If when={state().confirmDelete && state().status?.configured === true}>
           <SettingsGroup description={t('settings.providers.quota.deleteHint')}><SettingsRow>
-            <Button testID="quota-form-delete-confirm" class={settingsAction} disabled={blocked()} onPress={() => { void perform('delete'); }}><Text class="text-destructive">{t('settings.common.actions.delete')}</Text></Button>
+            <Button testID="quota-form-delete-confirm" class={settingsAction} disabled={blocked()} onPress={() => { void perform('delete'); }}><Text class="text-sm font-medium text-destructive">{t('settings.common.actions.delete')}</Text></Button>
           </SettingsRow></SettingsGroup>
         </If>
       </If>

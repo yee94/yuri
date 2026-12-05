@@ -139,8 +139,8 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
     </If>
     <If when={!!keyMethod()}>
       <SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')}
-        actions={<Button testID="integration-save-key" class={settingsAction} disabled={disabled() || !key().trim()} onPress={() => { void saveKey(); }}><Text class="text-foreground">{t('settings.providers.page.actions.saveKey')}</Text></Button>}>
-        <SettingsRow layout="stacked" footer={<Button class={settingsAction} disabled={disabled()} onPress={() => showKey.set(!showKey())}><Text class="text-foreground">{t('settings.providers.custom.toggleKey')}</Text></Button>}>
+        actions={<Button testID="integration-save-key" class={settingsAction} disabled={disabled() || !key().trim()} onPress={() => { void saveKey(); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.saveKey')}</Text></Button>}>
+        <SettingsRow layout="stacked" footer={<Button class={settingsAction} disabled={disabled()} onPress={() => showKey.set(!showKey())}><Text class="text-sm font-medium text-foreground">{t('settings.providers.custom.toggleKey')}</Text></Button>}>
           <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={key()} masked={!showKey()}
             fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={next => key.set(next)} />
         </SettingsRow>
@@ -149,19 +149,19 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
     </If>
     <Each of={methods().filter(method => ['oauth', 'external', 'command'].includes(text(method.type)))} key={methodID}>{method => <SettingsGroup
       label={text(method().label) || text(method().name) || text(method().id)} description={text(method().description) || text(method().help)}>
-      <SettingsRow><Button testID={`integration-start-${methodID(method())}`} class={settingsAction} disabled={disabled()} onPress={() => { void start(method()); }}><Text class="text-foreground">{t('settings.providers.page.actions.connect')}</Text></Button></SettingsRow>
+      <SettingsRow><Button testID={`integration-start-${methodID(method())}`} class={settingsAction} disabled={disabled()} onPress={() => { void start(method()); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.connect')}</Text></Button></SettingsRow>
       {formFields(method())}
     </SettingsGroup>}</Each>
     <If when={!!attempt()}><SettingsGroup label={t('settings.providers.page.auth.waiting')} description={text(attempt()?.instructions)}
-      actions={<Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(cancel); }}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
+      actions={<Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(cancel); }}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
       <If when={!!attempt()?.userCode}><SettingsRow label={t('settings.providers.page.actions.copyCode')}>
         <SettingsValue>{text(attempt()?.userCode)}</SettingsValue>
-        <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.userCode)); }}><Text class="text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
+        <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.userCode)); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
       </SettingsRow></If>
       <If when={!!attempt()?.url}><SettingsRow layout="stacked" separated={!!attempt()?.userCode} description={text(attempt()?.url)}>
         <View class="flex-row flex-wrap gap-2">
-          <Button class={settingsAction} onPress={() => { void state.perform(async (operation) => { const url = text(attempt()?.url); if (!/^https?:\/\//i.test(url)) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); const result = await openUrl(url); if (!result.opened) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }); }}><Text class="text-foreground">{t('settings.mcp.page.actions.openInBrowser')}</Text></Button>
-          <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.url)); }}><Text class="text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
+          <Button class={settingsAction} onPress={() => { void state.perform(async (operation) => { const url = text(attempt()?.url); if (!/^https?:\/\//i.test(url)) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); const result = await openUrl(url); if (!result.opened) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }); }}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.actions.openInBrowser')}</Text></Button>
+          <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.url)); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
         </View>
       </SettingsRow></If>
       <If when={attempt()?.mode === 'code'}><SettingsRow layout="stacked" separated={!!attempt()?.userCode || !!attempt()?.url}
@@ -173,7 +173,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
         try { await operation.transaction(attemptPath(active, '/complete'), 'POST', { code: settingsAuthorizationCode(code()) }); }
         catch { throw new Error(t('settings.providers.page.toast.oauthCompleteFailed')); }
         await succeeded(operation);
-      }); }}><Text class="text-foreground">{t('settings.mcp.page.actions.completeAuthorization')}</Text></Button></SettingsRow></If>
+      }); }}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.actions.completeAuthorization')}</Text></Button></SettingsRow></If>
     </SettingsGroup></If>
   </>;
 }

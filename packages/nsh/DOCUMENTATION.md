@@ -104,7 +104,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `appearance*.ts*` / `native-font-projection.ts` / `ios/AppearanceBridge.swift` / `ios/NativeFont*.swift` | 单根 Host 外观同步、固定 Web 字体的版本/SHA 下载注册、字体独立投影与原生 token 应用；合同及 UIKit 边界见 `tests/native-fonts/README.md` |
 | `native-density.ts` | 同一 canonical appearance 的 padding 校验与显式 spacing 几何；当前实际消费者、固定 px/环境边界与 UIKit 未验项见 `tests/appearance-density-contract.md` |
 
-NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页在 Android 使用 `sqrt(padding / 100)`，iOS 再乘 1.06。设置卡片间距、行内纵向留白、共用图标和应用自绘控件使用较大的移动基线。安全区和实测 inset 由各页面继续消费。iOS 宿主从启动设定 1.06 倍字号与行高，Android 使用 `Configuration.fontScale × 1.02` 并响应系统配置变化。两端切换 Host 时保持各自的宿主倍率，Host 字号百分比仍由语义字号消费。
+NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页使用 `sqrt(padding / 100)`，iOS 再乘 1.06，Android 再乘 0.98 以收紧间距。设置卡片间距、行内纵向留白、共用图标和应用自绘控件使用较大的移动基线。安全区和实测 inset 由各页面继续消费。iOS 宿主从启动设定 1.06 倍字号与行高，Android 使用 `Configuration.fontScale × 0.98` 并响应系统配置变化。两端切换 Host 时保持各自的宿主倍率，Host 字号百分比仍由语义字号消费。
 | `transcript-body*.ts*` | 原始 content 顺序、真实 head/tail 的 assistant 行投影、Activity 与内部 process 工具两层折叠 |
 | `ios/ConnectionStore.swift` / `ios/connection-editor.swift` | 原子 Keychain 连接存储、原授权退休与精确 transport tuple -> opaque UUID 映射；旧记录原子补齐后才公开 transportID，损坏/写失败不发布临时身份 |
 | `ios/RuntimeBridge.swift` / `android/.../RuntimeBridge.java` | 同源请求、配对（直连 3s 短超时 + 1.2s headstart 与 Relay 并发竞速，配对成功后复用已握手的 E2EE Relay 隧道并跳过冗余 settings 校验）、凭据、事件流与连接生命周期 |
@@ -396,7 +396,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - 队列首行复用 Web 的消息引用识别。内联附件显示原生图标和文件名，Host 的本地文件 URI 用于将引用路径还原为附件名。首行没有附件引用时保留数量提示。预览只订阅该条 inbox 的 payload。
 - workspace MCP 先打开 `NativeChatMcp`，不直接跳设置；系统 Sheet 真正打开且前台活跃后才读取该目录的 config 与 v2 `mcp.list`，两域独立保留成功结果，关闭不请求。每行开关读取实际 status，不乐观猜 connected；POST 结果未知/ACK 后回读失败时保留待核验状态，刷新只 GET，不自动重发。相同 Host 的关闭/重开或 lease 更换不丢该待核验状态；完整 Chat 销毁/杀进程后的 mutation journal 尚未持久化，不能宣称跨进程恢复。新增动作等待真实 dismiss completion 后进入同目录 `create:true` 的既有 MCP 编辑器。当前 UIKit 只读验收不切换用户 MCP 服务。
 - QuickJS 的 Intl 没有完整 IANA 数据。`schedule.dateContext` 从 captured Host scope 取得 Foundation 真实 offset/transition 表，JS 校验后将其作为 Luxon ZoneLike 交回现有 cron-parser；不切 UTC、不手写 cron 算法，也不猜范围外 offset。运行预览只在四个真实结果和格式化均成功后显示，失败保留完整异常链。该桥是只读本地计算，不创建或修改真实计划。
-- 远程桌面使用独立全屏原生路由，关闭回到原 Chat/Tab。原生层使用 captured Host/generation 的认证直连或同一授权 E2EE Relay WS 子流，JS 不持有 URL 凭据。iOS 和 Android 接收 Host 切到 JPEG 时发出的 `{"type":"transport","transport":"tunnel"}` 通知，在真实 Image 解码后 ACK 并进入可操作状态。NSH 通过这一兼容流接收画面，直连、Relay 和设备输入分别验收。
+- 远程桌面使用独立全屏原生路由，关闭回到原 Chat/Tab。原生层使用 captured Host/generation 的认证直连或同一授权 E2EE Relay WS 子流，JS 不持有 URL 凭据。iOS 和 Android 接收 Host 切到 JPEG 时发出的 `{"type":"transport","transport":"tunnel"}` 通知，画面通过双缓冲原生 `Image` 槽位（`fadeDuration={0}`）在后台槽位完成解码后再原子切换可见槽位、释放旧槽位并发出 ACK，避免每次切帧清空旧图导致闪黑，并在断连/重连/后台时立即清空两槽位。NSH 通过这一兼容流接收画面，直连、Relay 和设备输入分别验收。
 
 ## Wire contracts
 
@@ -503,6 +503,7 @@ iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为
 
 ### iOS 通知与实时活动
 
+- 首次进入已连接实例（`homeSurface().phase === 'connected'`）且处于前台时，按每台设备安装一次的持久化标记检查系统通知权限；若仍为 `notDetermined`，触发一次系统通知权限申请（冷启动早于 `didBecomeActive` 时在收到 `notification.status` 后自动补试）。授权通过后，在当前同一 Host 作用域恢复为活跃时自动检查并在关闭状态下开启 `nativeNotificationsEnabled`，随后刷新通知配置并立即触发 APNs 注册；若用户拒绝系统权限则不改写 Host 偏好。
 - 系统通知开关使用 Host 确认后的设置及系统权限。带 APS 权限的安装包注册设备 token。Host 为 NSH 的 APNs 点击附上连接授权绑定，NSH 只在匹配当前授权且目录可验证后打开会话、助理或计划。前台继续抑制通知横幅。
 - iOS 17 起使用旧版的锁屏和灵动岛界面。NSH 从 Host 实时会话成员及待处理请求生成一条汇总活动，复用旧版五秒启动、状态更新及完成／错误撤下规则。活动 token 由 Swift 写入同一个 Host，后台更新和结束沿用该 Host 的 APNs 通道。
 - 旧版安装包兼容原推送 payload。NSH 需要同时升级 Host 与原生安装包。签名和 Push Relay 配置见 [NSH README](./README.md#ios-通知与实时活动)。

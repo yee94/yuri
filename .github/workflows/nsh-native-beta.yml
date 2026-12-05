@@ -81,7 +81,7 @@ jobs:
       - uses: ./.github/actions/nsh-release-toolchain
         with:
           platform: ios
-      - run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.ts
+      - run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.mjs
       - name: Build and sign the iOS app and Live Activity extension
         env:
           REQUIRE_OTA: ${{ (inputs.release_tag || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}

@@ -86,3 +86,49 @@ it('adopts a confirmed root snapshot without reading, configuring or losing a di
   expect(s.calls).toHaveLength(before); expect(s.controller.state().draft).toEqual({ notifyOnError: true });
   expect(s.controller.value('nativeNotificationsEnabled')).toBe(false); expect(s.controller.value('notifyOnGoals')).toBe(false);
 });
+it('clears stranded busy state and fences old flights when resuming on the same Host after suspension', async () => {
+  let valid = true, finishRead!: (value: NotificationPreferences) => void, finishWrite!: () => void;
+  let reads = 0, writes = 0, synced = 0;
+  const controller = createNotificationPreferencesController({
+    current: () => valid,
+    read: () => {
+      reads++;
+      if (reads === 1) return new Promise(done => { finishRead = done; });
+      return Promise.resolve(notificationPreferences({ nativeNotificationsEnabled: true, notifyOnError: true }));
+    },
+    write: () => { writes++; return new Promise<void>(done => { finishWrite = done; }); },
+    synchronize: async () => { synced++; },
+    changed: () => {},
+  });
+  const firstRefresh = controller.refresh();
+  expect(controller.state().busy).toBe(true);
+  valid = false;
+  valid = true;
+  expect(controller.resume()).toBe(true);
+  expect(controller.state().busy).toBe(false);
+  finishRead(notificationPreferences({ nativeNotificationsEnabled: false }));
+  await firstRefresh;
+  expect(controller.state().snapshot).toBeNull();
+  expect(synced).toBe(0);
+
+  await controller.refresh();
+  expect(controller.state().snapshot).toEqual({ nativeNotificationsEnabled: true, notifyOnError: true });
+  expect(controller.state().busy).toBe(false);
+
+  controller.edit('notifyOnError', false);
+  const interruptedSave = controller.save();
+  expect(controller.state().busy).toBe(true);
+  expect(controller.state().pending).toBe('unknown');
+  valid = false;
+  valid = true;
+  expect(controller.resume()).toBe(true);
+  expect(controller.state().busy).toBe(false);
+  finishWrite();
+  await interruptedSave;
+  expect(writes).toBe(1);
+  await controller.refresh();
+  expect(writes).toBe(1);
+  expect(controller.state().pending).toBeNull();
+  expect(controller.state().busy).toBe(false);
+  expect(controller.state().draft).toEqual({ notifyOnError: false });
+});

@@ -38,9 +38,9 @@ export function SettingsCollectionKV(props: { value: Row; headers?: boolean; dis
             <SettingsRow label={t('settings.mcp.page.env.value')} separated>
               <SettingsTextInput accessibilityLabel={t('settings.mcp.page.env.value')} autoCapitalize="none" autoCorrect={false} value={entry().value} masked={!entry().revealed} onChange={value => set(entry().id, { value })} />
             </SettingsRow>
-            <SettingsRow separated><View class="flex-row flex-wrap justify-end gap-2">
-              <Button class={settingsAction} onPress={() => set(entry().id, { revealed: !entry().revealed })}><Text class="text-foreground">{t(entry().revealed ? 'settings.mcp.page.env.hide' : 'settings.mcp.page.env.show')}</Text></Button>
-              <Button class={settingsAction} onPress={() => entries.set(entries().filter(item => item.id !== entry().id))}><Text class="text-destructive">{t('settings.common.actions.delete')}</Text></Button>
+            <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
+              <Button class={settingsAction} onPress={() => set(entry().id, { revealed: !entry().revealed })}><Text class="text-sm font-medium text-foreground">{t(entry().revealed ? 'settings.mcp.page.env.hide' : 'settings.mcp.page.env.show')}</Text></Button>
+              <Button class={settingsAction} onPress={() => entries.set(entries().filter(item => item.id !== entry().id))}><Text class="text-sm font-medium text-destructive">{t('settings.common.actions.delete')}</Text></Button>
             </View></SettingsRow>
           </SettingsGroup>;
         }}</Each>

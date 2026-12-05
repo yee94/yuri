@@ -92,7 +92,7 @@ export function NativeConnectionEditor(props: NativeConnectionEditorProps) {
             <If when={!!props.onReauthorize}>
               <View class="items-end">
                 <Button testID="connection-editor-reauthorize" class={settingsAction} disabled={disabled()}
-                  onPress={reauthorize}><Text class="text-foreground">{t('mobile.instances.nativeEditor.reauthorize')}</Text></Button>
+                  onPress={reauthorize}><Text class="text-sm font-medium text-foreground">{t('mobile.instances.nativeEditor.reauthorize')}</Text></Button>
               </View>
             </If>
           </SettingsRow>
@@ -101,7 +101,7 @@ export function NativeConnectionEditor(props: NativeConnectionEditorProps) {
       <If when={!!error()}>
         <SettingsField layout="stacked">
           <Text testID="connection-editor-error" role="alert" class="text-sm text-destructive">{error()}</Text>
-          <If when={!baseline()}><Button class={settingsAction} disabled={busy()} onPress={() => { void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+          <If when={!baseline()}><Button class={settingsAction} disabled={busy()} onPress={() => { void load(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
         </SettingsField>
       </If>
     </Scroll>

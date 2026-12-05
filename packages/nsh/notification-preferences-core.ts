@@ -109,12 +109,17 @@ export function createNotificationPreferencesController(input: {
 }) {
   let state: NotificationPreferencesState = { snapshot: null, draft: {}, busy: false, error: null, saved: false, pending: null, syncPending: false };
   let submitted: NotificationPreferences | null = null;
+  let flight = 0;
   const set = (change: Partial<NotificationPreferencesState>) => { if (input.current()) { state = { ...state, ...change }; input.changed(state); } };
-  async function confirm() {
+  async function confirm(turn: number) {
     let snapshot: NotificationPreferences;
     try { snapshot = await input.read(); }
-    catch { set({ error: state.pending === 'acknowledged' ? 'syncPending' : state.pending ? 'saveUnconfirmed' : 'readFailed' }); return; }
-    if (!input.current()) return;
+    catch {
+      if (turn !== flight) return;
+      set({ error: state.pending === 'acknowledged' ? 'syncPending' : state.pending ? 'saveUnconfirmed' : 'readFailed' });
+      return;
+    }
+    if (!input.current() || turn !== flight) return;
     const expected = submitted;
     const matched = !expected || Object.entries(expected).every(([key, value]) => notificationPreferenceValue(snapshot, key as NotificationPreferenceKey) === value);
     const draft = { ...state.draft };
@@ -123,14 +128,15 @@ export function createNotificationPreferencesController(input: {
     set({ snapshot, draft, pending: null, syncPending: true, error: matched ? null : 'saveUnconfirmed' });
     try {
       await input.synchronize(snapshot);
-      if (!input.current()) return;
+      if (!input.current() || turn !== flight) return;
       set({ syncPending: false, saved: !!expected && matched, error: matched ? null : 'saveUnconfirmed' });
-    } catch { set({ error: 'syncPending' }); }
+    } catch { if (turn === flight) set({ error: 'syncPending' }); }
   }
   async function refresh() {
     if (state.busy || !input.current()) return;
+    const turn = ++flight;
     set({ busy: true, saved: false });
-    try { await confirm(); } finally { set({ busy: false }); }
+    try { await confirm(turn); } finally { if (turn === flight) set({ busy: false }); }
   }
   return {
     state: () => state,
@@ -147,20 +153,27 @@ export function createNotificationPreferencesController(input: {
       if (value === notificationPreferenceValue(state.snapshot, key)) delete next[key];
       set({ draft: next, saved: false });
     },
+    resume() {
+      if (!input.current()) return false;
+      flight++;
+      if (state.busy) set({ busy: false });
+      return !state.snapshot || state.pending !== null || state.syncPending;
+    },
     refresh,
     async save() {
       if (state.busy || !input.current() || !state.snapshot) return;
       if (state.pending || state.syncPending) { await refresh(); return; }
       if (!Object.keys(state.draft).length) return;
+      const turn = ++flight;
       submitted = patch(state.draft);
       set({ busy: true, saved: false, error: null, pending: 'unknown' });
       try {
         try { await input.write(submitted); }
-        catch { set({ error: 'saveUnconfirmed' }); return; }
-        if (!input.current()) return;
+        catch { if (turn === flight) set({ error: 'saveUnconfirmed' }); return; }
+        if (!input.current() || turn !== flight) return;
         set({ pending: 'acknowledged' });
-        await confirm();
-      } finally { set({ busy: false }); }
+        await confirm(turn);
+      } finally { if (turn === flight) set({ busy: false }); }
     },
   };
 }

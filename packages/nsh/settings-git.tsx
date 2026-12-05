@@ -4,7 +4,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsActionCompact, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject, settingsRows } from './settings-protocol';
 import { SettingsGitHub } from './settings-github';
 import { SettingsGitCredentials } from './settings-git-credentials';
@@ -145,7 +145,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
     <SettingsFeedback state={state} />
     <SettingsGitHub active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} />
     <If when={state.ready()}>
-      <SettingsGroup label={t('settings.gitIdentities.page.section.title')} actions={<Button testID="settings-git-new" class="min-h-9 flex-row items-center gap-1" onPress={() => openEditor({ page: 'git', create: true })}><Icon name="add" size={16} /><Text class="text-foreground">{t('settings.common.badge.new')}</Text></Button>}>
+      <SettingsGroup label={t('settings.gitIdentities.page.section.title')} actions={<Button testID="settings-git-new" class={`${settingsActionCompact} flex-row gap-1`} onPress={() => openEditor({ page: 'git', create: true })}><Icon name="add" size={16} /><Text class="text-sm font-medium text-foreground">{t('settings.common.badge.new')}</Text></Button>}>
         <If when={hasGlobal()}>
           <SettingsRow label={profileName(global())} description={text(global().userEmail)} onLabelPress={() => openEditor({ page: 'git', entity: 'global' })}>
             <Text class="text-xs text-muted-foreground">{t('settings.agents.sidebar.badge.system')}</Text>

@@ -130,7 +130,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
             <View class="flex-row flex-wrap items-center justify-end gap-2">
               {modelPicker()}
               <SettingsTarget id="summary-ai.test-connection" target={props.target} onReveal={props.onReveal}>
-                <Button class={settingsAction} disabled={busy()} onPress={testConnection}><Text class="text-foreground">{t(state.busy() ? 'settings.yuri.defaults.summary.testingConnection' : 'settings.yuri.defaults.summary.testConnection')}</Text></Button>
+                <Button class={settingsAction} disabled={busy()} onPress={testConnection}><Text class="text-sm font-medium text-foreground">{t(state.busy() ? 'settings.yuri.defaults.summary.testingConnection' : 'settings.yuri.defaults.summary.testConnection')}</Text></Button>
               </SettingsTarget>
             </View>
           </SettingsRow>
@@ -148,7 +148,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
             <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={t(field().label)} multiline
               autoCapitalize="none" autoCorrect={false} inputStyle={{ fontFamily: nativeChatTextStyle('code').fontFamily }}
               disabled={busy()} value={prompts()[field().key]} onChange={value => prompts.set({ ...prompts(), [field().key]: value })} />
-            <View class="items-end"><Button class={settingsAction} disabled={busy()} onPress={() => prompts.set({ ...prompts(), [field().key]: settingsSummaryDefaults[field().key] })}><Text class="text-foreground">{t('settings.common.actions.reset')}</Text></Button></View>
+            <View class="items-end"><Button class={settingsAction} disabled={busy()} onPress={() => prompts.set({ ...prompts(), [field().key]: settingsSummaryDefaults[field().key] })}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.reset')}</Text></Button></View>
           </SettingsRow>
         </SettingsTarget>}</Each>
       </SettingsGroup>

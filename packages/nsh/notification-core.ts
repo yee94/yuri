@@ -61,6 +61,109 @@ export async function requestNotificationEnable(call: NotificationCall): Promise
   return status;
 }
 
+export type NotificationOnboardingStorage = {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+};
+
+export const notificationOnboardingStorageKey = (os: 'ios' | 'android') => `yuri.${os}PushOnboardingAttempted`;
+
+/** Request system notification permission at most once per install after entering a connected instance. */
+export function createNotificationOnboarding(input: {
+  os: string;
+  call: NotificationCall;
+  storage: NotificationOnboardingStorage;
+  active: () => boolean;
+  onAuthorized?: () => void;
+}) {
+  let attempted = false;
+  let pending: Promise<boolean> | null = null;
+  return () => {
+    if (attempted || (input.os !== 'ios' && input.os !== 'android') || !input.active()) return pending ?? Promise.resolve(false);
+    if (pending) return pending;
+    const key = notificationOnboardingStorageKey(input.os);
+    const work = (async () => {
+      try {
+        if (await input.storage.getItem(key) === '1') { attempted = true; return false; }
+        if (!input.active()) return false;
+        const current = notificationStatus(await input.call('notification.status'));
+        if (current.authorization !== 'notDetermined') {
+          attempted = true;
+          await input.storage.setItem(key, '1').catch(() => {});
+          return false;
+        }
+        if (!input.active()) return false;
+        const next = notificationStatus(await input.call('notification.request'));
+        attempted = true;
+        await input.storage.setItem(key, '1').catch(() => {});
+        if (notificationAuthorized(next)) input.onAuthorized?.();
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    pending = work;
+    void work.finally(() => { if (pending === work) pending = null; });
+    return work;
+  };
+}
+
+/**
+ * After onboarding permission is granted, enable `nativeNotificationsEnabled` on the
+ * same connected Host if it is still off, then refresh native configuration so APNs
+ * registers immediately. Survives the brief authority retirement while iOS dismisses
+ * the system permission alert and returns to active.
+ */
+export function createNotificationOnboardingEnable(input: {
+  read: () => Promise<Readonly<{ nativeNotificationsEnabled?: boolean }>>;
+  write: (changes: { nativeNotificationsEnabled: boolean }) => Promise<unknown>;
+  refresh: () => Promise<unknown>;
+  scope: () => NotificationScope | null;
+  active: () => boolean;
+}) {
+  let pendingHostID: string | null = null;
+  let flight: Promise<boolean> | null = null;
+  const isTransient = (error: unknown) => !input.active() || !input.scope()
+    || (error instanceof Error && (error.message === 'notification_stale' || error.message === 'settings_operation_stale'));
+  return {
+    arm(hostID: string) {
+      if (notificationIdentifier(hostID)) pendingHostID = hostID;
+    },
+    clear() { pendingHostID = null; },
+    pending: () => pendingHostID,
+    run(): Promise<boolean> {
+      const targetHostID = pendingHostID;
+      if (!targetHostID || !input.active()) return flight ?? Promise.resolve(false);
+      const currentScope = input.scope();
+      if (!currentScope) return flight ?? Promise.resolve(false);
+      if (currentScope.hostID !== targetHostID) {
+        pendingHostID = null;
+        return Promise.resolve(false);
+      }
+      if (flight) return flight;
+      const work = (async () => {
+        try {
+          const snapshot = await input.read();
+          if (pendingHostID !== targetHostID) return false;
+          if (snapshot.nativeNotificationsEnabled !== true) {
+            await input.write({ nativeNotificationsEnabled: true });
+          }
+          if (pendingHostID !== targetHostID) return false;
+          await input.refresh();
+          if (pendingHostID === targetHostID) pendingHostID = null;
+          return true;
+        } catch (error) {
+          if (pendingHostID === targetHostID && !isTransient(error)) pendingHostID = null;
+          return false;
+        }
+      })();
+      flight = work;
+      void work.finally(() => { if (flight === work) flight = null; });
+      return work;
+    },
+  };
+}
+
 export type NotificationLiveEvent = {
   origin: 'live'; scope: NotificationScope; eventID: string; kind: NotificationKind; target?: NotificationTarget;
 };

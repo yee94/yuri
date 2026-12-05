@@ -291,15 +291,15 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
         </SettingsRow>
       </SettingsGroup>
       <SettingsGroup label={t('settings.providers.custom.modelsCount', { count: models().length })}>
-        <SettingsRow>
+        <SettingsRow layout="stacked">
           <View class="flex-row flex-wrap justify-end gap-2">
-            <Button class={settingsAction} disabled={creationLocked()} onPress={() => { void fetchModels(); }}><Text class="text-foreground">{t('settings.providers.custom.fetchModels')}</Text></Button>
-            <Button testID="settings-provider-add-model" class={settingsAction} disabled={createLocked()} onPress={() => { if (!state.current() || createLocked()) return; editingID.set(null); edit.set(newModel()); }}><Text class="text-foreground">{t('settings.providers.custom.addModel')}</Text></Button>
+            <Button class={settingsAction} disabled={creationLocked()} onPress={() => { void fetchModels(); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.custom.fetchModels')}</Text></Button>
+            <Button testID="settings-provider-add-model" class={settingsAction} disabled={createLocked()} onPress={() => { if (!state.current() || createLocked()) return; editingID.set(null); edit.set(newModel()); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.custom.addModel')}</Text></Button>
           </View>
         </SettingsRow>
         <Each of={models()} key={model => model.id}>{model => <SettingsRow separated label={model().name || model().id} description={model().name ? model().id : undefined}
           labelDisabled={createLocked()} onLabelPress={() => { if (!state.current() || createLocked()) return; editingID.set(model().id); edit.set({ ...model() }); }}>
-          <Button class={settingsAction} accessibilityLabel={t('settings.providers.custom.removeModel')} disabled={createLocked()} onPress={() => { if (!state.current() || createLocked()) return; models.set(models().filter(item => item.id !== model().id)); }}><Text class="text-foreground">−</Text></Button>
+          <Button class={settingsAction} accessibilityLabel={t('settings.providers.custom.removeModel')} disabled={createLocked()} onPress={() => { if (!state.current() || createLocked()) return; models.set(models().filter(item => item.id !== model().id)); }}><Text class="text-sm font-medium text-foreground">−</Text></Button>
         </SettingsRow>}</Each>
       </SettingsGroup>
     </If>
@@ -312,9 +312,9 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       <SettingsGroup label={t('settings.providers.custom.modelsCount', { count: providerModels().filter(([id]) => isAdded(id)).length })}>
         <SettingsRow layout="flush"><SettingsTextInput fullWidth testID="settings-provider-filter" accessibilityLabel={t('settings.providers.page.models.filterPlaceholder')}
           placeholder={t('settings.providers.page.models.filterPlaceholder')} bordered inputStyle={{ textAlign: 'left' }} value={filter()} onChange={next => filter.set(next)} /></SettingsRow>
-        <SettingsRow separated><View class="flex-row flex-wrap justify-end gap-2">
-          <Button testID="settings-provider-add-all" class={settingsAction} disabled={state.busy() || removalStarted() || providerModels().every(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), true); }}><Text class="text-foreground">{t('settings.providers.custom.addAllModels')}</Text></Button>
-          <Button class={settingsAction} disabled={state.busy() || removalStarted() || !providerModels().some(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), false); }}><Text class="text-foreground">{t('settings.providers.models.removeAll')}</Text></Button>
+        <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
+          <Button testID="settings-provider-add-all" class={settingsAction} disabled={state.busy() || removalStarted() || providerModels().every(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), true); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.custom.addAllModels')}</Text></Button>
+          <Button class={settingsAction} disabled={state.busy() || removalStarted() || !providerModels().some(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), false); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.models.removeAll')}</Text></Button>
         </View></SettingsRow>
         <Each of={visibleModels()} key={pair => pair[0]}>{pair => <SettingsRow separated layout="stacked">
           <View class="flex-row items-center gap-2">
@@ -323,15 +323,15 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
               <Text class="text-xs text-muted-foreground">{pair()[0]}</Text>
               <Text class="text-xs text-muted-foreground">{modelDetails(pair()[1])}</Text>
             </Button>
-            <Button testID={`settings-provider-toggle-${pair()[0]}`} class={settingsAction} disabled={state.busy() || removalStarted()} accessibilityLabel={t(isAdded(pair()[0]) ? 'settings.providers.custom.removeModel' : 'settings.providers.custom.addModel')} onPress={() => { void setAdded([pair()[0]], !isAdded(pair()[0])); }}><Text class="text-foreground">{isAdded(pair()[0]) ? '−' : '+'}</Text></Button>
+            <Button testID={`settings-provider-toggle-${pair()[0]}`} class={settingsAction} disabled={state.busy() || removalStarted()} accessibilityLabel={t(isAdded(pair()[0]) ? 'settings.providers.custom.removeModel' : 'settings.providers.custom.addModel')} onPress={() => { void setAdded([pair()[0]], !isAdded(pair()[0])); }}><Text class="text-sm font-medium text-foreground">{isAdded(pair()[0]) ? '−' : '+'}</Text></Button>
           </View>
         </SettingsRow>}</Each>
         <If when={!visibleModels().length}><SettingsRow separated description={t('settings.providers.page.models.noModelsMatchFilter')} /></If>
-        <If when={!!removedModel() && !isAdded(removedModel())}><SettingsRow separated description={t('settings.providers.models.removed', { name: removedModel() })}><Button class={settingsAction} disabled={state.busy() || removalStarted()} onPress={() => { void setAdded([removedModel()], true); }}><Text class="text-foreground">{t('settings.providers.models.undo')}</Text></Button></SettingsRow></If>
+        <If when={!!removedModel() && !isAdded(removedModel())}><SettingsRow separated description={t('settings.providers.models.removed', { name: removedModel() })}><Button class={settingsAction} disabled={state.busy() || removalStarted()} onPress={() => { void setAdded([removedModel()], true); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.models.undo')}</Text></Button></SettingsRow></If>
       </SettingsGroup>
-      <If when={modelSaved()}><Button class={settingsAction} onPress={() => { void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+      <If when={modelSaved()}><Button class={settingsAction} onPress={() => { void load(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
       <If when={!!removalHint()}><Text testID="settings-provider-delete-hint" class="text-sm text-muted-foreground">{removalHint()}</Text></If>
-      <If when={removalMetadataFailed() || removalSnapshot()?.environment === true}><Button testID="settings-provider-delete-metadata-retry" class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(loadRemoval); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+      <If when={removalMetadataFailed() || removalSnapshot()?.environment === true}><Button testID="settings-provider-delete-metadata-retry" class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(loadRemoval); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
     </If>
     <Sheet testID="settings-provider-model-sheet" open={!!edit()} closeOnSwipe={!state.busy()} closeOnEscape={!state.busy()} closeOnBackdropPress={!state.busy()} onOpenChange={event => { if (!event.open && !state.busy()) edit.set(null); }} popupClass="bg-background" detents={[.85, 1]}>
       <SettingsEditorSheetHeader title={t('settings.providers.custom.editModel')} onClose={() => { if (!state.busy()) edit.set(null); }} closeDisabled={state.busy()}

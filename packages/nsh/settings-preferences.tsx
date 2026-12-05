@@ -684,7 +684,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
           <Each of={fields.filter(field => field.id === id())}>{field => <>
             <If when={field().consumer === 'device-cache'}><SettingsRow separated={index() > 0} label={t(field().title)}
                description={t('settings.yuri.visual.transcriptCache.description')}>
-               <Button testID="settings-transcript-cache-clear" class={settingsAction} disabled={cacheDisabled()} onPress={() => { void requestCacheClear(); }}><Text class="text-foreground">{t('settings.yuri.visual.transcriptCache.action')}</Text></Button>
+               <Button testID="settings-transcript-cache-clear" class={settingsAction} disabled={cacheDisabled()} onPress={() => { void requestCacheClear(); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.visual.transcriptCache.action')}</Text></Button>
             </SettingsRow></If>
             <If when={field().consumer !== 'device-cache' && !hasPreferenceChoicePresentation(field().key)}>
               <If when={field().kind === 'boolean' && (field().key !== 'iosNativeUiEnabled' || !!iosPreference())} else={

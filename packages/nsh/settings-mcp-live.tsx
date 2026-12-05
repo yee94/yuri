@@ -25,7 +25,7 @@ export function SettingsMcpLive(props: { name: string; directory?: string; disab
       <If when={!!status()}><SettingsRow><SettingsValue>{status()}</SettingsValue></SettingsRow></If>
       <Each of={['connect', 'disconnect'] as const}>{(action, index) => <SettingsRow separated={!!status() || index() > 0}>
         <Button class={settingsAction} disabled={props.disabled || state.busy() || !state.ready()} onPress={() => { void state.perform(async operation => { await operation.transaction(`/api/experimental/mcp/${encodeURIComponent(props.name)}/${action()}${location}`, 'POST'); await snapshot(operation); }); }}>
-          <Text class="text-foreground">{t(action() === 'connect' ? 'settings.mcp.page.actions.connect' : 'settings.mcp.page.actions.disconnect')}</Text>
+          <Text class="text-sm font-medium text-foreground">{t(action() === 'connect' ? 'settings.mcp.page.actions.connect' : 'settings.mcp.page.actions.disconnect')}</Text>
         </Button>
       </SettingsRow>}</Each>
     </SettingsGroup>

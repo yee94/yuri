@@ -86,7 +86,7 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string; r
         return <SettingsTarget id={blockTargets[block()]} target={props.target} onReveal={navigation.reveal}>
           <SettingsGroup testID={`magic-block-${block()}`} label={label()} description={nativeMagicDescriptions[id()]} actions={<>
             <Button testID={`magic-reset-${block()}`} class={settingsAction} disabled={disabled() || !overridden()} onPress={() => { void editor.reset(id()); }}>
-              <Text class="text-foreground">{t('settings.magicPrompts.page.actions.resetToDefault')}</Text>
+              <Text class="text-sm font-medium text-foreground">{t('settings.magicPrompts.page.actions.resetToDefault')}</Text>
             </Button>
             <SettingsConfirmButton testID={`magic-save-${block()}`} label={t('settings.magicPrompts.page.actions.save')} disabled={disabled() || !dirty() || invalid()} onPress={() => { void editor.save(id()); }} />
           </>}>

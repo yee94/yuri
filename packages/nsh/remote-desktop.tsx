@@ -1,10 +1,10 @@
-import { cleanup, effect, host, Image, keyboardFrame, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, type GestureResponderEvent, type InputRef, type TouchPoint, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, effect, host, Image, keyboardFrame, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, type GestureResponderEvent, type InputRef, type TouchPoint, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { native } from './runtime';
 import { createDesktopGestures, type DesktopTransform, type DesktopViewport } from '../ui/src/lib/remote-desktop/gestures';
-import { createRemoteDesktopSession, remoteDesktopMessageKey, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
+import { createRemoteDesktopFrameBuffer, createRemoteDesktopSession, remoteDesktopMessageKey, type RemoteDesktopFrameSlot, type RemoteDesktopState } from './remote-desktop-core';
 import {
   decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, remoteDesktopBarCenter, remoteDesktopBarNearest, remoteDesktopBarVertical,
   remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea, type RemoteDesktopBarPlace, type RemoteDesktopPoint,
@@ -30,6 +30,17 @@ function remember(key: string, value: string) {
 /** Mount in a full-screen native route, above the retained source tab/chat. No WebView. */
 export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; onClose: () => void }) {
   const state = signal<RemoteDesktopState>({ phase: 'connecting' });
+  const frameBuffer = createRemoteDesktopFrameBuffer();
+  const slotSources = [signal<string | undefined>(undefined), signal<string | undefined>(undefined)] as const;
+  const visibleSlot = signal<RemoteDesktopFrameSlot | undefined>(undefined);
+  const activeSlot = signal<RemoteDesktopFrameSlot | undefined>(undefined);
+  const syncFrameBuffer = () => {
+    const current = frameBuffer.state;
+    slotSources[0].set(current.slots[0]?.source);
+    slotSources[1].set(current.slots[1]?.source);
+    visibleSlot.set(current.visible);
+    activeSlot.set(current.visible ?? current.loading);
+  };
   const mode = signal<'drag' | 'cursor'>('drag'), keyboard = signal(false), draft = signal('');
   const rotation = signal(0), size = signal({ width: 1, height: 1 }), region = signal({ width: 1, height: 1 });
   const transform = signal<DesktopTransform>({ scale: 1, x: 0, y: 0 });
@@ -55,7 +66,11 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
         viewport = { ...viewport, remoteWidth: value.frame.width, remoteHeight: value.frame.height };
         if (!sameAspect && !pointers.size) gestures.reset();
       }
-      state.set(value);
+      batch(() => {
+        frameBuffer.push(value.frame);
+        syncFrameBuffer();
+        state.set(value);
+      });
     },
   });
   const gestures = createDesktopGestures({
@@ -175,7 +190,18 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     draft.set('');
     sendText(value);
   }
-  function frameLoaded(frame: RemoteDesktopFrame) { void session.decoded(frame); }
+  function slotLoaded(slot: RemoteDesktopFrameSlot) {
+    const loaded = frameBuffer.loaded(slot);
+    if (!loaded) return;
+    batch(syncFrameBuffer);
+    void session.decoded(loaded);
+  }
+  function slotFailed(slot: RemoteDesktopFrameSlot) {
+    const failed = frameBuffer.failed(slot);
+    if (!failed) return;
+    batch(syncFrameBuffer);
+    session.decodeFailed(failed);
+  }
 
   const barButtonStyle = { width: barButton, height: barButton };
   return <View testID="remote-desktop-page" class="flex-1 overflow-hidden" style={{ backgroundColor: '#000000' }} ref={value => { root = value; }}
@@ -201,10 +227,14 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
             onTouchStart={touchStart} onTouchMove={touchMove} onTouchEnd={event => touchEnd(event)} onTouchCancel={event => touchEnd(event, true)}
             onResponderTerminate={() => { pointers.clear(); gestures.cancel(); }}>
             <View style={{ pointerEvents: 'none', position: 'absolute', width: region().width, height: region().height, transformOrigin: 'top left', transitionProperty: 'transform', transitionDuration: settling() && !reduceMotion() ? 180 : 0, transitionTimingFunction: 'ease-out', transform: [{ translateX: transform().x }, { translateY: transform().y }, { scale: transform().scale }] }}>
-              <Each of={state().frame ? [state().frame!] : []} key={frame => `${frame.owner}:${frame.id}`}>{frame =>
-                <Image testID="remote-desktop-frame" src={frame().source} accessibilityLabel={t('remoteDesktop.screen')} style={{ width: region().width, height: region().height, objectFit: 'contain' }}
-                  onLoad={() => frameLoaded(frame())} onError={() => session.decodeFailed(frame())} />
-              }</Each>
+              <Image testID={activeSlot() === 0 ? 'remote-desktop-frame' : undefined} src={slotSources[0]()} fadeDuration={0}
+                accessible={activeSlot() === 0} accessibilityLabel={activeSlot() === 0 ? t('remoteDesktop.screen') : undefined}
+                style={{ position: 'absolute', left: 0, top: 0, width: region().width, height: region().height, objectFit: 'contain', opacity: visibleSlot() === 0 ? 1 : 0 }}
+                onLoad={() => slotLoaded(0)} onError={() => slotFailed(0)} />
+              <Image testID={activeSlot() === 1 ? 'remote-desktop-frame' : undefined} src={slotSources[1]()} fadeDuration={0}
+                accessible={activeSlot() === 1} accessibilityLabel={activeSlot() === 1 ? t('remoteDesktop.screen') : undefined}
+                style={{ position: 'absolute', left: 0, top: 0, width: region().width, height: region().height, objectFit: 'contain', opacity: visibleSlot() === 1 ? 1 : 0 }}
+                onLoad={() => slotLoaded(1)} onError={() => slotFailed(1)} />
             </View>
           </View>
           <If when={!live()}><View testID="remote-desktop-status" class="absolute inset-0 p-6 gap-3 items-center justify-center" style={{ backgroundColor: '#000000', pointerEvents: 'box-none' }}>

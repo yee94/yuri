@@ -6,6 +6,12 @@ export type RemoteDesktopInput =
   | { type: 'key'; key: string }
   | { type: 'release' };
 export type RemoteDesktopFrame = { owner: string; id: number; source: string; width: number; height: number };
+export type RemoteDesktopFrameSlot = 0 | 1;
+export type RemoteDesktopFrameBufferState = {
+  slots: readonly [RemoteDesktopFrame | undefined, RemoteDesktopFrame | undefined];
+  visible?: RemoteDesktopFrameSlot;
+  loading?: RemoteDesktopFrameSlot;
+};
 export type RemoteDesktopState = {
   phase: 'connecting' | 'live' | 'closed' | 'paused';
   code?: string;
@@ -124,6 +130,39 @@ export function createRemoteDesktopSession(options: {
       if (current(frame.owner) && state.frame === frame) { stop(); publish({ phase: 'closed', code: 'connection_failed' }); }
     },
     dispose() { if (disposed) return; disposed = true; active = false; unsubscribe(); stop(); },
+  };
+}
+
+/** Double-buffers decoded desktop frames so the previous image stays visible while the next JPEG decodes. */
+export function createRemoteDesktopFrameBuffer() {
+  let state: RemoteDesktopFrameBufferState = { slots: [undefined, undefined] };
+  const set = (next: RemoteDesktopFrameBufferState) => { state = next; return state; };
+  return {
+    get state() { return state; },
+    push(frame?: RemoteDesktopFrame): RemoteDesktopFrameBufferState {
+      if (!frame) return set({ slots: [undefined, undefined] });
+      if (state.loading !== undefined && state.slots[state.loading] === frame) return state;
+      if (state.visible !== undefined && state.slots[state.visible] === frame) return state;
+      const target: RemoteDesktopFrameSlot = state.visible === 0 ? 1 : 0;
+      const slots: [RemoteDesktopFrame | undefined, RemoteDesktopFrame | undefined] = [state.slots[0], state.slots[1]];
+      slots[target] = frame;
+      return set({ slots, visible: state.visible, loading: target });
+    },
+    loaded(slot: RemoteDesktopFrameSlot): RemoteDesktopFrame | undefined {
+      if (state.loading !== slot) return undefined;
+      const frame = state.slots[slot];
+      if (!frame) return undefined;
+      const slots: [RemoteDesktopFrame | undefined, RemoteDesktopFrame | undefined] = slot === 0 ? [frame, undefined] : [undefined, frame];
+      set({ slots, visible: slot });
+      return frame;
+    },
+    failed(slot: RemoteDesktopFrameSlot): RemoteDesktopFrame | undefined {
+      if (state.loading !== slot) return undefined;
+      const frame = state.slots[slot];
+      if (!frame) return undefined;
+      set({ slots: [undefined, undefined] });
+      return frame;
+    },
   };
 }
 
