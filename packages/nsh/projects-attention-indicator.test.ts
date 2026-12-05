@@ -10,11 +10,12 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(path.join(root, 'projects-attention-indicator.tsx'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
 type Node = { type: string | ((props: Record<string, unknown>) => Node); props: Record<string, unknown>; children: Node[] };
-function fixture() {
-  const exports: { ProjectsSessionIndicator?: (props: { indicator: MobileSessionIndicator; sessionID: string }) => Node } = {};
+function fixture(options?: { lifecycle?: string; reduceMotion?: boolean; motionInFlight?: boolean }) {
+  const exports: { ProjectsSessionIndicator?: (props: { indicator: MobileSessionIndicator; sessionID: string; active?: boolean }) => Node } = {};
   const colors: Record<string, string> = { border: '#111111', 'muted-foreground': '#777777', destructive: '#ee1111' };
-  const imports: Record<string, unknown> = { nsh: { Image: 'Image', View: 'View', token: (name: string) => colors[name], colorScheme: () => 'dark' },
+  const imports: Record<string, unknown> = { nsh: { Image: 'Image', View: 'View', token: (name: string) => colors[name], colorScheme: () => 'dark', lifecycle: () => options?.lifecycle ?? 'active', reduceMotion: () => options?.reduceMotion ?? false },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './appearance': { nativeAgentPaletteTokens: () => ({ '--status-warning': '#cccc11', '--status-info': '#1111ee' }) },
+    './glass-surface': { androidMotionInFlight: () => options?.motionInFlight ?? false },
     '../ui/src/lib/theme/themes/yuri-2-dark.json': { colors: { status: {} } }, '../ui/src/lib/theme/themes/yuri-2-light.json': { colors: { status: {} } },
   };
   const If = (props: Record<string, unknown>) => props.when ? props.children : props.else;
@@ -22,7 +23,7 @@ function fixture() {
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, React, If });
   const collect = (node: Node | Node[] | undefined): Node[] => !node ? [] : Array.isArray(node) ? node.flatMap(collect)
     : typeof node.type === 'function' ? collect(node.type(node.props)) : [node, ...node.children.flatMap(collect)];
-  return (indicator: MobileSessionIndicator) => collect(exports.ProjectsSessionIndicator!({ indicator, sessionID: 'root' }));
+  return (indicator: MobileSessionIndicator, active?: boolean) => collect(exports.ProjectsSessionIndicator!({ indicator, sessionID: 'root', active }));
 }
 describe('native Projects Web indicator parity without an engine', () => {
   it('uses the real question/shield artwork, semantic status colors and existing accessible labels', () => {
@@ -47,6 +48,12 @@ describe('native Projects Web indicator parity without an engine', () => {
     expect(unread.props.style).toMatchObject({ width: 5, height: 5, backgroundColor: '#1111ee', opacity: 1 });
     const idle = render('idle'); expect(idle[0].props.accessibilityLabel).toBeUndefined();
     expect(idle.find(node => node.props.class === 'rounded-full')!.props.style).toMatchObject({ width: 5, height: 5, backgroundColor: '#777777', opacity: .35 });
+  });
+  it('stops spinning when inactive, backgrounded, reduced-motion, or during Android motion', () => {
+    expect(fixture()('running', false).some(node => node.props.class === 'animate-spin')).toBe(false);
+    expect(fixture({ lifecycle: 'background' })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
+    expect(fixture({ reduceMotion: true })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
+    expect(fixture({ motionInFlight: true })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
   });
   it('reuses translated labels in every one of the ten shipped languages', async () => {
     const locales = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];

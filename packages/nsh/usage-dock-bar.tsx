@@ -488,7 +488,7 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
       height,
       borderRadius: isIos ? 2 : 1.5,
       backgroundImage: `linear-gradient(180deg, ${v.barTop}, ${v.barBottom})`,
-      opacity: entered() ? (props.selected ? 1 : 0.94) : 0,
+      opacity: entered() ? 1 : 0,
       transformOrigin: '50% 100%',
       transform: [{ scaleY }],
       ...(reduceMotion()

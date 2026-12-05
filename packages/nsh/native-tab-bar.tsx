@@ -91,13 +91,14 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
           const seed = props.avatar?.index === index ? props.avatar.seed : undefined;
           return seed ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed, eyeColor())) : undefined;
         });
+        const mutedForeground = () => `color-mix(in srgb, ${token('foreground')} 55%, transparent)`;
         return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={selected()}
            style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent' }}
           onPress={() => props.onChange(index)}>
-          <If when={!!avatar()} else={<View style={{ opacity: selected() ? 1 : 0.55 }}><Icon name={item.glyph} size={bar.iconSize} color={String(token('foreground'))} /></View>}>
+          <If when={!!avatar()} else={<Icon name={item.glyph} size={bar.iconSize} color={String(token('foreground'))} opacity={selected() ? undefined : 0.55} />}>
              <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />
           </If>
-          <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: selected() ? '600' : '500', color: token('foreground'), opacity: selected() ? 1 : 0.55, numberOfLines: 1 }}>{item.title}</Text>
+          <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: selected() ? '600' : '500', color: selected() ? token('foreground') : mutedForeground(), numberOfLines: 1 }}>{item.title}</Text>
         </Button>;
       })}
     </View>
