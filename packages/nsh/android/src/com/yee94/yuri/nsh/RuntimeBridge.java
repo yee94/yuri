@@ -59,6 +59,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     private static final int RESPONSE_LIMIT = 32 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT = 20000;
+    private static final int PAIRING_DIRECT_PROBE_TIMEOUT_MS = 3000;
+    private static final int PAIRING_RELAY_PROBE_TIMEOUT_MS = 15000;
+    private static final long PAIRING_RELAY_HEADSTART_MS = 1200L;
     /** iOS TerminalTransportWire.responseLimit / inputLimit. */
     private static final int TERMINAL_LIMIT = 65536;
     /** iOS VoiceRecognitionWire fileLimit / responseLimit. */
@@ -766,8 +769,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private RuntimeBridgeHttp.Response readDirect(String url, String method, Map<String, String> headers, byte[] body,
             int limit, int timeout, java.util.function.Consumer<java.net.Socket> onSocket) throws java.io.IOException {
         java.util.concurrent.atomic.AtomicReference<java.net.Socket> opened = new java.util.concurrent.atomic.AtomicReference<>();
+        int connectTimeout = Math.min(CONNECT_TIMEOUT, Math.max(1, timeout));
         try {
-            return RuntimeBridgeHttp.read(url, method, headers, body, limit, CONNECT_TIMEOUT, timeout, socket -> {
+            return RuntimeBridgeHttp.read(url, method, headers, body, limit, connectTimeout, timeout, socket -> {
                 opened.set(socket);
                 trackDirectSocket(socket);
                 if (onSocket != null) onSocket.accept(socket);
@@ -2052,72 +2056,14 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         String url;
         ConnectionEditorRelay relay = null;
         RelayTunnel pairingTunnel = null;
+        boolean invalidated = false;
         try {
             if (!pairing.isEmpty()) {
                 if (pairing.length() > 16384) throw new RuntimeBridgeFailure("invalid_pairing", "无效的配对链接");
                 PairingPayload payload = PairingPayload.parse(pairing);
-                ConnectionEditorConnection chosen = null;
-                Exception lastFailure = null;
-                for (Map<String, Object> candidate : payload.candidates) {
-                    checkAttempt(attempt, scope);
-                    ConnectionEditorRelay configuration = null;
-                    RelayTunnel transport = null;
-                    String endpoint;
-                    if ("relay".equals(candidate.get("type"))) {
-                        Object address = candidate.get("relayUrl");
-                        Object server = candidate.get("serverId");
-                        Object key = candidate.get("hostEncPubJwk");
-                        Map<String, Object> jwk = RuntimeBridgeJson.object(key);
-                        if (!(address instanceof String) || !(server instanceof String) || jwk == null) {
-                            throw new RuntimeBridgeFailure("invalid_pairing", "无效的 Relay 配对信息");
-                        }
-                        Map<String, String> flattened = new LinkedHashMap<>();
-                        for (Map.Entry<String, Object> entry : jwk.entrySet()) {
-                            if (!(entry.getValue() instanceof String)) throw new RuntimeBridgeFailure("invalid_pairing", "无效的 Relay 配对信息");
-                            flattened.put(entry.getKey(), (String) entry.getValue());
-                        }
-                        String canonical = ConnectionEditorRelay.canonicalAddress((String) address);
-                        configuration = new ConnectionEditorRelay(canonical, (String) server, flattened);
-                        transport = new RelayTunnel(canonical, (String) server, flattened);
-                        pairingTunnels.add(transport);
-                        if (destroyed) closePairingTunnel(transport);
-                        // Routing placeholder only; the Relay never dials an HTTP origin.
-                        endpoint = "https://relay.invalid";
-                    } else {
-                        Object type = candidate.get("type");
-                        Object address = candidate.get("url");
-                        if (!("lan".equals(type) || "tunnel".equals(type)) || !(address instanceof String)) continue;
-                        endpoint = ConnectionEditorRecords.origin((String) address);
-                    }
-                    ConnectionEditorConnection temporary = new ConnectionEditorConnection("", "", endpoint, "", 0,
-                        configuration, null, null, null);
-                    try {
-                        HostLease.JsonResponse health = exchange(
-                            makeRequest("/health", temporary, "GET", null, false), temporary, transport, attempt, scope);
-                        if (health.status != 200) {
-                            throw new RuntimeBridgeFailure("host_unavailable", "Host 健康检查失败 (" + health.status + ")");
-                        }
-                        if (payload.expectedServer != null) {
-                            Map<String, Object> object = RuntimeBridgeJson.object(health.body);
-                            Object server = object == null ? null : object.get("serverId");
-                            if (!payload.expectedServer.equals(server)) {
-                                throw new RuntimeBridgeFailure("host_mismatch", "Host 身份与配对链接不一致");
-                            }
-                        }
-                        chosen = temporary;
-                        pairingTunnel = transport;
-                        break;
-                    } catch (Exception failure) {
-                        closePairingTunnel(transport);
-                        checkAttempt(attempt, scope);
-                        if (failure instanceof RuntimeHostScopeFailure) throw failure;
-                        lastFailure = failure;
-                    }
-                }
-                if (chosen == null) {
-                    if (lastFailure != null) throw lastFailure;
-                    throw new RuntimeBridgeFailure("pairing_unreachable", "所有配对地址均无法连接，请检查 Host 与网络后重试");
-                }
+                PairingProbeWinner winner = selectPairingCandidate(payload, attempt, scope);
+                ConnectionEditorConnection chosen = winner.connection;
+                pairingTunnel = winner.tunnel;
                 url = chosen.url;
                 relay = chosen.relay;
                 // Probe candidates before redeeming. A lost redemption response is ambiguous
@@ -2132,6 +2078,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 HostLease.JsonResponse response = exchange(
                     makeRequest("/api/client-auth/pairing/redeem", chosen, "POST", redeem, true), chosen,
                     pairingTunnel, attempt, scope);
+                if (response.status == 410) {
+                    throw new RuntimeBridgeFailure("pairing_expired", "配对链接已过期，请在 Host 重新生成");
+                }
                 Map<String, Object> body = RuntimeBridgeJson.object(response.body);
                 Object credential = body == null ? null : body.get("clientToken");
                 if (response.status != 200 || !(credential instanceof String) || ((String) credential).isEmpty()) {
@@ -2140,7 +2089,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 token = (String) credential;
                 Map<String, Object> server = body == null ? null : RuntimeBridgeJson.object(body.get("server"));
                 Object serverLabel = server == null ? null : server.get("label");
-                if (serverLabel instanceof String) label = (String) serverLabel;
+                String trimmedServerLabel = serverLabel instanceof String ? ((String) serverLabel).trim() : "";
+                if (!payload.label.isEmpty()) label = payload.label;
+                else if (!trimmedServerLabel.isEmpty()) label = trimmedServerLabel;
             } else {
                 url = ConnectionEditorRecords.origin(string(input, "url"));
                 Object password = args.get("password");
@@ -2163,14 +2114,15 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                     }
                     token = (String) credential;
                 }
+                ConnectionEditorConnection candidate = new ConnectionEditorConnection("", label, url, token, 0, relay, null, null, null);
+                HostLease.JsonResponse settings = exchange(
+                    makeRequest("/api/config/settings", candidate, "GET", null, false), candidate, pairingTunnel, attempt, scope);
+                checkAttempt(attempt, scope);
+                if (settings.status != 200) {
+                    throw new RuntimeBridgeFailure("host_unavailable", "无法访问设备 (" + settings.status + ")，请检查连接授权");
+                }
             }
-            ConnectionEditorConnection candidate = new ConnectionEditorConnection("", label, url, token, 0, relay, null, null, null);
-            HostLease.JsonResponse settings = exchange(
-                makeRequest("/api/config/settings", candidate, "GET", null, false), candidate, pairingTunnel, attempt, scope);
             checkAttempt(attempt, scope);
-            if (settings.status != 200) {
-                throw new RuntimeBridgeFailure("host_unavailable", "无法访问设备 (" + settings.status + ")，请检查连接授权");
-            }
             // Persist only after validation succeeds; a failed write keeps the previous selection.
             if (editingID != null && editingVersion != null) {
                 String finalLabel = args.get("label") instanceof String ? (String) args.get("label") : label;
@@ -2178,16 +2130,318 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             } else {
                 store.save(url, token, label, relay);
             }
+            ConnectionEditorConnection selected = store.selected();
+            invalidated = editingID == null || (selected != null && selected.id.equals(editingID));
+            if (invalidated) {
+                stop();
+                // Adopt the already-established E2EE Relay tunnel so the first post-pairing
+                // refresh reuses it instead of tearing down and re-handshaking.
+                if (pairingTunnel != null && relay != null) {
+                    boolean adopted = false;
+                    synchronized (stateLock) {
+                        if (!destroyed) {
+                            ConnectionEditorConnection current = store.selected();
+                            if (current != null && relay.equals(current.relay) && !tunnels.containsKey(relay.scope())) {
+                                tunnels.put(relay.scope(), pairingTunnel);
+                                pairingTunnels.remove(pairingTunnel);
+                                adopted = true;
+                            }
+                        }
+                    }
+                    if (adopted) pairingTunnel = null;
+                }
+            }
         } finally {
             closePairingTunnel(pairingTunnel);
         }
-        ConnectionEditorConnection selected = store.selected();
-        boolean invalidated = editingID == null || (selected != null && selected.id.equals(editingID));
-        if (invalidated) stop();
         retryAuthorizationRetirementsBlocking();
         Map<String, Object> value = snapshot();
         value.put("runtimeInvalidated", invalidated);
         return value;
+    }
+
+    private static final class PairingCandidate {
+        final ConnectionEditorConnection connection;
+        final ConnectionEditorRelay relay;
+
+        PairingCandidate(ConnectionEditorConnection connection, ConnectionEditorRelay relay) {
+            this.connection = connection;
+            this.relay = relay;
+        }
+    }
+
+    private static final class PairingProbeWinner {
+        final ConnectionEditorConnection connection;
+        final RelayTunnel tunnel;
+
+        PairingProbeWinner(ConnectionEditorConnection connection, RelayTunnel tunnel) {
+            this.connection = connection;
+            this.tunnel = tunnel;
+        }
+    }
+
+    private PairingProbeWinner selectPairingCandidate(PairingPayload payload, int attempt, int scope) throws Exception {
+        List<PairingCandidate> directList = new ArrayList<>();
+        List<PairingCandidate> relayList = new ArrayList<>();
+        for (Map<String, Object> candidate : payload.candidates) {
+            if ("relay".equals(candidate.get("type"))) {
+                Object address = candidate.get("relayUrl");
+                Object server = candidate.get("serverId");
+                Object key = candidate.get("hostEncPubJwk");
+                Map<String, Object> jwk = RuntimeBridgeJson.object(key);
+                if (!(address instanceof String) || !(server instanceof String) || jwk == null) {
+                    throw new RuntimeBridgeFailure("invalid_pairing", "无效的 Relay 配对信息");
+                }
+                Map<String, String> flattened = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> entry : jwk.entrySet()) {
+                    if (!(entry.getValue() instanceof String)) throw new RuntimeBridgeFailure("invalid_pairing", "无效的 Relay 配对信息");
+                    flattened.put(entry.getKey(), (String) entry.getValue());
+                }
+                String canonical = ConnectionEditorRelay.canonicalAddress((String) address);
+                ConnectionEditorRelay configuration = new ConnectionEditorRelay(canonical, (String) server, flattened);
+                // Routing placeholder only; the Relay never dials an HTTP origin.
+                ConnectionEditorConnection temporary = new ConnectionEditorConnection("", "", "https://relay.invalid", "", 0,
+                    configuration, null, null, null);
+                relayList.add(new PairingCandidate(temporary, configuration));
+            } else {
+                Object type = candidate.get("type");
+                Object address = candidate.get("url");
+                if (!("lan".equals(type) || "tunnel".equals(type)) || !(address instanceof String)) continue;
+                String endpoint = ConnectionEditorRecords.origin((String) address);
+                ConnectionEditorConnection temporary = new ConnectionEditorConnection("", "", endpoint, "", 0,
+                    null, null, null, null);
+                directList.add(new PairingCandidate(temporary, null));
+            }
+        }
+        if (directList.isEmpty() && relayList.isEmpty()) {
+            throw new RuntimeBridgeFailure("pairing_unreachable", "所有配对地址均无法连接，请检查 Host 与网络后重试");
+        }
+        if (relayList.isEmpty()) {
+            return probeDirectChain(directList, payload.expectedServer, attempt, scope, null, () -> false);
+        }
+        if (directList.isEmpty()) {
+            return probeRelayChain(relayList, payload.expectedServer, attempt, scope, null, () -> false);
+        }
+
+        // Race direct and Relay with a short headstart so reachable LAN wins without dialing
+        // Relay, while a silently blackholed LAN IP falls back to Relay in ~1.2s instead of 20s.
+        final Object raceLock = new Object();
+        final PairingProbeWinner[] winner = new PairingProbeWinner[1];
+        final Exception[] directFailure = new Exception[1];
+        final Exception[] relayFailure = new Exception[1];
+        final boolean[] directDone = new boolean[1];
+        final boolean[] relayDone = new boolean[1];
+        final boolean[] cancelled = new boolean[1];
+        final java.util.concurrent.atomic.AtomicReference<java.net.Socket> directSocket = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<RelayTunnel> relayTunnel = new java.util.concurrent.atomic.AtomicReference<>();
+        BooleanSupplier isCancelled = () -> {
+            synchronized (raceLock) { return cancelled[0] || winner[0] != null; }
+        };
+
+        Runnable directTask = () -> {
+            try {
+                PairingProbeWinner result = probeDirectChain(directList, payload.expectedServer, attempt, scope, directSocket, isCancelled);
+                boolean won = false;
+                synchronized (raceLock) {
+                    if (!cancelled[0] && winner[0] == null) {
+                        winner[0] = result;
+                        won = true;
+                    }
+                    directDone[0] = true;
+                    raceLock.notifyAll();
+                }
+                if (won) closePairingTunnel(relayTunnel.getAndSet(null));
+            } catch (Exception failure) {
+                synchronized (raceLock) {
+                    directFailure[0] = failure;
+                    directDone[0] = true;
+                    raceLock.notifyAll();
+                }
+            }
+        };
+
+        Runnable relayTask = () -> {
+            long startAt = System.currentTimeMillis() + PAIRING_RELAY_HEADSTART_MS;
+            synchronized (raceLock) {
+                while (!cancelled[0] && winner[0] == null && !directDone[0]) {
+                    long remaining = startAt - System.currentTimeMillis();
+                    if (remaining <= 0) break;
+                    try { raceLock.wait(remaining); } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        relayDone[0] = true;
+                        raceLock.notifyAll();
+                        return;
+                    }
+                }
+                if (cancelled[0] || winner[0] != null) {
+                    relayDone[0] = true;
+                    raceLock.notifyAll();
+                    return;
+                }
+            }
+            try {
+                PairingProbeWinner result = probeRelayChain(relayList, payload.expectedServer, attempt, scope, relayTunnel, isCancelled);
+                boolean won = false;
+                synchronized (raceLock) {
+                    if (!cancelled[0] && winner[0] == null) {
+                        winner[0] = result;
+                        won = true;
+                    }
+                    relayDone[0] = true;
+                    raceLock.notifyAll();
+                }
+                if (won) {
+                    relayTunnel.compareAndSet(result.tunnel, null);
+                    closeSocket(directSocket.getAndSet(null));
+                } else {
+                    closePairingTunnel(result.tunnel);
+                }
+            } catch (Exception failure) {
+                synchronized (raceLock) {
+                    relayFailure[0] = failure;
+                    relayDone[0] = true;
+                    raceLock.notifyAll();
+                }
+            }
+        };
+
+        if (!submit(directTask) || !submit(relayTask)) {
+            synchronized (raceLock) {
+                cancelled[0] = true;
+                raceLock.notifyAll();
+            }
+            closeSocket(directSocket.getAndSet(null));
+            closePairingTunnel(relayTunnel.getAndSet(null));
+            throw RuntimeHostScopeFailure.stale();
+        }
+
+        try {
+            synchronized (raceLock) {
+                while (winner[0] == null && !(directDone[0] && relayDone[0])) {
+                    try {
+                        checkAttempt(attempt, scope);
+                    } catch (RuntimeHostScopeFailure stale) {
+                        cancelled[0] = true;
+                        raceLock.notifyAll();
+                        throw stale;
+                    }
+                    try { raceLock.wait(200); } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        cancelled[0] = true;
+                        raceLock.notifyAll();
+                        throw RuntimeHostScopeFailure.stale();
+                    }
+                }
+                cancelled[0] = true;
+                raceLock.notifyAll();
+            }
+        } finally {
+            closeSocket(directSocket.getAndSet(null));
+            RelayTunnel winnerTunnel = winner[0] == null ? null : winner[0].tunnel;
+            RelayTunnel activeRelay = relayTunnel.getAndSet(null);
+            if (activeRelay != null && activeRelay != winnerTunnel) closePairingTunnel(activeRelay);
+        }
+
+        if (winner[0] != null) {
+            try {
+                checkAttempt(attempt, scope);
+            } catch (Exception failure) {
+                closePairingTunnel(winner[0].tunnel);
+                throw failure;
+            }
+            return winner[0];
+        }
+        checkAttempt(attempt, scope);
+        if (directFailure[0] instanceof RuntimeHostScopeFailure) throw directFailure[0];
+        if (relayFailure[0] instanceof RuntimeHostScopeFailure) throw relayFailure[0];
+        if (relayFailure[0] != null) throw relayFailure[0];
+        if (directFailure[0] != null) throw directFailure[0];
+        throw new RuntimeBridgeFailure("pairing_unreachable", "所有配对地址均无法连接，请检查 Host 与网络后重试");
+    }
+
+    private PairingProbeWinner probeDirectChain(List<PairingCandidate> candidates, String expectedServer, int attempt, int scope,
+                                                java.util.concurrent.atomic.AtomicReference<java.net.Socket> activeSocket,
+                                                BooleanSupplier cancelled) throws Exception {
+        Exception lastFailure = null;
+        for (PairingCandidate candidate : candidates) {
+            if (cancelled.getAsBoolean()) throw RuntimeHostScopeFailure.stale();
+            checkAttempt(attempt, scope);
+            try {
+                Request request = makeRequest("/health", candidate.connection, "GET", null, false);
+                request.timeoutMs = PAIRING_DIRECT_PROBE_TIMEOUT_MS;
+                RuntimeBridgeHttp.Response raw = readDirect(request, RESPONSE_LIMIT, socket -> {
+                    if (activeSocket != null) activeSocket.set(socket);
+                    if (cancelled.getAsBoolean()) closeSocket(socket);
+                });
+                boolean plain = responseKind(request.path, raw.status, raw.header("content-type"));
+                HostLease.JsonResponse health = decoded(raw.data, raw.status, plain);
+                checkAttempt(attempt, scope);
+                if (health.status != 200) {
+                    throw new RuntimeBridgeFailure("host_unavailable", "Host 健康检查失败 (" + health.status + ")");
+                }
+                if (expectedServer != null) {
+                    Map<String, Object> object = RuntimeBridgeJson.object(health.body);
+                    Object server = object == null ? null : object.get("serverId");
+                    if (!expectedServer.equals(server)) {
+                        throw new RuntimeBridgeFailure("host_mismatch", "Host 身份与配对链接不一致");
+                    }
+                }
+                return new PairingProbeWinner(candidate.connection, null);
+            } catch (Exception failure) {
+                if (activeSocket != null) activeSocket.set(null);
+                if (cancelled.getAsBoolean()) throw RuntimeHostScopeFailure.stale();
+                checkAttempt(attempt, scope);
+                if (failure instanceof RuntimeHostScopeFailure) throw failure;
+                lastFailure = failure;
+            }
+        }
+        if (lastFailure != null) throw lastFailure;
+        throw new RuntimeBridgeFailure("pairing_unreachable", "所有配对地址均无法连接，请检查 Host 与网络后重试");
+    }
+
+    private PairingProbeWinner probeRelayChain(List<PairingCandidate> candidates, String expectedServer, int attempt, int scope,
+                                               java.util.concurrent.atomic.AtomicReference<RelayTunnel> activeTunnel,
+                                               BooleanSupplier cancelled) throws Exception {
+        Exception lastFailure = null;
+        for (PairingCandidate candidate : candidates) {
+            if (cancelled.getAsBoolean()) throw RuntimeHostScopeFailure.stale();
+            checkAttempt(attempt, scope);
+            RelayTunnel transport = new RelayTunnel(candidate.relay.relayUrl, candidate.relay.serverId, candidate.relay.hostEncPubJwk);
+            pairingTunnels.add(transport);
+            if (activeTunnel != null) activeTunnel.set(transport);
+            if (destroyed || cancelled.getAsBoolean()) {
+                closePairingTunnel(transport);
+                if (activeTunnel != null) activeTunnel.compareAndSet(transport, null);
+                throw RuntimeHostScopeFailure.stale();
+            }
+            try {
+                Request request = makeRequest("/health", candidate.connection, "GET", null, false);
+                request.timeoutMs = PAIRING_RELAY_PROBE_TIMEOUT_MS;
+                HostLease.JsonResponse health = exchange(request, candidate.connection, transport, attempt, scope);
+                // Relay Host gate (authorizeRelayRequest) may return 403 for unauthenticated /health
+                // while the E2EE handshake with pinned hostEncPubJwk already proved Host identity.
+                if (health.status != 200 && health.status != 403) {
+                    throw new RuntimeBridgeFailure("host_unavailable", "Host 健康检查失败 (" + health.status + ")");
+                }
+                if (health.status == 200 && expectedServer != null) {
+                    Map<String, Object> object = RuntimeBridgeJson.object(health.body);
+                    Object server = object == null ? null : object.get("serverId");
+                    if (!expectedServer.equals(server)) {
+                        throw new RuntimeBridgeFailure("host_mismatch", "Host 身份与配对链接不一致");
+                    }
+                }
+                return new PairingProbeWinner(candidate.connection, transport);
+            } catch (Exception failure) {
+                closePairingTunnel(transport);
+                if (activeTunnel != null) activeTunnel.compareAndSet(transport, null);
+                if (cancelled.getAsBoolean()) throw RuntimeHostScopeFailure.stale();
+                checkAttempt(attempt, scope);
+                if (failure instanceof RuntimeHostScopeFailure) throw failure;
+                lastFailure = failure;
+            }
+        }
+        if (lastFailure != null) throw lastFailure;
+        throw new RuntimeBridgeFailure("pairing_unreachable", "所有配对地址均无法连接，请检查 Host 与网络后重试");
     }
 
     private HostLease.JsonResponse exchange(Request request, ConnectionEditorConnection connection, RelayTunnel tunnel,
@@ -2225,12 +2479,14 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         final String pairingId;
         final String secret;
         final String expectedServer;
+        final String label;
         final List<Map<String, Object>> candidates = new ArrayList<>();
 
-        private PairingPayload(String pairingId, String secret, String expectedServer) {
+        private PairingPayload(String pairingId, String secret, String expectedServer, String label) {
             this.pairingId = pairingId;
             this.secret = secret;
             this.expectedServer = expectedServer;
+            this.label = label;
         }
 
         static PairingPayload parse(String link) throws Exception {
@@ -2302,7 +2558,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 if (l != r) return Integer.compare(l, r);
                 return Integer.compare(originalIndexes.get(left), originalIndexes.get(right));
             });
-            PairingPayload parsed = new PairingPayload((String) pairingId, (String) secret, expectedServer);
+            Object rawLabel = payload.get("label");
+            String trimmedLabel = rawLabel instanceof String ? ((String) rawLabel).trim() : "";
+            PairingPayload parsed = new PairingPayload((String) pairingId, (String) secret, expectedServer, trimmedLabel);
             for (Integer position : order) parsed.candidates.add(source.get(position));
             return parsed;
         }

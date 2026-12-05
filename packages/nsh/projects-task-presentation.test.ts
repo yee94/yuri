@@ -8,7 +8,7 @@ import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
 
 test('project projection retains configured task mark without changing its directory identity', () => {
   expect(projectsFrom({ data: { projects: [{ id: 'demo', path: '/demo', paths: ['/other'], label: 'Demo', icon: 'rocket', color: 'keyword' }] } }))
-    .toEqual([{ id: 'demo', path: '/demo', paths: ['/other'], name: 'Demo', icon: 'rocket', color: 'keyword' }]);
+    .toEqual([{ id: 'demo', path: '/demo', paths: ['/other'], label: 'Demo', name: 'Demo', icon: 'rocket', color: 'keyword' }]);
 });
 
 test('task empty art and CTA are reachable; More groups actions and signals the close lifecycle', () => {

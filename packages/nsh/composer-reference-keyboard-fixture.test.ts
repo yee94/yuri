@@ -16,10 +16,11 @@ it('keyboard runner uses independent App capabilities, the interaction macOS dri
       expect(seen.has(driver.fixtureDirectory)).toBe(false); seen.add(driver.fixtureDirectory);
       const config = JSON.parse(readFileSync(path.join(driver.fixtureDirectory, 'nsh.json'), 'utf8'));
       expect(config.capabilities.host).toEqual(['connection.list', 'runtime.request', 'runtime.stream', 'runtime.stop', 'referenceKeyboard.fixture.audit']);
-      expect(readFileSync(path.join(driver.fixtureDirectory, 'App.tsx'), 'utf8')).toBe(`import ${JSON.stringify(path.join(root, 'composer-reference-keyboard-fixture.tsx'))};\n`);
+      expect(readFileSync(path.join(driver.fixtureDirectory, 'App.tsx'), 'utf8')).toBe('import "./composer-reference-keyboard-fixture.tsx";\n');
+      expect(existsSync(path.join(driver.fixtureDirectory, 'assets/model-icons/gpt.svg'))).toBe(true);
       const script = readFileSync(driver.testFile, 'utf8');
       expect(script).toContain(path.join(driver.fixtureDirectory, 'App.tsx'));
-      expect(script).toContain('platform: "macos", storage: {}, network: {}');
+      expect(script).toContain(JSON.stringify({ platform: 'macos', storage: {}, network: {} }));
       expect(script).toContain('keyboard-audit:0:0'); expect(script).toContain('finally { app.dispose(); }');
       const host = driver.bundleHost(), bundle = readFileSync(host, 'utf8');
       const syntax = ts.createSourceFile(host, bundle, ts.ScriptTarget.ES2023, true, ts.ScriptKind.JS);

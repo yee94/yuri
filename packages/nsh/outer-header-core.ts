@@ -21,7 +21,11 @@ export function headerFadeMask(total: number, safeTop = 0) {
 }
 
 /** Same fade as explicit RGBA stops for backends without `maskImage` (Android draws gradients as `backgroundImage`). */
-export function headerFadeGradient(color: string, total: number, safeTop = 0) {
+export function headerFadeGradient(color: string, total: number, safeTop = 0, solidSafeTop = false) {
   const rgb = color.slice(0, 7), hold = total > 0 ? Math.min(100, Math.max(0, (safeTop + total * 0.35) / total * 100)) : 0;
+  if (solidSafeTop && safeTop > 0 && total > 0) {
+    const safe = Math.min(100, safeTop / total * 100);
+    return `linear-gradient(to bottom, ${rgb} 0%, ${rgb} ${safe.toFixed(2)}%, ${rgb}${FADE_ALPHA} ${hold.toFixed(2)}%, ${rgb}00 100%)`;
+  }
   return `linear-gradient(to bottom, ${rgb}${FADE_ALPHA} 0%, ${rgb}${FADE_ALPHA} ${hold.toFixed(2)}%, ${rgb}00 100%)`;
 }

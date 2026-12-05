@@ -119,8 +119,11 @@ if (platform === 'ios') {
 
     /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
     private void activityState(Activity activity, int state) {
-        if (activity != activity(getContext())) return;
-        if (state != 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
+        if (activity != activity(getContext())) return;`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java',
+    '        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());',
+    `        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());
+        if (next != 0 && lifecycle == 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
   // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.setBackdrop(v, fx.backdrop.blur);', 'decor.setBackdrop(v, 0);');
   // Continuous corners force Box.drawInCorners() multi-pass corner clipping instead of hardware ViewOutlineProvider; disable on Android while keeping ByteBuffer reads intact.

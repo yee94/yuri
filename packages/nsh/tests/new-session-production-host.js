@@ -1,8 +1,10 @@
 import { createHost as draftHost } from './new-session-host.js';
+import { createHost as chatHost } from './host.js';
 import { assertNewSessionFixtureScope, fixtureRequest } from './new-session-request.js';
 
 /** Own production-navigation fixture; all requests stay in this fake bridge. */
 export function createHost() {
+  const startup = chatHost();
   const base = draftHost({ hostID: 'new-session-production', lease: 'new-session-production-lease' });
   const runtimeScope = base.call('connection.list', {}).runtimeScope;
   const remoteHost = draftHost({ hostID: runtimeScope.hostID, lease: runtimeScope.lease });
@@ -11,6 +13,7 @@ export function createHost() {
   let addedProject;
   const remoteProject = { id: 'remote-project', hostId: 'remote-host', remoteProjectId: 'remote-original', path: '/fixture/project', remoteState: 'ok', label: 'Remote draft project' };
   return { call(name, input) {
+    if (name.startsWith('authorization.cache.')) return startup.call(name, input);
     if (name === 'runtime.remoteRequest') {
       assertNewSessionFixtureScope(input, runtimeScope);
       const target = input.remoteTarget;
@@ -27,6 +30,7 @@ export function createHost() {
       if (input.path === '/model-favorites' && input.method === 'GET') return { status: 200, body: { favoriteModels: [] } };
       if (input.path.startsWith('/api/session?')) return { status: 200, body: { data: [{ id: 'existing-remote', directory: '/fixture/project', title: 'Existing remote session', time: { updated: 1 } }], cursor: {} } };
       if (input.path === '/api/session/existing-remote?directory=%2Ffixture%2Fproject') return { status: 200, body: { data: { id: 'existing-remote', title: 'Existing remote session' } } };
+      if (input.method === 'GET' && /^\/api\/session\/existing-remote\/(message|inbox)\?/.test(input.path)) return { status: 200, body: { data: [] } };
       if (input.path === '/api/session/existing-remote/model?directory=%2Ffixture%2Fproject' && input.method === 'POST') {
         if (input.body?.model?.providerID !== 'remote' || input.body.model.id !== 'remote-model') throw new Error('Wrong model for existing remote session');
         remoteResult = 'existing remote session changed model';

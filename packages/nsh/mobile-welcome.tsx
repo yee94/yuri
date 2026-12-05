@@ -171,11 +171,13 @@ function StartupBusyDot(props: { color: string; delay: number }) {
 
 export function StartupConnectionSplash(props: {
   surface?: Extract<HomeSurfacePhase, { phase: 'splash' }>;
+  connecting?: boolean;
   onCancel?: () => void;
 }) {
   const p = computed(colors);
   const recovery = () => props.surface?.recovery ?? 'none';
   const label = () => props.surface?.connectingLabel ?? undefined;
+  const showStatus = () => recovery() === 'none' && (!!label() || props.connecting === true);
   const opacity = createAnimatedValue(1);
   effect(() => {
     if (recovery() !== 'none' || reduceMotion() || lifecycle() !== 'active') {
@@ -188,17 +190,29 @@ export function StartupConnectionSplash(props: {
   return (
     <View testID="startup-splash" class="flex-1 items-center justify-center" style={{ backgroundColor: p().background, position: 'relative' }}>
       <View style={{ opacity }}><YuriMark pixelSize={120} testID="startup-splash-logo" /></View>
-      <If when={recovery() === 'none' && !!label()}>
+      <If when={showStatus()}>
         <View testID="startup-splash-status" style={{ position: 'absolute', left: 0, right: 0, top: '50%', marginTop: 84, paddingHorizontal: 24, alignItems: 'center', gap: 2 }}>
-          <Text style={{ color: p()['muted-foreground'], fontSize: 12, textAlign: 'center' }}>{t('mobile.connect.splash.connectingTo')}</Text>
-          <View class="flex-row justify-center items-baseline" accessible accessibilityLabel={label()}>
-            <Text accessibilityElementsHidden style={{ color: p().foreground, fontSize: 12, textAlign: 'center', flexShrink: 1 }}>{label()}</Text>
-            <View accessibilityElementsHidden class="flex-row" style={{ marginLeft: 3 }}>
-              <StartupBusyDot color={p().foreground} delay={0} />
-              <StartupBusyDot color={p().foreground} delay={200} />
-              <StartupBusyDot color={p().foreground} delay={400} />
+          <If when={!!label()}>
+            <Text style={{ color: p()['muted-foreground'], fontSize: 12, textAlign: 'center' }}>{t('mobile.connect.splash.connectingTo')}</Text>
+            <View class="flex-row justify-center items-baseline" accessible accessibilityLabel={label()}>
+              <Text accessibilityElementsHidden style={{ color: p().foreground, fontSize: 12, textAlign: 'center', flexShrink: 1 }}>{label()}</Text>
+              <View accessibilityElementsHidden class="flex-row" style={{ marginLeft: 3 }}>
+                <StartupBusyDot color={p().foreground} delay={0} />
+                <StartupBusyDot color={p().foreground} delay={200} />
+                <StartupBusyDot color={p().foreground} delay={400} />
+              </View>
             </View>
-          </View>
+          </If>
+          <If when={!label()}>
+            <View class="flex-row justify-center items-baseline" accessible accessibilityLabel={t('mobile.connect.connecting')}>
+              <Text accessibilityElementsHidden style={{ color: p().foreground, fontSize: 12, textAlign: 'center', flexShrink: 1 }}>{t('mobile.connect.connecting').replace(/[.…]+$/, '')}</Text>
+              <View accessibilityElementsHidden class="flex-row" style={{ marginLeft: 3 }}>
+                <StartupBusyDot color={p().foreground} delay={0} />
+                <StartupBusyDot color={p().foreground} delay={200} />
+                <StartupBusyDot color={p().foreground} delay={400} />
+              </View>
+            </View>
+          </If>
         </View>
       </If>
       <If when={recovery() !== 'none'}>
@@ -667,9 +681,11 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   }}
                   onPress={() => { void triggerScan(); }}
                 >
-                  <Icon name={c.isScanning() ? 'loader-4' : 'scan-2'} size={20} color={p().background} />
+                  <View class={c.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+                    <Icon name={c.isScanning() ? 'loader-4' : 'scan-2'} size={20} color={p().background} />
+                  </View>
                   <Text style={{ color: p().background, fontSize: 17, fontWeight: '500' }}>
-                    {t('mobile.connect.scanQr')}
+                    {t(c.isScanning() && props.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}
                   </Text>
                 </Button></If>
                 <Button
@@ -1378,13 +1394,15 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
                   }}
               onPress={() => { void triggerScan(); }}
             >
-              <Icon
-                name={c.isScanning() ? 'loader-4' : 'scan-2'}
-                size={20}
-                color={latest() ? p().foreground : p().background}
-              />
+              <View class={c.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+                <Icon
+                  name={c.isScanning() ? 'loader-4' : 'scan-2'}
+                  size={20}
+                  color={latest() ? p().foreground : p().background}
+                />
+              </View>
               <Text style={{ color: latest() ? p().foreground : p().background, fontSize: latest() ? 13 : 17, fontWeight: '500' }}>
-                {t('mobile.connect.scanQr')}
+                {t(c.isScanning() && props.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}
               </Text>
             </Button></If>
             <If when={linkPrimary()}>
@@ -1680,9 +1698,11 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
             }}
             onPress={() => { void triggerScan(); }}
           >
-            <Icon name={c.isScanning() ? 'loader-4' : 'scan-2'} size={20} color={p().foreground} />
+            <View class={c.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+              <Icon name={c.isScanning() ? 'loader-4' : 'scan-2'} size={20} color={p().foreground} />
+            </View>
             <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500' }}>
-              {t('mobile.connect.scanQr')}
+              {t(c.isScanning() && props.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}
             </Text>
           </Button></If>
           <Button

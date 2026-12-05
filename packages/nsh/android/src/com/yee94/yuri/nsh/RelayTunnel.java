@@ -635,7 +635,8 @@ public final class RelayTunnel {
         };
         RuntimeBridgeWebSocket wire;
         try {
-            wire = RuntimeBridgeWebSocket.connect(endpoint, null, 20000, MAX_PLAINTEXT + 29, listener, false, raw -> {
+            int dialTimeout = (int) Math.min(20000L, Math.max(1000L, timeoutMs <= 0 ? 20000L : timeoutMs));
+            wire = RuntimeBridgeWebSocket.connect(endpoint, null, dialTimeout, MAX_PLAINTEXT + 29, listener, false, raw -> {
                 synchronized (lock) {
                     if (generation == current && !closed) { dialingSocket = raw; return; }
                 }

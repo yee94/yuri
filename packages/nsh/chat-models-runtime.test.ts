@@ -66,6 +66,8 @@ test.each(['chat-models-fixture.tsx', 'chat-composer-selection-fixture.tsx'])('p
     ['packages/ui/src/lib/slimActivityPart.ts', []],
     ['packages/ui/src/lib/unicodeMetrics.ts', []],
     ['packages/ui/src/mobile/mobileTabHeaderGeometry.ts', []],
+    ['packages/ui/src/queries/assistantDTO.ts', []],
+    ['packages/ui/src/queries/assistantContactMessages.ts', []],
     ['packages/ui/src/stores/composerQuotes.ts', []],
     ['packages/ui/src/sync/context-usage-projection.ts', ['./session-tool-content']],
     ['packages/ui/src/sync/conversation-order.ts', []],

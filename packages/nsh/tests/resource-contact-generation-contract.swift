@@ -108,12 +108,12 @@ import CryptoKit
         let pending = Task { try await bridge.invoke(["lease": "owned", "action": "save"]) }
         for _ in 0..<100 where !memory.pending { await Task.yield() }
         precondition(memory.pending)
-        bridge.close("owned"); bridge.release("owned")
-        precondition(!bridge.contains("owned") && bridge.contains("peer"))
+        bridge.close("owned")
+        precondition(bridge.contains("owned") && bridge.contains("peer"))
         memory.releaseBytes()
         await denied { _ = try await pending.value }
         precondition(bridge.shows == 1 && FileManager.default.fileExists(atPath: source.path))
-        bridge.release("owned"); precondition(bridge.contains("peer"))
+        bridge.release("owned"); precondition(!bridge.contains("owned") && bridge.contains("peer"))
         try seed("legacy", legacy); memory.paths = []
         _ = try await bridge.invoke(["lease": "legacy", "action": "preview"])
         precondition(memory.paths == [legacy.route] && bridge.lastKey == "legacy")

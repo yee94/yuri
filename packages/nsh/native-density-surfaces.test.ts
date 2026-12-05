@@ -38,10 +38,11 @@ function render(source: string, environment: Record<string, unknown>) {
   vm.runInNewContext(compile(`exports.render = () => (${source});`), { exports, jsx, Scroll: 'Scroll', Input: 'Input', View: 'View', List: 'List', ...environment });
   return exports.render!();
 }
-function binding(file: string, name: string, environment: Record<string, unknown>) {
+function binding(file: string, name: string, environment: Record<string, unknown>, within?: string) {
   const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let initializer = '';
   const visit = (node: ts.Node) => {
+    if (within && ts.isFunctionDeclaration(node) && node.name?.text !== within) return;
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer) initializer = node.initializer.getText(source);
     ts.forEachChild(node, visit);
   };
@@ -157,13 +158,15 @@ describe('real Bot/Task fields and list props', () => {
       const element = render(opening('features.tsx', tag, `testID="${id}"`), { nativeDensity: () => density, SettingsTextInput, field: 'existing-field', [signalName]: Object.assign(() => value, { set }), disabled: () => false, t: (key: string) => key });
       const node = typeof element.type === 'function' ? (element.type as (props: Node['props']) => Node)(element.props) : element;
       expect(node.props.value).toBe('original'); expect(node.props.testID).toBe(id);
-      // SettingsTextInput is a compact 36pt control by design (SETTINGS-DESIGN.md); its row owns the larger target.
+      // SETTINGS-DESIGN.md specifies a compact 36pt baseline for SettingsTextInput.
       if (tag === 'SettingsTextInput') expect((node.props.style as { minHeight: number }).minHeight).toBe(density.settings.control.minHeight);
       else expect((node.props.style as { minHeight: number }).minHeight).toBeGreaterThanOrEqual(44);
       (node.props.onChange as (event: unknown) => void)({ value: '编辑中' }); expect(set).toHaveBeenCalledExactlyOnceWith('编辑中');
     }
     const rows = [{ id: 'run-b' }, { id: 'run-a' }], load = vi.fn(), reader = { runs: () => rows, loading: () => false, load };
-    const node = render(opening('schedules.tsx', 'List', 'testID="scheduled-history"'), { nativeDensity: () => density, history: reader, props: { bottomInset: 29 }, View: 'View', If: 'If', Text: 'Text', Button: 'Button', action: 'action', t: (key: string) => key });
+    const pullRefreshing = Object.assign(() => false, { set: vi.fn() });
+    const pull = binding('schedules.tsx', 'pull', { active: () => true, history: reader, pullRefreshing }, 'History');
+    const node = render(opening('schedules.tsx', 'List', 'testID="scheduled-history"'), { nativeDensity: () => density, history: reader, useNativeRefresh: () => true, pullRefreshing, pull, loadMore: vi.fn(), props: { bottomInset: 29 }, View: 'View', If: 'If', Text: 'Text', Button: 'Button', action: 'action', t: (key: string) => key });
     expect(node.props.each).toBe(rows); expect(rows.map(node.props.keyExtractor as (row: { id: string }) => string)).toEqual(['run-b', 'run-a']);
     expect((node.props.contentStyle as { paddingBottom: number }).paddingBottom).toBeCloseTo(29 + 32 * density.scale);
     (node.props.onRefresh as () => void)(); expect(load).toHaveBeenCalledOnce(); expect(node.props.each).toBe(rows);

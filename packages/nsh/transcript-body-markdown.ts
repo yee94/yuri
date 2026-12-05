@@ -52,15 +52,14 @@ export function nativeTranscriptMarkdownStyles(role: 'user' | 'assistant', compa
     root,
     ...nativeCodeTextViewStyles(),
     ...nativeMarkdownTableStyles(root, tableVariant),
-    // Markers inherit the list's font size and the item content restores the body's, so bullets and numbers can
+    // Markers inherit the list's font size and paragraphs restore the body's, so bullets and numbers can
     // match Chrome's `.72em` disc (≈3.3pt) and decimal (≈7.7pt wide); SF's `•` glyph is much smaller than the disc.
     orderedList: { paddingLeft: 19, fontSize: scaled(body.fontSize, .8) },
     unorderedList: { paddingLeft: 18, fontSize: scaled(body.fontSize, 1.3) },
     listItem: { paddingStart: 1 },
-    listItemContent: { fontSize: body.fontSize, lineHeight: body.lineHeight },
     listMarker: { width: 'max-content', paddingEnd: 0, marginRight: 6, textAlign: 'right', flexShrink: 0, lineHeight: body.lineHeight },
     // A task box is an empty view after `listMarker`; restore TextView's 15pt box and its row gap.
     taskMarker: { width: 15, marginRight: 0 },
-    ...(compact ? { paragraph: { marginTop: 0, marginBottom: 0 } } : {}),
+    paragraph: { fontSize: body.fontSize, lineHeight: body.lineHeight, ...(compact ? { marginTop: 0, marginBottom: 0 } : {}) },
   };
 }

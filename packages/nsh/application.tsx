@@ -5,6 +5,7 @@ import {
   host,
   keymap,
   lifecycle,
+  Overlay,
   platform,
   reduceMotion,
   safeArea,
@@ -53,6 +54,7 @@ import {
   ReauthorizeConnection,
   recoveryElapsed,
   redeemFromWelcome,
+  scanConnecting,
   scanWelcomeConnection,
   welcomeController,
   welcomeError,
@@ -163,7 +165,7 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
   const topInset = () => platform.os === 'ios' ? safeArea().top : 0;
   return <>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
-    <View class="flex-1" style={{ paddingTop: platform.os === 'ios' ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
+    <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}>
         <ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} guiApps={props.guiApps} />
       </View></If>
@@ -177,7 +179,7 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
         <SettingsHome {...settingsCallbacks} topInset={topInset()} bottomInset={props.bottomInset} active={active(3)} />
       </View></If>
       <If when={mounted(4)}><View class="flex-1 flex-col" style={{ display: shown(4) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(4)}>
-        <UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={topInset()} bottomInset={props.bottomInset} active={active(4)} />
+        <UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={safeArea().top} bottomInset={props.bottomInset} active={active(4)} />
       </View></If>
     </View>
   </>;
@@ -497,6 +499,14 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       <NavStack state={nav} class="flex-1">
         {renderRoute}
       </NavStack>
+      <If when={!!scanConnecting()}>
+        <Overlay testID="scan-connecting-overlay" margin={0} onCancel={() => {}} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
+          <StartupConnectionSplash
+            connecting
+            surface={{ phase: 'splash', connectingLabel: scanConnecting()!.label, recovery: 'none' }}
+          />
+        </Overlay>
+      </If>
       <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
       <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={source => JSON.stringify([source.remote, source.directory])}>{value => {
         const source = value();

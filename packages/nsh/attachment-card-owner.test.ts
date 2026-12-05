@@ -91,7 +91,7 @@ it('retired source cannot adopt a late lease; the replacement owns its image and
   f.dispose(); await flush();
 });
 
-it('a remote card with local authority available has zero native reads and no resource actions', async () => {
+it('a remote card with local authority available has zero native reads and cannot open the local file', async () => {
   const f = fixture({ hubId: 'hub', hostId: 'remote', instanceId: 'instance' });
   f.sync(); await flush();
   expect(f.image()).toBeUndefined();
@@ -99,7 +99,8 @@ it('a remote card with local authority available has zero native reads and no re
   expect(file.props.disabled).toBe(true);
   (file.props.onPress as () => void)();
   expect(f.open).not.toHaveBeenCalled();
-  expect(f.button('remove')).toBeUndefined();
+  // Removal belongs to the caller-provided draft action, independent of resource authority.
+  expect(f.button('remove')?.props.disabled).toBe(false);
   const pixel = 'data:image/png;base64,aW1hZ2U=';
   f.replace(pixel); f.sync(); await flush();
   expect(f.image().props.src).toBe(pixel);

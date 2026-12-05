@@ -13,7 +13,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；后续失败保持页面并提供显式重试 |
 | `application.tsx` | Composition Root：四 Tab 根布局（`Home`/`ConnectedHomeTabs`/`ProjectsHomeSurface`）、全局生命周期、路由注册表与 `NativeRetentionRoot` |
 | `app-navigation.ts` | Layer 0 导航与跨页桥接：`Route`/`TourOwner` 类型、`nav` 栈、语义导航命令（`openChat`/`openResourceFile`/`openBotEditor`/`openTaskEditor`）及共享单例（`mountedChats`/`resourceConnectionClear`/`voiceSettingsBridge`/`projectChangesSource`） |
-| `workspace-surfaces.tsx` / `setup-tour-surface.tsx` / `connection-surface.tsx` | 独立业务路由页与状态机：文件/BTW/连接编辑器/设置操作壳、Setup Tour 单例与路由壳、Welcome/QR/Direct 连接状态机与 `ReauthorizeConnection`/`AddConnectionPage` |
+| `workspace-surfaces.tsx` / `setup-tour-surface.tsx` / `connection-surface.tsx` | 独立业务路由页与状态机：文件/BTW/连接编辑器/设置操作壳、Setup Tour 单例与路由壳、Welcome/QR/Direct 连接状态机（`scanConnecting` 扫码/兑换全屏过渡态与非阻塞 `refresh` 交接）与 `ReauthorizeConnection`/`AddConnectionPage` |
 | `chat-page.tsx` | 薄 Chat 装配视图：按严格 DAG 顺序组合 `chat-mode` 与 5 个深控制器渲染会话与助理对话 |
 | `chat-mode.ts` | Chat 策略适配器（Strategy/Adapter）：封装 `session` / `assistant` / `remote` 布局、顶栏与平台差异 |
 | `chat-overlay-coordinator.ts` | Chat 浮层中介者（Mediator）：统一管理会话信息、模型、Timeline、Goal、MCP、Changes、资源/图片预览、搜索、输入框展开、语音与 BTW 等浮层及互斥门控 |
@@ -72,7 +72,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `native-sheet.tsx` / `sheet-presentation.ts` / `ios/SheetPresentation.swift` | iOS 系统 pageSheet、detents、关闭保护与真实 completion；iOS 另以 `onDismissing` 报告关闭已确定、开始退场，`onOpenChange`／`onClose` 时序不变；非 iOS 使用 NSH Sheet |
 | `native-select.tsx` / `select-keyboard.ts` / `native-date-picker.tsx` / `ios/DatePicker.swift` | 系统 Sheet 承载的搜索选择器、键盘导航与系统单日期控件。`NativeSelect` 选中即收起，取消交给 Sheet 的下滑或返回交互 |
 | `native-switch.tsx` / `ios/NativeSwitch.swift` / `android/NativeSwitch.java` | iOS 和 Android 宿主注册系统开关，TSX 持有权威 checked 值，未接受的翻转恢复原值。没有注册该组件的宿主使用 `nsh/base` 的开关。 |
-| `chat-chrome*.ts*` / `ios/ChatHeaderCollapse.swift` | 会话顶栏与底部附属区跟随阅读位置，预览与完整输入框由编辑器焦点控制。一行预览与完整输入框互换时，`NativeComposerChrome` 用 `animateLayout` 原生弹簧（与欢迎页面板相同参数）驱动真实高度，过渡期间按输入框圆角裁切，看起来是胶囊长高或缩回；减少动态效果或全屏输入框时直接切换 |
+| `chat-chrome*.ts*` / `ios/ChatHeaderCollapse.swift` | 会话顶栏与底部附属区跟随阅读位置，预览与完整输入框由编辑器焦点控制。一行预览与完整输入框互换时，`NativeComposerChrome` 用 `animateLayout` 原生弹簧（与欢迎页面板相同参数）驱动真实高度，过渡期间按输入框圆角裁切，看起来是胶囊长高或缩回；减少动态效果或全屏输入框时直接切换。Android 会把 `display: none` 视图的帧动画缩到原点的空帧，因此隐藏的一行预览与隐藏的完整输入框一样保持贴底布局、透明且不接收触摸，避免展开过程中两层重叠 |
 | `chat-header*.ts*` / `chat-session-info.tsx` / `chat-session-usage.tsx` / `ios/ChatHeaderEdge.swift` | 会话顶栏的玻璃标题、返回和工作区菜单。标题胶囊内右端用圆环显示上下文进度，用量未知时只画中性圆环。点击胶囊打开同一个系统半浮层，上方展示项目和工作状态，下方展示上下文用量和供应商 Usage。配额、子会话与工作树快照保存在当前会话操作作用域的内存中，浮层重开时立即展示，过了 10 秒新鲜期就在可交互后后台校验，读取失败保留已确认的数据。显式刷新可跳过配额新鲜期。远程项目通过所属实例读取，并在每次打开时重新确认实时活动状态。子 Agent 导航等待 Sheet 关闭完成，并保留原 Host 与项目归属。 |
 | `chat-mcp*.ts*` | 会话 workspace 的 MCP 状态系统 Sheet、双域读取、连接核验与关闭后新增导航；不是 MCP 设置页的替代实现 |
 | `chat-timeline*.ts*` | 独立 Timeline 系统 Sheet、全文 user 消息搜索、原焦点/分页/历史操作的窄回调装配、pending 与关闭代际；Chat 已装配，UI 回调捕获 presentation/operation 票据，合同见 `tests/chat-timeline-contract.md` |
@@ -107,7 +107,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页在 Android 使用 `sqrt(padding / 100)`，iOS 再乘 1.06。设置卡片间距、行内纵向留白、共用图标和应用自绘控件使用较大的移动基线。安全区和实测 inset 由各页面继续消费。iOS 宿主从启动设定 1.06 倍字号与行高，Android 使用 `Configuration.fontScale × 1.02` 并响应系统配置变化。两端切换 Host 时保持各自的宿主倍率，Host 字号百分比仍由语义字号消费。
 | `transcript-body*.ts*` | 原始 content 顺序、真实 head/tail 的 assistant 行投影、Activity 与内部 process 工具两层折叠 |
 | `ios/ConnectionStore.swift` / `ios/connection-editor.swift` | 原子 Keychain 连接存储、原授权退休与精确 transport tuple -> opaque UUID 映射；旧记录原子补齐后才公开 transportID，损坏/写失败不发布临时身份 |
-| `ios/RuntimeBridge.swift` | 同源请求、配对、凭据、事件流与连接生命周期 |
+| `ios/RuntimeBridge.swift` / `android/.../RuntimeBridge.java` | 同源请求、配对（直连 3s 短超时 + 1.2s headstart 与 Relay 并发竞速，配对成功后复用已握手的 E2EE Relay 隧道并跳过冗余 settings 校验）、凭据、事件流与连接生命周期 |
 | `ios/SessionMessageStream.swift` / `ios/SessionMessageStreamDirect.swift` | Chat 唯一事件流的 WS/SSE attempts、真实 wire/游标/ready barrier，以及专用 URLSession WS；捕获、凭据、共享 Relay 和 registry 仍归 RuntimeBridge |
 | `ios/AuthorizationCacheCleanup.swift` / `ios/AuthorizationCacheCleanupBridge.swift` | 从原生 durable pending 签发 root owner/ticket，核验 history 清理完成；最终退休 ACK 仍由 RuntimeBridge 组合所有 owner 后提交 |
 | `ios/RelayTunnel.swift` | P-256 / HKDF / AES-GCM 与 Relay HTTP/SSE/WebSocket 多路复用 |
@@ -133,7 +133,9 @@ NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页�
 
 Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `androidMenuSurface`。弹层容器绘制主题实底与半点描边（不使用模糊 `boxShadow`），深色主题通过稍亮的面板底色和边缘区分层次。
 
-附件加入后，仍在当前可编辑会话时聚焦原输入框，并将光标放在新插入的附件引用后。普通会话的折叠输入框会展开。Android 系统文件选择器打开期间，原生 Host 和 NSH 生命周期共用同一个前台保留标记，使选择结果仍能交给发起它的页面和草稿。
+附件加入后，仍在当前可编辑会话时聚焦原输入框，并将光标放在新插入的附件引用后。普通会话的折叠输入框会展开。系统选择器调用等待用户选取或取消。Android 原生 Host 和 NSH 生命周期共用前台保留标记，覆盖系统选择器导致的 Activity 暂停和窗口失焦，并衔接结果回调到本应用窗口恢复焦点，使选择结果仍能交给发起它的页面和草稿。
+
+远程项目的已有会话和新会话都通过系统选择器将附件加入当前草稿。选取时复用当前 Hub 授权暂存设备副本，发送时使用草稿捕获的远程 Host 目标上传。
 | `scripts/build-ios.mjs` | NSH 字节码、Swift Host、原生 bundle 和开发签名；`--dev` 只构建模拟器热更新宿主（`NativeShellDev` + `YURI_NSH_DEV`，不含 JS） |
 | `scripts/dev-ios.mjs` / `ios/main.swift#YURI_NSH_DEV` | 一条命令起 `nsh dev --server-only --release`、安装并以 `YURI_NSH_DEV_SERVER` 启动开发宿主；仅 `#if YURI_NSH_DEV` 内调用 `connectDevServer`，生产路径不变。使用说明见 README「热更新开发」 |
 
@@ -298,7 +300,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - 摘要/数字共享 `NativeFlipUpText`：播放期间固定两层文字，至多保留一个最新待播值，结束后继续；不因高频更新反复打断。active/current/生命周期或 reduceMotion 关闭时，即使文字相同也撤销旧完成回调并立即落定。`text-motion-model.test.ts` 和生产 `text-motion-native.test.ts` 覆盖格式、位权、位数增减、高频合并与中途关闭；后者默认为 headless，`NSH_TEXT_MOTION_IOS=1` 启用 UIKit 截帧，不能以 headless 通过宣称 GPU 或真机帧率已验收。
 - 本轮动效证据：72 项聚焦回归与 `nsh:check` 通过，Android 三 ABI APK 构建成功；UIKit 生产组件 fixture 已验证浅/深色显示、扫光分时像素变化、9.9s→10.0s 的翻动中间态、跨分钟、缩位及高频最终值。分时截图位于 `.nsh/text-motion-*.png`，测例用延迟更新绕开原生测试 `press` 默认等待有限动画结束的行为。未连接 Android 设备，未验证其 GPU 实际扫光及帧率；未做多标签并发功耗/性能测量。`dead-code` 已检查，新 fixture 是 CLI 字符串入口，静态分析仍将其列为 unused。
 - 用户长正文仅在 `collapsibleUserMessages === true` 时按当前 appearance 的 10 倍 lineHeight 作 viewport 裁剪；内部 TextView 仍持有完整 source，以自然高度判断溢出，不按字符数删截。溢出时隐藏同消息附件；展开恢复附件并提供右上收起。展开、测量和附件隐藏按当前 row/part 身份隔离，替换 part 不继承旧 clamp。生产消费根加载的设备 Chat 偏好；偏好未知时显式传 null，不回退 Host appearance，也不逐消息发请求。真实 UIKit 动态折叠与阅读位置仍需单独验收。
-- NSH 0.4 的 `TextViewStyles` 没有 `document/listIndent` 字段；`transcript-body-markdown.ts` 使用支持的 list parts：有序/无序 gutter 19/18pt、item inset 1pt、marker intrinsic width、6pt gap 和 `.72em` 字号，不给整个正文补 inset，不改源编号。TextView 的 item 行内置逻辑 `paddingStart`（1.4em = 21pt）、marker 内置 `paddingEnd` 6pt，物理 `paddingLeft/paddingRight` 覆盖不了它们，所以 item inset 必须写 `listItem.paddingStart`、marker 间距写 `listMarker.paddingEnd`，否则缩进会叠成约 39pt、标记离文字约 12pt。模拟器实测与 WebView CSS 在 Chrome 中的渲染一致：内容起点 19/20pt，每级嵌套 +19/20pt，圆点中心距内容约 9pt。标记颜色与 WebView `li::marker` 一致，由 `NativeMessageText` 统一设为实色 `primary.base`，不用主题里带透明度的 `listMarker`。SF 的 `•` 比 Chrome 的 disc 小很多，所以标记字号不写在 `listMarker` 上，而是写在列表层：无序 1.3em、有序 0.8em，由 `listItemContent` 恢复正文字号。实测圆点约 3pt、`1.` 约 8pt 宽，Web 分别约 3.3pt 和 7.7pt。任务框是 `listMarker` 之后的空 view，`taskMarker` 必须还原 15pt 宽度，否则会被 `max-content` 压成竖线。headless mount-frame 回归及 UIKit 确认 9–16 编号完整；marker tint、字重和精确密度仍待同状态对帧。
+- `transcript-body-markdown.ts` 使用 `TextViewStyles` 的列表部件控制缩进和间距。有序和无序列表的 gutter 为 19pt 和 18pt，列表项通过 `listItem.paddingStart` 覆盖内置缩进，标记按内容宽度布局，通过 `listMarker.paddingEnd` 清零内置的 6pt 内边距，再以 6pt 外边距与正文分开。标记用 `NativeMessageText` 提供的实色 `primary.base`。无序圆点和有序编号分别继承列表层的 1.3em 和 0.8em。当前 NSH 将标记放在 `listItemContent` 内，因此在 `paragraph` 恢复正文的字号和行高，标记继续继承列表层字号。`taskMarker` 保留 15pt 宽度。无界面测试覆盖 9–16 编号、标记与正文的字号和间距。UIKit 已确认 9–16 编号完整，字号修复仍待 UIKit 复验。
 
 ## Chat 浮层、历史锚点与发送反馈
 

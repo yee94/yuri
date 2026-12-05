@@ -39,6 +39,8 @@ import {
 } from './usage-insights-core';
 
 const intlLocale = () => language() === 'system' ? locale() : language();
+const androidUsage = platform.os === 'android';
+const usageFontSize = (size: number) => androidUsage ? Math.max(10, Math.round(size * 0.9 * 2) / 2) : size;
 const quotaHelpers = createUsageQuotaHelpers({
   t,
   formatTimeForPreference: (timestamp, preference, options) => formatTimeForLocale(timestamp, preference, intlLocale(), options),
@@ -303,7 +305,7 @@ function DualTrackNativeMeter(props: {
         style={{
           flexShrink: 1,
           minWidth: 0,
-          fontSize: props.wide() ? 12 : 11,
+          fontSize: usageFontSize(props.wide() ? 12 : 11),
           fontWeight: '600',
           color: props.u().l2,
           numberOfLines: 1,
@@ -323,7 +325,7 @@ function DualTrackNativeMeter(props: {
         >
           <Text
             style={{
-              fontSize: props.wide() ? 10.5 : 10,
+              fontSize: usageFontSize(props.wide() ? 10.5 : 10),
               fontWeight: '600',
               color: paceColors().fg,
               numberOfLines: 1,
@@ -339,7 +341,7 @@ function DualTrackNativeMeter(props: {
       <View class="flex-row items-baseline" style={{ marginTop: 8, gap: 8 }}>
         <Text
           style={{
-            fontSize: props.wide() ? 24 : 20,
+            fontSize: usageFontSize(props.wide() ? 24 : 20),
             fontWeight: '700',
             color: props.u().l1,
             fontVariant: ['tabular-nums'],
@@ -352,9 +354,9 @@ function DualTrackNativeMeter(props: {
       <View class="flex-row items-baseline" style={{ marginTop: props.wide() ? 4 : 2 }}>
         <Text
           style={{
-            fontSize: props.wide() ? 34 : 24,
+            fontSize: usageFontSize(props.wide() ? 34 : 24),
             fontWeight: '700',
-            lineHeight: props.wide() ? 36 : 26,
+            lineHeight: usageFontSize(props.wide() ? 36 : 26),
             color: low() ? props.u().warn : props.u().l1,
             fontVariant: ['tabular-nums'],
           }}
@@ -363,7 +365,7 @@ function DualTrackNativeMeter(props: {
         </Text>
         <Text
           style={{
-            fontSize: props.wide() ? 16 : 13,
+            fontSize: usageFontSize(props.wide() ? 16 : 13),
             fontWeight: '600',
             marginLeft: 2,
             color: low() ? props.u().warn : props.u().l1,
@@ -374,7 +376,7 @@ function DualTrackNativeMeter(props: {
         <Text
           style={{
             flexShrink: 1,
-            fontSize: props.wide() ? 12 : 11,
+            fontSize: usageFontSize(props.wide() ? 12 : 11),
             marginLeft: props.wide() ? 6 : 4,
             color: props.u().l2,
             numberOfLines: 1,
@@ -388,7 +390,7 @@ function DualTrackNativeMeter(props: {
       <View style={{ marginTop: props.wide() ? 10 : 6, gap: props.wide() ? 6 : 4 }}>
         <View class="flex-row items-center" style={{ gap: props.wide() ? 9 : 0 }}>
           <If when={props.wide()}>
-            <Text style={{ fontSize: 10.5, color: props.u().l3, width: 26 }}>
+            <Text style={{ fontSize: usageFontSize(10.5), color: props.u().l3, width: 26 }}>
               {t(props.mode === 'remaining' ? 'usageInsights.limits.leftShort' : 'usageInsights.limits.usedShort')}
             </Text>
           </If>
@@ -433,12 +435,12 @@ function DualTrackNativeMeter(props: {
     <If when={!!resetClock() || !!resetCountdown()}>
       <View class="flex-row flex-wrap items-center" style={{ marginTop: props.wide() ? 8 : 5, columnGap: props.wide() ? 5 : 3, rowGap: 1 }}>
         <If when={!!resetClock()}>
-          <Text style={{ fontSize: props.wide() ? 11.5 : 10.5, color: props.u().l2, fontVariant: ['tabular-nums'] }}>
+          <Text style={{ fontSize: usageFontSize(props.wide() ? 11.5 : 10.5), color: props.u().l2, fontVariant: ['tabular-nums'] }}>
             {resetClock()}
           </Text>
         </If>
         <If when={!!resetCountdown()}>
-          <Text style={{ fontSize: props.wide() ? 11.5 : 10.5, color: props.u().l3, fontVariant: ['tabular-nums'] }}>
+          <Text style={{ fontSize: usageFontSize(props.wide() ? 11.5 : 10.5), color: props.u().l3, fontVariant: ['tabular-nums'] }}>
             {resetClock() ? '· ' : ''}{resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown() : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}
           </Text>
         </If>
@@ -488,7 +490,7 @@ function DeltaPill(props: { delta: number | null | undefined; u: () => InsightsP
   return <If when={!!formatted()}>
     <View class="flex-row items-center" style={{ height: 22, paddingHorizontal: 8, borderRadius: 999, gap: 3, backgroundColor: tone().bg }}>
       <Icon name={rising() ? 'arrow-right-up' : 'arrow-right-down'} size={12} color={tone().fg} />
-      <Text style={{ fontSize: 12, fontWeight: '600', color: tone().fg, fontVariant: ['tabular-nums'] }}>
+      <Text style={{ fontSize: usageFontSize(12), fontWeight: '600', color: tone().fg, fontVariant: ['tabular-nums'] }}>
         {formatted()} {t('usageInsights.delta.vsPreviousShort')}
       </Text>
     </View>
@@ -519,7 +521,7 @@ function PillGroup<T extends string>(props: {
         accessibilityState={{ selected: selected() }}
         onPress={() => props.onChange(item())}
       >
-        <Text style={{ fontSize: 12, fontWeight: selected() ? '600' : '500', color: selected() ? props.u().l1 : props.u().l2 }}>
+        <Text style={{ fontSize: usageFontSize(12), fontWeight: selected() ? '600' : '500', color: selected() ? props.u().l1 : props.u().l2 }}>
           {props.label(item())}
         </Text>
       </Button>;
@@ -561,7 +563,7 @@ function SpendBarPlot(props: {
       class="items-center justify-center"
       style={{ height: SPEND_PLOT_HEIGHT, borderRadius: 14, borderWidth: 0.5, borderStyle: 'dashed', borderColor: props.u().sep }}
     >
-      <Text style={{ fontSize: 12, color: props.u().l3 }}>{t('usageInsights.empty.noRangeData')}</Text>
+      <Text style={{ fontSize: usageFontSize(12), color: props.u().l3 }}>{t('usageInsights.empty.noRangeData')}</Text>
     </View>
   }>
     <View>
@@ -632,15 +634,15 @@ function SpendBarPlot(props: {
         </View>
 
         <View class="justify-between items-end" style={{ width: SPEND_AXIS_WIDTH, height: SPEND_PLOT_HEIGHT + 12, marginTop: -6 }}>
-          <Text style={{ fontSize: 10.5, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatAxis(maxVal())}</Text>
-          <Text style={{ fontSize: 10.5, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatAxis(maxVal() / 2)}</Text>
-          <Text style={{ fontSize: 10.5, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>0</Text>
+          <Text style={{ fontSize: usageFontSize(10.5), color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatAxis(maxVal())}</Text>
+          <Text style={{ fontSize: usageFontSize(10.5), color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{props.formatAxis(maxVal() / 2)}</Text>
+          <Text style={{ fontSize: usageFontSize(10.5), color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>0</Text>
         </View>
       </View>
 
       <View class="flex-row justify-between" style={{ marginTop: 6, marginRight: SPEND_AXIS_WIDTH }}>
         <Each of={ticks()} key={bucket => bucket.ts}>{(bucket) =>
-          <Text style={{ fontSize: 11, color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{bucket().label}</Text>
+          <Text style={{ fontSize: usageFontSize(11), color: props.u().l3, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{bucket().label}</Text>
         }</Each>
       </View>
     </View>
@@ -727,8 +729,8 @@ function YearHeatmap(props: {
           <Icon name="fire" size={16} color="#ffffff" />
         </View>
         <View class="flex-1 min-w-0">
-          <Text style={{ fontSize: 16, fontWeight: '700', color: props.u().l1, numberOfLines: 1 }}>{t('usageInsights.heatmap.title')}</Text>
-          <Text style={{ fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+          <Text style={{ fontSize: usageFontSize(16), fontWeight: '700', color: props.u().l1, numberOfLines: 1 }}>{t('usageInsights.heatmap.title')}</Text>
+          <Text style={{ fontSize: usageFontSize(11.5), color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
             {t('usageInsights.heatmap.activeDays')}{' '}
             <Text style={{ color: props.u().l1, fontWeight: '600' }}>{props.activeDays()}</Text>
             {' · '}{t('usageInsights.heatmap.currentStreak')}{' '}
@@ -758,7 +760,7 @@ function YearHeatmap(props: {
             <View style={{ width: zoomWidth() }}>
               <View style={{ height: 15, position: 'relative' }}>
                 <Each of={zoomMarks()} key={mark => mark.key}>{(mark) =>
-                  <Text style={{ position: 'absolute', left: mark().x, top: 0, fontSize: 10, color: props.u().l3, numberOfLines: 1 }}>{mark().label}</Text>
+                  <Text style={{ position: 'absolute', left: mark().x, top: 0, fontSize: usageFontSize(10), color: props.u().l3, numberOfLines: 1 }}>{mark().label}</Text>
                 }</Each>
               </View>
               <Canvas
@@ -780,7 +782,7 @@ function YearHeatmap(props: {
           />
           <View style={{ height: 15, marginTop: 5, position: 'relative' }}>
             <Each of={yearMarks()} key={mark => mark.key}>{(mark) =>
-              <Text style={{ position: 'absolute', left: mark().x, top: 0, fontSize: 10, color: props.u().l3, numberOfLines: 1 }}>{mark().label}</Text>
+              <Text style={{ position: 'absolute', left: mark().x, top: 0, fontSize: usageFontSize(10), color: props.u().l3, numberOfLines: 1 }}>{mark().label}</Text>
             }</Each>
           </View>
         </If>
@@ -789,24 +791,24 @@ function YearHeatmap(props: {
 
     <View class="flex-row items-center justify-between" style={{ borderTopWidth: 0.5, borderTopColor: props.u().sep, paddingTop: 10, gap: 8 }}>
       <If when={selected()} else={<>
-        <Text style={{ flexShrink: 1, fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+        <Text style={{ flexShrink: 1, fontSize: usageFontSize(11.5), color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
           {t('usageInsights.heatmap.peak')} {props.formatCost(peak())}
         </Text>
         <View class="flex-row items-center" style={{ gap: 4, flexShrink: 0 }}>
-          <Text style={{ fontSize: 11, color: props.u().l3 }}>{t('usageInsights.heatmap.less')}</Text>
+          <Text style={{ fontSize: usageFontSize(11), color: props.u().l3 }}>{t('usageInsights.heatmap.less')}</Text>
           <Each of={[0, 1, 2, 3, 4] as const} key={level => level}>{(level) =>
             <View style={{ width: 9, height: 9, borderRadius: 2.5, backgroundColor: props.u().hm[level()] }} />
           }</Each>
-          <Text style={{ fontSize: 11, color: props.u().l3 }}>{t('usageInsights.heatmap.more')}</Text>
+          <Text style={{ fontSize: usageFontSize(11), color: props.u().l3 }}>{t('usageInsights.heatmap.more')}</Text>
         </View>
       </>}>
         {(cell) => <>
-          <Text testID="usage-insights-heatmap-day" style={{ flex: 1, fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+          <Text testID="usage-insights-heatmap-day" style={{ flex: 1, fontSize: usageFontSize(11.5), color: props.u().l2, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
             <Text style={{ color: props.u().l1, fontWeight: '600' }}>{dayFormatter().format(new Date(`${cell().date}T00:00:00Z`))}</Text>
             {' · '}{props.formatCost(cell().costUsd)}{' · '}{cell().sessions} {t('usageInsights.units.sessions')}
           </Text>
           <Button onPress={() => selectedDate.set(null)}>
-            <Text style={{ fontSize: 11.5, fontWeight: '600', color: props.u().accentText }}>{t('usageInsights.filters.reset')}</Text>
+            <Text style={{ fontSize: usageFontSize(11.5), fontWeight: '600', color: props.u().accentText }}>{t('usageInsights.filters.reset')}</Text>
           </Button>
         </>}
       </If>
@@ -855,8 +857,8 @@ function BreakdownRowView(props: {
     </If>
     <View class="flex-1 min-w-0" style={{ gap: 6 }}>
       <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-        <Text style={{ flexShrink: 1, fontSize: 15, fontWeight: '600', color: props.u().l1, numberOfLines: 1 }}>{props.row().label}</Text>
-        <Text style={{ flexShrink: 0, fontSize: 15, fontWeight: '700', color: props.u().l1, fontVariant: ['tabular-nums'] }}>
+        <Text style={{ flexShrink: 1, fontSize: usageFontSize(15), fontWeight: '600', color: props.u().l1, numberOfLines: 1 }}>{props.row().label}</Text>
+        <Text style={{ flexShrink: 0, fontSize: usageFontSize(15), fontWeight: '700', color: props.u().l1, fontVariant: ['tabular-nums'] }}>
           {props.formatCost(props.row().costUsd)}
         </Text>
       </View>
@@ -871,7 +873,7 @@ function BreakdownRowView(props: {
             }}
           />
         </View>
-        <Text style={{ flexShrink: 0, fontSize: 11.5, color: props.u().l2, fontVariant: ['tabular-nums'] }}>
+        <Text style={{ flexShrink: 0, fontSize: usageFontSize(11.5), color: props.u().l2, fontVariant: ['tabular-nums'] }}>
           {formatInsightsShare(props.row().share)} · {formatInsightsCompact(props.row().tokens)}
         </Text>
       </View>
@@ -886,7 +888,7 @@ function BreakdownRowView(props: {
 
 function FilterSection(props: { title: string; children: JSX.Element; u: () => InsightsPalette }) {
   return <View style={{ gap: 8 }}>
-    <Text style={{ paddingHorizontal: 4, fontSize: 13, fontWeight: '600', color: props.u().l2 }}>{props.title}</Text>
+    <Text style={{ paddingHorizontal: 4, fontSize: usageFontSize(13), fontWeight: '600', color: props.u().l2 }}>{props.title}</Text>
     <View style={{ borderRadius: 14, backgroundColor: props.u().card, overflow: 'hidden' }}>{props.children}</View>
   </View>;
 }
@@ -899,7 +901,7 @@ function FilterOption(props: { label: string; selected: boolean; first: boolean;
     onPress={props.onPress}
   >
     {props.leading}
-    <Text style={{ flex: 1, fontSize: 15, color: props.u().l1, numberOfLines: 1 }}>{props.label}</Text>
+    <Text style={{ flex: 1, fontSize: usageFontSize(15), color: props.u().l1, numberOfLines: 1 }}>{props.label}</Text>
     <If when={props.selected}><Icon name="check" size={17} color={props.u().accent} /></If>
   </Button>;
 }
@@ -930,10 +932,10 @@ function UsageFilterSheet(props: {
     onOpenChange={(event) => { if (!event.open) props.onClose(); }}
   >
     <Scroll testID="usage-insights-filter-sheet" class="flex-1" contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 36, gap: 20 }}>
-      <Text style={{ fontSize: 18, fontWeight: '700', color: props.u().l1 }}>{t('usageInsights.filters.title')}</Text>
+      <Text style={{ fontSize: usageFontSize(18), fontWeight: '700', color: props.u().l1 }}>{t('usageInsights.filters.title')}</Text>
 
       <View style={{ gap: 8 }}>
-        <Text style={{ paddingHorizontal: 4, fontSize: 13, fontWeight: '600', color: props.u().l2 }}>{t('usageInsights.filters.currency')}</Text>
+        <Text style={{ paddingHorizontal: 4, fontSize: usageFontSize(13), fontWeight: '600', color: props.u().l2 }}>{t('usageInsights.filters.currency')}</Text>
         <View class="flex-row" style={{ padding: 3, borderRadius: 12, backgroundColor: props.u().fill2, gap: 2 }}>
           <Each of={['USD', 'CNY'] as const} key={currency => currency}>{(currency) => {
             const selected = computed(() => props.currency() === currency());
@@ -949,7 +951,7 @@ function UsageFilterSheet(props: {
               }}
               onPress={() => props.onCurrency(currency())}
             >
-              <Text style={{ fontSize: 14, fontWeight: selected() ? '600' : '500', color: selected() ? props.u().l1 : props.u().l2 }}>
+              <Text style={{ fontSize: usageFontSize(14), fontWeight: selected() ? '600' : '500', color: selected() ? props.u().l1 : props.u().l2 }}>
                 {currency() === 'USD' ? 'USD $' : 'CNY ¥'}
               </Text>
             </Button>;
@@ -1114,12 +1116,6 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     return t('usageInsights.groupBy.project');
   };
 
-  const switchSegment = (next: UsageInsightsSegment) => {
-    if (state().segment === next) return;
-    owner.setSegment(next);
-    triggerEntrance();
-  };
-
   const toggleExpanded = (providerId: string) => {
     expandedProviders.set({ ...expandedProviders(), [providerId]: !expandedProviders()[providerId] });
   };
@@ -1277,7 +1273,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </View>
       </SettingsPageActions>
     }>
-      <OuterHeader title={t('usageInsights.title')} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg}>
+      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage}>
         <OuterHeaderAction
           testID="usage-insights-filters"
           accessibilityLabel={t('usageInsights.filters.title')}
@@ -1312,6 +1308,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     <Scroll
       testID="usage-insights-scroll"
       ref={scroll}
+      scrollbar={androidUsage ? false : undefined}
       scrollsToTop={props.active !== false}
       class="flex-1"
       style={isRootTab() ? outerHeaderOverlap(props.topInset) : undefined}
@@ -1366,11 +1363,11 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 ...(platform.os === 'android' ? {} : { boxShadow: active() ? u().segThumbShadow : undefined }),
               }}
               accessibilityState={{ selected: active() }}
-              onPress={() => switchSegment(seg())}
+              onPress={() => owner.setSegment(seg())}
             >
               <Text
                 style={{
-                  fontSize: 14,
+                  fontSize: usageFontSize(14),
                   fontWeight: active() ? '600' : '500',
                   color: active() ? u().l1 : u().l2,
                 }}
@@ -1401,7 +1398,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       style={{ height: 28, paddingLeft: 11, paddingRight: 8, borderRadius: 999, backgroundColor: u().accentBg, gap: 4 }}
                       onPress={() => chip().clear()}
                     >
-                      <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().accentText, maxWidth: 180, numberOfLines: 1 }}>{chip().label}</Text>
+                      <Text style={{ fontSize: usageFontSize(12.5), fontWeight: '600', color: u().accentText, maxWidth: 180, numberOfLines: 1 }}>{chip().label}</Text>
                       <Icon name="close" size={13} color={u().accentText} />
                     </Button>
                   }</Each>
@@ -1421,7 +1418,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                   gap: 12,
                 }}
               >
-                <Text style={{ flex: 1, fontSize: 12, color: u().crit }}>
+                <Text style={{ flex: 1, fontSize: usageFontSize(12), color: u().crit }}>
                   {t('usageInsights.error.analyticsFailed')}
                 </Text>
                 <Button
@@ -1429,7 +1426,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                   style={{ height: 26, paddingHorizontal: 10, borderRadius: 7, backgroundColor: u().fill2 }}
                   onPress={() => { void owner.fetchAnalytics(true); }}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: u().l1 }}>
+                  <Text style={{ fontSize: usageFontSize(12), fontWeight: '600', color: u().l1 }}>
                     {t('usageInsights.actions.retry')}
                   </Text>
                 </Button>
@@ -1448,10 +1445,10 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 <View class="items-center justify-center" style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: u().fill2 }}>
                   <Icon name="database-2" size={20} color={u().l2} />
                 </View>
-                <Text style={{ marginTop: 4, fontSize: 14, fontWeight: '600', color: u().l1, textAlign: 'center' }}>
+                <Text style={{ marginTop: 4, fontSize: usageFontSize(14), fontWeight: '600', color: u().l1, textAlign: 'center' }}>
                   {t('usageInsights.empty.noDbTitle')}
                 </Text>
-                <Text style={{ fontSize: 12, color: u().l2, textAlign: 'center', maxWidth: 420 }}>
+                <Text style={{ fontSize: usageFontSize(12), color: u().l2, textAlign: 'center', maxWidth: 420 }}>
                   {t('usageInsights.empty.noDbDescription')}
                 </Text>
               </View>
@@ -1471,7 +1468,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 }}
               >
                 <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-                  <Text style={{ flexShrink: 1, fontSize: 13.5, fontWeight: '600', color: u().l2, numberOfLines: 1 }}>
+                  <Text style={{ flexShrink: 1, fontSize: usageFontSize(13.5), fontWeight: '600', color: u().l2, numberOfLines: 1 }}>
                     {selectedBucket() ? selectedBucket()!.label : t('usageInsights.cards.spendAndTokens')}
                   </Text>
                   <PillGroup
@@ -1493,10 +1490,10 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       testID="usage-insights-hero-spend"
                       style={{
                         flexShrink: 1,
-                        fontSize: wide() ? 46 : 40,
+                        fontSize: usageFontSize(wide() ? 46 : 40),
                         fontWeight: '700',
                         letterSpacing: -1.2,
-                        lineHeight: wide() ? 50 : 44,
+                        lineHeight: usageFontSize(wide() ? 50 : 44),
                         color: u().l1,
                         fontVariant: ['tabular-nums'],
                         numberOfLines: 1,
@@ -1506,12 +1503,12 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                     </Text>
                     <If when={!!selectedBucket()}>
                       <Button style={{ paddingBottom: 7 }} onPress={() => selectedBucketTs.set(null)}>
-                        <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().accentText }}>{t('usageInsights.actions.showTotal')}</Text>
+                        <Text style={{ fontSize: usageFontSize(12.5), fontWeight: '600', color: u().accentText }}>{t('usageInsights.actions.showTotal')}</Text>
                       </Button>
                     </If>
                   </View>
                   <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-                    <Text style={{ fontSize: 13.5, fontWeight: '500', color: u().l2, fontVariant: ['tabular-nums'] }}>
+                    <Text style={{ fontSize: usageFontSize(13.5), fontWeight: '500', color: u().l2, fontVariant: ['tabular-nums'] }}>
                       {formatInsightsCompact(tokenStats().totalTokens)} {t('usageInsights.units.tokens')}
                     </Text>
                     <If when={!selectedBucket()}>
@@ -1555,7 +1552,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                     <Each of={ribbon().slice(0, 3)} key={item => item.key}>{(item) =>
                       <View class="flex-row items-center" style={{ gap: 5, flexShrink: 1, minWidth: 0 }}>
                         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundImage: linear(item().gradient, '135deg') }} />
-                        <Text style={{ fontSize: 12, fontWeight: '500', color: u().l2, maxWidth: 96, numberOfLines: 1 }}>{item().label}</Text>
+                        <Text style={{ fontSize: usageFontSize(12), fontWeight: '500', color: u().l2, maxWidth: 96, numberOfLines: 1 }}>{item().label}</Text>
                       </View>
                     }</Each>
                   </View>
@@ -1566,7 +1563,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                     accessibilityState={{ expanded: tokenDetailsOpen() }}
                     onPress={() => tokenDetailsOpen.set(!tokenDetailsOpen())}
                   >
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: u().accentText }}>
+                    <Text style={{ fontSize: usageFontSize(12.5), fontWeight: '600', color: u().accentText }}>
                       {t(tokenDetailsOpen() ? 'usageInsights.tokens.hideDetails' : 'usageInsights.tokens.details')}
                     </Text>
                     <Icon name={tokenDetailsOpen() ? 'arrow-up-s' : 'arrow-down-s'} size={14} color={u().accentText} />
@@ -1585,8 +1582,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       key={item => item.key}
                     >{(item) =>
                       <View class="flex-1 min-w-0" style={{ gap: 2 }}>
-                        <Text style={{ fontSize: 11, color: u().l2, numberOfLines: 1 }}>{item().label}</Text>
-                        <Text style={{ fontSize: 14.5, fontWeight: '700', color: item().good ? u().good : u().l1, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
+                        <Text style={{ fontSize: usageFontSize(11), color: u().l2, numberOfLines: 1 }}>{item().label}</Text>
+                        <Text style={{ fontSize: usageFontSize(14.5), fontWeight: '700', color: item().good ? u().good : u().l1, fontVariant: ['tabular-nums'], numberOfLines: 1 }}>
                           {item().value}
                         </Text>
                       </View>
@@ -1621,7 +1618,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 style={{ ...cardSurface(28), paddingTop: 16, paddingHorizontal: 16, paddingBottom: 6, gap: 6 }}
               >
                 <View class="flex-row items-center justify-between" style={{ gap: 8, marginBottom: 2 }}>
-                  <Text style={{ flexShrink: 1, fontSize: 16, fontWeight: '700', color: u().l1, numberOfLines: 1 }}>
+                  <Text style={{ flexShrink: 1, fontSize: usageFontSize(16), fontWeight: '700', color: u().l1, numberOfLines: 1 }}>
                     {t('usageInsights.cards.breakdown')}
                   </Text>
                   <PillGroup
@@ -1636,7 +1633,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 <If
                   when={breakdownRows().length > 0}
                   else={
-                    <Text style={{ paddingVertical: 28, textAlign: 'center', fontSize: 12, color: u().l3 }}>
+                    <Text style={{ paddingVertical: 28, textAlign: 'center', fontSize: usageFontSize(12), color: u().l3 }}>
                       {t('usageInsights.empty.noRangeData')}
                     </Text>
                   }
@@ -1673,7 +1670,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       style={{ height: 28, paddingHorizontal: 10, borderRadius: 999, backgroundColor: u().fill, gap: 6 }}
                     >
                       <Icon name="dashboard-3" size={13} color={u().l2} />
-                      <Text style={{ fontSize: 12, color: u().l2 }}>
+                      <Text style={{ fontSize: usageFontSize(12), color: u().l2 }}>
                         {t('usageInsights.limits.connectedCount', { count: quotaCards().length })}
                       </Text>
                     </View>
@@ -1683,7 +1680,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                         style={{ height: 28, paddingHorizontal: 10, borderRadius: 999, backgroundColor: u().warnBg, gap: 6 }}
                       >
                         <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().warn }} />
-                        <Text style={{ fontSize: 12, color: u().warn }}>
+                        <Text style={{ fontSize: usageFontSize(12), color: u().warn }}>
                           {t('usageInsights.limits.lowBanner', { count: lowQuotaCount() })}
                         </Text>
                       </View>
@@ -1713,7 +1710,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       >
                         <Text
                           style={{
-                            fontSize: 12,
+                            fontSize: usageFontSize(12),
                             fontWeight: selected() ? '600' : '500',
                             color: selected() ? u().l1 : u().l2,
                           }}
@@ -1733,7 +1730,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                           >
                             <Text
                               style={{
-                                fontSize: 10,
+                                fontSize: usageFontSize(10),
                                 fontWeight: '600',
                                 color: isLowChip() ? u().warn : u().l2,
                                 fontVariant: ['tabular-nums'],
@@ -1771,7 +1768,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                   >
                     <Text
                       style={{
-                        fontSize: 12,
+                        fontSize: usageFontSize(12),
                         fontWeight: selected() ? '600' : '400',
                         color: selected() ? u().l1 : u().l2,
                       }}
@@ -1795,10 +1792,10 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 <View class="items-center justify-center" style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: u().fill2 }}>
                   <Icon name="pulse" size={20} color={u().l2} />
                 </View>
-                <Text style={{ marginTop: 4, fontSize: 14, fontWeight: '600', color: u().l1, textAlign: 'center' }}>
+                <Text style={{ marginTop: 4, fontSize: usageFontSize(14), fontWeight: '600', color: u().l1, textAlign: 'center' }}>
                   {t('usageInsights.limits.emptyTitle')}
                 </Text>
-                <Text style={{ fontSize: 12, color: u().l2, textAlign: 'center', maxWidth: 420 }}>
+                <Text style={{ fontSize: usageFontSize(12), color: u().l2, textAlign: 'center', maxWidth: 420 }}>
                   {t('usageInsights.limits.emptyDescription')}
                 </Text>
                 <Button
@@ -1814,7 +1811,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                   onPress={() => props.onOpen({ page: 'usage', directory: props.directory })}
                 >
                   <Icon name="settings-3" size={14} color={u().accentText} />
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: u().accentText }}>
+                  <Text style={{ fontSize: usageFontSize(12), fontWeight: '600', color: u().accentText }}>
                     {t('usageInsights.actions.configureProviders')}
                   </Text>
                 </Button>
@@ -1826,7 +1823,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 class="items-center justify-center"
                 style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 40, paddingHorizontal: 24 }}
               >
-                <Text style={{ fontSize: 12, color: u().l2 }}>{t('usageInsights.limits.filterEmpty')}</Text>
+                <Text style={{ fontSize: usageFontSize(12), color: u().l2 }}>{t('usageInsights.limits.filterEmpty')}</Text>
               </View>
             </If>
 
@@ -1878,7 +1875,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                       <View class="flex-1 min-w-0">
                         <Text
                           style={{
-                            fontSize: wide() ? 15 : 14,
+                            fontSize: usageFontSize(wide() ? 15 : 14),
                             fontWeight: '700',
                             color: u().l1,
                             numberOfLines: 1,
@@ -1896,14 +1893,14 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                           }}
                         >
                           <If when={!!sourceLabel()}>
-                            <Text style={{ fontSize: wide() ? 11.5 : 11, color: u().l2 }}>
+                            <Text style={{ fontSize: usageFontSize(wide() ? 11.5 : 11), color: u().l2 }}>
                               {sourceLabel()}
                             </Text>
                           </If>
                           <If when={card().result.fetchedAt > 0 && !!updated()}>
                             <View class="flex-row items-center" style={{ gap: 4 }}>
                               <Icon name="time" size={11} color={u().l3} />
-                              <Text style={{ fontSize: 11, color: u().l3 }}>
+                              <Text style={{ fontSize: usageFontSize(11), color: u().l3 }}>
                                 {t('usageInsights.status.updatedAt', { time: updated() })}
                               </Text>
                             </View>
@@ -1921,7 +1918,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                               accessibilityState={{ expanded: expanded() }}
                               onPress={() => toggleExpanded(card().id)}
                             >
-                              <Text style={{ fontSize: wide() ? 11 : 10.5, fontWeight: '600', color: u().accentText }}>
+                              <Text style={{ fontSize: usageFontSize(wide() ? 11 : 10.5), fontWeight: '600', color: u().accentText }}>
                                 {expanded()
                                   ? t('usageInsights.limits.collapse')
                                   : t('usageInsights.limits.viewModels', { count: models().length })}
@@ -1948,7 +1945,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                               borderColor: u().sep,
                             }}
                           >
-                            <Text style={{ fontSize: 12, color: u().l3, textAlign: 'center' }}>
+                            <Text style={{ fontSize: usageFontSize(12), color: u().l3, textAlign: 'center' }}>
                               {t('usageInsights.limits.noActiveWindow')}
                             </Text>
                           </View>
@@ -1962,7 +1959,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                             backgroundColor: u().critBg,
                           }}
                         >
-                          <Text style={{ fontSize: 12, color: u().crit }}>
+                          <Text style={{ fontSize: usageFontSize(12), color: u().crit }}>
                             {card().result.error || t('usageInsights.limits.fetchFailed')}
                           </Text>
                         </View>
@@ -1983,9 +1980,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                           >
                             <If when={row().account}>
                               <View class="flex-row flex-wrap items-center" style={{ columnGap: 8, rowGap: 4 }}>
-                                <Text style={{ fontSize: 13, fontWeight: '600', color: u().l1 }}>{accountName()}</Text>
+                                <Text style={{ fontSize: usageFontSize(13), fontWeight: '600', color: u().l1 }}>{accountName()}</Text>
                                 <If when={!!accountUser()}>
-                                  <Text style={{ fontSize: 11.5, color: u().l2 }}>{accountUser()}</Text>
+                                  <Text style={{ fontSize: usageFontSize(11.5), color: u().l2 }}>{accountUser()}</Text>
                                 </If>
                                 <If when={!!row().plan && row().plan !== accountName()}>
                                   <View
@@ -1997,11 +1994,11 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                                       backgroundColor: u().fill2,
                                     }}
                                   >
-                                    <Text style={{ fontSize: 10, fontWeight: '600', color: u().l2 }}>{row().plan}</Text>
+                                    <Text style={{ fontSize: usageFontSize(10), fontWeight: '600', color: u().l2 }}>{row().plan}</Text>
                                   </View>
                                 </If>
                                 <If when={row().stale}>
-                                  <Text style={{ fontSize: 11.5, color: u().l2 }}>{t('settings.usage.magpie.cached')}</Text>
+                                  <Text style={{ fontSize: usageFontSize(11.5), color: u().l2 }}>{t('settings.usage.magpie.cached')}</Text>
                                 </If>
                               </View>
                             </If>
@@ -2015,7 +2012,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                                   backgroundColor: u().critBg,
                                 }}
                               >
-                                <Text style={{ fontSize: 12, color: u().crit }}>{t('usageInsights.limits.fetchFailed')}</Text>
+                                <Text style={{ fontSize: usageFontSize(12), color: u().crit }}>{t('usageInsights.limits.fetchFailed')}</Text>
                               </View>
                             </If>
 
@@ -2041,7 +2038,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                                   borderColor: u().sep,
                                 }}
                               >
-                                <Text style={{ fontSize: 12, color: u().l3, textAlign: 'center' }}>
+                                <Text style={{ fontSize: usageFontSize(12), color: u().l3, textAlign: 'center' }}>
                                   {t('usageInsights.limits.noActiveWindow')}
                                 </Text>
                               </View>
@@ -2067,8 +2064,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                     >
                       <Each of={models().slice(0, 8)} key={model => model[0]}>{(model) =>
                         <View class="flex-row flex-wrap items-center justify-between" style={{ gap: 10 }}>
-                          <Text style={{ fontSize: 12, fontWeight: '600', color: u().l1 }}>{model()[0]}</Text>
-                          <Text style={{ fontSize: 11.5, color: u().l2, fontVariant: ['tabular-nums'] }}>
+                          <Text style={{ fontSize: usageFontSize(12), fontWeight: '600', color: u().l1 }}>{model()[0]}</Text>
+                          <Text style={{ fontSize: usageFontSize(11.5), color: u().l2, fontVariant: ['tabular-nums'] }}>
                             {describeModelWindows(
                               model()[1].windows,
                               state().limitsDisplayMode,
@@ -2089,7 +2086,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               <View style={{ marginTop: 2 }}>
                 <Icon name="information" size={13} color={u().l3} />
               </View>
-              <Text style={{ flex: 1, fontSize: wide() ? 11.5 : 11, color: u().l3, lineHeight: 17 }}>
+              <Text style={{ flex: 1, fontSize: usageFontSize(wide() ? 11.5 : 11), color: u().l3, lineHeight: usageFontSize(17) }}>
                 {t('usageInsights.limits.footnoteMarker')}
               </Text>
             </View>

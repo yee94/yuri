@@ -146,6 +146,7 @@ test('real keymap releases bare keys for IME, selection, blur and inactive page;
   'await app.keyboard.press("down");',
   'expect(app.texts()).toContain("fallback:down");',
   'expect(app.shows("id:reference-picker")).toBe(false);',
+  'expect(app.value("id:keyboard-composer")).toBe("@src");',
   'await app.press("id:ime-end");',
   'await app.waitFor("id:reference-result-directory-src/");',
   'await app.press("id:middle");',

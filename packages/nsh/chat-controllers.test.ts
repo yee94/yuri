@@ -511,14 +511,14 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     expect(coordinator.composerDragTop()).toBeNull();
   });
 
-  it('blocks non-refresh header options for remote sessions', async () => {
+  it('allows remote file browsing and refresh while blocking the MCP panel', async () => {
     const { coordinator } = setupOverlay({ target: remoteTarget });
     const onFiles = vi.fn();
     const onRefresh = vi.fn();
 
     await coordinator.openHeaderOption('files', { onFiles });
     await coordinator.openHeaderOption('mcp');
-    expect(onFiles).not.toHaveBeenCalled();
+    expect(onFiles).toHaveBeenCalledTimes(1);
     expect(coordinator.mcpPanel()).toBe(false);
 
     await coordinator.openHeaderOption('refresh', { onRefresh });

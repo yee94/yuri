@@ -179,7 +179,7 @@ test('production transcript uses forward reading order with initialScrollAtEnd a
   expect(page).toContain('loadOlder: automatic => chat.loadOlder(automatic),');
   expect(scrollSource).toContain('await deps.loadOlder(automatic);');
   const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
-  expect(send).toContain('if (!isAssistant && deps.chromeState().dock > 0) deps.resumeLatest();');
+  expect(send).toContain('if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
   expect(send).not.toMatch(/scrollToIndex\(/);
   expect(list).not.toContain('NativeHistoryLoading');
   // Only an admitted edge request paints the fixed indicator.
@@ -423,7 +423,7 @@ test('transcript stays anchored above growing composer/keyboard and SDK patches 
   expect(growthEffect).toContain('keyboardFrame().height');
   expect(growthEffect).toContain('transcriptRef()?.scrollToEnd({ animated: false })');
   const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
-  expect(send).toContain('else if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
+  expect(send).toContain('if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
   expect(send).toContain('followToEnd: true');
   const sdk = readFileSync(path.join(directory, 'scripts/build-ota-sdk.mjs'), 'utf8');
   expect(sdk).toContain("edit('crates/nsh-core/src/core/list.rs'");

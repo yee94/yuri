@@ -255,7 +255,6 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   operations.onRetire(() => { holdToTalk.cancel(); voiceProvider.set(null); void attachmentPicker.cancel(); });
 
   function chooseAttachment(kind: 'images' | 'files') {
-    if (remote) return;
     void run(() => attach(kind));
   }
 

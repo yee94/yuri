@@ -121,7 +121,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 ## 明确 unsupported / 受限项
 
-附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。系统文件选择器的结果与启动失败释放 presentation hold，取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
+附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。选择器启动时取得 presentation hold，NSH 合并 Activity 状态和窗口焦点后再应用该标记。选择结果与启动失败释放 hold，结果先于窗口回焦时由 `MainActivity` 保留 NSH 前台状态直到回焦或下一次暂停。取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
 
 会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮、独立搜索框、Toast、展开的 Select、输入候选和选择器半浮层使用当前主题纯色，不使用背景模糊。
 

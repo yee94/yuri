@@ -33,7 +33,6 @@ export function featureFixture(options: {
   bot?: Row; item?: Row;
   request?: (call: Request) => Promise<unknown>;
   refresh?: () => Promise<void>;
-  onNavigation?: (requestLeave: ((afterLeave?: () => void) => Promise<void>) | null) => void;
   onOpenHistory?: (identity: { projectId: string; taskId: string }) => void;
   creationContext?: taskDefaults.TaskEditorCreationContext;
   receipts?: Map<string, string>;
@@ -135,7 +134,7 @@ export function featureFixture(options: {
   }, { filename: 'features.tsx' });
   const element = (kind: 'bot' | 'task') => {
     const page = exports[kind === 'bot' ? 'BotEditor' : 'TaskEditor']({
-      bot: options.bot, item: options.item, active: options.active, onDone: () => { done++; }, syncPendingDescription: 'SYNC_PENDING', onNavigation: options.onNavigation, onOpenHistory: options.onOpenHistory, creationContext: options.creationContext,
+      bot: options.bot, item: options.item, active: options.active, onDone: () => { done++; }, syncPendingDescription: 'SYNC_PENDING', onOpenHistory: options.onOpenHistory, creationContext: options.creationContext,
     });
     const header = page.props.headerRight as Element;
     // Legacy callback tests press the primary header action. The real toolbar is

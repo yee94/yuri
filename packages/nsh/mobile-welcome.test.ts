@@ -197,6 +197,12 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     mocks.reduceMotion = true;
     resolveTree(StartupConnectionSplash({ surface: { phase: 'splash', recovery: 'none', connectingLabel: 'Saved host' } }));
     expect(mocks.keyframes).not.toHaveBeenCalled();
+
+    mocks.reduceMotion = false;
+    tree = resolveTree(StartupConnectionSplash({ connecting: true, surface: { phase: 'splash', recovery: 'none', connectingLabel: null } }));
+    const genericStatus = findByTestId(tree, 'startup-splash-status');
+    expect(genericStatus).toBeDefined();
+    expect(collectText(genericStatus)).toContain('mobile.connect.connecting');
   });
 
   test('first launch has an 88pt wordmark, 144pt art mark, no inputs, and opens shared More options sheet', () => {
@@ -276,6 +282,11 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     visible.set(true);
     controller.isScanning.set(true);
     expect(dots().paused).toBe(true);
+    const busyProps = { ...props, isBusy: () => true };
+    const busyScanTree = resolveTree(MobileConnectionWelcome(busyProps));
+    const scanButton = findByTestId(busyScanTree, 'welcome-scan-qr');
+    expect(collectText(scanButton)).toContain('mobile.connect.connecting');
+    expect(walk(scanButton?.children ?? [], node => node.props.class === 'animate-spin')).toHaveLength(1);
     controller.isScanning.set(false);
     mocks.lifecycle = 'background';
     expect(dots().paused).toBe(true);

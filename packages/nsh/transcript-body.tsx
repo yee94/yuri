@@ -408,7 +408,10 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   const contact = () => props.body.target.kind === 'assistant';
   const role = () => nativeMessageRole(props.body.row.head) === 'user' && (!contact() || props.body.row.head.contextRaw?.role !== 'peer') ? 'user' as const : 'assistant' as const;
   const seed = () => text(props.body.contactBot?.avatarSeed) || props.body.target.id;
-  const contactStyles = () => ({ ...nativeTranscriptMarkdownStyles(role()), root: assistantContactTextStyle(role() === 'user', seed()), paragraph: { marginTop: 0, marginBottom: 7 } });
+  const contactStyles = () => {
+    const root = assistantContactTextStyle(role() === 'user', seed());
+    return { ...nativeTranscriptMarkdownStyles(role()), root, paragraph: { fontSize: root.fontSize, lineHeight: root.lineHeight, marginTop: 0, marginBottom: 7 } };
+  };
   const renderImage = (image: TextViewImage) => <MarkdownImage image={image} body={props.body} part={props.part} />;
   const flightHidden = () => role() === 'user' && props.body.sendFlight?.hidesBubble(props.part.messageID) === true;
   const flightTranslation = () => role() === 'user' ? props.body.sendFlight?.textTranslation(props.part.messageID) : undefined;

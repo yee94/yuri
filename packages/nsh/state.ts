@@ -2532,7 +2532,11 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const loadOpening = () => {
       clearTimeout(relayOpeningTimer);
       if (startRelayOpening === loadOpening) startRelayOpening = undefined;
-      if (laneForeground(lane)) untracked(() => { void loadSnapshot(false, allChatDomains, lane, warmOpening); if (goalObservers) void goalCore.refresh(); });
+      untracked(() => {
+        if (!laneForeground(lane)) return;
+        void loadSnapshot(false, allChatDomains, lane, warmOpening);
+        if (goalObservers) void goalCore.refresh();
+      });
     };
     if (connection.transport === 'relay' && !remote && target.kind === 'session' && mode !== null && !messagesLoaded) {
       // A snapshot dispatched after the first ready needs no second fetch for an initial gap.

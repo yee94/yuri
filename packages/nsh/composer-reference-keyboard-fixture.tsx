@@ -35,7 +35,7 @@ function Fixture(props: { active: boolean }) {
     <Button testID="selection" onPress={() => selection(5, 9)}><Text>Selection</Text></Button>
     <Button testID="caret" onPress={() => selection(chat.draft().length)}><Text>Caret</Text></Button>
     <Button testID="ime-start" onPress={() => { input?.focus(); keyboard.onCompositionChange({ composing: true }); }}><Text>Composition start</Text></Button>
-    <Button testID="ime-end" onPress={() => keyboard.onCompositionChange({ composing: false })}><Text>Composition end</Text></Button>
+    <Button testID="ime-end" onPress={() => { selection(chat.draft().length); keyboard.onCompositionChange({ composing: false }); }}><Text>Composition end</Text></Button>
     <Button testID="page" onPress={() => { active.set(!active()); keyboard.refresh(); }}><Text>Page</Text></Button>
     <Button testID="host" onPress={() => { host.set('next-host'); keyboard.refresh(); }}><Text>Host</Text></Button>
     <Input testID="other-input" />

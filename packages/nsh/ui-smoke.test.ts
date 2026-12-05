@@ -110,6 +110,10 @@ test('detached work drives the project spinner, tool shimmer and grouped chat sh
     'await app.waitFor("text:Child response");',
     'await app.waitFor("id:read-only-prompt-banner");',
     'await app.back();',
+    // Opening a background session replaces the parent chat, so reopen it to check the cleared live state.
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation >> nth=0");',
+    'await app.waitFor("text:Parent response");',
     'await app.waitUntil(() => !app.shows("id:tool-session-working-ses_child") && !app.shows("id:chat-background-work"));',
     'await app.back();',
     'await app.waitFor("text:Native conversation");',
@@ -212,9 +216,9 @@ test('Bot chat grows its composer and preserves the draft through attachment and
     'await app.waitFor("label:Remove bot-note.txt");',
     'expect(app.value("id:composer")).toBe(draft);',
     'await app.compose("id:composer", "ni");',
-    'expect(app.enabled("id:send")).toBe(false);',
+    'expect(app.enabled("id:bot-send")).toBe(false);',
     'await app.compose("id:composer", "");',
-    'await app.press("id:send");',
+    'await app.press("id:bot-send");',
     'await app.waitFor("label:Remove bot-note.txt", { state: "gone" });',
     'await app.waitFor("text:bot-note.txt");',
     'await app.waitUntil(() => app.value("id:composer") === "");',
@@ -383,6 +387,23 @@ test('Android session composer enlarges the shared toolbar geometry at 320dp', (
   } finally { fixture.dispose(); }
 }, 60_000);
 
+test('Android existing remote chat adds a file from its attachment menu', () => {
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-remote-session-remote-project-existing-remote");',
+    'await app.press("id:projects-remote-session-remote-project-existing-remote");',
+    'await app.waitUntil(() => app.enabled("id:compact-attach"));',
+    'await app.press("id:compact-attach");',
+    'await app.press("id:compact-attach-files");',
+    'await app.waitFor("label:Remove fixture-note.txt", { timeout: 2500 });',
+    'expect(app.value("id:composer")).toContain("fixture-note.txt");',
+  ], {}, { platform: 'android', width: 390, height: 844 });
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
+}, 60_000);
+
 test('Android Changes card keeps action and file rows compact on a narrow viewport', () => {
   const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/turn-changes-host.js', [
     'await app.waitFor("text:Native conversation");',
@@ -505,8 +526,9 @@ test('native model picker restores model, thinking variant and Agent from the au
     'await app.press("id:chat-agent-selection");',
     'await app.waitFor("label:plan");',
     'expect(app.shows("id:model-agent-plan")).toBe(false);',
-    'await app.longPress("id:chat-agent-selection");',
-    'await app.waitFor("text:Plan");',
+    'await app.waitUntil(() => app.enabled("id:chat-agent-selection"));',
+    'await app.drag("id:chat-agent-selection", { x: 0, y: 0 }, { hold: 650 });',
+    'await app.waitFor("id:model-agent-build");',
     'expect(app.texts()).not.toContain("Hidden subagent");',
     'expect(app.shows("id:model-search")).toBe(false);',
     'await app.press("id:model-agent-build");',

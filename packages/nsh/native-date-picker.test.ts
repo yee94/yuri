@@ -18,7 +18,7 @@ it('forwards application locale, week start and date bounds to the real native c
     exports,
     React: { createElement: (type: string, props: Record<string, unknown>, ...children: unknown[]): Node => ({ type, props: props ?? {}, children }) },
     require(name: string) {
-      if (name === 'nsh') return { nativeComponent: () => 'Calendar', platform: { os: 'ios' }, Scroll: 'Scroll', View: 'View', locale: () => 'en-US', signal: (value: unknown) => Object.assign(() => value, { set: (next: unknown) => { value = next; } }) };
+      if (name === 'nsh') return { nativeComponent: () => 'Calendar', platform: { os: 'ios' }, Scroll: 'Scroll', View: 'View', locale: () => 'en-US', safeArea: () => ({ bottom: 34 }), signal: (value: unknown) => Object.assign(() => value, { set: (next: unknown) => { value = next; } }) };
       if (name === 'nsh/base') return { Button: 'Button', DatePicker: 'Fallback' };
       if (name === './native-sheet') return { NativeSheet: 'Sheet' };
       if (name === './Icon') return { Icon: 'Icon' };
@@ -31,6 +31,7 @@ it('forwards application locale, week start and date bounds to the real native c
     ? [node as Node, ...(node as Node).children.flatMap(collect)] : [];
   const tree = exports.NativeDatePicker({ value: '2026-11-07', firstDayOfWeek: 1, disabledMatcher: { before: '2026-11-07', after: '2026-12-31' } });
   expect(collect(tree).find(node => node.type === 'Calendar')?.props).toMatchObject({ value: '2026-11-07', firstDayOfWeek: 1, minimumDate: '2026-11-07', maximumDate: '2026-12-31', localeIdentifier: 'fr' });
+  expect(collect(tree).find(node => node.type === 'Scroll')?.props.contentStyle).toEqual({ paddingBottom: 34 });
   expect(exports.NativeDatePicker({ range: true }).type).toBe('Fallback');
   expect(exports.NativeDatePicker({ disabledMatcher: [0, 6] }).type).toBe('Fallback');
   expect(exports.NativeDatePicker({ disabledMatcher: () => true }).type).toBe('Fallback');

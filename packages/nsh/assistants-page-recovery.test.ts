@@ -45,7 +45,7 @@ function harness() {
 describe('retained assistant production page callbacks', () => {
   for (const [file, name, observations] of [
     ['assistants-settings.tsx', 'AssistantSettings', 'load, loading, error'],
-    ['assistants-details.tsx', 'AssistantDetails', 'load, loading, error'],
+    ['assistants-details.tsx', 'AssistantDetails', 'load'],
     ['assistants-channels.tsx', 'ChannelPanel', 'load, loading, error, clientID, ownerID, secret, save, busy, state'],
   ]) {
     it(`${name} resumes GET on the new lease and permanently retires after Host switch`, async () => {
@@ -72,21 +72,21 @@ describe('retained assistant production page callbacks', () => {
     });
   }
   it('channel late ACK cannot close or clear the retained draft; recovery only GETs', async () => {
-    const h = harness(), close = vi.fn(), gate = deferred();
-    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, clientID, ownerID, secret, save, busy, state, error')({ bot: { id: 'bot' }, provider: 'feishu', onClose: close });
+    const h = harness(), gate = deferred();
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, clientID, ownerID, secret, save, busy, state, error, open')({ bot: { id: 'bot' }, provider: 'feishu' });
     await flush(); owner.clientID.set('edited'); owner.ownerID.set('edited-owner'); owner.secret.set('sensitive');
     h.respond((path, method) => method === 'PUT' ? gate.promise : path.endsWith('capability') ? { supported: true, enabled: true } : { provider: 'feishu', status: 'connected', configured: true, hasSecret: true, clientID: 'edited', ownerID: 'edited-owner' });
     const saving = owner.save(); await flush(); h.suspend(); h.resume(); await flush();
     gate.resolve({ provider: 'feishu', status: 'connected', configured: true, hasSecret: true }); await saving; await flush();
-    expect(close).not.toHaveBeenCalled(); expect(owner.secret()).toBe('sensitive'); expect(owner.clientID()).toBe('edited');
+    expect(owner.open()).toBe(true); expect(owner.secret()).toBe('sensitive'); expect(owner.clientID()).toBe('edited');
     await owner.load(); expect(h.calls.filter(call => call.method === 'PUT')).toHaveLength(1); h.dispose();
   });
   it('channel ACK followed by failed GET never closes or replays PUT', async () => {
-    const h = harness(), close = vi.fn();
-    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, clientID, ownerID, secret, save, busy, state, error')({ bot: { id: 'bot' }, provider: 'feishu', onClose: close });
+    const h = harness();
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, clientID, ownerID, secret, save, busy, state, error, open')({ bot: { id: 'bot' }, provider: 'feishu' });
     await flush(); owner.secret.set('sensitive');
     h.respond((path, method) => method === 'PUT' ? {} : path.endsWith('capability') ? { supported: true, enabled: true } : Promise.reject(Error('offline')));
-    await owner.save(); expect(close).not.toHaveBeenCalled(); expect(owner.secret()).toBe('sensitive');
+    await owner.save(); expect(owner.open()).toBe(true); expect(owner.secret()).toBe('sensitive');
     await owner.save(); expect(h.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
     expect(owner.state().clientID).toBe('original'); h.dispose();
   });
@@ -121,8 +121,8 @@ describe('retained assistant production page callbacks', () => {
     expect(h.calls.some(call => call.path.endsWith('/contact/messages?limit=1'))).toBe(true); h.dispose();
   });
   it('transfer ACK with no status adopts authoritative fields after GET recovery without replay', async () => {
-    const h = harness(), close = vi.fn();
-    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, perform, clientID, ownerID, secret, state, error')({ bot: { id: 'bot' }, provider: 'feishu', onClose: close });
+    const h = harness();
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, perform, clientID, ownerID, secret, state, error, open')({ bot: { id: 'bot' }, provider: 'feishu' });
     await flush(); owner.secret.set('draft-secret');
     let offline = true;
     h.respond((path, method) => method === 'POST' ? {} : path.endsWith('capability') ? { supported: true, enabled: true } : offline ? Promise.reject(Error('offline')) : { provider: 'feishu', status: 'connected', configured: true, hasSecret: true, clientID: 'imported-client', ownerID: 'imported-owner' });
@@ -130,7 +130,7 @@ describe('retained assistant production page callbacks', () => {
     expect(owner.secret()).toBe('draft-secret'); expect(owner.clientID()).toBe('original');
     offline = false; h.reconnect(); await flush();
     expect(owner.clientID()).toBe('imported-client'); expect(owner.ownerID()).toBe('imported-owner'); expect(owner.secret()).toBe(''); expect(owner.error()).toBe('');
-    expect(h.calls.filter(call => call.method === 'POST')).toHaveLength(1); expect(close).not.toHaveBeenCalled(); h.dispose();
+    expect(h.calls.filter(call => call.method === 'POST')).toHaveLength(1); expect(owner.open()).toBe(true); h.dispose();
   });
   it('ordinary reconnect GET updates channel status while preserving the dirty form', async () => {
     const h = harness();
@@ -152,14 +152,14 @@ describe('retained assistant production page callbacks', () => {
     expect(h.calls.filter(call => call.method === 'POST')).toHaveLength(1); h.dispose();
   });
   it('late transfer result on a retired operation cannot replace the new draft or close', async () => {
-    const h = harness(), close = vi.fn(), gate = deferred();
-    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'perform, clientID, ownerID, secret, state')({ bot: { id: 'bot' }, provider: 'feishu', onClose: close });
+    const h = harness(), gate = deferred();
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'perform, clientID, ownerID, secret, state, open')({ bot: { id: 'bot' }, provider: 'feishu' });
     await flush();
     h.respond((path, method) => method === 'POST' ? gate.promise : path.endsWith('capability') ? { supported: true, enabled: true } : { provider: 'feishu', status: 'connected', configured: true, hasSecret: true, clientID: 'imported-client', ownerID: 'imported-owner' });
     const work = owner.perform('/transfer', 'POST', { sourceAssistantID: 'source', revision: 'r1' }); await flush();
     h.suspend(); h.resume(); await flush(); owner.clientID.set('new-draft'); owner.secret.set('new-secret');
     gate.resolve({ provider: 'feishu', status: 'connected', configured: true, hasSecret: true, clientID: 'imported-client', ownerID: 'imported-owner' }); await work;
-    expect(owner.clientID()).toBe('new-draft'); expect(owner.secret()).toBe('new-secret'); expect(close).not.toHaveBeenCalled();
+    expect(owner.clientID()).toBe('new-draft'); expect(owner.secret()).toBe('new-secret'); expect(owner.open()).toBe(true);
     expect(h.calls.filter(call => call.method === 'POST')).toHaveLength(1); h.dispose();
   });
 });

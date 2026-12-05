@@ -38,13 +38,14 @@ import java.util.Set;
  */
 public final class MainActivity extends Activity {
     private static final String TAG = "YuriNsh";
-    private static final float TEXT_DENSITY = 1.02f;
+    private static final float TEXT_DENSITY = 0.96f;
     private NshView nsh;
     private RuntimeBridge runtime;
     private NativeHandlers handlers;
     private AlertDialog runtimeFailure;
     private String pendingLink;
     private boolean visible;
+    private boolean pickerReturning;
     private final Handler main = new Handler(Looper.getMainLooper());
     private DisplayManager displayManager;
     private boolean displayVoting;
@@ -122,7 +123,7 @@ public final class MainActivity extends Activity {
     private void retainPickerPresentation() {
         try {
             NshView.class.getMethod("setHostPresentation", java.util.function.BooleanSupplier.class)
-                    .invoke(nsh, (java.util.function.BooleanSupplier) ForegroundHold::held);
+                    .invoke(nsh, (java.util.function.BooleanSupplier) () -> ForegroundHold.held() || pickerReturning);
         } catch (ReflectiveOperationException error) {
             Log.w(TAG, "System picker lifecycle requires the Yuri Android SDK", error);
         }
@@ -242,6 +243,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         visible = false;
+        pickerReturning = false;
         main.removeCallbacks(settleGlass);
         publishGlassScroll(false);
         if (!ForegroundHold.held()) {
@@ -265,9 +267,19 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (handlers == null || !handlers.onActivityResult(requestCode, resultCode, data)) {
+        boolean returningFromPicker = ForegroundHold.held() && !hasWindowFocus();
+        if (handlers != null && handlers.onActivityResult(requestCode, resultCode, data)) {
+            // The result can arrive before onResume and before the window regains focus.
+            pickerReturning |= returningFromPicker;
+        } else {
             super.onActivityResult(requestCode, resultCode, data);
         }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) pickerReturning = false;
     }
 
     @Override

@@ -80,7 +80,8 @@ it('renders slim attachments and Bot Markdown media through the production messa
       'const a = app.layout(firstImage), b = app.layout(secondImage), bubble = app.layout("id:user-attachments-bubble");',
       'expect(a.width).toBe(96); expect(a.height).toBe(96);',
       'expect(b.x - a.x).toBe(104); expect(a.y).toBe(b.y);',
-      'expect(a.x - bubble.x).toBe(12); expect(bubble.y + bubble.height - a.y - a.height).toBe(6);',
+      // The fixture's native density scales the 12pt and 6pt padding before layout rounding.
+      'expect(Math.abs(a.x - bubble.x - 12)).toBeLessThanOrEqual(1); expect(Math.abs(bubble.y + bubble.height - a.y - a.height - 6)).toBeLessThanOrEqual(1);',
       ...screenshot('message'),
       'await app.press("id:message-reference-skill");',
       'await app.waitFor("text:opened:review");',

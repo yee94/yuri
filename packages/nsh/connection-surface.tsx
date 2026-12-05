@@ -1,11 +1,11 @@
-import { cleanup, Clipboard, computed, platform, Scroll, signal, Text, View } from 'nsh';
+import { cleanup, Clipboard, computed, platform, reduceMotion, Scroll, signal, Text, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { appClass, nav, type Route } from './app-navigation';
 import { YuriMark, YuriWordmark } from './branding';
 import type { ConnectionEditorMutation, ConnectionEditorSnapshot } from './connection-editor-core';
 import { t } from './i18n';
 import { Icon } from './Icon';
-import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan } from './mobile-init-model';
+import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan, scanConnectingLabel } from './mobile-init-model';
 import {
   createWelcomeUiController,
   MobileConnectionWelcome,
@@ -26,6 +26,7 @@ export const canScanQr = signal(false);
 let welcomeScanInFlight = false;
 export const welcomeError = signal<string | null>(null);
 export const pendingPasswordTarget = signal<{ id: string; url: string; label: string } | null>(null);
+export const scanConnecting = signal<{ label: string | null } | null>(null);
 export const recoveryElapsed = signal(false);
 
 export const homeSurface = computed(() => homeSurfacePhase({
@@ -61,6 +62,7 @@ export async function redeemFromWelcome(link: string) {
   if (welcomeBusy()) return;
   welcomeBusy.set(true);
   welcomeError.set(null);
+  scanConnecting.set({ label: scanConnectingLabel({ kind: 'pairing', link }) });
   try {
     const snapshot = await native<ConnectionEditorSnapshot>('connection.connect', {
       pairingLink: link,
@@ -74,11 +76,12 @@ export async function redeemFromWelcome(link: string) {
     welcomeController.panel.set(null);
     pendingPasswordTarget.set(null);
     await loadConnections({ forceReconnect: true });
-    await refresh();
     nav.popToRoot();
+    void Promise.resolve(refresh()).catch(() => {});
   } catch (failure) {
     welcomeError.set(t(connectErrorKey(failure)));
   } finally {
+    scanConnecting.set(null);
     welcomeBusy.set(false);
   }
 }
@@ -87,6 +90,7 @@ export async function connectDirectFromWelcome(target: { id?: string; url: strin
   if (welcomeBusy()) return;
   welcomeBusy.set(true);
   welcomeError.set(null);
+  scanConnecting.set({ label: scanConnectingLabel({ kind: 'url', url: target.url }) ?? (target.label || null) });
   try {
     await native<ConnectionEditorSnapshot>('connection.connect', {
       pairingLink: '',
@@ -98,8 +102,8 @@ export async function connectDirectFromWelcome(target: { id?: string; url: strin
     pendingPasswordTarget.set(null);
     welcomeController.panel.set(null);
     await loadConnections({ forceReconnect: true });
-    await refresh();
     nav.popToRoot();
+    void Promise.resolve(refresh()).catch(() => {});
   } catch (failure) {
     const msg = failure instanceof Error ? failure.message : String(failure ?? '');
     if (msg === 'auth_required' && !target.password) {
@@ -109,6 +113,7 @@ export async function connectDirectFromWelcome(target: { id?: string; url: strin
       welcomeError.set(t(connectErrorKey(failure)));
     }
   } finally {
+    scanConnecting.set(null);
     welcomeBusy.set(false);
   }
 }
@@ -286,12 +291,20 @@ export function ReauthorizeConnection(props: { edit: ConnectionEditorMutation })
     error.set('');
     pasteError.set('');
     pending.set(true);
+    const activePairingLink = scanned?.pairingLink ?? link();
+    const activeUrl = scanned?.url ?? url();
+    const connectingTarget = activePairingLink
+      ? scanConnectingLabel({ kind: 'pairing', link: activePairingLink })
+      : activeUrl
+        ? scanConnectingLabel({ kind: 'url', url: activeUrl })
+        : null;
+    if (scanned) scanConnecting.set({ label: connectingTarget ?? (label().trim() || null) });
     try {
       const snapshot = await native<ConnectionEditorSnapshot>('connection.connect', {
         id: props.edit.id,
         version: props.edit.version,
-        pairingLink: scanned?.pairingLink ?? link(),
-        url: scanned?.url ?? url(),
+        pairingLink: activePairingLink,
+        url: activeUrl,
         password: scanned ? '' : password(),
         token: scanned ? '' : credential(),
         label: label(),
@@ -302,12 +315,16 @@ export function ReauthorizeConnection(props: { edit: ConnectionEditorMutation })
       credential.set('');
       if (snapshot.runtimeInvalidated === true) {
         await loadConnections({ forceReconnect: true });
-        await refresh();
-      } else app.connections.set(snapshot.connections);
-      if (snapshot.runtimeInvalidated !== true) nav.pop(2); else nav.popToRoot();
+        nav.popToRoot();
+        void Promise.resolve(refresh()).catch(() => {});
+      } else {
+        app.connections.set(snapshot.connections);
+        nav.pop(2);
+      }
     } catch (failure) {
       error.set(t(connectErrorKey(failure)));
     } finally {
+      if (scanned) scanConnecting.set(null);
       pending.set(false);
     }
   }
@@ -330,8 +347,10 @@ export function ReauthorizeConnection(props: { edit: ConnectionEditorMutation })
           onPress={() => { void scanQr(); }}
         >
           <View class="flex-row items-center gap-2">
-            <Icon name="scan-2" size={18} />
-            <Text class="text-foreground">{t('mobile.connect.scanQr')}</Text>
+            <View class={(pending() || scanning()) && !reduceMotion() ? 'animate-spin' : undefined}>
+              <Icon name={pending() || scanning() ? 'loader-4' : 'scan-2'} size={18} />
+            </View>
+            <Text class="text-foreground">{t(pending() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
           </View>
         </Button></If>
         <Group title={t('mobile.connect.link.label')}>

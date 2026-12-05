@@ -1,4 +1,4 @@
-import { cleanup, effect, host, lifecycle, Scroll, signal, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, effect, host, lifecycle, reduceMotion, Scroll, signal, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { pendingPasswordTarget, scanWelcomeConnection, welcomeSharedProps } from './connection-surface';
@@ -181,8 +181,10 @@ function SettingsConnections(props: SettingsCallbacks & {
       <SettingsRow layout="stacked">
         <View class="gap-3">
           <If when={scanSupported()}><Button testID="settings-instances-scan" class={settingsAction + actionLayout} disabled={disabled()} onPress={() => { void scan(); }}>
-            <Icon name={controller.isScanning() ? 'loader-4' : 'scan-2'} size={18} />
-            <Text class="text-foreground">{t('mobile.connect.scanQr')}</Text>
+            <View class={controller.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+              <Icon name={controller.isScanning() ? 'loader-4' : 'scan-2'} size={18} />
+            </View>
+            <Text class="text-foreground">{t(controller.isScanning() && welcomeSharedProps.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
           </Button></If>
           <Button testID="settings-instances-use-link" class={scanSupported() ? 'min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40' : settingsAction}
             disabled={disabled()} onPress={openLink}><Text class="text-foreground">{t('mobile.connect.link.useLink')}</Text></Button>

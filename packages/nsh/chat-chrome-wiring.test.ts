@@ -12,7 +12,8 @@ test('preview and editor keep separate touch admission from the accessory dock',
   const output = ts.transpileModule(declaration.getText(file), { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS } }).outputText;
   type Node = { props: { style: Record<string, unknown> }; children: Node[] };
   const exports: { NativeComposerChrome?: (props: unknown) => Node } = {};
-  vm.runInNewContext(output, { exports, platform: { os: 'ios' }, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  const platform = { os: 'ios' };
+  vm.runInNewContext(output, { exports, platform, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
   function render(dock: number, expanded: boolean) {
     const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;
@@ -22,6 +23,12 @@ test('preview and editor keep separate touch admission from the accessory dock',
   expect(render(0, false)).toMatchObject({ scrim: { opacity: 1 }, accessories: { opacity: 1, pointerEvents: 'box-none' }, editor: { opacity: 0, pointerEvents: 'none' }, preview: { display: 'flex' } });
   expect(render(1, false)).toMatchObject({ scrim: { opacity: 0 }, accessories: { opacity: 0, pointerEvents: 'none' }, preview: { display: 'flex' } });
   expect(render(1, true)).toMatchObject({ scrim: { opacity: 0 }, accessories: { pointerEvents: 'none' }, editor: { opacity: 1, pointerEvents: 'box-none' }, preview: { display: 'none' } });
+  // Android keeps the hidden preview's frame: a `display: none` frame would animate to an empty one over the editor.
+  platform.os = 'android';
+  expect(render(0, false).preview).not.toHaveProperty('display');
+  expect(render(0, false).preview).not.toHaveProperty('opacity');
+  expect(render(0, true).preview).toMatchObject({ position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' });
+  expect(render(0, true).preview).not.toHaveProperty('display');
 });
 
 test('production latest action scrolls to the forward list end and resumes following', () => {

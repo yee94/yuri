@@ -211,7 +211,10 @@ describe('production createChat message commit observer', () => {
     expect(patch.messages[0]).toBe(chat.messages()[1]); expect(patch.messages[1]).toBe(chat.messages()[2]);
     seen.length = 0;
     emit('session.text.ended', { assistantMessageID: 'a', ordinal: 0, text: 'a1' });
-    expect(seen).toEqual([]); // Buffered unchanged entries do not become duplicate commits.
+    expect(seen).toMatchObject([{ kind: 'patch', messages: [{ id: 'a', text: 'a1', content: [{ streamEnded: true }] }] }]);
+    seen.length = 0;
+    emit('session.text.ended', { assistantMessageID: 'a', ordinal: 0, text: 'a1' });
+    expect(seen).toEqual([]);
   });
   it('hasGap never reports an unadopted new row, while adopted existing-row changes are still patched', async () => {
     const { chat } = await open(), seen: ContextMessageCommit[] = []; chat.hasGap.set(true);

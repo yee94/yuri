@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { bot, featureFixture, settle } from './tests/features-fixture';
 
-// BotEditor no longer exposes an onNavigation seam; native Back reaches it through NavPage popOnBack/onBackPress.
+// Native Back uses NavPage's pop policy and confirmation callback.
 type Page = { props: { popOnBack?: boolean; popOnSwipe?: boolean; onBackPress: () => void } };
 
 describe('Bot owner navigation callback seam (no engine)', () => {
@@ -19,7 +19,7 @@ describe('Bot owner navigation callback seam (no engine)', () => {
     expect(f.dialogs).toHaveLength(2); expect(f.done()).toBe(1);
     f.unmount();
   });
-  it('pristine leaves immediately; default callback remains onDone; stale confirmation does not navigate', async () => {
+  it('lets NavPage pop a pristine editor and suppresses discard callbacks after a Host change', async () => {
     const f = featureFixture({ bot });
     const root = f.element('bot'); await settle();
     const page = root as unknown as Page;

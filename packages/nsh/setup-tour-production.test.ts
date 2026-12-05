@@ -202,7 +202,8 @@ it('production Tour modules type-check with the generated native declarations, w
   const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
   const program = ts.createProgram(['.nsh/types/nsh/globals.d.ts', '.nsh/types/nsh/assets.d.ts', '.nsh/types/nsh/tokens.d.ts', 'setup-tour-core.ts', 'setup-tour-voice.ts', 'setup-tour.tsx', 'setup-tour-details.tsx', 'setup-tour-test-host.ts', 'setup-tour-core.test.ts', 'setup-tour-production.test.ts'].map(file => path.join(root, file)), { ...parsed.options, types: ['node'] });
-  const diagnostics = ts.getPreEmitDiagnostics(program).map(diagnostic => {
+  // Shared Web imports are checked in their own React project, where JSX and browser globals are configured.
+  const diagnostics = ts.getPreEmitDiagnostics(program).filter(diagnostic => !diagnostic.file || !path.relative(root, diagnostic.file.fileName).startsWith('../ui/')).map(diagnostic => {
     const position = diagnostic.file?.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
     return `${diagnostic.file ? path.relative(root, diagnostic.file.fileName) : 'compiler'}:${(position?.line ?? 0) + 1}:${(position?.character ?? 0) + 1}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`;
   });
@@ -211,8 +212,8 @@ it('production Tour modules type-check with the generated native declarations, w
 
 it('tracks the current mobile/Web Tour and retains the actual Host default-field writer rather than duplicating it', () => {
   const web = readFileSync(path.join(root, '../ui/src/components/onboarding/SetupTourDialog.tsx'), 'utf8');
-  expect(web).toContain("['tour.models', 'tour.plugins', 'tour.import', 'tour.voice']");
-  expect(readFileSync(path.join(root, '../ui/src/apps/MobileApp.tsx'), 'utf8')).toContain('<SetupTourHost autoStart={false}');
+  expect(web).toMatch(/step === 1 && \([\s\S]*?tour\.modelsHeading[\s\S]*?step === 2 && \([\s\S]*?tour\.pluginsHeading[\s\S]*?tour\.voiceCardTitle[\s\S]*?step === 3 && \([\s\S]*?<TourConnectView[\s\S]*?step === 4 && \([\s\S]*?tour\.readyHeading/);
+  expect(readFileSync(path.join(root, '../ui/src/apps/MobileApp.tsx'), 'utf8')).toContain('<SetupTourHost autoStart={false} showConnectionStep={false}');
   const server = readFileSync(path.join(root, '../web/server/lib/opencode/plugins.js'), 'utf8');
   expect(server).toContain("config = { $schema: 'https://opencode.ai/config.json', lsp: true, ...getConfigForPath(layers, targetPath) }");
   const native = readFileSync(path.join(root, 'setup-tour-core.ts'), 'utf8');

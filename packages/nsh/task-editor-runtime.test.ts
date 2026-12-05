@@ -26,8 +26,8 @@ test.each(['task-editor-prompt-core.ts', 'task-editor-native.fixture.tsx'])('%s 
       }
     }
     for (const output of Object.keys(graph.outputs).filter(file => file.endsWith('.js'))) {
-      const source = readFileSync(path.resolve(root, output), 'utf8');
-      for (const match of source.matchAll(/^import\b[^;]*?\bfrom\s*["']([^"']+)["']/gm)) {
+      const source = readFileSync(path.join(directory, output), 'utf8');
+      for (const match of source.matchAll(/^import\s+(?:[^;]*?\bfrom\s*)?["']([^"']+)["']/gm)) {
         if (!/^nsh(?:\/|$)/.test(match[1]) && !/\.(?:svg|png|jpe?g|webp|gif)$/.test(match[1])) unsupported.push(`${output}: ${match[1]}`);
       }
     }

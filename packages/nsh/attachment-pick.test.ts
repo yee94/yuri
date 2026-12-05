@@ -8,7 +8,7 @@ async function fixture(target: { kind: 'session' | 'assistant'; id: string } = {
   const { createAttachmentPick } = await import('./attachment-pick');
   let visible = true, valid = true;
   const scope = { hostID: 'A', lease: 'opaque-A-1' }, operation = { scope, current: () => valid };
-  const call = vi.fn(async (_name: string, _body: Record<string, unknown>): Promise<unknown> => null);
+  const call = vi.fn(async (_name: string, _body: Record<string, unknown>, _options?: { timeout: number }): Promise<unknown> => null);
   const busy = vi.fn(), receive = vi.fn(), failed = vi.fn();
   const input = { target, current: () => visible, call, busy, receive, failed };
   return { picker: createAttachmentPick(input), create: () => createAttachmentPick(input), call, busy, receive, failed, operation,
@@ -27,6 +27,7 @@ it('captures immutable scope once and uses unique bounded IDs without Web Crypto
   f.call.mockImplementation(async name => name === 'runtime.pickAttachment' ? gate.promise : true);
   const flight = f.picker.pick(f.operation, 'files');
   const first = f.call.mock.calls[0][1];
+  expect(f.call.mock.calls[0][2]).toEqual({ timeout: 0 });
   expect(Object.keys(first).sort()).toEqual(['expectedHost', 'kind', 'requestId']);
   expect(first).toMatchObject({ kind: 'files', expectedHost: { hostID: 'A', lease: 'opaque-A-1' } });
   expect(first.requestId).toMatch(/^[a-zA-Z0-9_]+$/); expect(String(first.requestId).length).toBeLessThanOrEqual(128);

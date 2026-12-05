@@ -159,7 +159,7 @@ test('typing with the selector closed never starts picker catalog work', () => {
 
 test('holding Agent opens only the Agent sheet; releasing does not cycle and cancellation keeps current Agent', () => {
   run([
-    'await app.longPress("id:chat-agent-selection");',
+    'await app.drag("id:chat-agent-selection", { x: 0, y: 0 }, { hold: 650 });',
     'await app.waitFor("id:model-agent-plan");',
     'expect(app.shows("id:model-search")).toBe(false);',
     'expect(app.shows("id:model-picker-close")).toBe(false);',

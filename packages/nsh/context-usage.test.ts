@@ -64,15 +64,21 @@ function webView(snapshot: ContextUsageSnapshot, showAssistantTps = true): Recor
 }
 function assertWebParity(snapshot: ContextUsageSnapshot, showAssistantTps = true) {
   const owner = createContextUsageOwner(snapshot.scope, { current: () => true, showAssistantTps }); owner.reset(snapshot);
-  const actual = owner.view()!, expected = webView(snapshot, showAssistantTps);
-  for (const key of Object.keys(actual) as Array<keyof typeof actual>) expect(actual[key], key).toEqual(expected[key]);
-  const rates = expected.assistantTpsByMessageID as Map<string, string>;
-  for (const entry of snapshot.messages) expect(owner.tps(entry.info.id)).toBe(rates.get(entry.info.id) ?? null);
+  expectSharedOverview(owner.view()!, webView(snapshot, showAssistantTps));
   return owner;
 }
 
-describe('full Web context overview parity, not header metadata', () => {
-  it('matches all actual Web fields: counts, cost, limits, cache, context segments and cumulative/settled TPS', () => {
+function expectSharedOverview(actual: NonNullable<ReturnType<ReturnType<typeof createContextUsageOwner>['view']>>, expected: Record<string, unknown>) {
+  // Web now renders its own context-window chart. Native retains its usage percentage, composition and per-message TPS.
+  const { window: _window, ...webOverview } = expected;
+  const { usagePercent, lastAssistantTpsLabel: _lastRate, breakdown, breakdownTotal, ...nativeOverview } = actual;
+  expect(nativeOverview).toEqual(webOverview);
+  expect(usagePercent).toBe(actual.contextLimit ? Math.min(999, actual.tokenBreakdown.total / actual.contextLimit * 100) : 0);
+  expect(breakdownTotal).toBe(Object.values(breakdown).reduce((sum, count) => sum + count, 0));
+}
+
+describe('shared Web and native context overview parity', () => {
+  it('matches Web counts, cost, limits, cache and settled TPS and retains native per-message TPS', () => {
     const snapshot = contextUsageFixtureSnapshot(), owner = assertWebParity(snapshot);
     expect(owner.view()).toMatchObject({ messagesCount: 3, userMessagesCount: 1, assistantMessagesCount: 2, tokenBreakdown: { total: 28900 }, contextLimit: 400000, totalAssistantCost: .005, sessionTpsLabel: '500.0 tok/s', lastAssistantTpsLabel: '500.0 tok/s', providerModel: { providerName: 'Actual provider', modelName: 'Actual model' } });
     expect(owner.order()).toEqual(['final', 'step', 'user']);
@@ -139,8 +145,8 @@ describe('incremental owner operation budget and failure isolation', () => {
     const old = snapshot.messages[1], changed = { ...old, info: { ...old.info, tokens: { ...old.info.tokens, output: 600 } } as ContextUsageEntry['info'] };
     owner.patch({ scope: snapshot.scope, entries: [changed] });
     const expected = webView({ ...snapshot, messages: [snapshot.messages[0], changed, snapshot.messages[2]] });
-    for (const [key, value] of Object.entries(owner.view()!)) expect(value, key).toEqual(expected[key]);
-    expect(owner.tps('final')).toBe((expected.assistantTpsByMessageID as Map<string, string>).get('final'));
+    expectSharedOverview(owner.view()!, expected);
+    expect(owner.tps('final')).toBe('566.7 tok/s');
   });
   it('failed first load remains unresolved; failure after authority preserves prior measured values and JSON', () => {
     const snapshot = contextUsageFixtureSnapshot(), owner = createContextUsageOwner(snapshot.scope, { current: () => true, showAssistantTps: true });

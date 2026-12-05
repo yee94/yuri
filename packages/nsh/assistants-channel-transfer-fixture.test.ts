@@ -43,9 +43,8 @@ it('production Feishu transfer adopts authoritative client/owner fields after a 
     AlertDialog: { show: async () => ({ action: 'transfer' }) },
   };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
-  const close = vi.fn();
   try {
-    const owner = production('assistants-channels.tsx', 'ChannelPanel', { ...ports, createPageOperations }, 'load, transfer, clientID, ownerID, secret, state, save, busy')({ bot: { id: 'bot/a' }, provider: 'feishu', active: true, onClose: close });
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', { ...ports, createPageOperations }, 'load, transfer, clientID, ownerID, secret, state, save, busy, open')({ bot: { id: 'bot/a' }, provider: 'feishu', active: true });
     await flush(); await owner.load(); await flush();
     expect(owner.state()).toMatchObject({ configured: false, clientID: '', ownerID: '', transferSources: [{ assistantID: 'other', revision: 'r1' }] });
     owner.secret.set('unsaved-synthetic-field');
@@ -54,8 +53,9 @@ it('production Feishu transfer adopts authoritative client/owner fields after a 
     expect(owner.busy()).toBe(false);
     expect(await bindRequest(scope)('/fixture/assistants-settings/audit')).toMatchObject({ transfers: 1, channelWrites: 0, clearAttempts: 0 });
     expect({ clientID: owner.clientID(), ownerID: owner.ownerID(), secret: owner.secret() }).toEqual({ clientID: 'imported-client', ownerID: 'imported-owner', secret: '' });
+    expect(owner.open()).toBe(true);
     await owner.save(); await flush();
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(owner.open()).toBe(false);
     const send = bindRequest(scope);
     expect(await send('/fixture/assistants-settings/audit')).toMatchObject({ transfers: 1, channelWrites: 1, clearAttempts: 0 });
     const writes = h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.method === 'PUT');

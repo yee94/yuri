@@ -16,10 +16,11 @@ test('production Swift accepts exact new/legacy TS descriptors and fences genera
     const lease = raw.split('\n').find(line => line.includes('private struct Lease {'))!;
     const present = raw.slice(raw.indexOf('    private func present(_ input:'), raw.indexOf('    private func show('));
     const retire = raw.slice(raw.indexOf('    func close(_ key:'), raw.indexOf('    private func read(_ request:'));
-    expect(present).toContain('contact.readVerified'); expect(present).toContain('leases[key]?.url == lease.url');
+    expect(present).toContain('contact.readVerified');
+    expect(present).toContain('guard generation == scope, leases[key]?.presentationRevision == lease.presentationRevision, lease.current()');
     expect(raw).toContain('contact: request.contact'); expect(raw).toContain('try await contact.validateGeneration');
     const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
-    const transport = runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('private actor ResourceBytesBuffer'));
+    const transport = runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('@MainActor struct NativeIOSPushTransport'));
     const boundary = readFileSync(path.join(root, 'tests/resource-contact-permission-boundary.swift'), 'utf8')
       .replace('/* PRODUCTION_LEASE */', lease).replace('/* PRODUCTION_PRESENT */', present).replace('/* PRODUCTION_RETIRE */', retire);
     const swift = path.join(temporary, 'Permission.swift'); writeFileSync(swift, 'import Foundation\n' + transport + '\n' + boundary);

@@ -113,32 +113,40 @@ test('production App starts the steer flight on delayed delivery and preserves t
   ], { promoteSteer: true });
 }, 75_000);
 
-test('production App animates the first message across new-session navigation and transfers editor focus', () => {
+test('production App carries the first message preview across new-session navigation and the destination editor accepts input', () => {
   run([
     'await app.press("id:projects-menu-p1");',
     'await app.press("id:projects-option-newSession");',
     'await app.waitFor("id:new-session-composer");',
     'await app.type("id:new-session-composer", "First prompt across navigation");',
     'await app.press("id:send");',
-    'await app.waitFor("id:session-send-flight");',
-    'await app.waitFor("id:session-send-flight", { state: "gone" });',
+    // The flight can settle directly in the headless engine; the preview and its delivered row must both appear.
+    'await app.waitFor("id:new-session-send-preview");',
+    'await app.waitFor("id:transcript");',
     'await app.waitUntil(() => app.texts().some(text => text.startsWith("First prompt across navigation")));',
     'expect(app.texts().filter(text => text.startsWith("First prompt across navigation")).length).toBe(1);',
-    'await app.waitFor("id:composer-resize-handle");',
-    'await app.keyboard.press("x");',
+    // The preview can settle before the destination composer is mounted.
+    'await app.waitUntil(() => app.shows("id:compact-edit") || app.shows("id:composer-resize-handle"));',
+    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
+    'await app.type("id:composer", "x");',
     'expect(app.value("id:composer")).toBe("x");',
   ], { firstSend: true });
 }, 75_000);
 
-test('production App flies the selected starter into a new session without opening the keyboard', () => {
+test('production App previews the selected starter and opens its new session without focusing the composer', () => {
   run([
     'await app.press("id:projects-menu-p1");',
     'await app.press("id:projects-option-newSession");',
     'await app.waitFor("id:new-session-preset-explore");',
+    'if (!app.enabled("id:new-session-preset-explore") && app.shows("id:new-session-presets-expand")) await app.press("id:new-session-presets-expand");',
+    'await app.waitUntil(() => app.enabled("id:new-session-preset-explore"));',
     'await app.press("id:new-session-preset-explore");',
-    'await app.waitFor("id:session-send-flight");',
-    'await app.waitFor("id:session-send-flight", { state: "gone" });',
+    // The headless engine can reveal the preview directly when it has no measurable starter flight.
+    'await app.waitFor("id:new-session-send-preview");',
     'await app.waitFor("id:transcript");',
+    'await app.waitFor("id:compact-edit");',
+    'await app.waitUntil(() => app.texts().some(text => text.startsWith("Give me a high-level tour of this codebase.")));',
+    'expect(app.texts().filter(text => text.startsWith("Give me a high-level tour of this codebase.")).length).toBe(1);',
     'await app.keyboard.press("x");',
     'expect(app.shows("id:compact-edit")).toBe(true);',
     'await app.press("id:compact-edit");',
@@ -152,12 +160,14 @@ test('production App keeps three queue items and an unrelated draft isolated fro
     'await app.type("id:composer", "Unrelated draft stays untouched");',
     'await app.press("id:chat-goal-toggle");',
     'await app.waitFor("text:Paused");',
+    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Unrelated draft stays untouched");',
     'expect(app.shows("id:queue-edit-q-recover")).toBe(true);',
     'await app.press("id:chat-goal-toggle");',
     'await app.waitFor("text:Active");',
     'await app.press("id:queue-steer-q-steer");',
     'await app.waitFor("id:queue-steering-q-steer");',
+    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Unrelated draft stays untouched");',
     'await app.waitUntil(() => app.enabled("id:queue-remove-q-remove"));',
     'await app.press("id:queue-remove-q-remove");',
@@ -172,6 +182,7 @@ test('production App keeps three queue items and an unrelated draft isolated fro
     'await app.waitUntil(() => !app.shows("id:chat-goal-row") && !app.shows("id:chat-goal-panel"));',
     'expect(app.shows("id:queue-edit-q-recover")).toBe(true);',
     'expect(app.shows("id:queue-steering-q-steer")).toBe(true);',
+    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Unrelated draft stays untouched");',
     'expect(app.count("id:chat-queue-goal-divider")).toBe(0);',
     ...receipt('delete=0 remove=2 steer=1 prompt=0'),

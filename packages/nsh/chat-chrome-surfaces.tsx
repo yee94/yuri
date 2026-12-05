@@ -116,6 +116,11 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   });
   cleanup(() => clearTimeout(unclip));
   const editorVisible = () => shown() || fullscreen();
+  // Android animates a `display: none` view's frame down to an empty one at the origin, so the preview would
+  // squash over the editor while the pill grows. There it hides like the editor: kept laid out at the bottom, transparent.
+  const previewHidden = (): ViewStyle => platform.os === 'android'
+    ? (editorVisible() ? { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' } : {})
+    : { display: editorVisible() ? 'none' : 'flex' };
   const dockOpacity = () => 1 - props.state.dock;
   const dockStyle = () => ({ opacity: dockOpacity(), transitionProperty: 'opacity' as const, transitionDuration: reduceMotion() ? 0 : 180 });
   // The 16pt overhang matches the List's inset above the dock, so the latest message stays unwashed at rest.
@@ -148,8 +153,8 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
           style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>
           {props.children}
         </View>
-        <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2"
-          style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), display: editorVisible() ? 'none' : 'flex' }}>
+        <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2" accessibilityElementsHidden={editorVisible()}
+          style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), ...previewHidden() }}>
           {props.compact}
         </View>
       </View>

@@ -236,7 +236,7 @@ it('loads authoritative revert and hides the inclusive tail by sequence, not ID 
   staged = null; await c.load();
   expect(c.revert()).toBeNull(); expect(c.visibleMessages()).toHaveLength(3);
 });
-it('starts a plain prompt with one durable write while session metadata reads are stalled', async () => {
+it('waits for revert authority before dispatching one durable plain prompt', async () => {
   staged = null;
   const { chat: c } = await chat(), original = handle;
   const metadata = deferred<unknown>(), response = deferred<unknown>(), persisted: unknown[] = [];
@@ -251,10 +251,17 @@ it('starts a plain prompt with one durable write while session metadata reads ar
   };
   c.setDraftText('Send without another metadata round trip');
   const sending = c.send(); await flush();
-  const writes = requests().filter(input => input.method === 'POST');
   try {
+    expect(requests().some(input => input.method === 'POST')).toBe(false);
+    expect(persisted).toEqual([expect.objectContaining({ uncertain: false })]);
+    metadata.resolve({ id: 's' });
+    await flush();
+    const writes = requests().filter(input => input.method === 'POST');
     expect(writes.map(input => input.path)).toEqual(['/api/session/s/prompt?directory=%2Frepo']);
-    expect(persisted).toEqual([expect.objectContaining({ id: writes[0]?.body?.id, uncertain: true })]);
+    expect(persisted).toEqual([
+      expect.objectContaining({ id: writes[0]?.body?.id, uncertain: false }),
+      expect.objectContaining({ id: writes[0]?.body?.id, uncertain: true }),
+    ]);
   } finally {
     metadata.resolve({ id: 's' });
     response.resolve({ id: c.pendingSend()?.id, sessionID: 's', type: 'user' });

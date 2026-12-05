@@ -3,7 +3,7 @@ import { record, type Attachment, type ChatTarget } from './model';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
 type Operation = Readonly<{ scope: RuntimeScope | null; current: () => boolean }>;
-type Call = (name: string, body: Record<string, unknown>) => Promise<unknown>;
+type Call = (name: string, body: Record<string, unknown>, options?: { timeout: number }) => Promise<unknown>;
 type Adoption = Readonly<{ adopt: (raw: unknown) => boolean; retire: () => void; current?: () => boolean; prepare?: () => Promise<Record<string, unknown>>; recover?: (raw: unknown, revision: number) => boolean; commit?: () => Promise<void> }>;
 type Cleanup = { requestId: string; expectedHost: RuntimeScope; assistantID?: string; call: Call; flight?: Promise<boolean>; adopted?: boolean; raw?: unknown; commit?: () => Promise<void>; failure?: unknown };
 type AttachmentRetirementFailure = Readonly<{ scope: RuntimeScope; current: () => boolean; retry: () => Promise<void> }>;
@@ -148,8 +148,9 @@ export function createAttachmentPick(input: {
       const kind = typeof choose === 'function' ? await choose() : choose;
       if (!kind || !current(token)) return false;
       token.started = true;
+      // The system picker completes when the user chooses or cancels.
       const raw = await input.call('runtime.pickAttachment', { kind, requestId: token.requestId, expectedHost,
-        ...(target.kind === 'assistant' ? { assistantID: target.id, ...context } : {}) });
+        ...(target.kind === 'assistant' ? { assistantID: target.id, ...context } : {}) }, { timeout: 0 });
       if (!current(token)) {
         discardRejected(token, raw);
         pendingCleanup.set(token.requestId, token);
