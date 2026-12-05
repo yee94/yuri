@@ -3,7 +3,7 @@ import NativeShell
 import CryptoKit
 
 @MainActor final class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
+    weak var scene: YuriSceneDelegate?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         NotificationLaunchDelegate.shared.install()
         let navigationAppearance = UINavigationBarAppearance()
@@ -22,32 +22,45 @@ import CryptoKit
         let tabBar = UITabBar.appearance()
         tabBar.standardAppearance = tabAppearance
         tabBar.scrollEdgeAppearance = tabAppearance
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = YuriController()
-        window.makeKeyAndVisible(); self.window = window
-        if let url = options?[.url] as? URL { (window.rootViewController as? YuriController)?.receive(url) }
         return true
     }
-    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        (window?.rootViewController as? YuriController)?.receive(url) ?? false
-    }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        (window?.rootViewController as? YuriController)?.iosPush?.registered(deviceToken)
+        scene?.controller?.iosPush?.registered(deviceToken)
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        (window?.rootViewController as? YuriController)?.iosPush?.registrationFailed()
-    }
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        if NativeIOSPush.signedForPush { application.applicationIconBadgeNumber = 0 }
-    }
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        (window?.rootViewController as? YuriController)?.suspendResourcePreview()
-    }
-    func applicationWillEnterForeground(_ application: UIApplication) {
-        (window?.rootViewController as? YuriController)?.resumeRuntime()
+        scene?.controller?.iosPush?.registrationFailed()
     }
     func applicationWillTerminate(_ application: UIApplication) {
-        (window?.rootViewController as? YuriController)?.shutdown()
+        scene?.controller?.shutdown()
+    }
+}
+
+@MainActor @objc(YuriSceneDelegate) final class YuriSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    var controller: YuriController? { window?.rootViewController as? YuriController }
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = YuriController()
+        self.window = window
+        (UIApplication.shared.delegate as? AppDelegate)?.scene = self
+        window.makeKeyAndVisible()
+        self.scene(scene, openURLContexts: options.urlContexts)
+        if let response = options.notificationResponse { NotificationLaunchDelegate.shared.receive(response) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        for context in contexts { controller?.receive(context.url) }
+    }
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        if NativeIOSPush.signedForPush { UIApplication.shared.applicationIconBadgeNumber = 0 }
+    }
+    func sceneDidEnterBackground(_ scene: UIScene) { controller?.suspendResourcePreview() }
+    func sceneWillEnterForeground(_ scene: UIScene) { controller?.resumeRuntime() }
+    func sceneDidDisconnect(_ scene: UIScene) {
+        controller?.shutdown()
+        window = nil
     }
 }
 

@@ -174,6 +174,12 @@ const plist = {
   CFBundlePackageType: 'APPL', CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
   CFBundleSupportedPlatforms: [device ? 'iPhoneOS' : 'iPhoneSimulator'], MinimumOSVersion: '15.0',
   LSRequiresIPhoneOS: true, UIDeviceFamily: [1, 2], UILaunchStoryboardName: 'LaunchScreen',
+  UIApplicationSceneManifest: {
+    UIApplicationSupportsMultipleScenes: false,
+    UISceneConfigurations: {
+      UIWindowSceneSessionRoleApplication: [{ UISceneDelegateClassName: 'YuriSceneDelegate' }],
+    },
+  },
   CADisableMinimumFrameDurationOnPhone: true,
   UIAppFonts: fontNames,
   UISupportedInterfaceOrientations: ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],

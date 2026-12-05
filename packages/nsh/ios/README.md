@@ -23,6 +23,11 @@ compiles all `ios/*.swift`, links the static framework and system frameworks, co
 bundle resources, and writes Info.plist. A failed compile preserves the previous
 successful app. No framework is dynamically embedded.
 
+The host declares one UIKit window scene. `YuriSceneDelegate` attaches the window,
+routes launch and active URL opens, and forwards foreground and background events
+to the current root controller. `AppDelegate` installs the notification delegate
+before the scene connects and forwards APNs registration to the current scene.
+
 The compile also includes the existing, Capacitor-independent
 `packages/mobile/ios/App/App/YuriViewExportRenderer.swift`, required by
 `GuiPluginDeviceBridge.swift`. The renderer is reused directly, not copied or forked.
