@@ -13,7 +13,7 @@ export function SettingsPermissions(props: { rules: Row[]; disabled?: boolean; o
   const effect = t('settings.agents.page.section.toolPermissions');
   return <SettingsGroup label={effect} description={t('settings.agents.page.permissions.lastMatchHint')}
     actions={<Button class={settingsAction} disabled={props.disabled}
-      onPress={() => props.onChange([...props.rules, { action: '', resource: '*', effect: 'ask' }])}><Text class="text-foreground">{t('settings.agents.page.permissions.addCustomRule')}</Text></Button>}>
+      onPress={() => props.onChange([...props.rules, { action: '', resource: '*', effect: 'ask' }])}><Text class="text-sm font-medium text-foreground">{t('settings.agents.page.permissions.addCustomRule')}</Text></Button>}>
       <Each of={props.rules}>{(rule, index) => <>
         <SettingsRow label={action} separated={index() > 0}>
           <SettingsTextInput accessibilityLabel={action} value={text(rule().action)} disabled={props.disabled} autoCapitalize="none" autoCorrect={false}
@@ -24,7 +24,7 @@ export function SettingsPermissions(props: { rules: Row[]; disabled?: boolean; o
             onChange={next => update(index(), { resource: next })} />
         </SettingsRow>
         <SettingsRow label={effect} separated footer={<Button class={settingsAction} disabled={props.disabled}
-          onPress={() => props.onChange(props.rules.filter((_, position) => position !== index()))}><Text class="text-destructive">{t('settings.common.actions.delete')}</Text></Button>}>
+          onPress={() => props.onChange(props.rules.filter((_, position) => position !== index()))}><Text class="text-sm font-medium text-destructive">{t('settings.common.actions.delete')}</Text></Button>}>
           <SettingsSelect label={effect} value={text(rule().effect)} disabled={props.disabled}
             items={(['allow', 'ask', 'deny'] as const).map(value => ({ value, title: t(`settings.common.permission.${value}`) }))}
             onChange={next => update(index(), { effect: next })} />

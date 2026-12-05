@@ -74,11 +74,13 @@ export function SettingsNativeNotifications(props: {
         <SettingsValue>{t(`settings.notifications.native.${status()?.authorization ?? 'unknown'}`)}</SettingsValue>
       </SettingsRow>
       <If when={status()?.authorization === 'notDetermined'}>
-        <SettingsRow separated>
-          <Button testID="notification-request" class={settingsAction} disabled={disabled()} onPress={() => { void enable(true); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.native.request')}</Text></Button>
+        <SettingsRow separated layout="stacked">
+          <View class="flex-row flex-wrap justify-end gap-2">
+            <Button testID="notification-request" class={settingsAction} disabled={disabled()} onPress={() => { void enable(true); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.native.request')}</Text></Button>
+          </View>
         </SettingsRow>
       </If>
-      <SettingsRow separated>
+      <SettingsRow separated layout="stacked">
         <View class="flex-row flex-wrap justify-end gap-2">
           <Button testID="notification-settings" class={settingsAction} disabled={disabled()} onPress={() => { void perform(async () => { try { await call('notification.openSettings'); } catch (failure) { if (await AppSettings.available()) { await AppSettings.open(); return; } throw failure; } }, 'settings.notifications.page.toast.notificationsApiUnavailable'); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.native.openSettings')}</Text></Button>
           <Button testID="notification-test" class={settingsAction} disabled={disabled() || !status() || !notificationAuthorized(status()!)} onPress={() => { void test(); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.page.delivery.testAction')}</Text></Button>

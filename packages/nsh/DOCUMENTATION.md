@@ -503,7 +503,7 @@ iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为
 
 ### iOS 通知与实时活动
 
-- 首次进入已连接实例（`homeSurface().phase === 'connected'`）且处于前台时，按每台设备安装一次的持久化标记检查系统通知权限；若仍为 `notDetermined`，触发一次系统通知权限申请（不改写 Host 偏好），授权后刷新通知配置并立刻触发 APNs 注册。
+- 首次进入已连接实例（`homeSurface().phase === 'connected'`）且处于前台时，按每台设备安装一次的持久化标记检查系统通知权限；若仍为 `notDetermined`，触发一次系统通知权限申请（冷启动早于 `didBecomeActive` 时在收到 `notification.status` 后自动补试）。授权通过后，在当前同一 Host 作用域恢复为活跃时自动检查并在关闭状态下开启 `nativeNotificationsEnabled`，随后刷新通知配置并立即触发 APNs 注册；若用户拒绝系统权限则不改写 Host 偏好。
 - 系统通知开关使用 Host 确认后的设置及系统权限。带 APS 权限的安装包注册设备 token。Host 为 NSH 的 APNs 点击附上连接授权绑定，NSH 只在匹配当前授权且目录可验证后打开会话、助理或计划。前台继续抑制通知横幅。
 - iOS 17 起使用旧版的锁屏和灵动岛界面。NSH 从 Host 实时会话成员及待处理请求生成一条汇总活动，复用旧版五秒启动、状态更新及完成／错误撤下规则。活动 token 由 Swift 写入同一个 Host，后台更新和结束沿用该 Host 的 APNs 通道。
 - 旧版安装包兼容原推送 payload。NSH 需要同时升级 Host 与原生安装包。签名和 Push Relay 配置见 [NSH README](./README.md#ios-通知与实时活动)。

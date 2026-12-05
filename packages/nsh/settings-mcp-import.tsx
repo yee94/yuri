@@ -28,14 +28,14 @@ export function SettingsMcpImport(props: { name: string; disabled: boolean; onOp
   }
   return <>
     <SettingsGroup><SettingsRow>
-      <Button testID="mcp-import-open" class={settingsAction} disabled={props.disabled} onPress={begin}><Text class="text-foreground">{t('settings.mcp.page.server.importJson')}</Text></Button>
+      <Button testID="mcp-import-open" class={settingsAction} disabled={props.disabled} onPress={begin}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.server.importJson')}</Text></Button>
     </SettingsRow></SettingsGroup>
     <Sheet open={open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open && state.current()) close(); }} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
       <SettingsEditorSheetHeader title={t('settings.mcp.page.importDialog.title')} closeTestID="mcp-import-cancel" onClose={close}
         actions={<SettingsConfirmButton testID="mcp-import-apply" disabled={props.disabled} onPress={apply} label={t('settings.mcp.page.server.importJson')} />} />
       <Scroll testID="mcp-import-sheet" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always"><If when={open()}>
         <SettingsGroup description={t('settings.mcp.page.importDialog.description')}
-          actions={<Button testID="mcp-import-paste" class={settingsAction} disabled={props.disabled} onPress={() => { void paste(); }}><Text class="text-foreground">{t('settings.mcp.page.importDialog.pasteFromClipboard')}</Text></Button>}>
+          actions={<Button testID="mcp-import-paste" class={settingsAction} disabled={props.disabled} onPress={() => { void paste(); }}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.importDialog.pasteFromClipboard')}</Text></Button>}>
           <SettingsRow layout="flush">
             <SettingsTextInput testID="mcp-import-source" accessibilityLabel={t('settings.mcp.page.importDialog.title')} multiline value={source()} disabled={props.disabled}
               inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={next => { revision++; source.set(next); error.set(''); }} />

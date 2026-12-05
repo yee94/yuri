@@ -133,10 +133,10 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
     <If when={state().ready && !state().hostSynced}><Text testID="retention-unsynced" class="text-sm text-muted-foreground">{t('settings.yuri.sessionRetention.state.unsynced')}</Text></If>
     <SettingsTarget id="sessions.retention-cleanup" target={props.target} onReveal={props.onReveal}>
       <View testID="retention-count">
-        <SettingsField label={t('settings.yuri.sessionRetention.manualCleanup.title')} description={countText()} descriptionPlacement="outside">
+        <SettingsField layout="stacked" label={t('settings.yuri.sessionRetention.manualCleanup.title')} description={countText()} descriptionPlacement="outside">
           <View class="flex-row flex-wrap justify-end gap-2">
-            <Button testID="retention-refresh" class={settingsAction} disabled={disabled() || dirty()} onPress={() => { void refresh(); }}><Text class="text-foreground">{t('settings.yuri.sessionRetention.actions.scan')}</Text></Button>
-            <Button testID="retention-run" class={settingsAction} disabled={controlsDisabled() || dirty() || state().count === null || admissionBlocked()} onPress={() => { void run(); }}><Text class="text-foreground">{t(state().busy ? 'settings.yuri.sessionRetention.actions.cleaningUp' : 'settings.yuri.sessionRetention.actions.runCleanupNow')}</Text></Button>
+            <Button testID="retention-refresh" class={settingsAction} disabled={disabled() || dirty()} onPress={() => { void refresh(); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.sessionRetention.actions.scan')}</Text></Button>
+            <Button testID="retention-run" class={settingsAction} disabled={controlsDisabled() || dirty() || state().count === null || admissionBlocked()} onPress={() => { void run(); }}><Text class="text-sm font-medium text-foreground">{t(state().busy ? 'settings.yuri.sessionRetention.actions.cleaningUp' : 'settings.yuri.sessionRetention.actions.runCleanupNow')}</Text></Button>
           </View>
         </SettingsField>
       </View>
@@ -145,7 +145,7 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
         <Each of={state().results}>{(item, index) => <SettingsRow testID={`retention-result-${item().id}`} separated={index() > 0} label={item().id}
           description={t(item().action === 'archive' ? 'settings.yuri.sessionRetention.action.archive' : 'settings.yuri.sessionRetention.action.delete')}
           footer={<Text class="text-sm text-muted-foreground">{t(`settings.yuri.sessionRetention.result.${item().status}`)}</Text>}>
-          <If when={item().status === 'failed' || item().status === 'uncertain' || item().status === 'ack'}><Button testID={`retention-retry-${item().id}`} class={settingsAction} disabled={disabled() || dirty() || item().status === 'failed' && admissionBlocked()} onPress={() => { void retry(item()); }}><Text class="text-foreground">{item().status === 'failed' ? t('settings.voice.volcengine.retry') : t('settings.yuri.sessionRetention.actions.verify')}</Text></Button></If>
+          <If when={item().status === 'failed' || item().status === 'uncertain' || item().status === 'ack'}><Button testID={`retention-retry-${item().id}`} class={settingsAction} disabled={disabled() || dirty() || item().status === 'failed' && admissionBlocked()} onPress={() => { void retry(item()); }}><Text class="text-sm font-medium text-foreground">{item().status === 'failed' ? t('settings.voice.volcengine.retry') : t('settings.yuri.sessionRetention.actions.verify')}</Text></Button></If>
         </SettingsRow>}</Each>
       </SettingsGroup></If>
     </SettingsTarget>

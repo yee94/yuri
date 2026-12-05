@@ -2,7 +2,7 @@ import { cleanup, colorScheme, computed, effect, lifecycle, nativeComponent, pla
 import { Button } from 'nsh/base';
 import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
-import { nativeControlScale } from './native-density';
+import { androidFloatingTabBar } from './native-density';
 import { app, captureHostOperation, epoch } from './state';
 import { loadUsageCurrencyPreference, usageDisplayCurrency } from './usage-currency';
 import { loadUsageInsightsCache, readCachedUsageAnalytics, writeCachedUsageAnalytics } from './usage-insights-cache';
@@ -371,9 +371,14 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
     }, 32);
   });
 
-  const orbSize = platform.os === 'ios' ? 62 : Math.round(64 * nativeControlScale);
-  const activeDiscSize = orbSize - 8;
-  const hasIos26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+  const isIos = platform.os === 'ios';
+  const orbSize = isIos ? 62 : androidFloatingTabBar.height;
+  const activeDiscSize = orbSize - (isIos ? 8 : androidFloatingTabBar.padding * 2);
+  const barHeights = isIos ? EQUALIZER_BAR_HEIGHTS : androidFloatingTabBar.orbBarHeights;
+  const barWidth = isIos ? 3.5 : androidFloatingTabBar.orbBarWidth;
+  const barGap = isIos ? 2.5 : androidFloatingTabBar.orbBarGap;
+  const barTrackHeight = isIos ? 16 : androidFloatingTabBar.orbBarTrackHeight;
+  const hasIos26Glass = isIos && Number.parseInt(platform.version, 10) >= 26;
   const nativeGlassTint = () => (props.selected ? visual().selectedGlassTintTuple : visual().glassTintTuple);
 
   const entranceWrapperStyle = (): ViewStyle => ({
@@ -479,9 +484,9 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
     const v = visual();
     const scaleY = !entered() ? 0.2 : pressed() ? 0.88 : props.selected ? 1.07 : 1;
     return {
-      width: 3.5,
+      width: barWidth,
       height,
-      borderRadius: 2,
+      borderRadius: isIos ? 2 : 1.5,
       backgroundImage: `linear-gradient(180deg, ${v.barTop}, ${v.barBottom})`,
       opacity: entered() ? (props.selected ? 1 : 0.94) : 0,
       transformOrigin: '50% 100%',
@@ -532,17 +537,17 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
       >
         <View accessible={false} style={sheenOverlayStyle()} />
         <View accessible={false} style={activeDiscStyle()} />
-        <View accessible={false} class="items-center justify-center" style={{ gap: 3, maxWidth: orbSize - 8 }}>
-          <View accessible={false} class="flex-row items-end justify-center" style={{ height: 16, gap: 2.5 }}>
-            {EQUALIZER_BAR_HEIGHTS.map((height, index) => (
+        <View accessible={false} class="items-center justify-center" style={{ gap: isIos ? 3 : 2, maxWidth: orbSize - 8 }}>
+          <View accessible={false} class="flex-row items-end justify-center" style={{ height: barTrackHeight, gap: barGap }}>
+            {barHeights.map((height, index) => (
               <View accessible={false} style={barStyle(height, index)} />
             ))}
           </View>
           <View accessible={false} style={spendMotionStyle()}>
             <Text testID="home-usage-dock-spend" style={{
-              fontSize: 10.5,
+              fontSize: isIos ? 10.5 : androidFloatingTabBar.orbLabelSize,
               fontWeight: '700',
-              lineHeight: 13,
+              lineHeight: isIos ? 13 : androidFloatingTabBar.orbLabelLineHeight,
               letterSpacing: -0.2,
               color: fgColor(),
               fontVariant: ['tabular-nums'],

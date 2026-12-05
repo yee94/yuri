@@ -5,12 +5,11 @@ import { Icon } from './Icon';
 import { androidFloatingSurface } from './glass-surface';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
-import { nativeControlScale } from './native-density';
+import { androidFloatingTabBar } from './native-density';
 
 export interface NativeTabItem { title: string; icon: string; glyph: Parameters<typeof Icon>[0]['name'] }
 
 const avatarSize = 23;
-const floatingAvatarSize = avatarSize * nativeControlScale;
 const eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
 const TabAvatarImage = nativeComponent<{ index: number; png: string; title: string; deselected?: boolean }>('yuri.tabAvatar', { props: ['index', 'png', 'title', 'deselected'] });
 
@@ -82,9 +81,10 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
       )}</If>
     </View>;
   }
-  return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: safeArea().bottom + 8, gap: 10, pointerEvents: 'box-none' }}
+  const bar = androidFloatingTabBar;
+  return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={event => props.onHeight(event.bounds.size.height)}>
-    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: 64 * nativeControlScale, borderRadius: 32 * nativeControlScale, padding: 6 * nativeControlScale, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
+    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
       {props.items.map((item, index) => {
         const selected = () => index === props.selectedIndex;
         const avatar = computed(() => {
@@ -92,12 +92,12 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
           return seed ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed, eyeColor())) : undefined;
         });
         return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={selected()}
-           style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: 52 * nativeControlScale, borderRadius: 26 * nativeControlScale, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent' }}
+           style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent' }}
           onPress={() => props.onChange(index)}>
-          <If when={!!avatar()} else={<View style={{ opacity: selected() ? 1 : 0.55 }}><Icon name={item.glyph} size={22} color={String(token('foreground'))} /></View>}>
-             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: floatingAvatarSize, height: floatingAvatarSize }} />
+          <If when={!!avatar()} else={<View style={{ opacity: selected() ? 1 : 0.55 }}><Icon name={item.glyph} size={bar.iconSize} color={String(token('foreground'))} /></View>}>
+             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />
           </If>
-          <Text style={{ fontSize: 11, lineHeight: 13, fontWeight: selected() ? '600' : '500', color: token('foreground'), opacity: selected() ? 1 : 0.55 }}>{item.title}</Text>
+          <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: selected() ? '600' : '500', color: token('foreground'), opacity: selected() ? 1 : 0.55, numberOfLines: 1 }}>{item.title}</Text>
         </Button>;
       })}
     </View>

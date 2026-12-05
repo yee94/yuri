@@ -93,18 +93,18 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
           <If when={!!failure()?.ref}><Text class="text-muted-foreground">{t('settings.plugins.status.failed.ref', { ref: failure()?.ref || '' })}</Text></If>
           <If when={errorLines().length > 2}>
             <Button class={settingsAction} onPress={() => expanded.set(!expanded())}>
-              <Text class="text-foreground">{expanded() ? t('settings.plugins.status.failed.collapse') : t('settings.plugins.status.failed.expand', { count: errorLines().length })}</Text>
+              <Text class="text-sm font-medium text-foreground">{expanded() ? t('settings.plugins.status.failed.collapse') : t('settings.plugins.status.failed.expand', { count: errorLines().length })}</Text>
             </Button>
           </If>
-          <Button testID="plugin-copy-error" class={settingsAction} onPress={() => { void copyFailure(); }}><Text class="text-foreground">{t('settings.plugins.status.failed.copy')}</Text></Button>
+          <Button testID="plugin-copy-error" class={settingsAction} onPress={() => { void copyFailure(); }}><Text class="text-sm font-medium text-foreground">{t('settings.plugins.status.failed.copy')}</Text></Button>
         </SettingsRow>
       </If>
-      <SettingsRow separated><View class="flex-row flex-wrap justify-end gap-2">
-        <If when={target()?.kind === 'package'}><Button testID="plugin-check-updates" class={settingsAction} disabled={props.disabled || state.busy() || registryState.busy()} onPress={() => { if (props.disabled || !current()) return; void state.perform(async operation => { await snapshot(true, operation); await readRegistry(operation); }); }}><Text class="text-foreground">{t('settings.plugins.sidebar.actions.refresh')}</Text></Button></If>
+      <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
+        <If when={target()?.kind === 'package'}><Button testID="plugin-check-updates" class={settingsAction} disabled={props.disabled || state.busy() || registryState.busy()} onPress={() => { if (props.disabled || !current()) return; void state.perform(async operation => { await snapshot(true, operation); await readRegistry(operation); }); }}><Text class="text-sm font-medium text-foreground">{t('settings.plugins.sidebar.actions.refresh')}</Text></Button></If>
       </View></SettingsRow>
       <If when={available()}>
         <SettingsRow separated label={update() === 'updating' ? t('settings.plugins.update.running') : text(currentRegistry()?.latestVersion) ? t('settings.plugins.update.available.toVersion', { version: text(currentRegistry()?.latestVersion) }) : t('settings.plugins.update.available.title')}>
-          <Button testID="plugin-update" class={settingsAction} disabled={props.disabled || state.busy() || registryState.busy() || update() === 'updating'} onPress={() => { void updatePackage(); }}><Text class="text-foreground">{t('settings.plugins.update.action')}</Text></Button>
+          <Button testID="plugin-update" class={settingsAction} disabled={props.disabled || state.busy() || registryState.busy() || update() === 'updating'} onPress={() => { void updatePackage(); }}><Text class="text-sm font-medium text-foreground">{t('settings.plugins.update.action')}</Text></Button>
         </SettingsRow>
       </If>
     </SettingsGroup>

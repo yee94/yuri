@@ -108,6 +108,62 @@ export function createNotificationOnboarding(input: {
   };
 }
 
+/**
+ * After onboarding permission is granted, enable `nativeNotificationsEnabled` on the
+ * same connected Host if it is still off, then refresh native configuration so APNs
+ * registers immediately. Survives the brief authority retirement while iOS dismisses
+ * the system permission alert and returns to active.
+ */
+export function createNotificationOnboardingEnable(input: {
+  read: () => Promise<Readonly<{ nativeNotificationsEnabled?: boolean }>>;
+  write: (changes: { nativeNotificationsEnabled: boolean }) => Promise<unknown>;
+  refresh: () => Promise<unknown>;
+  scope: () => NotificationScope | null;
+  active: () => boolean;
+}) {
+  let pendingHostID: string | null = null;
+  let flight: Promise<boolean> | null = null;
+  const isTransient = (error: unknown) => !input.active() || !input.scope()
+    || (error instanceof Error && (error.message === 'notification_stale' || error.message === 'settings_operation_stale'));
+  return {
+    arm(hostID: string) {
+      if (notificationIdentifier(hostID)) pendingHostID = hostID;
+    },
+    clear() { pendingHostID = null; },
+    pending: () => pendingHostID,
+    run(): Promise<boolean> {
+      const targetHostID = pendingHostID;
+      if (!targetHostID || !input.active()) return flight ?? Promise.resolve(false);
+      const currentScope = input.scope();
+      if (!currentScope) return flight ?? Promise.resolve(false);
+      if (currentScope.hostID !== targetHostID) {
+        pendingHostID = null;
+        return Promise.resolve(false);
+      }
+      if (flight) return flight;
+      const work = (async () => {
+        try {
+          const snapshot = await input.read();
+          if (pendingHostID !== targetHostID) return false;
+          if (snapshot.nativeNotificationsEnabled !== true) {
+            await input.write({ nativeNotificationsEnabled: true });
+          }
+          if (pendingHostID !== targetHostID) return false;
+          await input.refresh();
+          if (pendingHostID === targetHostID) pendingHostID = null;
+          return true;
+        } catch (error) {
+          if (pendingHostID === targetHostID && !isTransient(error)) pendingHostID = null;
+          return false;
+        }
+      })();
+      flight = work;
+      void work.finally(() => { if (flight === work) flight = null; });
+      return work;
+    },
+  };
+}
+
 export type NotificationLiveEvent = {
   origin: 'live'; scope: NotificationScope; eventID: string; kind: NotificationKind; target?: NotificationTarget;
 };

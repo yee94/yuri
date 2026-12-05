@@ -251,7 +251,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       <SettingsRow label={t('settings.yuri.about.field.instanceOpenCodeVersion')} description={guidance()} separated>
         <View testID="about-opencode-version" class="shrink min-w-0"><SettingsValue numeric>{managementLabel()}</SettingsValue></View>
       </SettingsRow>
-      <SettingsRow separated>
+      <SettingsRow separated layout="stacked">
         <View class="flex-row flex-wrap items-center justify-end gap-2">
           <SettingsTarget id="about.feedback" target={props.target} onReveal={navigation.reveal}>
             <AboutAction testID="about-feedback" label={t('settings.yuri.about.actions.submitFeedback')} icon="question" onPress={() => { void openAboutLink(`${githubUrl}/issues/new`); }} />

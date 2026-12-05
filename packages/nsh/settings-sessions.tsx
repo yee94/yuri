@@ -70,7 +70,7 @@ export function SettingsSessions(props: { operation: () => SettingsOperation | n
   return <View class="gap-5">
     <SettingsGroup label={t('settings.yuri.opencodeCli.title')}
       description={`${t('settings.yuri.opencodeCli.tipPrefix')} OPENCODE_BINARY ${t('settings.yuri.opencodeCli.tipMiddle')} ~/.config/yuri/settings.json.`}
-      actions={<Button testID="settings-sessions-cli-save" class={settingsAction} disabled={!!busy() || !snapshot().settings} onPress={() => { void run('cli', async () => { await owner.saveCli(path()); edited.set(false); }, 'settings.globalConfig.toast.saveFailed'); }}><Text class="text-foreground">{t('settings.yuri.opencodeCli.actions.saveAndReload')}</Text></Button>}>
+      actions={<Button testID="settings-sessions-cli-save" class={settingsAction} disabled={!!busy() || !snapshot().settings} onPress={() => { void run('cli', async () => { await owner.saveCli(path()); edited.set(false); }, 'settings.globalConfig.toast.saveFailed'); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.opencodeCli.actions.saveAndReload')}</Text></Button>}>
       <SettingsTarget id="sessions.opencode-binary" target={props.target} onReveal={props.onReveal}>
         <SettingsRow label={t('settings.yuri.opencodeCli.field.binaryPath')}>
           <SettingsTextInput testID="settings-sessions-cli-path" accessibilityLabel={t('settings.yuri.opencodeCli.field.binaryPath')}
@@ -101,10 +101,10 @@ export function SettingsSessions(props: { operation: () => SettingsOperation | n
     </If>
     <SettingsTarget id="sessions.passkeys" target={props.target} onReveal={props.onReveal}><SettingsGroup label={t('settings.yuri.passkeys.title')}
       description={snapshot().enabled === false ? t('settings.yuri.passkeys.state.uiPasswordRequired') : undefined}>
-      <SettingsRow label={t('settings.yuri.passkeys.field.currentDevice')}>
+      <SettingsRow layout="stacked" label={t('settings.yuri.passkeys.field.currentDevice')}>
         <View class="flex-row flex-wrap justify-end gap-2">
-          <Button testID="settings-sessions-passkey-add" class={settingsAction} disabled={snapshot().enabled !== true || (!!busy() && !snapshot().registering)} onPress={() => { if (snapshot().registering) void cancelRegistration(); else void run('passkeys', owner.register, 'settings.yuri.passkeys.toast.addFailed'); }}><Text class="text-foreground">{t(snapshot().registering ? 'settings.yuri.passkeys.actions.cancelSetup' : 'settings.yuri.passkeys.actions.add')}</Text></Button>
-          <Button testID="settings-sessions-auth-reset" class={settingsAction} disabled={!!busy() || snapshot().enabled === null} onPress={() => { void run('passkeys', async () => { const result = await AlertDialog.show({ title: t('settings.yuri.passkeys.actions.signOutEverywhere'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'reset', role: 'destructive', label: t('settings.yuri.passkeys.actions.signOutEverywhere') }] }); if (result.action === 'reset' && current()) await owner.resetAuth(); }, 'settings.yuri.passkeys.toast.clearAuthFailed'); }}><Text class="text-foreground">{t('settings.yuri.passkeys.actions.signOutEverywhere')}</Text></Button>
+          <Button testID="settings-sessions-passkey-add" class={settingsAction} disabled={snapshot().enabled !== true || (!!busy() && !snapshot().registering)} onPress={() => { if (snapshot().registering) void cancelRegistration(); else void run('passkeys', owner.register, 'settings.yuri.passkeys.toast.addFailed'); }}><Text class="text-sm font-medium text-foreground">{t(snapshot().registering ? 'settings.yuri.passkeys.actions.cancelSetup' : 'settings.yuri.passkeys.actions.add')}</Text></Button>
+          <Button testID="settings-sessions-auth-reset" class={settingsAction} disabled={!!busy() || snapshot().enabled === null} onPress={() => { void run('passkeys', async () => { const result = await AlertDialog.show({ title: t('settings.yuri.passkeys.actions.signOutEverywhere'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'reset', role: 'destructive', label: t('settings.yuri.passkeys.actions.signOutEverywhere') }] }); if (result.action === 'reset' && current()) await owner.resetAuth(); }, 'settings.yuri.passkeys.toast.clearAuthFailed'); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.passkeys.actions.signOutEverywhere')}</Text></Button>
         </View>
       </SettingsRow>
       <If when={passkeysFailed()}><SettingsRow testID="settings-sessions-passkeys-reload" separated label={t('settings.yuri.passkeys.toast.loadFailed')}
@@ -112,7 +112,7 @@ export function SettingsSessions(props: { operation: () => SettingsOperation | n
       <If when={!passkeysFailed() && snapshot().passkeys?.length === 0}><SettingsRow separated description={t('settings.yuri.passkeys.state.noneSaved')} /></If>
       <Each of={snapshot().passkeys ?? []}>{row => <SettingsRow separated label={row().label}
         description={row().lastUsedAt ? t('settings.yuri.passkeys.item.lastUsed', { time: timestamp(row().lastUsedAt) }) : t('settings.yuri.passkeys.item.added', { time: timestamp(row().createdAt) })}>
-        <Button testID={`settings-sessions-passkey-delete-${row().id}`} class={settingsAction} disabled={!!busy()} onPress={() => { void run('passkeys', () => owner.removePasskey(row().id), 'settings.yuri.passkeys.toast.removeFailed'); }}><Text class="text-foreground">{t('settings.common.actions.delete')}</Text></Button>
+        <Button testID={`settings-sessions-passkey-delete-${row().id}`} class={settingsAction} disabled={!!busy()} onPress={() => { void run('passkeys', () => owner.removePasskey(row().id), 'settings.yuri.passkeys.toast.removeFailed'); }}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.delete')}</Text></Button>
       </SettingsRow>}</Each>
     </SettingsGroup></SettingsTarget>
     <NativeToast testID="settings-sessions-feedback" message={failure()} />

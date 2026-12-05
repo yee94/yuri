@@ -12,6 +12,7 @@ import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 
 export const settingsAction = 'min-h-10 px-4 py-2 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
+export const settingsActionCompact = 'min-h-9 px-3.5 py-1.5 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
@@ -31,7 +32,7 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
 export function SettingsEditorSheetHeader(props: { title: string; onClose: () => void; closeDisabled?: boolean; closeTestID?: string; actions?: JSX.Element }) {
   return <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: 48 }}>
     <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
-      class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
+      class="size-10 shrink-0 items-center justify-center rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40"><Icon name="close" size={20} /></Button>
     <Text class="flex-1 min-w-0 text-center text-foreground font-semibold" style={{ numberOfLines: 1 }}>{props.title}</Text>
     <View class="min-w-10 flex-row justify-end items-center gap-1">{props.actions}</View>
   </View>;
@@ -399,7 +400,7 @@ export function SettingsRow(props: SettingsRowProps & {
       </If>
       <View class={inline() ? 'shrink min-w-0' : 'flex-col min-w-0'}
         style={inline() ? (props.label || props.description) ? { maxWidth: '60%' } : { flex: 1 } : undefined}>
-        <View class={inline() ? 'flex-row items-center justify-end min-w-0' : 'flex-col min-w-0'} style={inline() ? {
+        <View class={inline() ? ((props.label || props.description) ? 'flex-row items-center justify-end min-w-0' : 'flex-row flex-wrap items-center justify-end min-w-0') : 'flex-col min-w-0'} style={inline() ? {
           ...nativeDensity().settings.rowValue, ...((props.label || props.description) ? { maxWidth: nativeDensity().settings.rowValueLimit } : {}),
         } : undefined}>{props.children}</View>
       </View>

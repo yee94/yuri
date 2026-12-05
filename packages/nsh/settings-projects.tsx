@@ -333,7 +333,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
             disabled={disabled()} onChange={next => update('color', next || null)} />
         </SettingsRow>
         <SettingsRow label={t('settings.projects.page.field.projectIcon')} separated layout="stacked">
-          <View class="flex-row flex-wrap gap-2"><Button class="min-h-11 min-w-11 rounded-xl bg-secondary items-center justify-center" disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={'min-h-11 min-w-11 rounded-xl items-center justify-center ' + (value('icon') === pair()[0] ? 'bg-accent' : 'bg-secondary')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} /></Button>}</Each></View>
+          <View class="flex-row flex-wrap gap-2"><Button class="min-h-11 min-w-11 rounded-xl border border-foreground/12 bg-foreground/10 active:bg-foreground/20 items-center justify-center" disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={'min-h-11 min-w-11 rounded-xl border items-center justify-center ' + (value('icon') === pair()[0] ? 'border-foreground/30 bg-foreground/20' : 'border-foreground/12 bg-foreground/10 active:bg-foreground/20')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} /></Button>}</Each></View>
         </SettingsRow>
         <SettingsRow label={t('settings.projects.page.field.projectIconBackgroundAria')} separated>
           <SettingsTextInput accessibilityLabel={t('settings.projects.page.field.projectIconBackgroundAria')} autoCapitalize="none" autoCorrect={false}
@@ -342,7 +342,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       </SettingsGroup>
       <SettingsGroup label={t('settings.projects.actions.title')} description={t('settings.projects.actions.description')}
         actions={<View class="flex-row flex-wrap justify-end gap-2">
-          <Button testID="project-action-add" class={settingsAction} disabled={auxiliaryDisabled('actions')} onPress={addAction}><Text class="text-foreground">{t('settings.projects.actions.actions.add')}</Text></Button>
+          <Button testID="project-action-add" class={settingsAction} disabled={auxiliaryDisabled('actions')} onPress={addAction}><Text class="text-sm font-medium text-foreground">{t('settings.projects.actions.actions.add')}</Text></Button>
           {sectionSave('actions')}
         </View>}>
         <If when={auxiliary().ready.actions && !auxiliary().actions.length}><SettingsRow label={t('settings.projects.actions.state.empty')} /></If>
@@ -379,14 +379,14 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
             <Button testID={`project-setup-delete-${index()}`} class="size-9 items-center justify-center" disabled={auxiliaryDisabled('setup')} accessibilityLabel={t('settings.yuri.worktrees.setup.removeCommandAria')} onPress={() => editor?.removeCommand(commandID())}><Icon name="close" /></Button>
           </SettingsRow>}</Each>
           <SettingsRow layout="stacked" separated={!!auxiliary().commandIDs.length}>
-            <Button testID="project-setup-add" class="min-h-9 justify-center" disabled={auxiliaryDisabled('setup')} onPress={() => editor?.appendCommand()}><Text class="text-foreground">{t('settings.yuri.worktrees.setup.addCommand')}</Text></Button>
+            <Button testID="project-setup-add" class={settingsAction} disabled={auxiliaryDisabled('setup')} onPress={() => editor?.appendCommand()}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.worktrees.setup.addCommand')}</Text></Button>
           </SettingsRow>
           <SettingsToggleRow testID="project-setup-wait" label={t('settings.yuri.worktrees.setup.waitForCommands')} checked={auxiliary().wait} separated disabled={auxiliaryDisabled('setup')} onChange={wait => { editor?.edit('setup', { wait }); void editor?.save('setup'); }} />
           <If when={showSectionFeedback('setup')}>{sectionFeedback('setup')}</If>
         </If>
       </SettingsGroup>
       <Sheet open={!!iconPicker()} onOpenChange={event => { if (!event.open) iconPicker.set(null); }} popupClass="bg-card rounded-t-3xl p-5 gap-3">
-        <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
+        <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl border ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'border-foreground/30 bg-foreground/20' : 'border-foreground/12 bg-foreground/10 active:bg-foreground/20')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>
     </If>
   </Scroll><If when={state.busy() && (!editing || !state.ready() || !!workspace())}><SettingsSheetLoading /></If>

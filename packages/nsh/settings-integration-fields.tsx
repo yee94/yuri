@@ -18,7 +18,7 @@ export function SettingsIntegrationFields(props: { fields: Row[]; draft: Integra
       const change = (next: IntegrationFormValue) => props.onChange(text(field().key), next);
       return <>
       <If when={field().type === 'external'}><SettingsRow separated description={description()}>
-        <Button class={settingsAction} disabled={props.disabled} onPress={() => { void (async () => { try { const url = text(field().url); if (!/^https?:\/\//i.test(url) || !(await openUrl(url)).opened) props.onError(); } catch { props.onError(); } })(); }}><Text class="text-foreground">{text(field().title) || text(field().url)}</Text></Button>
+        <Button class={settingsAction} disabled={props.disabled} onPress={() => { void (async () => { try { const url = text(field().url); if (!/^https?:\/\//i.test(url) || !(await openUrl(url)).opened) props.onError(); } catch { props.onError(); } })(); }}><Text class="text-sm font-medium text-foreground">{text(field().title) || text(field().url)}</Text></Button>
       </SettingsRow></If>
       <If when={field().type === 'boolean'}><SettingsToggleRow label={label()} description={description()} separated
         checked={current() === true} disabled={props.disabled} onChange={change} /></If>

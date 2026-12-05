@@ -50,7 +50,7 @@ export function SettingsVoiceModels(props: {
     <If when={!!status(entry.id)}>
       <Text testID={`voice-local-state-${entry.id}`} class="text-xs text-muted-foreground">{t(status(entry.id)?.downloading ? 'settings.voice.page.stt.modelDownloading' : status(entry.id)?.installed ? 'settings.voice.page.stt.modelInstalled' : 'settings.voice.page.stt.modelNotInstalled')}</Text>
       <If when={status(entry.id)?.downloading}><Progress testID={`voice-local-progress-${entry.id}`} value={status(entry.id)?.downloadProgress ?? undefined} indeterminate={status(entry.id)?.downloadProgress === null} accessibilityLabel={t('settings.voice.page.stt.modelDownloading')} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={status(entry.id)?.downloadProgress === null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'}><If when={typeof status(entry.id)?.downloadProgress === 'number'}><Text class="text-xs text-muted-foreground">{t('settings.voice.page.stt.modelDownloadingProgress', { percent: status(entry.id)?.downloadProgress ?? 0 })}</Text></If></Progress></If>
-      <If when={!status(entry.id)?.downloading}><Button testID={`voice-local-${status(entry.id)?.installed ? 'delete' : 'download'}-${entry.id}`} class={settingsAction} disabled={blocked(status(entry.id))} onPress={() => { if (status(entry.id)?.installed) void remove(entry.id); else void manager.mutate(entry.id, 'POST'); }}><Text class={status(entry.id)?.installed ? 'text-destructive' : 'text-foreground'}>{t(status(entry.id)?.installed ? 'settings.voice.page.stt.modelDelete' : 'settings.voice.page.stt.modelDownload')}</Text></Button></If>
+      <If when={!status(entry.id)?.downloading}><Button testID={`voice-local-${status(entry.id)?.installed ? 'delete' : 'download'}-${entry.id}`} class={settingsAction} disabled={blocked(status(entry.id))} onPress={() => { if (status(entry.id)?.installed) void remove(entry.id); else void manager.mutate(entry.id, 'POST'); }}><Text class={status(entry.id)?.installed ? 'text-sm font-medium text-destructive' : 'text-sm font-medium text-foreground'}>{t(status(entry.id)?.installed ? 'settings.voice.page.stt.modelDelete' : 'settings.voice.page.stt.modelDownload')}</Text></Button></If>
     </If>
     <If when={!status(entry.id) && !snapshot().loading}><Text class="text-xs text-muted-foreground">{t('common.unavailable')}</Text></If>
   </SettingsRow>;
@@ -66,7 +66,7 @@ export function SettingsVoiceModels(props: {
   return <View class="flex-col min-w-0" style={{ gap: nativeDensity().settings.page.gap }}>
     <SettingsField layout="stacked" description={t('settings.voice.nativeModels.hostStorage')} descriptionPlacement="outside">
       <Button testID="voice-local-refresh" class={settingsAction} disabled={snapshot().loading || !!snapshot().pending || !(props.active ?? true)}
-        onPress={() => { void manager.refresh(); }}><Text class="text-foreground">{t('chat.questionDelegate.refreshStatus')}</Text></Button>
+        onPress={() => { void manager.refresh(); }}><Text class="text-sm font-medium text-foreground">{t('chat.questionDelegate.refreshStatus')}</Text></Button>
     </SettingsField>
     <If when={props.stt}>
       <SettingsTarget id="voice.sttLocalModel" target={props.target} onReveal={props.onReveal}>

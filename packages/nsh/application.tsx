@@ -79,9 +79,9 @@ import { UsageInsightsPage } from './usage-insights';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
-import { createNotificationOnboarding } from './notification-core';
+import { createNotificationOnboarding, createNotificationOnboardingEnable } from './notification-core';
 import { createNativeNotificationRoot, nativeNotificationScope } from './notification-root';
-import { nativeNotificationAuthorization } from './notification-runtime';
+import { nativeNotificationAuthorization, nativeNotificationSettings } from './notification-runtime';
 import { ProjectDetail, ProjectsHome } from './projects';
 import { projectsAttention } from './projects-attention';
 import { ProjectDirectoryPage } from './projects-directory';
@@ -361,18 +361,41 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     const catalog = app.notificationCatalog(), active = lifecycle() === 'active';
     if (active && catalog.complete) untracked(() => { void notifications.recover(); });
   });
+  const notificationOnboardingEnable = createNotificationOnboardingEnable({
+    read: nativeNotificationSettings.read,
+    write: nativeNotificationSettings.write,
+    refresh: notifications.refresh,
+    scope: nativeNotificationScope,
+    active: () => lifecycle() === 'active' && homeSurface().phase === 'connected',
+  });
   const requestNotificationOnboarding = createNotificationOnboarding({
     os: platform.os,
     call: native,
     storage: Storage,
     active: () => lifecycle() === 'active' && homeSurface().phase === 'connected',
-    onAuthorized: () => { void notifications.refresh(); },
+    onAuthorized: () => {
+      const hostID = app.connection()?.id;
+      if (hostID) notificationOnboardingEnable.arm(hostID);
+      void notificationOnboardingEnable.run();
+    },
   });
   effect(() => {
+    const scope = nativeNotificationScope();
     if (homeSurface().phase === 'connected' && lifecycle() === 'active') {
-      untracked(() => { void requestNotificationOnboarding(); });
+      untracked(() => {
+        void requestNotificationOnboarding();
+        if (scope) void notificationOnboardingEnable.run();
+      });
     }
   });
+  // Cold launch can settle before UIApplication.didBecomeActive; retry onboarding once OS reports active status.
+  const stopOnboardingStatus = host.on('notification.status', () => {
+    if (homeSurface().phase === 'connected' && lifecycle() === 'active') {
+      void requestNotificationOnboarding();
+      void notificationOnboardingEnable.run();
+    }
+  });
+  cleanup(() => { stopOnboardingStatus(); notificationOnboardingEnable.clear(); });
 
   const iosLiveActivity = installIosLiveActivity(target => {
     if (target.kind === 'session') {

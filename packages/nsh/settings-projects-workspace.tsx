@@ -43,7 +43,7 @@ export function ProjectWorkspaceFields(props: {
         <View class="flex-row items-center gap-2">
           <If when={index() > 0}>
             <Button testID={`settings-workspace-primary-${index()}`} class={settingsAction} disabled={props.disabled} onPress={() => props.onPrimary(path())}>
-              <Text class="text-foreground">{t('workspace.paths.setPrimary')}</Text>
+              <Text class="text-sm font-medium text-foreground">{t('workspace.paths.setPrimary')}</Text>
             </Button>
           </If>
           <Button testID={`settings-workspace-remove-${index()}`} class="min-h-11 min-w-11 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40" disabled={props.disabled}
@@ -59,7 +59,7 @@ export function ProjectWorkspaceFields(props: {
             value={input()} onChange={value => input.set(value)} />
         </View>
         <Button testID="settings-workspace-add" class={settingsAction} disabled={props.disabled || !workspaceDirectoryPath(input())} onPress={() => { void add(); }}>
-          <Text class="text-foreground">{t('workspace.paths.addButton')}</Text>
+          <Text class="text-sm font-medium text-foreground">{t('workspace.paths.addButton')}</Text>
         </Button>
       </View>
     </SettingsRow>

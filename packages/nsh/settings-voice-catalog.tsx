@@ -43,7 +43,7 @@ export function SettingsVoiceCatalog(props: { provider: () => unknown; value: ()
       </If>
       <If when={failed()}>
         <Button testID="settings-voice-catalog-retry" class={settingsAction} disabled={busy() || !props.active()}
-          onPress={() => { void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
+          onPress={() => { void load(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
       </If>
     </SettingsField>
   </If>;

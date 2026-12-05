@@ -65,7 +65,9 @@ it('keeps permission gating and native suppression in the actual production path
   expect(ui.indexOf('requestNotificationEnable(call)')).toBeLessThan(ui.indexOf('if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true)'));
   expect(ui).toContain('(!status() && !props.enabled)'); expect(ui).toContain('!notificationAuthorized(status()!)');
   expect(ui).toContain('finally { if (alive && turn === actionTurn) { busy.set(false); props.onBusyChange?.(false); } }');
+  expect(ui).toContain('<SettingsRow separated layout="stacked">');
   expect(controls).toContain('border-foreground/12 bg-foreground/10');
+  expect(controls).toContain('export const settingsActionCompact');
   expect(swift).toContain('test || (enabled && !active)');
   expect(swift).toContain('if let configuration { onConfigure?(configuration) }');
   expect(swift).toContain('guard shouldPresent(entry) else'); expect(swift).toContain('let entry = entries[receipt], shouldPresent(entry)');
@@ -113,6 +115,8 @@ it('mounts a single root in the production app and resolves real catalog identit
   expect(app).toContain("text(record(item.task).id) === identity.id");
   expect(app).toContain('assistantChatTarget(bot)');
   expect(app).toContain('createNotificationOnboarding({');
+  expect(app).toContain('createNotificationOnboardingEnable({');
+  expect(app).toContain("host.on('notification.status'");
   expect(app).toContain("homeSurface().phase === 'connected' && lifecycle() === 'active'");
   expect(app).not.toMatch(/host\.on\(['"]notification\.route|host\.on\(['"]runtime\.event/);
 });

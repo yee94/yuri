@@ -184,10 +184,10 @@ function SettingsConnections(props: SettingsCallbacks & {
             <View class={controller.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
               <Icon name={controller.isScanning() ? 'loader-4' : 'scan-2'} size={18} />
             </View>
-            <Text class="text-foreground">{t(controller.isScanning() && welcomeSharedProps.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
+            <Text class="text-sm font-medium text-foreground">{t(controller.isScanning() && welcomeSharedProps.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
           </Button></If>
-          <Button testID="settings-instances-use-link" class={scanSupported() ? 'min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40' : settingsAction}
-            disabled={disabled()} onPress={openLink}><Text class="text-foreground">{t('mobile.connect.link.useLink')}</Text></Button>
+          <Button testID="settings-instances-use-link" class={settingsAction}
+            disabled={disabled()} onPress={openLink}><Text class="text-sm font-medium text-foreground">{t('mobile.connect.link.useLink')}</Text></Button>
         </View>
       </SettingsRow>
     </SettingsGroup></SettingsTarget>
@@ -467,7 +467,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     <If when={props.page === 'instances'}>
       <SettingsConnections {...props} state={state} active={pageActive} onReveal={reveal} />
     </If>
-    <If when={props.page === 'assistants'}><SettingsField layout="stacked"><Button class={settingsAction} onPress={() => props.onAssistants?.()}><Text class="text-foreground">{t('mobile.tabs.assistant')}</Text></Button></SettingsField></If>
+    <If when={props.page === 'assistants'}><SettingsField layout="stacked"><Button class={settingsAction} onPress={() => props.onAssistants?.()}><Text class="text-sm font-medium text-foreground">{t('mobile.tabs.assistant')}</Text></Button></SettingsField></If>
     <If when={props.page === 'behavior' && state.ready()}>
       <SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={reveal}>
         <SettingsGroup label={t('settings.behavior.page.section.systemPrompt')}
@@ -506,7 +506,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
       <If when={recognitionError()}>
         <SettingsField label={t('settings.voice.volcengine.asrTest')} description={t('common.unavailable')}>
           <Button testID="settings-voice-recognition-retry" class={settingsAction} disabled={!voiceCurrent()}
-            onPress={() => { void retryRecognition(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
+            onPress={() => { void retryRecognition(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
         </SettingsField>
       </If>
       <Each of={[voiceTestVersion()]} key={version => version}>{() => {

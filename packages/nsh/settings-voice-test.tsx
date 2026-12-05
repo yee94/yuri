@@ -4,7 +4,7 @@ import { Button, createNavStack, Dialog, NavStack, TextView } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { native } from './runtime';
-import { SettingsField, settingsAction } from './settings-controls';
+import { SettingsField, settingsAction, settingsActionCompact } from './settings-controls';
 import { Icon } from './Icon';
 import { NativeSheet } from './native-sheet';
 import { createSettingsVoiceTestController, type VoiceTestAsrAdapter, type VoiceTestConfirmation, type VoiceTestKind, type VoiceTestState } from './settings-voice-test-core';
@@ -52,12 +52,12 @@ export function SettingsVoiceTests(props: SettingsVoiceTestProps) {
   return <View class="flex-col min-w-0" style={{ gap: nativeDensity().settings.page.gap }}>
     <If when={props.tts}><SettingsField layout="stacked">
       <Button testID="settings-voice-preview" class={settingsAction} disabled={state().tts === 'stopping' || !previewActive() && blocked()} accessibilityLabel={t(previewActive() ? 'settings.voice.volcengine.stop' : 'settings.voice.page.actions.preview')} onPress={() => { void controller.preview(); }}>
-        <Text class="text-foreground">{t(previewActive() ? 'settings.voice.volcengine.stop' : 'settings.voice.page.actions.preview')}</Text>
+        <Text class="text-sm font-medium text-foreground">{t(previewActive() ? 'settings.voice.volcengine.stop' : 'settings.voice.page.actions.preview')}</Text>
       </Button>
       <If when={!!state().ttsError}><Text testID="settings-voice-preview-error" class="text-sm text-destructive">{error('tts')}</Text></If>
     </SettingsField></If>
     <If when={props.asr}><SettingsField layout="stacked" description={t('settings.voice.volcengine.testHelp')} descriptionPlacement="outside">
-      <Button testID="settings-voice-asr-open" class={settingsAction} disabled={blocked() || state().asr === 'saving'} onPress={() => { void controller.openAsr(); }}><Text class="text-foreground">{t('settings.voice.volcengine.asrTest')}</Text></Button>
+      <Button testID="settings-voice-asr-open" class={settingsAction} disabled={blocked() || state().asr === 'saving'} onPress={() => { void controller.openAsr(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.asrTest')}</Text></Button>
       <If when={!!state().asrError && !state().asrOpen}><Text testID="settings-voice-asr-error" class="text-sm text-destructive">{error('asr')}</Text></If>
     </SettingsField></If>
     <If when={state().asrOpen}><SettingsVoiceAsrTestDialog state={state} controller={controller} blocked={blocked} primary={primary} error={() => error('asr')} /></If>
@@ -74,11 +74,11 @@ function SettingsVoiceAsrTestDialog(props: {
   const asrBusy = () => ['saving', 'starting', 'processing'].includes(state().asr);
   const close = () => { void props.controller.closeAsr(revision); };
   const content = <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerBackVisible={false} headerClass="bg-background text-foreground" onBackPress={close}
-          header={<View class="flex-row items-center justify-between p-4"><Text class="text-base text-foreground">{t('settings.voice.volcengine.asrTest')}</Text><Button class={settingsAction} onPress={close}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></View>}
-          headerRight={<Button testID="settings-voice-asr-close" class="min-h-11 px-3 items-center justify-center" onPress={close} accessibilityLabel={t('settings.common.actions.cancel')}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
+          header={<View class="flex-row items-center justify-between p-4"><Text class="text-base text-foreground">{t('settings.voice.volcengine.asrTest')}</Text><Button class={settingsAction} onPress={close}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button></View>}
+          headerRight={<Button testID="settings-voice-asr-close" class={settingsActionCompact} onPress={close} accessibilityLabel={t('settings.common.actions.cancel')}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
            <Scroll class="flex-1" contentClass="p-5 gap-5 items-center" contentStyle={nativeDensity().pages.voiceTest}>
             <Text class="text-xs text-muted-foreground">{t('settings.voice.volcengine.testHelp')}</Text>
-            <Button testID="settings-voice-asr-primary" class="size-28 rounded-full bg-secondary active:bg-accent items-center justify-center disabled:opacity-40" disabled={props.blocked() || asrBusy() || state().asr === 'unsupported'} accessibilityLabel={t(voiceTestAsrAction(state()))} onPress={props.primary}>
+            <Button testID="settings-voice-asr-primary" class="size-28 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 items-center justify-center disabled:opacity-40" disabled={props.blocked() || asrBusy() || state().asr === 'unsupported'} accessibilityLabel={t(voiceTestAsrAction(state()))} onPress={props.primary}>
               <Icon name={asrBusy() || state().asr === 'failed' ? 'refresh' : state().asr === 'recording' ? 'stop' : 'mic'} size={48} />
             </Button>
             <Text class="text-sm text-muted-foreground">{t(voiceTestAsrAction(state()))}</Text>

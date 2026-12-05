@@ -58,7 +58,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
     }, operation);
   }
   const add = () => <If when={!props.readOnly}>
-    <Button class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => open()}><Text class="text-foreground">{t('settings.skills.page.actions.addFile')}</Text></Button>
+    <Button class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => open()}><Text class="text-sm font-medium text-foreground">{t('settings.skills.page.actions.addFile')}</Text></Button>
   </If>;
   return <>
     <SettingsFeedback state={state} />
@@ -82,7 +82,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
         actions={<If when={!props.readOnly}><SettingsConfirmButton testID="settings-skill-file-save" disabled={!loaded() || state.busy() || props.disabled} onPress={() => { void save(); }} label={t('settings.plugins.page.action.save')} /></If>} />
       <Scroll testID="settings-skill-file-editor" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
       <SettingsFeedback state={state} />
-      <If when={readError()}><Text class="text-sm text-muted-foreground">{t('filesView.error.readFileFailed')}</Text><Button testID="settings-skill-file-retry" class={settingsAction} onPress={() => { void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+      <If when={readError()}><Text class="text-sm text-muted-foreground">{t('filesView.error.readFileFailed')}</Text><Button testID="settings-skill-file-retry" class={settingsAction} onPress={() => { void load(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
       <If when={loaded()}>
       <SettingsField label={t('settings.skills.page.fileDialog.field.filePath')}>
         <SettingsTextInput accessibilityLabel={t('settings.skills.page.fileDialog.field.filePath')} value={path()} disabled={existing() || state.busy()} autoCapitalize="none" autoCorrect={false} onChange={next => path.set(next)} />
