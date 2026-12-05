@@ -1,0 +1,9 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.0-beta.13",
+  "platforms": {
+    "android": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.13/YuriNative-0.4.0-beta.13-android.apk"
+    }
+  }
+}
