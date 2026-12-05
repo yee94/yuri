@@ -8,7 +8,8 @@ on:
       - packages/nsh/scripts/ota-config.mjs
       - packages/nsh/scripts/build-android.mjs
       - packages/nsh/scripts/build-ios.mjs
-      - packages/nsh/ota-config.test.ts
+      - packages/nsh/ota-config.test.mjs
+      - packages/nsh/vitest.config.ts
       - .github/workflows/nsh-sdk.yml
   push:
     branches: [main]
@@ -18,7 +19,8 @@ on:
       - packages/nsh/scripts/ota-config.mjs
       - packages/nsh/scripts/build-android.mjs
       - packages/nsh/scripts/build-ios.mjs
-      - packages/nsh/ota-config.test.ts
+      - packages/nsh/ota-config.test.mjs
+      - packages/nsh/vitest.config.ts
       - .github/workflows/nsh-sdk.yml
   workflow_dispatch:
 
@@ -42,4 +44,4 @@ jobs:
           node packages/nsh/scripts/build-ota-sdk.mjs --verify-source android
       - run: bun install --frozen-lockfile
       - name: Shell builds require the current patched SDK
-        run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.ts
+        run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.mjs

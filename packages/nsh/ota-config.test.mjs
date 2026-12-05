@@ -23,7 +23,7 @@ test('configured shells share channel and package trust configuration', async ()
     await expect(writeShellOtaConfig(config, root, 'ios', root)).rejects.toThrow('OTA-enabled NSH SDK');
     await writeFile(path.join(root, 'yuri-ota-sdk-ios'), '0.7.2\n');
     await expect(writeShellOtaConfig(config, root, 'ios', root)).rejects.toThrow('OTA-enabled NSH SDK');
-    for (const platform of ['ios', 'android'] as const) {
+    for (const platform of ['ios', 'android']) {
       await writeFile(path.join(root, `yuri-ota-sdk-${platform}`), otaSdkMarker(platform));
       await writeShellOtaConfig(config, root, platform, path.join(root, platform), platform === 'ios');
       const file = JSON.parse(await readFile(path.join(root, platform, 'nsh/assets/nsh-updater.json'), 'utf8'));
