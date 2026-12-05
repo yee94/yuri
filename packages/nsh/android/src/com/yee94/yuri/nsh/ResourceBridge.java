@@ -347,6 +347,7 @@ public final class ResourceBridge {
         return thread;
     });
     private final File folder;
+    private final ResourceImageCache imageCache;
     private final Map<String, Lease> held = new HashMap<>();
     private final Map<String, CompletableFuture<?>> reads = new HashMap<>();
     private final Map<String, String> requests = new HashMap<>();
@@ -367,6 +368,15 @@ public final class ResourceBridge {
         this.leases = leases;
         this.view = view;
         folder = new File(activity.getCacheDir(), "resources-" + UUID.randomUUID());
+        imageCache = new ResourceImageCache(new File(activity.getCacheDir(), "yuri-resource-image-cache"));
+    }
+
+    public void retireAuthorization(String connectionID, String authorizationID) throws IOException {
+        imageCache.retireAuthorization(connectionID, authorizationID);
+    }
+
+    public void clearImageCache() throws IOException {
+        imageCache.clearAll();
     }
 
     public void install() {
@@ -403,6 +413,14 @@ public final class ResourceBridge {
             if (key.equals(presented) && completion != null) closePresentation();
             reply.resolve(true);
         });
+        view.handle("resources.clearCache", (data, reply) -> executor.execute(() -> {
+            try {
+                imageCache.clearAll();
+                main.post(() -> reply.resolve(true));
+            } catch (Exception failure) {
+                main.post(() -> reply.reject(messageOf(failure)));
+            }
+        }));
     }
 
     /** Host/authorization/generation change: revoke reads and presentations. */
@@ -1097,14 +1115,95 @@ public final class ResourceBridge {
 
     // -------------------------------------------------------------- read pipeline
 
+    private static String authorizationIDOf(HostLease transport) {
+        if (transport instanceof NotificationHostScope.Authorization auth) return auth.authorizationID();
+        return null;
+    }
+
+    private static boolean isImmutablePromptAttachment(ReadRequest request, String path) {
+        if (request.contact != null || request.media != null || path == null) return false;
+        String[] parts = path.split("/");
+        boolean hasPromptAttachments = false;
+        for (String part : parts) {
+            if (part.startsWith("yuri-prompt-")) return true;
+            if ("prompt-attachments".equals(part)) hasPromptAttachments = true;
+        }
+        return hasPromptAttachments && parts.length >= 3;
+    }
+
+    private Map<String, Object> adoptCachedImage(ReadRequest request, String path, int scope, HostLease transport,
+                                                 ResourceImageCache.CachedImage cached) throws Exception {
+        String key = UUID.randomUUID().toString();
+        String fileName = path.substring(path.lastIndexOf('/') + 1);
+        if (fileName.isEmpty()) fileName = "resource";
+        File directory = new File(folder, key);
+        File file = new File(directory, fileName);
+        try {
+            imageCache.materialize(cached.originalFile, file);
+            synchronized (this) {
+                if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+                if (held.size() >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
+                Lease lease = new Lease();
+                lease.file = file;
+                lease.transport = transport;
+                lease.kind = cached.kind;
+                lease.preview = cached.preview;
+                lease.sourcePath = request.contact == null ? request.path : null;
+                lease.mime = cached.mime;
+                lease.contact = request.contact;
+                lease.expectedHost = request.expectedHost;
+                held.put(key, lease);
+            }
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("kind", cached.kind);
+            result.put("lease", key);
+            result.put("size", (long) cached.size);
+            result.put("preview", cached.preview);
+            if (request.contact == null && cached.statSize != null && cached.statMtimeMs != null && cached.statIsBinary != null) {
+                Map<String, Object> stat = new LinkedHashMap<>();
+                stat.put("size", cached.statSize);
+                stat.put("mtimeMs", cached.statMtimeMs);
+                stat.put("isBinary", cached.statIsBinary);
+                result.put("stat", stat);
+            }
+            if (cached.thumbnail != null) result.put("thumbnail", cached.thumbnail);
+            if (cached.width != null && cached.height != null && cached.width > 0 && cached.height > 0) {
+                result.put("width", cached.width);
+                result.put("height", cached.height);
+            }
+            return result;
+        } catch (Exception failure) {
+            deleteTree(directory);
+            throw failure;
+        }
+    }
+
     private Object read(ReadRequest request, int scope, HostLease transport, CompletableFuture<?> task) throws Exception {
         if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+        int cacheEpoch = imageCache.currentEpoch();
+        String cacheConnectionID = request.expectedHost.hostID;
+        String cacheAuthorizationID = authorizationIDOf(transport);
         if (request.projectIcon != null) {
             ProjectIcon icon = request.projectIcon;
+            String remoteTag = icon.remote == null ? "" : NativeHandlersJson.stringify(icon.remote);
+            String iconKey = ResourceImageCache.entryKey("projectIcon", icon.route, remoteTag);
+            ResourceImageCache.CachedIcon cachedIcon = imageCache.lookupProjectIcon(cacheConnectionID, cacheAuthorizationID, iconKey);
+            if (cachedIcon != null) {
+                try {
+                    String image = ProjectIcon.imageSource(new HostLease.RawResponse(200, cachedIcon.mime, cachedIcon.data));
+                    if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+                    return image;
+                } catch (ResourceFailure cancelled) {
+                    if ("cancelled".equals(cancelled.code)) throw cancelled;
+                } catch (Exception ignored) { /* Fall through to live Host read. */ }
+            }
+            int iconEpoch = imageCache.currentEpoch();
             HostLease.RawResponse response = icon.remote == null ? transport.read(icon.route, ProjectIcon.LIMIT).get()
                 : transport.readRemoteProjectIcon(icon.remote, icon.route, ProjectIcon.LIMIT);
             if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
-            return ProjectIcon.imageSource(response);
+            String image = ProjectIcon.imageSource(response);
+            imageCache.storeProjectIcon(cacheConnectionID, cacheAuthorizationID, iconKey, response.mime, response.data, ProjectIcon.LIMIT, iconEpoch);
+            return image;
         }
         String path = request.path;
         int count;
@@ -1125,6 +1224,27 @@ public final class ResourceBridge {
             return Map.of("kind", lease.kind, "lease", key, "size", 0, "preview", lease.preview);
         }
         HostLease.RemoteMedia remote = linked != null && linked.target != null ? transport.remoteMedia(linked.target, linked.directory) : null;
+        boolean immutablePromptAttachment = isImmutablePromptAttachment(request, path);
+        String cacheKey = null;
+        if (request.contact != null) {
+            cacheKey = ResourceImageCache.entryKey("contact", request.contact.assistantID, request.contact.attachmentID,
+                    request.contact.sha256, Long.toString(request.contact.size), request.contact.mime, request.contact.name);
+        } else if (linked == null) {
+            cacheKey = ResourceImageCache.entryKey("file", path);
+        } else if (linked.target != null) {
+            cacheKey = ResourceImageCache.entryKey("remoteFile", linked.directory, NativeHandlersJson.stringify(linked.target), path);
+        }
+        if (immutablePromptAttachment && cacheKey != null) {
+            String pathKind = ResourceMediaPolicy.kind(path, "", false, false);
+            if ("image".equals(pathKind) || "svg".equals(pathKind)) {
+                ResourceImageCache.CachedImage cached = imageCache.lookupResource(cacheConnectionID, cacheAuthorizationID, cacheKey, null, null);
+                if (cached != null) {
+                    if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+                    try { return adoptCachedImage(request, path, scope, transport, cached); }
+                    catch (Exception ignored) { /* Fall through to live Host read on local materialize error. */ }
+                }
+            }
+        }
         String encodedPath = ResourceWebPreviewScope.percentEncode(path);
         Map<String, Object> metadata;
         if (request.contact != null) {
@@ -1150,6 +1270,29 @@ public final class ResourceBridge {
         boolean binary = Boolean.TRUE.equals(metadata.get("isBinary"));
         String mime = request.contact == null ? ResourceJson.text(metadata.get("mimeType")) : request.contact.mime;
         String initialKind = ResourceMediaPolicy.kind(path, mime, binary, false);
+        if (("image".equals(initialKind) || "svg".equals(initialKind)) && cacheKey != null) {
+            if (request.contact != null) {
+                ResourceImageCache.CachedImage cached = imageCache.lookupResource(cacheConnectionID, cacheAuthorizationID, cacheKey, null, null);
+                if (cached != null) {
+                    request.contact.validateGeneration(transport);
+                    if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+                    try { return adoptCachedImage(request, path, scope, transport, cached); }
+                    catch (Exception ignored) {}
+                }
+            } else if (!immutablePromptAttachment) {
+                Double statSizeNum = ResourceJson.number(metadata.get("size"));
+                Double statMtimeNum = ResourceJson.number(metadata.get("mtimeMs"));
+                if (statSizeNum != null && statMtimeNum != null) {
+                    ResourceImageCache.CachedImage cached = imageCache.lookupResource(cacheConnectionID, cacheAuthorizationID, cacheKey,
+                            statSizeNum.longValue(), statMtimeNum);
+                    if (cached != null) {
+                        if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+                        try { return adoptCachedImage(request, path, scope, transport, cached); }
+                        catch (Exception ignored) {}
+                    }
+                }
+            }
+        }
         int limit = initialKind.equals("text") || initialKind.equals("svg")
                 ? ResourceMediaPolicy.TEXT_LIMIT : ResourceMediaPolicy.BINARY_LIMIT;
         Double declaredSize = ResourceJson.number(metadata.get("size"));
@@ -1233,13 +1376,18 @@ public final class ResourceBridge {
                 if (text == null) throw new ResourceFailure("invalid", "文件不是有效的 UTF-8 文本，可按二进制文件导出");
                 result.put("text", text);
             }
+            byte[] thumbnailBytes = null;
+            Integer decodedWidth = null;
+            Integer decodedHeight = null;
             if (kind.equals("image")) {
-                String thumbnail = thumbnail(file);
-                if (thumbnail == null) throw new ResourceFailure("response", "无法生成缩略图");
-                result.put("thumbnail", thumbnail);
+                thumbnailBytes = thumbnailBytes(file);
+                if (thumbnailBytes == null) throw new ResourceFailure("response", "无法生成缩略图");
+                result.put("thumbnail", "data:image/jpeg;base64," + android.util.Base64.encodeToString(thumbnailBytes, android.util.Base64.NO_WRAP));
                 // Optional intrinsic display size so a fullscreen owner can fit before decode.
                 int[] display = ResourceRasterImageComponent.readDisplaySize(file);
                 if (display != null && display[0] > 0 && display[1] > 0) {
+                    decodedWidth = display[0];
+                    decodedHeight = display[1];
                     result.put("width", display[0]);
                     result.put("height", display[1]);
                 }
@@ -1258,6 +1406,13 @@ public final class ResourceBridge {
                 lease.contact = request.contact;
                 lease.expectedHost = request.expectedHost;
                 held.put(key, lease);
+            }
+            if (("image".equals(kind) || "svg".equals(kind)) && cacheKey != null) {
+                Long statSize = request.contact == null && metadata.get("size") instanceof Number ? ((Number) metadata.get("size")).longValue() : null;
+                Double statMtime = request.contact == null ? ResourceJson.number(metadata.get("mtimeMs")) : null;
+                Boolean statIsBinary = request.contact == null && metadata.get("isBinary") instanceof Boolean ? (Boolean) metadata.get("isBinary") : null;
+                imageCache.storeResource(cacheConnectionID, cacheAuthorizationID, cacheKey, fileName, kind, response.mime, preview,
+                        response.data, thumbnailBytes, decodedWidth, decodedHeight, statSize, statMtime, statIsBinary, cacheEpoch);
             }
             return result;
         } catch (Exception failure) {
@@ -1356,7 +1511,7 @@ public final class ResourceBridge {
         }
     }
 
-    private static String thumbnail(File file) {
+    private static byte[] thumbnailBytes(File file) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
@@ -1371,7 +1526,7 @@ public final class ResourceBridge {
         boolean compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes);
         bitmap.recycle();
         if (!compressed) return null;
-        return "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+        return bytes.toByteArray();
     }
 
     private static String utf8(byte[] data) {

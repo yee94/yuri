@@ -85,7 +85,7 @@ test('transcript fixture authorizes the exact historical TPS through the real ro
   expect(error()).toBe('');
   expect(snapshot()).toMatchObject({ mode: 'system', themeIDs: { light: 'jetbrains-light', dark: 'jetbrains-dark' },
     fontSize: 100, timeFormatPreference: 'auto', chatRenderMode: 'sorted', activityRenderMode: 'collapsed',
-    showReasoningTraces: true, collapsibleUserMessages: true, sessionGoalEnabled: true,
+    collapsibleUserMessages: true, sessionGoalEnabled: true,
     showAssistantTps: true, collapsibleThinkingBlocks: true, followUpBehavior: 'queue',
     uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'JetBrains Mono', dark: 'JetBrains Mono' }, unsupportedFonts: [],
   });

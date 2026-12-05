@@ -26,6 +26,8 @@ struct SpeechStreamSession {
     nonisolated static let binaryLimit = 25 * 1024 * 1024
     let read: (_ route: String, _ limit: Int) async throws -> (status: Int, mime: String, data: Data)
     let isCurrent: () -> Bool
+    var connectionID: String? = nil
+    var authorizationID: String? = nil
     var speech: ((_ route: String, _ text: String?) async throws -> SpeechResourceResponse)? = nil
     var synthesizeVolcengine: ((_ text: String) async throws -> SpeechResourceResponse?)? = nil
     var streamVolcengine: ((_ text: String) async throws -> SpeechStreamSession?)? = nil
@@ -1486,7 +1488,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             defer { self.resourceTasks.removeValue(forKey: ticket) }
             let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             try Task.checkCancellation(); guard current() else { throw CancellationError() }; return result
-        }, isCurrent: current)
+        }, isCurrent: current, connectionID: connection.id, authorizationID: connection.authorizationID)
         transport.speech = { [weak self] path, text in
             guard let self, current() else { throw CancellationError() }
             if path == "/api/voice/settings", text == nil {
@@ -1617,7 +1619,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }, isCurrent: { [weak self] in
             guard let self else { return false }
             return (try? self.checkHost(connection, generation: admission.generation, expected: expectedHost)) != nil
-        })
+        }, connectionID: connection.id, authorizationID: connection.authorizationID)
         return (transport, try resourceMediaTransport(expectedHost: expectedHost, remote: input, directory: directory))
     }
     func readRemoteProjectIcon(expectedHost: RuntimeHostScope, input: [String: Any], path: String, limit: Int) async throws -> (Int, String, Data) {

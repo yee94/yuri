@@ -58,6 +58,7 @@
       "resources.release",
       "resources.cancel",
       "resources.close",
+      "resources.clearCache",
       "resources.web.present",
       "resources.web.close",
       "plugins.preview.present",

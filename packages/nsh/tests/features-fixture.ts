@@ -110,7 +110,8 @@ export function featureFixture(options: {
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-controls': {
       SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
-      settingsPageContent: () => nativeLayoutDensity().settings.page,
+      SettingsCheckMark: 'SettingsCheckMark', SettingsErrorToast: 'SettingsErrorToast', SettingsFeedback: 'SettingsFeedback', SettingsToggleRow: 'SettingsToggleRow', SettingsValue: 'SettingsValue',
+      settingsPageContent: () => nativeLayoutDensity().settings.page, settingsCanvasStyle: () => ({ backgroundColor: 'settings-canvas' }), settingsPalette: () => ({ canvas: 'settings-canvas' }), settingsPullToRefresh: (refresh: () => void) => refresh, settingsType: () => ({}),
     },
     './Icon': { Icon: 'Icon' },
     './navigation-actions': { navigationIconActionClass: () => '' },

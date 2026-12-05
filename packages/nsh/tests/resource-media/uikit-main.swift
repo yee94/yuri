@@ -9,6 +9,8 @@ import NativeShell
     nonisolated static let binaryLimit = 25 * 1024 * 1024
     let read: (String, Int) async throws -> (status: Int, mime: String, data: Data)
     let isCurrent: () -> Bool
+    var connectionID: String? = nil
+    var authorizationID: String? = nil
 }
 
 @MainActor private final class SyntheticMediaTransport {

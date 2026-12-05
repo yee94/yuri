@@ -20,7 +20,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === 'nsh/mobile') return { TabBar: 'TabBar' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
-    if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding, os) };
+    if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding, os), nativeChatTextStyle: () => ({ fontSize: 13 }), nativeAppearance: { current: () => null } };
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './glass-surface') return { androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
@@ -60,12 +60,12 @@ function find(node: Node, type: string): Node {
   throw new Error('Missing render node: ' + type);
 }
 
-it.each([50, 100, 105, 200])('SettingsInput %s%% keeps the real input, font seam and exact edit callback', padding => {
+it.each([50, 100, 105, 200])('SettingsTextInput %s%% keeps the real input, font seam and exact edit callback', padding => {
   const controls = load('settings-controls.tsx', padding) as unknown as typeof import('./settings-controls');
-  const change = vi.fn(), field = controls.SettingsInput({ title: 'title', value: 'draft', onChange: change, inputStyle: { fontFamily: 'monospace', fontSize: 18 }, testID: 'editor' }) as Node;
+  const change = vi.fn(), field = controls.SettingsTextInput({ accessibilityLabel: 'title', value: 'draft', onChange: change, inputStyle: { fontFamily: 'monospace', fontSize: 18 }, testID: 'editor' }) as Node;
   const input = find(field, 'Input'), style = input.props.style as Record<string, number | string>;
-  expect(style.paddingHorizontal).toBeCloseTo(12 * Math.sqrt(padding / 100));
-  expect(style.minHeight).toBeGreaterThanOrEqual(44);
+  expect(style.paddingHorizontal).toBe(8);
+  expect(style.minHeight).toBe(36);
   expect(style.fontFamily).toBe('monospace'); expect(style.fontSize).toBe(18);
   expect(input.props.value).toBe('draft'); expect(input.props.testID).toBe('editor');
   (input.props.onChange as (event: { value: string }) => void)({ value: '编辑中' });

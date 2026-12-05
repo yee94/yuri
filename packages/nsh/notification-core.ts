@@ -13,7 +13,7 @@ export type NotificationStatus = {
   backgroundPush: boolean;
 };
 export type NotificationConfiguration = { hostID: string; enabled: boolean; mode: 'always' | 'hidden-only'; events: NotificationKind[]; language: NotificationLanguage };
-export type NotificationCall = (name: string, body?: Record<string, unknown>) => Promise<unknown>;
+export type NotificationCall = (name: string, body?: Record<string, unknown>, options?: { timeout: number }) => Promise<unknown>;
 export const notificationIdentifier = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /** A typed namespace plus two bounded domain IDs; target/Host/lease identifiers remain limited to 128. */
 export const notificationEventIdentifier = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,384}$/.test(value);
@@ -57,7 +57,7 @@ export function notificationConfiguration(hostID: string, value: unknown, langua
 /** Turning a preference on is not permission. Denial must never optimistically turn the toggle on. */
 export async function requestNotificationEnable(call: NotificationCall): Promise<NotificationStatus> {
   let status = notificationStatus(await call('notification.status'));
-  if (status.authorization === 'notDetermined') status = notificationStatus(await call('notification.request'));
+  if (status.authorization === 'notDetermined') status = notificationStatus(await call('notification.request', undefined, { timeout: 0 }));
   return status;
 }
 
@@ -93,7 +93,7 @@ export function createNotificationOnboarding(input: {
           return false;
         }
         if (!input.active()) return false;
-        const next = notificationStatus(await input.call('notification.request'));
+        const next = notificationStatus(await input.call('notification.request', undefined, { timeout: 0 }));
         attempted = true;
         await input.storage.setItem(key, '1').catch(() => {});
         if (notificationAuthorized(next)) input.onAuthorized?.();
@@ -124,7 +124,13 @@ export function createNotificationOnboardingEnable(input: {
   let pendingHostID: string | null = null;
   let flight: Promise<boolean> | null = null;
   const isTransient = (error: unknown) => !input.active() || !input.scope()
-    || (error instanceof Error && (error.message === 'notification_stale' || error.message === 'settings_operation_stale'));
+    || (error instanceof Error && (
+      error.message === 'notification_stale'
+      || error.message === 'settings_operation_stale'
+      || error.message === 'host_operation_stale'
+      || error.message === 'runtime_host_scope_stale'
+      || error.message === 'Connection changed'
+    ));
   return {
     arm(hostID: string) {
       if (notificationIdentifier(hostID)) pendingHostID = hostID;

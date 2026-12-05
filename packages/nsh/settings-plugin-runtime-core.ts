@@ -1,9 +1,11 @@
 import type { PluginRuntimeInfo } from '../ui/src/lib/opencode/plugin-runtime-types';
 import { configEntryRuntimeTarget, pluginFileRuntimeTarget, type PluginRuntimeTarget } from '../ui/src/components/sections/plugins/pluginLoadState';
+import { splitPluginSpec } from '../ui/src/components/sections/plugins/pluginPresentation';
 import type { Row } from './model';
 import { scopedSettingsPath, settingsObject, settingsRows, type SettingsRequest } from './settings-protocol';
 
 export { findRuntimeMatches, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag } from '../ui/src/components/sections/plugins/pluginLoadState';
+export { splitPluginSpec };
 export type { PluginRuntimeInfo };
 const nativePluginLocation = (path: string, directory?: string) => directory?.trim() ? `${path}?location%5Bdirectory%5D=${encodeURIComponent(directory.trim())}` : path;
 export function nativePluginTarget(item: Row): PluginRuntimeTarget | null {
@@ -34,12 +36,41 @@ export async function reloadNativePlugins(send: SettingsRequest, current: () => 
   if (!current()) throw new Error('Runtime changed');
   if (result != null && result !== true) settingsObject(result);
 }
-export async function readNativePluginRegistry(send: SettingsRequest, spec: string, directory?: string): Promise<Row | null> {
-  const payload = settingsObject(await send(scopedSettingsPath(`/api/config/plugins/registry?specs=${encodeURIComponent(spec)}`, directory)));
+export async function readNativePluginRegistry(send: SettingsRequest, spec: string, directory?: string, refresh = false): Promise<Row | null> {
+  const path = `/api/config/plugins/registry?specs=${encodeURIComponent(spec)}${refresh ? '&refresh=true' : ''}`;
+  const payload = settingsObject(await send(scopedSettingsPath(path, directory)));
   return settingsRows(payload.results).find(item => item.spec === spec) || null;
+}
+export async function readNativePluginRegistries(send: SettingsRequest, specs: readonly string[], directory?: string, refresh = false): Promise<Record<string, Row>> {
+  const unique = [...new Set(specs.map(spec => spec.trim()).filter(Boolean))];
+  if (!unique.length) return {};
+  const result: Record<string, Row> = {};
+  const chunks: string[][] = [];
+  let batch: string[] = [], length = 0;
+  for (const spec of unique) {
+    const encoded = encodeURIComponent(spec);
+    const nextLength = batch.length ? length + 1 + encoded.length : encoded.length;
+    if (batch.length && nextLength > 1500) { chunks.push(batch); batch = [spec]; length = encoded.length; }
+    else { batch.push(spec); length = nextLength; }
+  }
+  if (batch.length) chunks.push(batch);
+  for (const chunk of chunks) {
+    const path = `/api/config/plugins/registry?specs=${chunk.map(encodeURIComponent).join(',')}${refresh ? '&refresh=true' : ''}`;
+    const payload = settingsObject(await send(scopedSettingsPath(path, directory)));
+    for (const item of settingsRows(payload.results)) if (typeof item.spec === 'string') result[item.spec] = item;
+  }
+  return result;
 }
 export function nativePluginRewrite(registry: Row | null): string | null {
   return registry?.kind === 'npm-ok' && registry.hasUpdate === true && typeof registry.name === 'string' && typeof registry.latestVersion === 'string' && registry.latestVersion ? `${registry.name}@${registry.latestVersion}` : null;
+}
+export function nativePluginRegistryWarning(registry: Row | null): { tone: 'muted' | 'warning' | 'error'; kind: string } | null {
+  const kind = typeof registry?.kind === 'string' ? registry.kind : '';
+  if (!kind || kind === 'npm-ok' || kind === 'path-ok') return null;
+  if (kind === 'npm-network') return { tone: 'muted', kind };
+  if (kind === 'path-unreadable' || kind === 'npm-missing-version') return { tone: 'warning', kind };
+  if (kind === 'npm-missing-package' || kind === 'npm-malformed' || kind === 'path-missing') return { tone: 'error', kind };
+  return null;
 }
 /** A registry-selected new version rewrites only spec; mutable targets use plugin.update. */
 export async function updateNativePlugin(send: SettingsRequest, target: PluginRuntimeTarget, entryID: string, registry: Row | null, directory: string | undefined, current: () => boolean): Promise<{ warning?: string }> {

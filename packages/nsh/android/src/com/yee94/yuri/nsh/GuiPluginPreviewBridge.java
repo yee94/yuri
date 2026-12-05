@@ -1754,9 +1754,11 @@ public final class GuiPluginPreviewBridge {
 
         private void handleProgress(Map<String, Object> event) {
             WebView target = web;
-            if (target == null || !current.isCurrent(intent.expectedHost)) return;
-            target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.device.progress',"
-                    + "{detail:" + ResourceJson.stringify(event, false) + "}))", null);
+            onMain(() -> {
+                if (target == null || target != web || !current.isCurrent(intent.expectedHost)) return;
+                target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.device.progress',"
+                        + "{detail:" + ResourceJson.stringify(event, false) + "}))", null);
+            });
         }
 
         /** One main-frame message: same names, payloads and bounds as the iOS channel. */
@@ -1866,11 +1868,13 @@ public final class GuiPluginPreviewBridge {
             executor.execute(() -> {
                 try {
                     lease.check();
-                    reply(sender, id, true, bridge.request(method, payload));
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(true, bridge.request(method, payload), null));
                 } catch (ResourceFailure failure) {
-                    reply(sender, id, false, failure.code);
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(false, null, failure.code));
+                } catch (YuriViewExportRenderer.Failure failure) {
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(false, null, failure.code));
                 } catch (Exception failure) {
-                    reply(sender, id, false, "GUI_PLUGIN_FAILED");
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(false, null, null));
                 }
             });
         }

@@ -1,4 +1,4 @@
-import { colorScheme, effect, Image, lifecycle, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX } from 'nsh';
+import { colorScheme, effect, Image, lifecycle, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX, type TouchProps } from 'nsh';
 import { Button, MenuButton, Toggle } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
@@ -63,7 +63,7 @@ function contextRing(ratio: number) {
 }
 
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
   const android = platform.os === 'android';
   const layout = android ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
@@ -72,6 +72,10 @@ export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element
   const noTouch = () => progress() > 0;
   const edge = () => Math.max(layout.edge, safeArea().left, safeArea().right);
   return <View testID="chat-header-root" class={android ? 'shrink-0' : 'shrink-0 bg-background'}
+    onTouchStartCapture={props.outsideTouch?.onTouchStartCapture}
+    onTouchMoveCapture={props.outsideTouch?.onTouchMoveCapture}
+    onTouchEndCapture={props.outsideTouch?.onTouchEndCapture}
+    onTouchCancelCapture={props.outsideTouch?.onTouchCancelCapture}
     accessibilityElementsHidden={android && noTouch()} style={{
       paddingTop: top(), paddingHorizontal: edge(),
       pointerEvents: android && noTouch() ? 'none' : 'box-none',

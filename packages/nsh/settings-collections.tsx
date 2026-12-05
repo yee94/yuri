@@ -14,7 +14,7 @@ import { SettingsPermissions, SettingsSavedPermissions } from './settings-permis
 import { SettingsMcpLive } from './settings-mcp-live';
 import { SettingsPluginRuntime } from './settings-plugin-runtime';
 import { SettingsMcpImport } from './settings-mcp-import';
-import { nativeAgentEditor, nativeAgentPatch, nativeCollectionChanges, nativeCollectionDraft } from './settings-collections-core';
+import { nativeAgentEditor, nativeAgentPatch, nativeCollectionChanges, nativeCollectionDraft, nativePluginFileNameValid, parseNativePluginOptions, stringifyNativePluginOptions } from './settings-collections-core';
 import { collectionCopyName, createCollectionRename } from './settings-collection-operations';
 import { createCollectionJSONCCopy, collectionJSONCEntry, type CollectionJSONCSource } from './settings-collection-jsonc';
 import { createNativeAgentScopeMove } from './settings-collection-scope';
@@ -25,7 +25,7 @@ import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsSegmentedOption, settingsSegmentedText, settingsSegmentedTrack, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
@@ -46,7 +46,8 @@ export function SettingsCollection(props: Props) {
 
   const changed = signal<Row>({}), original = signal<Row>({}), initial = signal<Row>({});
   const name = signal(props.create ? text(props.collectionDraft?.editor.name) : props.entity || '');
-  const options = signal('{}'), commandText = signal(''), committed = signal(false);
+  const options = signal(''), commandText = signal(''), committed = signal(false);
+  const pluginCreateMode = signal<'npm' | 'path' | 'file'>('npm');
   const importing = signal(false), pluginBusy = signal(false);
   const writePending = signal(false);
   let copyJournal: ReturnType<typeof createCollectionJSONCCopy> | undefined;
@@ -72,7 +73,11 @@ export function SettingsCollection(props: Props) {
   const current = () => state.current() && props.directory === directory;
   const locked = () => !current() || state.busy() || pluginBusy() || !state.ready() || committed() || readOnly() || writePending();
   const changes = () => nativeCollectionChanges(draft(), initial(), changed());
-  const dirty = () => writePending() || editing && !committed() && (creating || Object.keys(changes()).length > 0 || domain === 'plugins' && options() !== JSON.stringify(original().options || {}, null, 2));
+  const isPluginFileMode = () => domain === 'plugins' && (creating ? pluginCreateMode() === 'file' : !!original().file);
+  const pluginOptionsValid = () => isPluginFileMode() || parseNativePluginOptions(options()).ok;
+  const pluginOptionsDirty = () => !isPluginFileMode() && options() !== stringifyNativePluginOptions(original().options);
+  const pluginFileNameInvalid = () => domain === 'plugins' && creating && pluginCreateMode() === 'file' && name().trim() !== '' && !nativePluginFileNameValid(name().trim());
+  const dirty = () => writePending() || editing && !committed() && (creating || Object.keys(changes()).length > 0 || domain === 'plugins' && pluginOptionsDirty());
   const back = async () => {
     if (state.busy() || pluginBusy()) return;
     const operation = state.operation(); if (!operation?.current()) return;
@@ -142,7 +147,7 @@ export function SettingsCollection(props: Props) {
         const next: Row = { ...item, scope: item.scope || 'user' };
         draft.set(next); initial.set(next); changed.set({});
         commandText.set(Array.isArray(next.command) ? (next.command as string[]).join('\n') : '');
-        options.set(JSON.stringify(item.options || {}, null, 2));
+        options.set(stringifyNativePluginOptions(item.options));
       }
       state.ready.set(true);
     }, operation);
@@ -175,10 +180,19 @@ export function SettingsCollection(props: Props) {
         if (!creating && original().targetPath) body.targetPath = original().targetPath;
       }
       if (domain === 'plugins') {
-        if (!value('spec').trim() && !original().file) throw new Error(t('settings.plugins.validation.specRequired'));
-        if (!original().file) {
-          try { const parsed = settingsObject(JSON.parse(options())); if (creating || options() !== JSON.stringify(original().options || {}, null, 2)) body.options = parsed; }
-          catch { throw new Error(t('settings.plugins.page.field.options.invalidJson')); }
+        if (creating && pluginCreateMode() === 'file') {
+          const trimmedFileName = name().trim();
+          if (!trimmedFileName || !nativePluginFileNameValid(trimmedFileName)) throw new Error(t('settings.plugins.validation.fileName'));
+          if (!value('content').trim()) throw new Error(t('assistants.state.invalidConfiguration'));
+        } else if (!isPluginFileMode()) {
+          if (!value('spec').trim()) throw new Error(t('settings.plugins.validation.specRequired'));
+          const parsedOptions = parseNativePluginOptions(options());
+          if (!parsedOptions.ok) throw new Error(t('settings.plugins.page.field.options.invalidJson'));
+          if (creating) {
+            if (parsedOptions.value !== undefined) body.options = parsedOptions.value;
+          } else if (pluginOptionsDirty()) {
+            body.options = parsedOptions.value ?? {};
+          }
         }
       }
       if ('steps' in body) {
@@ -198,7 +212,11 @@ export function SettingsCollection(props: Props) {
         for (const [key, value] of Object.entries({ ...edits, ...('steps' in body ? { steps: body.steps } : {}) })) { if (domain === 'agents' && key === 'system') raw.prompt = value; else raw[key] = value; }
         mutation.body = { ...raw, ...(domain === 'skills.installed' ? { name: name().trim() } : {}), scope: draft().scope };
       }
-      if (domain === 'plugins' && original().file) {
+      if (domain === 'plugins' && creating && pluginCreateMode() === 'file') {
+        mutation.path = scopedSettingsPath('/api/config/plugins/file', directory);
+        mutation.method = 'POST';
+        mutation.body = { fileName: name().trim(), content: value('content'), scope: draft().scope || 'user' };
+      } else if (domain === 'plugins' && original().file) {
         mutation.path = scopedSettingsPath(`/api/config/plugins/file/${encodeURIComponent(name())}`, directory);
         mutation.method = 'PUT'; mutation.body = { content: draft().content };
       }
@@ -238,10 +256,16 @@ export function SettingsCollection(props: Props) {
       } else result = await operation.transaction(mutation.path, mutation.method, mutation.body);
       if (!(operation.current() && current())) return;
       committed.set(true);
-      if (domain === 'plugins') original.set({ ...original(), ...draft(), ...(body.options ? { options: body.options } : {}) });
+      if (domain === 'plugins') original.set({ ...original(), ...draft(), ...('options' in body ? { options: body.options } : {}) });
       invalidate();
-      const success: I18nKey = domain === 'commands' ? 'settings.commands.page.toast.updated' : domain === 'skills.installed' ? 'settings.skills.page.toast.skillUpdated' : domain === 'plugins' ? 'settings.plugins.toast.updated' : domain === 'mcp' ? 'settings.mcp.page.toast.savedReloading' : 'settings.agents.page.toast.savedNextRequest';
-      state.notice.set(t(result.requiresManualRestart ? 'settings.agents.page.toast.savedManualRestart' : result.reloadFailed ? 'settings.mcp.page.toast.savedReloadFailed' : success));
+      const success: I18nKey = domain === 'commands' ? 'settings.commands.page.toast.updated'
+        : domain === 'skills.installed' ? 'settings.skills.page.toast.skillUpdated'
+        : domain === 'plugins' ? (creating ? 'settings.plugins.toast.created' : 'settings.plugins.toast.updated')
+        : domain === 'mcp' ? 'settings.mcp.page.toast.savedReloading'
+        : 'settings.agents.page.toast.savedNextRequest';
+      state.notice.set(t(result.requiresManualRestart ? 'settings.agents.page.toast.savedManualRestart'
+        : result.reloadFailed ? (domain === 'plugins' ? 'settings.plugins.toast.reloadFailed' : 'settings.mcp.page.toast.savedReloadFailed')
+        : success));
     }, operation);
   }
   async function changeDirectory(next: string | undefined) {
@@ -300,7 +324,14 @@ export function SettingsCollection(props: Props) {
     if (locked()) return;
     await state.perform(async operation => {
       if (readOnly()) return;
-      const choice = await AlertDialog.show({ title: t('settings.mcp.page.deleteDialog.title', { name: name() }), actions: [{ id: 'cancel', label: t('settings.plugins.dialog.add.action.cancel'), role: 'cancel' }, { id: 'delete', label: t('mobile.instances.delete'), role: 'destructive' }] });
+      const deleteDisplayName = domain === 'plugins'
+        ? (text(original().fileName) || text(original().filename) || text(original().spec) || name())
+        : name();
+      const choice = await AlertDialog.show({
+        title: domain === 'plugins' ? t('settings.plugins.sidebar.deleteDialog.title') : t('settings.mcp.page.deleteDialog.title', { name: deleteDisplayName }),
+        description: domain === 'plugins' ? t('settings.plugins.sidebar.deleteDialog.description', { name: deleteDisplayName }) : undefined,
+        actions: [{ id: 'cancel', label: t('settings.plugins.dialog.add.action.cancel'), role: 'cancel' }, { id: 'delete', label: t('mobile.instances.delete'), role: 'destructive' }],
+      });
       if (choice.action !== 'delete' || !operation.current() || !current()) return;
       const mutation = settingsMutation(domain, name(), {}, false, directory);
       const path = original().file ? scopedSettingsPath(`/api/config/plugins/file/${encodeURIComponent(name())}`, directory) : mutation.path;
@@ -309,17 +340,46 @@ export function SettingsCollection(props: Props) {
       invalidate(); props.onBack();
     });
   }
-  const entityAction = (reload?: JSX.Element) => <>
-    <If when={!creating && !committed() && !readOnly()}>
-      <Button class="size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button>
-    </If>
-    {reload}
-    <If when={writePending()}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.voice.volcengine.retry')} icon="refresh" disabled={state.busy() || !current()} onPress={() => { void save(); }} /></If>
-    <If when={!committed() && !readOnly() && !writePending()}>
-      <SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.plugins.page.action.save')} disabled={locked() || importing() || (!creating && !Object.keys(changes()).length && (domain !== 'plugins' || options() === JSON.stringify(original().options || {}, null, 2)))} onPress={() => { void save(); }} />
-    </If>
-    <If when={committed()}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('gitView.common.done')} onPress={props.onBack} /></If>
-  </>;
+  const canSaveEntity = () => {
+    if (locked() || importing()) return false;
+    if (domain === 'plugins') {
+      if (!pluginOptionsValid()) return false;
+      if (creating) {
+        if (pluginCreateMode() === 'file') return !!name().trim() && !pluginFileNameInvalid() && !!value('content').trim();
+        return !!value('spec').trim();
+      }
+      return Object.keys(changes()).length > 0 || pluginOptionsDirty();
+    }
+    return creating || Object.keys(changes()).length > 0;
+  };
+  const headerClusterPlacement = () => props.registerHeader ? 'group' : 'sheet';
+  const entityAction = (reload?: JSX.Element) => {
+    const showDelete = () => !creating && !committed() && !readOnly();
+    const confirmAction = <>
+      <If when={writePending()}>
+        <SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.voice.volcengine.retry')} icon="refresh" disabled={state.busy() || !current()} onPress={() => { void save(); }} />
+      </If>
+      <If when={!committed() && !readOnly() && !writePending()}>
+        <SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.plugins.page.action.save')}
+          status={state.busy() ? 'saving' : undefined}
+          disabled={!canSaveEntity()} onPress={() => { void save(); }} />
+      </If>
+      <If when={committed()}>
+        <SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('gitView.common.done')} onPress={props.onBack} />
+      </If>
+    </>;
+    if (creating && !reload) return confirmAction;
+    return <View class="flex-row items-center gap-1">
+      <If when={showDelete()}>
+        <Button testID="settings-entity-delete" class={navigationIconActionClass(headerClusterPlacement())}
+          accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}>
+          <Icon name="delete-bin" size={18} color={token('destructive')} />
+        </Button>
+      </If>
+      {reload}
+      {confirmAction}
+    </View>;
+  };
   const collectionGroups = (): { label?: string; items: Row[] }[] => {
     const items = rows();
     if (domain === 'agents' || domain === 'commands') {
@@ -351,7 +411,7 @@ export function SettingsCollection(props: Props) {
     <If when={editing && state.ready() && (domain !== 'plugins' || creating)}><SettingsPageActions register={props.registerHeader}>{entityAction()}</SettingsPageActions></If>
     <If when={editing && state.ready() && domain === 'plugins' && !creating}>
       <SettingsPluginRuntime item={original()} directory={directory} registerHeader={props.registerHeader} headerActions={entityAction}
-        disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || options() !== JSON.stringify(original().options || {}, null, 2)))}
+        disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || pluginOptionsDirty()))}
         onBusy={busy => pluginBusy.set(busy)} onUpdated={spec => { if (spec) { original.set({ ...original(), spec }); draft.set({ ...draft(), spec }); } committed.set(true); invalidate(); }} />
     </If>
     <SettingsFeedback state={state} />
@@ -377,7 +437,7 @@ export function SettingsCollection(props: Props) {
         </SettingsGroup>}</Each>
         <If when={state.ready() && !rows().length}><SettingsField label={t(emptyLabel)} /></If>
       </If>
-      <NativeSheet open={renameOpen()} closeOnSwipe={!state.busy()} closeOnBackdropPress={!state.busy()} closeOnEscape={!state.busy()} onOpenChange={event => renameOpen.set(event.open)} popupClass="bg-background">
+      <NativeSheet open={renameOpen()} closeOnSwipe={!state.busy()} closeOnBackdropPress={!state.busy()} closeOnEscape={!state.busy()} onOpenChange={event => renameOpen.set(event.open)} popupStyle={settingsCanvasStyle()}>
         <SettingsEditorSheetHeader title={t('settings.common.actions.rename')} onClose={() => renameOpen.set(false)} closeDisabled={state.busy()}
           actions={<SettingsConfirmButton label={t('settings.common.actions.rename')} disabled={state.busy()} onPress={() => { void rename(); }} />} />
         <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)}>
@@ -464,17 +524,56 @@ export function SettingsCollection(props: Props) {
         <If when={!creating && !committed()}><SettingsMcpLive name={name()} directory={directory} disabled={state.busy() || Object.keys(changed()).length > 0} /></If>
       </If>
       <If when={domain === 'plugins'}>
-        <If when={!!original().file} else={() => <>
+        <If when={creating}>
+          <View class="flex-row" style={settingsSegmentedTrack({ fill: true, disabled: locked() })}>
+            <Each of={[
+              ['npm', 'settings.plugins.dialog.add.tab.npm'],
+              ['path', 'settings.plugins.dialog.add.tab.path'],
+              ['file', 'settings.plugins.dialog.add.tab.file'],
+            ] as const} key={tab => tab[0]}>{tab => {
+              const selected = () => pluginCreateMode() === tab()[0];
+              return <View testID={`plugin-create-tab-${tab()[0]}`} role="radio" accessible accessibilityLabel={t(tab()[1])}
+                accessibilityState={{ checked: selected(), selected: selected() }} disabled={locked()}
+                class="items-center justify-center" style={{ ...settingsSegmentedOption(selected(), { fill: true }), pointerEvents: 'box-only' }}
+                onPress={() => {
+                  if (locked() || selected()) return;
+                  pluginCreateMode.set(tab()[0]);
+                  name.set('');
+                  draft.set({ ...draft(), spec: '', content: '' });
+                  changed.set({});
+                  options.set('');
+                }}>
+                <Text accessibilityElementsHidden style={{ ...settingsSegmentedText(selected()), numberOfLines: 1 }}>{t(tab()[1])}</Text>
+              </View>;
+            }}</Each>
+          </View>
+        </If>
+        <If when={isPluginFileMode()} else={() => <>
           <SettingsGroup>
             <If when={hasScope}>{scopeField()}</If>
-            {target('plugins.spec', () => input('spec', 'settings.plugins.page.field.spec', hasScope))}
+            {target('plugins.spec', () => <SettingsRow label={t('settings.plugins.page.field.spec')} separated={hasScope} layout="stacked">
+              <SettingsTextInput testID="settings-spec" accessibilityLabel={t('settings.plugins.page.field.spec')} value={value('spec')}
+                placeholder={t('settings.plugins.page.field.spec.placeholder')} fullWidth
+                inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={locked()}
+                onChange={next => set('spec', next)} />
+            </SettingsRow>)}
           </SettingsGroup>
-          <SettingsGroup label={t('settings.plugins.page.field.options')}><SettingsRow layout="flush">
-            <SettingsTextInput accessibilityLabel={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={options()}
-              inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={next => options.set(next)} />
-          </SettingsRow></SettingsGroup>
+          <SettingsGroup label={t('settings.plugins.page.field.options')}
+            description={!pluginOptionsValid() ? t('settings.plugins.page.field.options.invalidJson') : t('settings.plugins.page.field.options.placeholder')}>
+            <SettingsRow layout="flush">
+              <SettingsTextInput testID="settings-plugin-options" accessibilityLabel={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={options()}
+                placeholder="{}" inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={next => options.set(next)} />
+            </SettingsRow>
+          </SettingsGroup>
         </>}>
-          <SettingsGroup>{target('plugins.name', () => nameField('settings.plugins.page.field.fileName'))}</SettingsGroup>
+          <SettingsGroup description={pluginFileNameInvalid() ? t('settings.plugins.validation.fileName') : undefined}>
+            <If when={hasScope}>{scopeField()}</If>
+            {target('plugins.name', () => <SettingsRow label={t('settings.plugins.page.field.fileName')} separated={hasScope}>
+              <SettingsTextInput testID="settings-fileName" accessibilityLabel={t('settings.plugins.page.field.fileName')} value={name()}
+                placeholder="my-plugin.ts" disabled={!creating || locked()} autoCapitalize="none" autoCorrect={false}
+                onChange={next => { if (!locked()) name.set(next); }} />
+            </SettingsRow>)}
+          </SettingsGroup>
           {editor('plugins.content', 'content', 'settings.plugins.page.field.content')}
         </If>
       </If>

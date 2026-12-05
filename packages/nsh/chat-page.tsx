@@ -55,6 +55,7 @@ import { NativeChatBackgroundWork } from './chat-background-work';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { NativeChangesSheet, NativeComposerChanges } from './chat-changes';
 import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-model';
+import { createComposerOutsideTap } from './chat-chrome';
 import { NativeChatBackButton, NativeChatHeaderCollapse, NativeChatHeaderEdge } from './chat-chrome-native';
 import { NativeComposerChrome, NativeComposerResizeHandle, NativeReadOnlyPromptBanner } from './chat-chrome-surfaces';
 import { NativeComposerSelection } from './chat-composer-selection';
@@ -167,7 +168,6 @@ export function Chat(props: ChatPageProps) {
 
   let pendingModelWrite: Promise<boolean> | undefined;
   const conversationQuotes = signal<readonly string[]>(EMPTY_COMPOSER_QUOTES);
-  const showReasoningFeedback = () => nativeAppearance.current()?.showReasoningTraces !== false;
   const editorFocused = signal(false);
   const focusedAnswers = signal(0);
   // A question's custom answer owns the keyboard: the composer stays unfocused, collapsed and out of the keyboard's way.
@@ -215,7 +215,7 @@ export function Chat(props: ChatPageProps) {
       beforeOlderHistoryCommit: () => scroll.holdReadingPosition(),
       onLiveContent: (event, previous) => {
         if (isRouteOnTop() && !overlays.liveContentBlocked()) {
-          chatStreamFeedback(event, previous, showReasoningFeedback);
+          chatStreamFeedback(event, previous, nativeAppearance.showReasoningTraces);
         }
       },
     } : {}),
@@ -429,6 +429,12 @@ export function Chat(props: ChatPageProps) {
     focusTimeout = undefined;
     openingEditor.set(false);
   }
+  function blurComposer() {
+    finishOpeningEditor();
+    if (editorFocused()) editor?.blur();
+  }
+  const outsideTap = createComposerOutsideTap(() => editorFocused() && statusCurrent(), blurComposer);
+  const outsideTouch = () => androidSession && editorFocused() ? outsideTap : undefined;
   cleanup(finishOpeningEditor);
   operations.onRetire(finishOpeningEditor);
   function showEditor() {
@@ -547,11 +553,7 @@ export function Chat(props: ChatPageProps) {
     searchOpen: () => overlays.searchOpen(),
     focusLoading: () => focusState()?.status === 'loading',
     editorFocused,
-    onReadHistory: () => {
-      if (!session) return;
-      finishOpeningEditor();
-      if (editorFocused()) editor?.blur();
-    },
+    onReadHistory: session ? blurComposer : undefined,
     composerHeight,
     footerExperiment: props.footerExperiment,
     footerContentKey: () => {
@@ -877,6 +879,7 @@ export function Chat(props: ChatPageProps) {
       current={headerCurrent}
       autoRead={voice.autoReadHeader()}
       chrome={androidSession ? scroll.chromeState() : undefined}
+      outsideTouch={outsideTouch()}
       onBack={goBack}
       onOptions={headerOptions}
     />
@@ -1016,7 +1019,12 @@ export function Chat(props: ChatPageProps) {
       </If>
 
       {/* Transcript area */}
-      <View class="flex-1" accessibilityElementsHidden={sessionSheet.modal() || infoModal()} {...sessionSheet.transcript}>
+      <View class="flex-1" accessibilityElementsHidden={sessionSheet.modal() || infoModal()} {...sessionSheet.transcript}
+        onTouchStartCapture={outsideTouch()?.onTouchStartCapture}
+        onTouchMoveCapture={outsideTouch()?.onTouchMoveCapture}
+        onTouchEndCapture={outsideTouch()?.onTouchEndCapture}
+        onTouchCancelCapture={outsideTouch()?.onTouchCancelCapture}
+      >
         <If when={coldHistoryError()}>
           <View testID="chat-history-load-error" class="flex-1 items-center justify-center px-6 gap-2" style={{ paddingBottom: scroll.composerHeight() }}>
             <View class="size-10 rounded-full bg-secondary items-center justify-center mb-2"><Icon name="error-warning" size={20} color={token('muted-foreground')} /></View>

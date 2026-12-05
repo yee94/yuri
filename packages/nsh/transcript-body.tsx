@@ -582,7 +582,7 @@ function ContactBody(props: { body: BodyProps }) {
 
 function SessionBody(props: BodyProps) {
   const plan = computed(() => { const appearance = nativeAppearance.current(); return nativeBodyPlan(props.row, {
-    live: props.live, showReasoning: appearance?.showReasoningTraces, mode: appearance?.chatRenderMode, activityMode: appearance?.activityRenderMode,
+    live: props.live, showReasoning: nativeAppearance.showReasoningTraces(), mode: appearance?.chatRenderMode, activityMode: appearance?.activityRenderMode,
   }); });
   const userAttachments = computed(() => {
     if (nativeMessageRole(props.row.head) !== 'user') return null;

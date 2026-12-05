@@ -9,8 +9,8 @@ const chatLinkDevices = [
 ];
 for (const { target, device } of chatLinkDevices) {
   it.skipIf(!device).each([
-    { link: 'Open project source', expected: 'Expected source line', content: 'resource-line-2', close: 'session-resource-close' },
-    { link: 'Open worktree source', expected: 'Expected worktree line', content: 'resource-line-2', close: 'session-resource-close' },
+    { link: 'Open project source', expected: 'Expected source line', content: 'resource-source-editor', close: 'session-resource-close' },
+    { link: 'Open worktree source', expected: 'Expected worktree line', content: 'resource-source-editor', close: 'session-resource-close' },
     { link: 'Open temporary screenshot', expected: null, content: 'image-preview-image', close: 'image-preview-close' },
   ])(`${target} opens a file link in the production chat ($link)`, ({ link, expected, content, close }) => {
     const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -204,8 +204,9 @@ it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens source, media and 
       '  await app.press("id:media-link-surface", { position: { x: link.x - surface.x + 18, y: link.y - surface.y + link.height / 2 } });',
       '};',
       'await tapLink("Open source");',
-      'await app.waitFor("id:resource-line-2");',
-      'expect(app.texts()).toContain("Focused source line");',
+      'await app.waitFor("id:resource-source-editor");',
+      'await app.waitFor("text:641");',
+      'expect(app.texts().join(" ").replace(/\\s+/g, " ")).toContain("Focused source line");',
       'await app.press("id:session-resource-close");',
       'await app.waitFor("id:session-resource-close", { state: "gone" });',
       'await tapLink("Open MP4");',

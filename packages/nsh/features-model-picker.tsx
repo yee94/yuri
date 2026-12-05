@@ -11,6 +11,7 @@ import { language, t } from './i18n';
 import { text, type Row } from './model';
 import { createFeaturePicker } from './features-picker-core';
 import { nativeDensity } from './appearance';
+import { SettingsValue, settingsCanvasStyle, settingsPalette, settingsType } from './settings-controls';
 
 type Props = {
   providers: Row[]; selected: ModelRef; disabled: boolean; loading: boolean; error: string; partial: boolean;
@@ -39,12 +40,14 @@ export function FeaturesModelPicker(props: Props) {
     props.reload(); void picker.load();
   };
   return <View>
-    <Button testID="features-model-picker" class="min-h-12 px-3 py-3 rounded-xl bg-secondary flex-row items-center gap-2" style={{ ...nativeDensity().settings.field, ...nativeDensity().forms.inline }} disabled={props.disabled} accessibilityLabel={t('chat.modelControls.selectModel')} onPress={show}>
+    <Button testID="features-model-picker" class="flex-row items-center active:bg-accent focus:bg-accent disabled:opacity-40"
+      style={nativeDensity().settings.control} disabled={props.disabled} accessibilityLabel={t('chat.modelControls.selectModel')} onPress={show}>
       <NativeModelLogo providerID={props.selected.providerID} modelID={props.selected.modelID} size={16} />
-      <Text class="flex-1 text-foreground">{props.selected.modelID ? `${props.selected.providerID}/${props.selected.modelID}` : t('settings.agents.modelSelector.notSelected')}</Text>
-      <Text class="text-muted-foreground">{variantLabel(props.selected.variant, t('chat.modelControls.default'))}</Text>
+      <Text class="flex-1 min-w-0 text-foreground" style={settingsType('label')}>{props.selected.modelID ? `${props.selected.providerID}/${props.selected.modelID}` : t('settings.agents.modelSelector.notSelected')}</Text>
+      <SettingsValue>{variantLabel(props.selected.variant, t('chat.modelControls.default'))}</SettingsValue>
+      <Icon name="arrow-right-s" size={14} color={settingsPalette().chevron} />
     </Button>
-    <NativeSheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} testID="features-model-sheet" open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="bg-background" popupStyle={sheet.native ? undefined : { height: sheet.height() }} onOpen={() => ready.set(true)} onOpenChange={event => open.set(event.open)} onClose={() => { ready.set(false); if (!open()) mounted.set(false); }}>
+    <NativeSheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} testID="features-model-sheet" open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupStyle={{ ...settingsCanvasStyle(), height: sheet.native ? undefined : sheet.height() }} onOpen={() => ready.set(true)} onOpenChange={event => open.set(event.open)} onClose={() => { ready.set(false); if (!open()) mounted.set(false); }}>
       <If when={mounted()}><PickerContent {...props} picker={picker} revision={revision} choose={choose} retry={retry} clear={clear} current={() => open() && ready() && current()} close={close} sheet={sheet} /></If>
     </NativeSheet>
   </View>;

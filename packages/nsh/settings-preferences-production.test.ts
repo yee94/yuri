@@ -110,7 +110,7 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   let previewTimerID = 0;
   const navigationScroll = vi.fn();
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
+    nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, platform: { os: 'ios', version: '26' }, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
     'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
     './model': model, './settings-protocol': protocol, './settings-preferences-core': core,
     './settings-preferences-device': { deviceChatPreferences: preference, deviceChatPreferenceStore: store },
@@ -265,6 +265,32 @@ test('theme catalog keeps variant identity, sorts by catalog name and only strip
   fixture.dispose();
 });
 
+test.each([
+  ['dark', 'vesper-dark', 'jetbrains-dark'],
+  ['dark', 'vitesse-dark-dark', 'vesper-dark'],
+  ['light', 'vitesse-light-light', 'jetbrains-light'],
+] as const)('selecting the %s theme %s applies the Host readback without reload feedback', async (variant, selected, previous) => {
+  const key = variant === 'dark' ? 'darkThemeId' : 'lightThemeId';
+  const otherKey = variant === 'dark' ? 'lightThemeId' : 'darkThemeId';
+  const other = variant === 'dark' ? 'jetbrains-light' : 'vesper-dark';
+  const fixture = await preferencesFixture({ page: 'appearance', realAppearance: true, host: {
+    themeId: previous, themeVariant: variant, useSystemTheme: true, [key]: previous, [otherKey]: other,
+  } });
+  const picker = () => fixture.nodes().find(node => node.props.testID === `settings-theme-${variant}`)!.props;
+  try {
+    expect(picker().value).toBe(previous);
+    (picker().onChange as (value: string) => void)(selected);
+    await flush();
+
+    expect(fixture.request.mock.calls.filter(([, method]) => method === 'PUT')).toEqual([['/api/config/settings', 'PUT', { [key]: selected }]]);
+    expect(fixture.host()[key]).toBe(selected);
+    expect(fixture.feedback()).toBeNull();
+    expect(picker().value).toBe(selected);
+    expect(fixture.realAppearance!.nativeAppearance.current()?.themeIDs[variant]).toBe(selected);
+    expect(fixture.saveLabel()).toBe('filesView.editor.saved');
+  } finally { fixture.dispose(); }
+});
+
 test('an in-flight theme save only changes the header icon and shows a temporary green check after confirmation', async () => {
   vi.useFakeTimers();
   const write = deferred<void>();
@@ -292,8 +318,10 @@ test('an in-flight theme save only changes the header icon and shows a temporary
   }
 });
 
-test('hiding collapsible thinking keeps its persisted value and exact search target', async () => {
-  const fixture = await preferencesFixture({ host: { showReasoningTraces: true, collapsibleThinkingBlocks: false } });
+test('saving the reasoning toggle updates Chat and keeps the persisted folding preference and search target', async () => {
+  const fixture = await preferencesFixture({ realAppearance: true, host: { showReasoningTraces: true, collapsibleThinkingBlocks: false } });
+  const reasoning = fixture.realAppearance!.nativeAppearance.showReasoningTraces;
+  expect(reasoning()).toBe(true);
   const find = (id: string) => fixture.nodes().find(node => node.props.testID === id)!;
   expect(find('settings-preference-collapsibleThinkingBlocks').props.checked).toBe(false);
   (find('settings-preference-showReasoningTraces').props.onChange as (value: boolean) => void)(false);
@@ -303,6 +331,8 @@ test('hiding collapsible thinking keeps its persisted value and exact search tar
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ showReasoningTraces: false }]);
   expect(fixture.host().collapsibleThinkingBlocks).toBe(false);
+  expect(reasoning()).toBe(false);
+  expect(fixture.appearanceApplies()).toBe(1);
   fixture.dispose();
 });
 

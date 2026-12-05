@@ -43,7 +43,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const showLoadingPlaceholder = () => {
     if (props.compact || error()) return false;
     const kind = source().kind;
-    return kind === 'direct' || (!props.target.remote && (kind === 'file' || kind === 'contact'));
+    return kind === 'direct' || (!props.target.remote && (kind === 'file' || kind === 'contact' || kind === 'local'));
   };
   const localPreview = signal('');
   let revision = 0, alive = true, requestID: string | undefined, held: string | undefined;
@@ -101,7 +101,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     });
   });
   cleanup(() => { alive = false; clear(); });
-  const src = () => {
+  const src = computed(() => {
     if (!active()) return '';
     const input = source();
     if (input.kind === 'direct') return input.src;
@@ -109,7 +109,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     if (props.target.remote) return '';
     const value = content();
     return value?.kind === 'svg' ? `resource:${value.lease}` : value?.thumbnail ?? '';
-  };
+  });
   const renderImage = computed(() => {
     const value = content();
     if (props.target.remote || !value || !scope || (value.kind !== 'svg' && (value.kind !== 'image' || !value.thumbnail))) return undefined;

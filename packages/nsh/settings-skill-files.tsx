@@ -6,7 +6,7 @@ import { nativeCodeTextViewStyles } from './appearance';
 import { Icon } from './Icon';
 import { nativeEditorTextStyle } from './native-editor-style';
 import { text, type Row } from './model';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { scopedSettingsPath, settingsObject } from './settings-protocol';
 
 export function SettingsSkillFiles(props: { name: string; directory?: string; files: Row[]; create?: boolean; disabled?: boolean; readOnly?: boolean; onDraft: (files: { path: string; content: string }[]) => void }) {
@@ -77,7 +77,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
       }); }}><Icon name="delete-bin" color={token('destructive')} /></Button></If></SettingsRow>}</Each>
       <If when={!files().length}><SettingsRow description={t('settings.skills.page.supportingFiles.empty')} /></If>
     </SettingsGroup>
-    <Sheet open={editor()} onOpen={() => { void load(); }} onOpenChange={event => { if (!event.open && !state.busy()) close(); }} closeOnSwipe={!state.busy()} closeOnEscape={!state.busy()} closeOnBackdropPress={!state.busy()} popupClass="bg-background" detents={[.8, 1]}>
+    <Sheet open={editor()} onOpen={() => { void load(); }} onOpenChange={event => { if (!event.open && !state.busy()) close(); }} closeOnSwipe={!state.busy()} closeOnEscape={!state.busy()} closeOnBackdropPress={!state.busy()} popupStyle={settingsCanvasStyle()} detents={[.8, 1]}>
       <SettingsEditorSheetHeader title={t('settings.skills.page.section.supportingFiles')} onClose={close} closeDisabled={state.busy()}
         actions={<If when={!props.readOnly}><SettingsConfirmButton testID="settings-skill-file-save" disabled={!loaded() || state.busy() || props.disabled} onPress={() => { void save(); }} label={t('settings.plugins.page.action.save')} /></If>} />
       <Scroll testID="settings-skill-file-editor" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">

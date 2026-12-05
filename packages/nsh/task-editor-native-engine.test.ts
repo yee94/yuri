@@ -1,17 +1,17 @@
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, test } from 'vitest';
+import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const engine = test.skipIf(process.env.NSH_TASK_EDITOR_ENGINE !== '1');
 function run(steps: string[]) {
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'task-editor-native.fixture.tsx', '--web-host', 'task-editor-native.fixture-host.js'], { cwd: directory, encoding: 'utf8', timeout: 60000, input: steps.join('\n') });
+  const result = runSettingsEngineFixture(directory, 'task-editor-native.fixture.tsx', 'task-editor-native.fixture-host.js', steps, 60_000);
   expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 engine('captured four-tuple, plain command acceptance, failed save and exact retry', () => run([
   'await app.press("id:task-fixture-open");',
-  'await app.waitFor("text:Actual model");',
+  'await app.waitFor("text:actual-provider/actual-model");',
   'await app.type("id:features-task-name", "Fixture task");',
   'await app.type("id:features-task-prompt", "/che");',
   'await app.waitFor("id:task-editor-choice-command-check");',

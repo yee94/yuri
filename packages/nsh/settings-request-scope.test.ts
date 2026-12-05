@@ -12,6 +12,7 @@ import * as collectionOperations from './settings-collection-operations';
 import * as collectionScope from './settings-collection-scope';
 import * as collectionJSONC from './settings-collection-jsonc';
 import * as settingsSearch from './settings-search-core';
+import * as pluginRuntime from './settings-plugin-runtime-core';
 import * as defaults from './settings-defaults-core';
 import * as models from './chat-models-helpers';
 import * as retention from './settings-retention-controller';
@@ -46,7 +47,7 @@ function productionPages() {
     const node = { type, props: props ?? {}, children }; nodes.push(node); return node;
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', platform: { os: 'android' }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
     'nsh/base': Object.fromEntries(['Button', 'Input', 'Switch', 'Select', 'TextView', 'AlertDialog'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
@@ -62,6 +63,7 @@ function productionPages() {
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,
     './settings-collection-kv': { SettingsCollectionKV: 'SettingsCollectionKV' }, './settings-collection-picker': { SettingsCollectionPicker: 'SettingsCollectionPicker' },
     './settings-collection-plugins': { SettingsCollectionPlugins: 'SettingsCollectionPlugins' }, './settings-collection-directory': { SettingsCollectionDirectory: 'SettingsCollectionDirectory' },
+    './settings-plugin-runtime-core': pluginRuntime,
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-defaults-core': defaults, './chat-models-helpers': models,
     './settings-integration-form': integrationForm, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },

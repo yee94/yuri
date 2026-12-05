@@ -90,12 +90,15 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
     let history = readFileSync(path.join(directory, 'features-history.tsx'), 'utf8');
     const historyAnchor = 'const history = createScheduledHistory(props.identity)';
     const activeAnchor = 'const visible = active(); untracked';
-    const rootAnchor = 'return <View class="flex-1 gap-2"><View class="min-h-11 px-3 flex-row items-center">';
+    const rootAnchor = 'return <View class="flex-1">';
+    const headerAnchor = '<SettingsEditorSheetHeader title=';
     const listAnchor = '<List testID="features-history"';
-    if ([historyAnchor, activeAnchor, rootAnchor, listAnchor].some(anchor => history.split(anchor).length !== 2)) throw new Error('History content diagnostic anchor changed');
+    if ([historyAnchor, activeAnchor, rootAnchor, headerAnchor, listAnchor].some(anchor => history.split(anchor).length !== 2)) throw new Error('History content diagnostic anchor changed');
     history = history.replace(historyAnchor, 'featureHistoryPhase("history-content-created"); cleanup(() => featureHistoryPhase("history-content-disposed")); const history = createScheduledHistory(props.identity)')
       .replace(activeAnchor, 'const visible = active(); featureHistoryPhase(visible ? "history-content-active" : "history-content-inactive"); untracked')
-      .replace(rootAnchor, 'return <View onLayout={event => featureHistoryLayout("root", event.bounds)} class="flex-1 gap-2"><View onLayout={event => featureHistoryLayout("header", event.bounds)} class="min-h-11 px-3 flex-row items-center">')
+      .replace(rootAnchor, 'return <View onLayout={event => featureHistoryLayout("root", event.bounds)} class="flex-1">')
+      .replace(headerAnchor, '<View onLayout={event => featureHistoryLayout("header", event.bounds)}><SettingsEditorSheetHeader title=')
+      .replace('</If>} />', '</If>} /></View>')
       .replace(listAnchor, '<List onLayout={event => featureHistoryLayout("list", event.bounds)} testID="features-history"');
     const trace = 'const featureHistoryPhase = (phase: string) => console.log("[features-history-phase]", phase);\nconst featureHistoryLayout = (part: string, bounds: { origin: { x: number; y: number }; size: { width: number; height: number } }) => console.log("[features-history-layout]", part, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);\n';
     writeFileSync(historyPath, trace + history);

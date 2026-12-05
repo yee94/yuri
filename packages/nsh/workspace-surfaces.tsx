@@ -1,4 +1,4 @@
-import { effect, List, signal, Text, untracked, View, type JSX } from 'nsh';
+import { effect, List, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import {
   appClass,
@@ -22,19 +22,6 @@ import { SettingsPage } from './settings';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import { createNativeSpeech } from './speech';
 import { app, refresh, run } from './state';
-
-export function Group(props: { title: string; children?: JSX.Element }) {
-  return (
-    <View class="gap-2">
-      <Text class="text-xs text-muted-foreground px-1">{props.title}</Text>
-      <View class="rounded-2xl bg-card p-3 gap-3">{props.children}</View>
-    </View>
-  );
-}
-
-export function Hint(props: { value: string }) {
-  return <Text class="text-sm text-muted-foreground py-4">{props.value}</Text>;
-}
 
 export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; active: boolean }) {
   const speech = createNativeSpeech({

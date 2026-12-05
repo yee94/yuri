@@ -15,6 +15,7 @@ import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './n
 
 export const nativeAppearance = {
   current: signal<AppliedNativeAppearance | null>(null),
+  showReasoningTraces: signal(false),
   error: signal(''),
   saving: signal(false),
 };
@@ -121,6 +122,7 @@ export function NativeAppearanceSync() {
       const mode = value?.mode ?? 'system';
       if (mode !== previousMode) setColorScheme(mode);
     },
+    reasoningChanged: enabled => nativeAppearance.showReasoningTraces.set(enabled),
     failed: message => nativeAppearance.error.set(message),
   });
   refreshAppearance = afterCurrent => {

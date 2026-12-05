@@ -537,7 +537,10 @@ export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: Se
   onPromptDispatch?: (input: NativePromptDispatch) => void };
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, undefined, { durableDelay: 1000 });
-export const clearHistoryCache = (): Promise<void> => historyCache.clear();
+export const clearHistoryCache = async (): Promise<void> => {
+  await historyCache.clear();
+  try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ }
+};
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const retireHistoryAuthorization = (connectionID: string, authorizationID: string) =>
   historyCache.retireAuthorization(connectionID, authorizationID);

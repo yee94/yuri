@@ -430,12 +430,23 @@ test('compiled native close failure rejects the production retirement and retrie
   } finally { native.close(); }
 }, 150_000);
 
-test('production targetLine tries the GUI preview first, then falls back to the source List without HTML WK', async () => {
+test('production targetLine tries the GUI preview first, then decorates and reveals the source line without HTML WK', async () => {
   const f = production({ targetLine: 1 }); await flush();
   expect(f.guiPresent).toHaveBeenCalledTimes(1);
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush(); f.nodes(); await flush();
   expect(f.nodes().filter(node => node.type === 'HTMLNative')).toHaveLength(0);
-  expect(f.nodes().find(node => node.props.testID === 'resource-source-lines')?.type).toBe('List');
+  const editor = f.find('Editor');
+  const position = { line: 0, column: 0 };
+  expect(editor.props).toMatchObject({ testID: 'resource-source-editor', readOnly: true, language: 'page.html',
+    decorations: [{ range: { start: position, end: position }, lineClass: 'bg-accent' }] });
+  const revealPosition = vi.fn();
+  (editor.props.ref as (ref: { revealPosition: typeof revealPosition }) => void)({ revealPosition });
+  const onScroll = editor.props.onScroll as (event: { size: { width: number; height: number } }) => void;
+  onScroll({ size: { width: 390, height: 0 } });
+  expect(revealPosition).not.toHaveBeenCalled();
+  onScroll({ size: { width: 390, height: 640 } });
+  onScroll({ size: { width: 390, height: 640 } });
+  expect(revealPosition).toHaveBeenCalledExactlyOnceWith(position, true);
   expect(f.controller().state().mode).toBe('source');
 });
 

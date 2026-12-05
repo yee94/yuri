@@ -108,8 +108,10 @@ public final class NativeHandlers {
         add(new PasskeyBridge(activity, leases, view));
         notifications = new NotificationBridge(activity, leases, view);
         add(notifications);
+        AuthorizationCacheCleanupBridge cacheCleanup = null;
         if (runtime instanceof RuntimeBridge) {
-            add(reflective(new AuthorizationCacheCleanupBridge(activity, (RuntimeBridge) runtime, view)));
+            cacheCleanup = new AuthorizationCacheCleanupBridge(activity, (RuntimeBridge) runtime, view);
+            add(reflective(cacheCleanup));
         }
         speech = new SpeechPlaybackBridge(activity, leases, view);
         add(reflective(speech));
@@ -117,6 +119,18 @@ public final class NativeHandlers {
         voice.setBeforeCapture(speech::invalidate);
         voice.install();
         wireResources();
+        if (runtime instanceof RuntimeBridge bridge && cacheCleanup != null) {
+            final AuthorizationCacheCleanupBridge cleanupOwner = cacheCleanup;
+            final NotificationBridge notificationOwner = notifications;
+            final ResourceBridge resourceOwner = resources;
+            bridge.setOnAuthorizationRetired((connectionID, authorizationID) -> {
+                post(cleanupOwner::requestSweep);
+                cleanupOwner.requireCompletion(connectionID, authorizationID);
+                if (resourceOwner != null) resourceOwner.retireAuthorization(connectionID, authorizationID);
+                if (notificationOwner != null) notificationOwner.retireAuthorization(connectionID, authorizationID);
+            });
+            bridge.retryAuthorizationRetirements();
+        }
         for (Bridge bridge : bridges) bridge.install();
         if (runtime != null) setForeground(foreground);
     }
@@ -295,7 +309,7 @@ public final class NativeHandlers {
         android.net.Uri uri = data == null ? null : data.getData();
         if (ResourceBridge.SaveRequest.deliver(requestCode, uri)) return true;
         if (ResourceBridge.ShareRequest.deliver(requestCode, resultCode)) return true;
-        if (GuiPluginDeviceBridge.DocumentTarget.deliver(requestCode, uri)) return true;
+        if (GuiPluginDeviceBridge.DocumentTarget.deliver(requestCode, resultCode == Activity.RESULT_OK ? uri : null)) return true;
         for (ActivityResultSink sink : sinks) {
             try {
                 if (sink.onActivityResult(requestCode, resultCode, data)) return true;

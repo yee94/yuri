@@ -1,7 +1,6 @@
 import { cleanup, colorScheme, computed, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle, type ViewStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
-import { NativeSwitch as Switch } from './native-switch';
 import { t } from './i18n';
 import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { createSettingsTransaction } from './settings-protocol';
@@ -10,10 +9,10 @@ import { Icon } from './Icon';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
+import type { Theme } from '../ui/src/types/theme';
 
 export const settingsAction = 'min-h-10 px-4 py-2 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
 export const settingsActionCompact = 'min-h-9 px-3.5 py-1.5 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
-export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
   // In-page saves match the navigation bar's round Liquid Glass button on iOS 26; the bar supplies its own glass.
@@ -72,8 +71,10 @@ export type SettingsPalette = {
   offlineText: string;
   offlineDot: string;
   accent: string;
+  accentForeground: string;
   accentBg: string;
   badgeDot: string;
+  errorBg: string;
   switchTrack: string;
   switchThumb: string;
   searchFill: string;
@@ -83,78 +84,264 @@ export type SettingsPalette = {
   accentLine: string;
 };
 
-const SETTINGS_PALETTE_LIGHT: SettingsPalette = {
-  canvas: '#F2F2F7',
-  card: '#FFFFFF',
-  cardBorder: 'rgba(0, 0, 0, 0.04)',
-  androidCardBorder: 'rgba(60, 60, 67, 0.09)',
-  divider: 'rgba(60, 60, 67, 0.11)',
-  groupLabel: '#6E6E73',
-  label: '#1C1C1E',
-  secondaryLabel: '#6E6E73',
-  value: '#8E8E93',
-  chevron: '#C7C7CC',
-  rowHover: 'rgba(0, 0, 0, 0.025)',
-  rowPressed: 'rgba(0, 0, 0, 0.055)',
-  onlineBg: 'rgba(52, 199, 89, 0.13)',
-  onlineText: '#1E8E3E',
-  onlineDot: '#30D158',
-  offlineBg: 'rgba(255, 149, 0, 0.14)',
-  offlineText: '#B25E00',
-  offlineDot: '#FF9500',
-  accent: '#007AFF',
-  accentBg: 'rgba(0, 122, 255, 0.10)',
-  badgeDot: '#FF3B30',
-  switchTrack: 'rgba(120, 120, 128, 0.14)',
-  switchThumb: '#FFFFFF',
-  searchFill: 'rgba(255, 255, 255, 0.78)',
-  searchBorder: 'rgba(60, 60, 67, 0.10)',
-  inset: 'rgba(120, 120, 128, 0.08)',
-  insetLine: 'rgba(60, 60, 67, 0.20)',
-  accentLine: 'rgba(0, 122, 255, 0.42)',
+export type SettingsPaletteTokenInput = {
+  background?: string;
+  foreground?: string;
+  card?: string;
+  secondary?: string;
+  muted?: string;
+  mutedForeground?: string;
+  border?: string;
+  ring?: string;
+  success?: string;
+  destructive?: string;
 };
 
-const SETTINGS_PALETTE_DARK: SettingsPalette = {
-  canvas: '#000000',
-  card: '#1C1C1E',
-  cardBorder: 'rgba(255, 255, 255, 0.08)',
-  androidCardBorder: 'rgba(255, 255, 255, 0.08)',
-  divider: 'rgba(255, 255, 255, 0.10)',
-  groupLabel: '#8E8E93',
-  label: '#F5F5F7',
-  secondaryLabel: '#98989D',
-  value: '#8E8E93',
-  chevron: '#545458',
-  rowHover: 'rgba(255, 255, 255, 0.04)',
-  rowPressed: 'rgba(255, 255, 255, 0.08)',
-  onlineBg: 'rgba(48, 209, 88, 0.16)',
-  onlineText: '#30D158',
-  onlineDot: '#30D158',
-  offlineBg: 'rgba(255, 159, 10, 0.18)',
-  offlineText: '#FF9F0A',
-  offlineDot: '#FF9F0A',
-  accent: '#0A84FF',
-  accentBg: 'rgba(10, 132, 255, 0.18)',
-  badgeDot: '#FF453A',
-  switchTrack: 'rgba(118, 118, 128, 0.28)',
-  switchThumb: '#3A3A3C',
-  searchFill: 'rgba(44, 44, 46, 0.80)',
-  searchBorder: 'rgba(255, 255, 255, 0.10)',
-  inset: 'rgba(118, 118, 128, 0.20)',
-  insetLine: 'rgba(235, 235, 245, 0.22)',
-  accentLine: 'rgba(10, 132, 255, 0.55)',
-};
-
-export function settingsPalette(dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false): SettingsPalette {
-  return dark ? SETTINGS_PALETTE_DARK : SETTINGS_PALETTE_LIGHT;
+function parseHexColor(color: string | undefined): readonly [number, number, number, number] | null {
+  if (typeof color !== 'string') return null;
+  const trimmed = color.trim();
+  if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(trimmed)) return null;
+  const raw = trimmed.slice(1);
+  const full = raw.length <= 4 ? [...raw].map(char => char + char).join('') : raw;
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+    full.length === 8 ? parseInt(full.slice(6, 8), 16) / 255 : 1,
+  ];
 }
 
-export function settingsCanvasStyle(dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false): ViewStyle {
+function toHexColor(r: number, g: number, b: number, a = 1): string {
+  const clamp = (value: number, max: number) => Math.round(Math.max(0, Math.min(max, value)));
+  return '#' + [clamp(r, 255), clamp(g, 255), clamp(b, 255), clamp(a * 255, 255)]
+    .map(value => value.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function opaqueHexColor(color: string | undefined, fallback: string): string {
+  const parsed = parseHexColor(color) ?? parseHexColor(fallback) ?? [128, 128, 128, 1];
+  return toHexColor(parsed[0], parsed[1], parsed[2], 1);
+}
+
+function compositeOverColor(foreground: string | undefined, background: string, fallback: string): string {
+  const fg = parseHexColor(foreground) ?? parseHexColor(fallback) ?? [128, 128, 128, 1];
+  const bg = parseHexColor(background) ?? [0, 0, 0, 1];
+  const alpha = fg[3];
+  if (alpha >= 0.999) return toHexColor(fg[0], fg[1], fg[2], 1);
+  return toHexColor(
+    fg[0] * alpha + bg[0] * (1 - alpha),
+    fg[1] * alpha + bg[1] * (1 - alpha),
+    fg[2] * alpha + bg[2] * (1 - alpha),
+    1,
+  );
+}
+
+function colorWithAlpha(color: string, alpha: number): string {
+  const parsed = parseHexColor(color) ?? [128, 128, 128, 1];
+  return toHexColor(parsed[0], parsed[1], parsed[2], Math.max(0, Math.min(1, parsed[3] * alpha)));
+}
+
+function mixOpaqueColors(baseColor: string, mixColor: string, mixWeight: number): string {
+  const a = parseHexColor(baseColor) ?? [0, 0, 0, 1];
+  const b = parseHexColor(mixColor) ?? [255, 255, 255, 1];
+  const weight = Math.max(0, Math.min(1, mixWeight));
+  return toHexColor(
+    a[0] * (1 - weight) + b[0] * weight,
+    a[1] * (1 - weight) + b[1] * weight,
+    a[2] * (1 - weight) + b[2] * weight,
+    1,
+  );
+}
+
+function colorLuma(color: string): number {
+  const [r, g, b] = parseHexColor(color) ?? [128, 128, 128, 1];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function deriveSettingsCardColor(
+  canvas: string,
+  candidates: readonly (string | undefined)[],
+  foreground: string,
+  dark: boolean,
+): string {
+  const bgLuma = colorLuma(canvas);
+  const valid = candidates
+    .map(color => (parseHexColor(color) ? compositeOverColor(color, canvas, canvas) : null))
+    .filter((color): color is string => !!color);
+
+  if (dark) {
+    const lighter = valid
+      .map(color => ({ color, delta: colorLuma(color) - bgLuma }))
+      .filter(entry => entry.delta >= 6)
+      .sort((a, b) => Math.abs(a.delta - 16) - Math.abs(b.delta - 16));
+    if (lighter.length > 0) {
+      const pick = lighter[0];
+      if (pick.delta > 30) return mixOpaqueColors(canvas, pick.color, 22 / pick.delta);
+      if (pick.delta < 10) return mixOpaqueColors(pick.color, foreground, 0.035);
+      return pick.color;
+    }
+    const base = valid[0] && colorLuma(valid[0]) >= bgLuma ? valid[0] : canvas;
+    return mixOpaqueColors(base, foreground, 0.065);
+  }
+
+  if (bgLuma >= 246) {
+    const darker = valid
+      .map(color => ({ color, delta: bgLuma - colorLuma(color) }))
+      .filter(entry => entry.delta >= 5)
+      .sort((a, b) => Math.abs(a.delta - 11) - Math.abs(b.delta - 11));
+    if (darker.length > 0) {
+      const pick = darker[0];
+      if (pick.delta > 22) return mixOpaqueColors(canvas, pick.color, 14 / pick.delta);
+      return pick.color;
+    }
+    return mixOpaqueColors(canvas, foreground, 0.045);
+  }
+
+  const elevated = valid[0];
+  if (elevated && colorLuma(elevated) - bgLuma >= 5) return elevated;
+  const liftWeight = Math.min(0.68, Math.max(0.45, 255 - bgLuma > 20 ? 0.58 : 0.68));
+  return mixOpaqueColors(canvas, '#ffffff', liftWeight);
+}
+
+function readableSettingsStatusText(color: string, label: string, dark: boolean): string {
+  const luma = colorLuma(color);
+  if (!dark && luma > 155) return mixOpaqueColors(color, label, 0.4);
+  if (dark && luma < 85) return mixOpaqueColors(color, label, 0.35);
+  return color;
+}
+
+/**
+ * Resolves the Settings palette from the active Yuri theme and NSH semantic tokens
+ * so Settings surfaces follow the user's selected theme instead of fixed iOS neutrals.
+ */
+export function resolveSettingsPalette(input: {
+  dark: boolean;
+  theme?: Theme | null;
+  tokens?: SettingsPaletteTokenInput;
+}): SettingsPalette {
+  const { dark, theme, tokens = {} } = input;
+  const surface = theme?.colors.surface;
+  const status = theme?.colors.status;
+  const primary = theme?.colors.primary;
+
+  const canvas = opaqueHexColor(
+    surface?.background ?? tokens.background,
+    dark ? '#121212' : '#f8f8f8',
+  );
+  const rawForeground = surface?.elevatedForeground ?? surface?.foreground ?? tokens.foreground;
+  const roughForeground = opaqueHexColor(rawForeground, dark ? '#f1ece8' : '#212121');
+
+  const card = deriveSettingsCardColor(
+    canvas,
+    [surface?.elevated ?? tokens.card, surface?.subtle, surface?.muted ?? tokens.secondary ?? tokens.muted],
+    roughForeground,
+    dark,
+  );
+  const label = compositeOverColor(rawForeground, card, dark ? '#f1ece8' : '#212121');
+
+  const rawMuted = surface?.mutedForeground ?? tokens.mutedForeground;
+  let muted = compositeOverColor(rawMuted, card, dark ? '#98989d' : '#6e6e73');
+  if (Math.abs(colorLuma(muted) - colorLuma(card)) < 52) muted = mixOpaqueColors(muted, label, 0.35);
+
+  const accent = opaqueHexColor(
+    primary?.base ?? tokens.ring,
+    dark ? '#0a84ff' : '#007aff',
+  );
+  const candidateAccentFg = primary?.foreground ? opaqueHexColor(primary.foreground, '#ffffff') : undefined;
+  const accentForeground = candidateAccentFg && Math.abs(colorLuma(candidateAccentFg) - colorLuma(accent)) >= 70
+    ? candidateAccentFg
+    : (colorLuma(accent) >= 155 ? '#161618ff' : '#ffffffff');
+
+  const onlineDot = opaqueHexColor(status?.success ?? tokens.success, dark ? '#30d158' : '#1e8e3e');
+  const onlineText = readableSettingsStatusText(onlineDot, label, dark);
+  const offlineDot = opaqueHexColor(status?.warning, dark ? '#ff9f0a' : '#b25e00');
+  const offlineText = readableSettingsStatusText(offlineDot, label, dark);
+  const badgeDot = opaqueHexColor(status?.error ?? tokens.destructive, dark ? '#ff453a' : '#ff3b30');
+
+  const switchThumb = dark
+    ? mixOpaqueColors(card, label, 0.18)
+    : (colorLuma(card) < 250 ? mixOpaqueColors(card, '#ffffff', 0.9) : '#ffffffff');
+
+  return {
+    canvas,
+    card,
+    cardBorder: colorWithAlpha(label, dark ? 0.09 : 0.07),
+    androidCardBorder: colorWithAlpha(label, dark ? 0.1 : 0.09),
+    divider: colorWithAlpha(label, dark ? 0.1 : 0.1),
+    groupLabel: muted,
+    label,
+    secondaryLabel: muted,
+    value: muted,
+    chevron: colorWithAlpha(muted, dark ? 0.58 : 0.52),
+    rowHover: colorWithAlpha(label, dark ? 0.05 : 0.035),
+    rowPressed: colorWithAlpha(label, dark ? 0.09 : 0.065),
+    onlineBg: colorWithAlpha(onlineDot, dark ? 0.18 : 0.13),
+    onlineText,
+    onlineDot,
+    offlineBg: colorWithAlpha(offlineDot, dark ? 0.18 : 0.14),
+    offlineText,
+    offlineDot,
+    accent,
+    accentForeground,
+    accentBg: colorWithAlpha(accent, dark ? 0.18 : 0.12),
+    badgeDot,
+    errorBg: colorWithAlpha(badgeDot, dark ? 0.18 : 0.14),
+    switchTrack: colorWithAlpha(label, dark ? 0.11 : 0.08),
+    switchThumb,
+    searchFill: colorWithAlpha(card, dark ? 0.84 : 0.82),
+    searchBorder: colorWithAlpha(label, dark ? 0.11 : 0.1),
+    inset: colorWithAlpha(label, dark ? 0.09 : 0.06),
+    insetLine: colorWithAlpha(label, dark ? 0.24 : 0.2),
+    accentLine: colorWithAlpha(accent, dark ? 0.58 : 0.45),
+  };
+}
+
+function readSemanticToken(name: string): string | undefined {
+  try {
+    const value = token(name as Parameters<typeof token>[0]);
+    return typeof value === 'string' && value.trim() ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readDarkScheme(): boolean {
+  try {
+    return typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  } catch {
+    return false;
+  }
+}
+
+export function settingsPalette(dark = readDarkScheme()): SettingsPalette {
+  const variant = dark ? 'dark' : 'light';
+  const webTheme = nativeAppearance?.current?.()?.webTheme?.[variant];
+  const systemDark = readDarkScheme();
+  // Use live semantic tokens only when the requested scheme matches the active colorScheme;
+  // otherwise resolve directly from the requested variant's theme or fallback defaults.
+  const tokens = dark === systemDark
+    ? {
+      background: readSemanticToken('background'),
+      foreground: readSemanticToken('foreground'),
+      card: readSemanticToken('card'),
+      secondary: readSemanticToken('secondary'),
+      muted: readSemanticToken('muted'),
+      mutedForeground: readSemanticToken('muted-foreground'),
+      border: readSemanticToken('border'),
+      ring: readSemanticToken('ring'),
+      success: readSemanticToken('success'),
+      destructive: readSemanticToken('destructive'),
+    }
+    : undefined;
+  return resolveSettingsPalette({ dark, theme: webTheme, tokens });
+}
+
+export function settingsCanvasStyle(dark = readDarkScheme()): ViewStyle {
   return { backgroundColor: settingsPalette(dark).canvas };
 }
 
 export function settingsCardStyle(radius?: number): ViewStyle {
-  const dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  const dark = readDarkScheme();
   const palette = settingsPalette(dark);
   const { groupMaterial } = nativeDensity().settings;
   return {
@@ -172,7 +359,7 @@ export function settingsCardStyle(radius?: number): ViewStyle {
 }
 
 export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
-  const dark = typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  const dark = readDarkScheme();
   const palette = settingsPalette(dark);
   return {
     height: 44,
@@ -232,7 +419,7 @@ export function SettingsIconTile(props: {
   const tileSize = () => props.size ?? 30;
   const radius = () => props.radius ?? 8.5;
   const iconSize = () => props.iconSize ?? 16;
-  const dark = () => typeof colorScheme === 'function' ? colorScheme() === 'dark' : false;
+  const dark = () => readDarkScheme();
   const tileStyle = (): ViewStyle => ({
     width: tileSize(),
     height: tileSize(),
@@ -317,10 +504,7 @@ export function settingsType(role: 'section' | 'label' | 'helper', label?: strin
   return { fontFamily, fontSize: 12, lineHeight: 16, fontWeight: '400' };
 }
 
-type SettingsGroupProps = { children?: JSX.Element; testID?: string } & (
-  { title: string; label?: never; description?: never; actions?: never } |
-  { title?: never; label?: string; description?: string; actions?: JSX.Element }
-);
+type SettingsGroupProps = { children?: JSX.Element; testID?: string; label?: string; description?: string; actions?: JSX.Element };
 
 /** A non-sticky action header inside the owning editor's Scroll. */
 export function SettingsActionHeader(props: { children?: JSX.Element; actions: JSX.Element; section?: boolean; testID?: string }) {
@@ -334,12 +518,6 @@ export function SettingsActionHeader(props: { children?: JSX.Element; actions: J
 }
 
 export function SettingsGroup(props: SettingsGroupProps) {
-  if (props.title !== undefined) {
-    return <View testID={props.testID} class="gap-2" style={nativeDensity().settings.section}>
-      <Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.title), color: settingsPalette().groupLabel }}>{props.title}</Text>
-      <View class="p-4 gap-3" style={{ ...settingsCardStyle(), ...nativeDensity().settings.card }}>{props.children}</View>
-    </View>;
-  }
   const label = () => <If when={!!props.label}><Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label), color: settingsPalette().groupLabel }}>{props.label}</Text></If>;
   return <View testID={props.testID} class="flex-col min-w-0" style={nativeDensity().settings.group}>
     <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.actions}>{label()}</SettingsActionHeader></If>
@@ -445,7 +623,7 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
   const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: nativeDensity().settings.control.borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable}
     testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
-    class="shrink min-w-0" onOpenChange={event => open.set(event.open)}
+    class="shrink min-w-0" popupStyle={settingsCanvasStyle()} onOpenChange={event => open.set(event.open)}
     focusStyle={interaction()} hoverStyle={interaction()}
     onChange={event => { if (event.value != null) props.onChange(event.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{
@@ -469,13 +647,14 @@ export function settingsSegmentedTrack(options: { fill?: boolean; disabled?: boo
 }
 
 export function settingsSegmentedOption(selected: boolean, options: { fill?: boolean } = {}): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = readDarkScheme();
+  const os = platform?.os;
   return {
     ...nativeDensity().settings.switchOption,
     ...(options.fill ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
     ...(selected ? {
       backgroundColor: settingsPalette(dark).switchThumb,
-      ...(platform.os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000073' : '#00000018' }] }),
+      ...(os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000073' : '#00000018' }] }),
     } : {}),
   };
 }
@@ -493,7 +672,7 @@ export function SettingsSelectionMark(props: { selected: boolean }) {
     borderWidth: props.selected ? 0 : 1.5, borderColor: palette().chevron,
     backgroundColor: props.selected ? palette().accent : 'transparent',
   }}>
-    <If when={props.selected}><Icon name="check" size={14} color="#FFFFFF" strokeWidth={2.6} /></If>
+    <If when={props.selected}><Icon name="check" size={14} color={palette().accentForeground} strokeWidth={2.6} /></If>
   </View>;
 }
 
@@ -551,16 +730,6 @@ export function SettingsToggleRow(props: Omit<SettingsSwitchProps, 'accessibilit
     <SettingsSwitch checked={props.checked} onChange={props.onChange} disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? props.label} testID={props.testID} />
   </SettingsRow>;
-}
-export function SettingsInput(props: { title: string; value: string; onChange: (value: string) => void; multiline?: boolean; disabled?: boolean; masked?: boolean; testID?: string; inputStyle?: TextStyle }) {
-  return <View class="gap-2" style={nativeDensity().settings.section}><Text class="text-sm text-foreground">{props.title}</Text><Input testID={props.testID} class={settingsField + (props.multiline ? ' min-h-40' : '')} style={{ ...nativeDensity().settings.field, ...(props.multiline ? { minHeight: 160 * nativeDensity().scale } : {}), ...props.inputStyle }} multiline={props.multiline} value={props.value} onChange={e => props.onChange(e.value)} disabled={props.disabled} masked={props.masked} autoCapitalize="none" autoCorrect={false} accessibilityLabel={props.title} /></View>;
-}
-export function SettingsChoice(props: { title: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; testID?: string }) {
-  // Select's component host is not the press target; the native select owns behavior on this trigger.
-  return <View class="gap-2" style={nativeDensity().settings.section}><Text class="text-sm text-foreground">{props.title}</Text><Select value={props.value} items={props.items} disabled={props.disabled} searchable accessibilityLabel={props.title} searchAccessibilityLabel={props.title} searchPlaceholder={props.title} popupClass="bg-card rounded-2xl p-3" popupStyle={nativeDensity().settings.popup} listClass="bg-card" itemClass="min-h-12 p-3 rounded-xl text-foreground selected:bg-accent" itemStyle={nativeDensity().settings.field} searchClass={settingsField} onChange={e => props.onChange(e.value ?? '')} trigger={<View testID={props.testID} class={settingsField} style={nativeDensity().settings.field}><Text class="text-foreground">{props.items.find(item => item.value === props.value)?.title || props.value || props.title}</Text></View>} /></View>;
-}
-export function SettingsToggle(props: { title: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean; testID?: string }) {
-  return <Switch testID={props.testID} class="min-h-12 flex-row-reverse items-center gap-3" style={nativeDensity().settings.toggle} checked={props.value} disabled={props.disabled} onChange={event => props.onChange(event.checked)} accessibilityLabel={props.title} trackClass="w-11 rounded-full bg-secondary p-0.5 checked:bg-foreground disabled:opacity-40" thumbClass="size-5 rounded-full bg-background checked:translate-x-5"><Text class="flex-1 text-sm text-foreground">{props.title}</Text></Switch>;
 }
 export function settingsLifetime() {
   const generation = epoch(), connection = app.connection()?.id;
@@ -643,7 +812,7 @@ export function settingsPageLifetime(active: () => boolean = () => true) {
   } };
 }
 /** Page outcomes float as a transient toast; Settings pages never reserve an inline error line or a retry row. */
-export function SettingsFeedback(props: { state: Pick<ReturnType<typeof settingsLifetime>, 'error' | 'notice'>; testID?: string }) {
+export function SettingsFeedback(props: { state: { error: () => string; notice: () => string }; testID?: string }) {
   const message = settingsToastMessage(() => {
     const error = props.state.error(), notice = props.state.notice();
     return error ? { kind: 'error', title: error } : notice ? { kind: 'success', title: notice } : null;

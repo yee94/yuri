@@ -106,7 +106,7 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
     './native-sheet': { NativeSheet: 'Sheet' },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
     './appearance': { nativeCodeTextViewStyles: () => ({}) },
-    './settings-controls': { SettingsGroup: 'SettingsGroup', settingsAction: 'neutral-action' }, './setup-tour-core': core,
+    './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', settingsAction: 'neutral-action', settingsCanvasStyle: () => ({}), settingsPageContent: () => ({}), settingsPalette: () => ({}) }, './setup-tour-core': core,
     './state': stateBoundary ?? { app: { connection: () => ({ id: 'fixture' }), runtimeScope: () => null }, epoch: () => 1, captureHostRequest: () => { throw new Error('Unexpected native factory construction in injected callback test'); } },
     './runtime-scope': runtimeScope,
   };
@@ -119,8 +119,8 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
   } });
   (exports.NativeSetupTourPage as (props: unknown) => unknown)({ controller, active: true, onOpenDetail: (detail: unknown) => details.push(detail) });
   for (let index = 0; index < nodes.length; index++) if (nodes[index].type === 'Each') {
-    const render = nodes[index].children[0] as (read: () => unknown) => unknown;
-    for (const item of nodes[index].props.of as unknown[]) render(() => item);
+    const render = nodes[index].children[0] as (read: () => unknown, position: () => number) => unknown;
+    (nodes[index].props.of as unknown[]).forEach((item, position) => render(() => item, () => position));
   }
   const press = (id: string) => {
     const node = nodes.find(item => item.props.testID === id);

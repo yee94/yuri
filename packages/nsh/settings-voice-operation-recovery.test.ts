@@ -16,6 +16,7 @@ import * as collectionCore from './settings-collections-core';
 import * as collectionOperations from './settings-collection-operations';
 import * as collectionJSONC from './settings-collection-jsonc';
 import * as collectionScope from './settings-collection-scope';
+import * as pluginRuntime from './settings-plugin-runtime-core';
 import { prepareCollectionSearchTarget } from './settings-search-core';
 import * as projectSettings from './project-settings';
 import * as projectCore from './settings-projects-core';
@@ -127,6 +128,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './mobile-init-model': { connectErrorKey: () => 'error' }, './mobile-welcome': { createWelcomeUiController: () => { throw new Error('Voice settings must not create the instance welcome controller'); }, WelcomeOptionsSheet: 'WelcomeOptionsSheet' },
     './settings-skill-files': { SettingsSkillFiles: 'SettingsSkillFiles' }, './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' },
     './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' }, './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
+    './settings-plugin-runtime-core': pluginRuntime,
     './settings-providers': { SettingsProviders: 'SettingsProviders' }, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },
     './settings-github': { SettingsGitHub: 'SettingsGitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'SettingsGitCredentials' },
     './settings-integration-form': integrationForms,

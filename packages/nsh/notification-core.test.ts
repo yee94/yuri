@@ -37,8 +37,10 @@ describe('native notification boundary', () => {
       expect(result.authorization).toBe(value); expect(calls).toEqual(['notification.status']);
     }
     const calls: string[] = [];
-    expect((await requestNotificationEnable(async name => { calls.push(name); return status(name === 'notification.status' ? 'notDetermined' : 'denied'); })).authorization).toBe('denied');
+    const options: Array<{ timeout: number } | undefined> = [];
+    expect((await requestNotificationEnable(async (name, _body, opts) => { calls.push(name); options.push(opts); return status(name === 'notification.status' ? 'notDetermined' : 'denied'); })).authorization).toBe('denied');
     expect(calls).toEqual(['notification.status', 'notification.request']);
+    expect(options).toEqual([undefined, { timeout: 0 }]);
     await expect(requestNotificationEnable(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
   });
   it('requests mobile notification permission at most once per install after connecting, notifies on grant, and retries only after transient failure', async () => {

@@ -1,40 +1,43 @@
 package com.yee94.yuri.nsh;
 
+import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.pdf.PdfDocument;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.regex.Pattern;
 
 /**
- * Port of iOS `YuriViewExportRenderer`: static, self-contained HTML snapshot for
- * the plugin `exportLongImage` boundary.
- *
- * Android has no `WKPDFConfiguration`/`createPDF`, so PDF export is not offered:
- * `GuiPluginDeviceBridge` reports `exportPDF: false` and fails the call instead of
- * writing a rasterised fake. PNG rendering keeps the iOS bounds (2x scale, 512 px
- * tiles, 8 MiB CSS pixel ceiling, 120 s timeout) and never returns base64 to JS.
+ * Renders static HTML snapshots using the same full-document viewport, 2x PNG
+ * output and direct PDF canvas pagination as the Android WebView app.
  */
 final class YuriViewExportRenderer {
     static final int IMAGE_SCALE = 2;
-    static final int MAX_HTML_BYTES = 100 * 1024 * 1024;
+    static final int MAX_HTML_BYTES = 16 * 1024 * 1024;
     static final int MAX_WIDTH = 2048;
     static final int MAX_HEIGHT = 32768;
     static final int MAX_PIXELS = 8 * 1024 * 1024;
     static final int TIMEOUT_MS = 120_000;
+    private static final Pattern ACTIVE_TAG = Pattern.compile(
+            "<\\s*(?:script|iframe|frame|frameset|object|embed|base|link|meta|html|head|body|video|audio)\\b",
+            Pattern.CASE_INSENSITIVE);
 
     static final class Failure extends Exception {
         final String code;
@@ -71,19 +74,12 @@ final class YuriViewExportRenderer {
             }
             if (input.containsKey("pageSize")) {
                 String pageSize = ResourceJson.text(input.get("pageSize"));
-                if (!pdf || !(pageSize.equals("a4") || pageSize.equals("letter"))) {
+                if (!pdf || !("a4".equals(pageSize) || "letter".equals(pageSize))) {
                     throw invalid("pageSize must be a4 or letter for PDF");
                 }
             }
-            if (pdf) {
-                double pageWidth = "letter".equals(ResourceJson.text(input.get("pageSize"))) ? 612 : 595.28;
-                double pageHeight = "letter".equals(ResourceJson.text(input.get("pageSize"))) ? 792 : 841.89;
-                double scale = Math.min(0.75, (pageWidth - 48) / width);
-                int rows = Math.max(1, (int) Math.floor((pageHeight - 48) / scale));
-                if ((height + rows - 1) / rows > 128) throw new Failure("EXPORT_TOO_LARGE", "PDF exceeds 128 pages");
-            }
             // The input is a fragment, not a document or an executable web application.
-            if (html.matches("(?is).*<\\s*(script|iframe|frame|frameset|object|embed|base|link|meta|html|head|body|video|audio)\\b.*")) {
+            if (ACTIVE_TAG.matcher(html).find()) {
                 throw new Failure("EXPORT_FORBIDDEN", "Snapshot must contain static self-contained HTML");
             }
             this.taskId = taskId;
@@ -92,8 +88,8 @@ final class YuriViewExportRenderer {
             this.height = height;
             this.pdf = pdf;
             this.letter = "letter".equals(ResourceJson.text(input.get("pageSize")));
-            int dot = filename.lastIndexOf('.');
-            this.filename = (dot > 0 ? filename.substring(0, dot) : filename) + (pdf ? ".pdf" : ".png");
+            this.filename = filename.replaceFirst("(?i)\\.(html?|pdf|png)$", "") + (pdf ? ".pdf" : ".png");
+            if (pdf && pageCount() > 128) throw new Failure("EXPORT_TOO_LARGE", "PDF exceeds 128 pages");
         }
 
         private static int dimension(Map<String, Object> snapshot, String key, int max) throws Failure {
@@ -110,6 +106,14 @@ final class YuriViewExportRenderer {
         int imageWidth() { return width * IMAGE_SCALE; }
 
         int imageHeight() { return height * IMAGE_SCALE; }
+
+        int pageWidth() { return letter ? 612 : 595; }
+
+        int pageHeight() { return letter ? 792 : 842; }
+
+        float pdfScale() { return Math.min(0.75f, (pageWidth() - 48f) / width); }
+
+        int pageCount() { return (int) Math.ceil(height * (double) pdfScale() / (pageHeight() - 48)); }
 
         static Map<String, Object> limits() {
             Map<String, Object> value = new LinkedHashMap<>();
@@ -139,12 +143,20 @@ final class YuriViewExportRenderer {
     private final File directory;
     private final Progress progress;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final CompletableFuture<File> result = new CompletableFuture<>();
+    private record Snapshot(Bitmap bitmap, PdfDocument document) implements AutoCloseable {
+        @Override public void close() {
+            if (bitmap != null) bitmap.recycle();
+            if (document != null) document.close();
+        }
+    }
+
+    private final CompletableFuture<Snapshot> result = new CompletableFuture<>();
     private WebView web;
     private FrameLayout host;
+    private PdfDocument document;
     private Runnable timeout;
-    private boolean stopped = false;
-    private boolean rendering = false;
+    private volatile boolean cancelled;
+    private boolean rendering;
 
     YuriViewExportRenderer(Request request, File directory, Progress progress) {
         this.request = request;
@@ -152,17 +164,48 @@ final class YuriViewExportRenderer {
         this.progress = progress == null ? (stage, completed, total) -> { } : progress;
     }
 
-    File output() { return new File(directory, request.filename); }
+    String taskId() { return request.taskId; }
 
-    CompletableFuture<File> start(View owner) {
+    File render(Activity activity) throws Exception {
+        main.post(() -> {
+            if (result.isDone() || cancelled) return;
+            try { start(activity.getWindow().getDecorView()); }
+            catch (RuntimeException | OutOfMemoryError error) { fail("Could not start the snapshot renderer"); }
+        });
+        try (Snapshot snapshot = result.join()) {
+            checkCancelled();
+            progress.stage("encoding", null, null);
+            File file = new File(directory, request.filename);
+            try (FileOutputStream stream = new FileOutputStream(file)) {
+                if (snapshot.document() != null) snapshot.document().writeTo(stream);
+                else if (!snapshot.bitmap().compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                    throw new java.io.IOException("PNG encoding failed");
+                }
+                stream.getFD().sync();
+            } catch (Exception | OutOfMemoryError error) {
+                throw new Failure("EXPORT_RENDER_FAILED", "Could not encode the snapshot");
+            }
+            checkCancelled();
+            return file;
+        } catch (java.util.concurrent.CompletionException failure) {
+            throw ResourceWebPreviewScope.asException(ResourceWebPreviewScope.unwrap(failure));
+        }
+    }
+
+    void checkCancelled() throws Failure {
+        if (cancelled) throw new Failure("EXPORT_ABORTED", "Export cancelled");
+    }
+
+    private void start(View owner) {
         if (owner == null || !owner.isAttachedToWindow()) {
             fail("Renderer owner is not attached");
-            return result;
+            return;
         }
         progress.stage("preparing", null, null);
         timeout = () -> fail("Snapshot rendering timed out");
         main.postDelayed(timeout, TIMEOUT_MS);
         WebView created = new WebView(owner.getContext());
+        web = created;
         WebSettings settings = created.getSettings();
         settings.setJavaScriptEnabled(false);
         settings.setAllowFileAccess(false);
@@ -171,119 +214,125 @@ final class YuriViewExportRenderer {
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setBlockNetworkLoads(true);
         settings.setSupportMultipleWindows(false);
+        settings.setTextZoom(100);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setOffscreenPreRaster(true);
+        created.setInitialScale(100);
+        created.setHorizontalScrollBarEnabled(false);
+        created.setVerticalScrollBarEnabled(false);
+        created.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         created.setBackgroundColor(Color.WHITE);
         created.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return true;
             }
 
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest resource) {
+                if ("data".equalsIgnoreCase(resource.getUrl().getScheme())) return null;
+                return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+            }
+
             @Override public void onPageFinished(WebView view, String url) {
-                if (stopped || rendering) return;
+                if (result.isDone() || rendering) return;
                 rendering = true;
-                render();
+                view.postVisualStateCallback(1, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long id) {
+                        if (result.isDone() || cancelled) return;
+                        if (request.pdf) renderPage(0);
+                        else renderPNG();
+                    }
+                });
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
-                fail("Snapshot loading failed");
+                if (request.isForMainFrame()) fail("Snapshot loading failed");
+            }
+
+            @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                fail("Snapshot renderer terminated");
+                return true;
             }
         });
-        web = created;
         // The viewport must stay inside a live hierarchy; it is inserted under the app content.
         FrameLayout container = new FrameLayout(owner.getContext());
-        container.setVisibility(View.INVISIBLE);
-        container.addView(created, new FrameLayout.LayoutParams(request.width, Math.min(512, request.height)));
-        if (owner.getParent() instanceof ViewGroup) {
-            ViewGroup parent = (ViewGroup) owner.getParent();
-            parent.addView(container, 0, new ViewGroup.LayoutParams(1, 1));
-        }
         host = container;
+        container.setTranslationX(-request.width - 1f);
+        container.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        container.addView(created, new FrameLayout.LayoutParams(request.width, request.height));
+        ((ViewGroup) owner).addView(container, new ViewGroup.LayoutParams(request.width, request.height));
+        container.measure(View.MeasureSpec.makeMeasureSpec(request.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(request.height, View.MeasureSpec.EXACTLY));
+        container.layout(0, 0, request.width, request.height);
         created.loadDataWithBaseURL(null, request.document(), "text/html", "utf-8", null);
-        return result;
     }
 
-    private void render() {
-        if (stopped) return;
-        if (request.pdf) {
-            fail("PDF export is unavailable on Android");
-            return;
-        }
-        WebView target = web;
-        if (target == null) {
-            fail("Snapshot renderer terminated");
-            return;
-        }
-        Bitmap bitmap;
+    private void renderPNG() {
+        Bitmap bitmap = null;
         try {
             bitmap = Bitmap.createBitmap(request.imageWidth(), request.imageHeight(), Bitmap.Config.ARGB_8888);
-        } catch (OutOfMemoryError tooLarge) {
-            fail("Could not allocate image output");
-            return;
+            Canvas canvas = new Canvas(bitmap);
+            canvas.drawColor(Color.WHITE);
+            canvas.scale(IMAGE_SCALE, IMAGE_SCALE);
+            web.draw(canvas);
+            progress.stage("rendering", request.height, request.height);
+            succeed(new Snapshot(bitmap, null));
+        } catch (RuntimeException | OutOfMemoryError error) {
+            if (bitmap != null) bitmap.recycle();
+            fail("Could not render the complete image");
         }
-        Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.WHITE);
-        try {
-            int y = 0;
-            while (y < request.height && !stopped) {
-                int tile = Math.min(512, request.height - y);
-                target.scrollTo(0, y);
-                target.measure(
-                        View.MeasureSpec.makeMeasureSpec(request.width, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(tile, View.MeasureSpec.EXACTLY));
-                target.layout(0, 0, request.width, tile);
-                canvas.save();
-                canvas.translate(0, (float) y * IMAGE_SCALE);
-                canvas.scale(IMAGE_SCALE, IMAGE_SCALE);
-                target.draw(canvas);
-                canvas.restore();
-                y += tile;
-                progress.stage("rendering", y, request.height);
-            }
-        } catch (RuntimeException failure) {
-            fail("Could not capture snapshot tile");
-            return;
-        }
-        progress.stage("encoding", null, null);
-        File output = output();
-        try (FileOutputStream stream = new FileOutputStream(output)) {
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                fail("Could not encode image");
-                return;
-            }
-            stream.getFD().sync();
-        } catch (Exception failure) {
-            fail("Could not encode image");
-            return;
-        } finally {
-            bitmap.recycle();
-        }
-        if (stopped) {
-            ResourceBridge.deleteTree(output.getParentFile());
-            return;
-        }
-        main.post(() -> succeed(output));
     }
 
-    private void succeed(File output) {
-        if (stopped) return;
-        stopped = true;
+    private void renderPage(int index) {
+        if (result.isDone() || cancelled) return;
+        int pages = request.pageCount();
+        try {
+            if (document == null) document = new PdfDocument();
+            PdfDocument.Page page = document.startPage(new PdfDocument.PageInfo.Builder(
+                    request.pageWidth(), request.pageHeight(), index + 1).create());
+            try {
+                Canvas canvas = page.getCanvas();
+                canvas.drawColor(Color.WHITE);
+                int contentHeight = request.pageHeight() - 48;
+                float scale = request.pdfScale();
+                canvas.translate(24, 24);
+                canvas.clipRect(0, 0, request.pageWidth() - 48, contentHeight);
+                canvas.scale(scale, scale);
+                canvas.translate(0, -index * contentHeight / scale);
+                web.draw(canvas);
+            } finally {
+                document.finishPage(page);
+            }
+            progress.stage("rendering", index + 1, pages);
+        } catch (RuntimeException | OutOfMemoryError error) {
+            fail("Could not render the PDF page");
+            return;
+        }
+        if (index + 1 < pages) {
+            main.post(() -> renderPage(index + 1));
+            return;
+        }
+        PdfDocument finished = document;
+        document = null;
+        succeed(new Snapshot(null, finished));
+    }
+
+    private void succeed(Snapshot snapshot) {
         dispose();
-        result.complete(output);
+        if (!result.complete(snapshot)) snapshot.close();
     }
 
     private void fail(String message) {
-        main.post(() -> {
-            if (stopped) return;
-            stopped = true;
-            dispose();
-            result.completeExceptionally(new Failure("EXPORT_RENDER_FAILED", message));
-        });
+        if (result.isDone()) return;
+        dispose();
+        result.completeExceptionally(new Failure("EXPORT_RENDER_FAILED", message));
     }
 
     void cancel() {
-        stopped = true;
+        cancelled = true;
         main.post(() -> {
             dispose();
-            result.completeExceptionally(new Failure("EXPORT_RENDER_FAILED", "cancelled"));
+            result.completeExceptionally(new Failure("EXPORT_ABORTED", "Export cancelled"));
         });
     }
 
@@ -295,6 +344,7 @@ final class YuriViewExportRenderer {
         if (closing != null) {
             closing.stopLoading();
             closing.setWebViewClient(new WebViewClient());
+            if (closing.getParent() instanceof ViewGroup) ((ViewGroup) closing.getParent()).removeView(closing);
             closing.destroy();
         }
         FrameLayout container = host;
@@ -302,5 +352,6 @@ final class YuriViewExportRenderer {
         if (container != null && container.getParent() instanceof ViewGroup) {
             ((ViewGroup) container.getParent()).removeView(container);
         }
+        if (document != null) { document.close(); document = null; }
     }
 }

@@ -24,7 +24,7 @@
 | `setup-tour-progress.ts` / `setup-tour-application.test.ts` | Host 分区的普通 Storage step/dismissed、实际 application 命令/返回/精确关闭与 reopen 回归 |
 | `application.tsx` | `projectSearchCommands` 显式 `setup-tour` 命令、实际焦点目录、单 NavStack 路由、确认 foreground operation 恢复、README 安全路由与豆包 recognition adapter |
 
-原生声明当前没有独立 `Form` 组件。表单复用 NSH 现有 `SettingsGroup`、`SettingsInput`、`SettingsChoice`，不是 HTML Form/WebView。NSH `Button` 用受支持的 `selected` 表达可访问选择状态，不使用不支持的 `accessibilityState`、cast 或忽略类型检查。
+表单复用 NSH 的 `SettingsGroup`、`SettingsRow`、`SettingsTextInput` 和 `SettingsSelect`。NSH `Button` 用 `selected` 表达可访问选择状态。
 
 ## main 最小装配接口
 

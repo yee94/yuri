@@ -11,6 +11,7 @@ import type { NativeMessageStreamTransport } from './runtime';
 import { editorWeekPreference, type EditorWeekPreference } from './features-calendar';
 import { nativePadding } from './native-density';
 import type { NativeFontState } from './native-font-projection';
+import { settingsObject } from './settings-protocol';
 // Structurally matches Web TimeFormatPreference without pulling its React/store type-check graph into NSH.
 export type NativeTimeFormatPreference = 'auto' | '12h' | '24h';
 
@@ -32,7 +33,6 @@ export type NativeAppearance = {
   collapsibleUserMessages: boolean | null;
   chatRenderMode: 'sorted' | 'live';
   activityRenderMode: 'collapsed' | 'summary';
-  showReasoningTraces: boolean;
   sessionGoalEnabled: boolean | null;
   showAssistantTps: boolean | null;
   showTurnChangedFiles: boolean | null;
@@ -183,7 +183,6 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
     collapsibleUserMessages: settings.collapsibleUserMessages === undefined ? true : typeof settings.collapsibleUserMessages === 'boolean' ? settings.collapsibleUserMessages : null,
     chatRenderMode: settings.chatRenderMode === 'live' ? 'live' : 'sorted',
     activityRenderMode: settings.activityRenderMode === 'summary' ? 'summary' : 'collapsed',
-    showReasoningTraces: settings.showReasoningTraces !== false,
     sessionGoalEnabled: enabledPreference(settings.sessionGoalEnabled),
     showAssistantTps: enabledPreference(settings.showAssistantTps),
     showTurnChangedFiles: enabledPreference(settings.showTurnChangedFiles),
@@ -232,6 +231,7 @@ export function createNativeAppearanceSync(deps: {
   reset: (scope: AppearanceScope | null) => Promise<number>;
   apply: (scope: AppearanceScope, revision: number, appearance: NativeAppearance) => Promise<Pick<AppliedNativeAppearance, 'uiFontFamily' | 'monoFontFamily' | 'assistantFontFamilies' | 'unsupportedFonts' | 'systemColorScheme'> & NativeFontState>;
   changed: (value: AppliedNativeAppearance | null) => void;
+  reasoningChanged?: (enabled: boolean) => void;
   failed: (message: string) => void;
 }) {
   let generation = 0;
@@ -245,6 +245,7 @@ export function createNativeAppearanceSync(deps: {
   let readers = { readSettings: deps.readSettings, readThemes: deps.readThemes };
   function setScope(next: AppearanceScope | null) {
     generation++; scope = next; flight = undefined; signature = ''; resetFailed = false; paused = false;
+    deps.reasoningChanged?.(false);
     value = null; deps.changed(null); deps.failed('');
     const captured = generation;
     revision = deps.reset(next);
@@ -293,11 +294,13 @@ export function createNativeAppearanceSync(deps: {
     }
     const captured = generation, selected = scope, reset = revision, selectedReaders = readers;
     const current = () => captured === generation;
-    const pending = (async () => {
+    const pending = Promise.resolve().then(async () => {
       try {
-        const nativeRevision = await reset;
         if (!current()) return;
-        const settings = await selectedReaders.readSettings();
+        const settings = settingsObject(await selectedReaders.readSettings());
+        if (!current()) return;
+        deps.reasoningChanged?.(settings.showReasoningTraces === undefined || settings.showReasoningTraces === true);
+        const nativeRevision = await reset;
         if (!current()) return;
         const appearance = await appearanceFromSettings(settings, selectedReaders.readThemes);
         if (!current()) return;
@@ -312,7 +315,7 @@ export function createNativeAppearanceSync(deps: {
       } catch (error) {
         if (current()) deps.failed(error instanceof Error ? error.message : 'Native appearance sync failed');
       } finally { if (current()) flight = undefined; }
-    })();
+    });
     flight = pending;
     return pending;
   }

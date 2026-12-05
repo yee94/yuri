@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
@@ -8,7 +7,9 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 const directory = path.dirname(fileURLToPath(import.meta.url));
 let temporary: string, fixture: string, largeFixture: string;
 beforeAll(() => {
-  temporary = mkdtempSync(path.join(tmpdir(), 'nsh-model-picker-'));
+  const scratch = path.join(directory, '.nsh');
+  mkdirSync(scratch, { recursive: true });
+  temporary = mkdtempSync(path.join(scratch, 'model-picker-test-'));
   fixture = path.join(temporary, 'host.js');
   // NSH's headless host is one self-contained entry, without URL or module-loader APIs.
   writeFileSync(fixture, `export function createHost() {
@@ -104,6 +105,38 @@ test('native sheet navigates provider sections, disables the rail during flat se
     'await app.waitFor("id:model-fixture-current");',
     'expect(app.accessibility("id:model-rail-all").selected).toBe(true);',
   ]);
+}, 75_000);
+test('Android model rows use smaller text and less vertical space than iOS', () => {
+  const script = path.join(temporary, 'model-row-layout.test.ts');
+  writeFileSync(script, `import { expect, open, test } from 'nsh/test';
+test('Android model row density', async () => {
+  const entry = ${JSON.stringify(path.join(directory, 'chat-models-fixture.tsx'))};
+  async function measure(platform: 'android' | 'ios') {
+    const app = await open(entry, { platform });
+    try {
+      await app.press('id:open-model');
+      const providerRow = 'id:model-provider-group-fixture >> id:model-fixture-current';
+      const recentRow = 'id:model-recents >> id:model-other-second';
+      await app.waitFor(providerRow);
+      await app.waitFor(recentRow);
+      return {
+        providerRowHeight: app.layout(providerRow)?.height,
+        recentRowHeight: app.layout(recentRow)?.height,
+        title: app.spanStyle(providerRow + ' >> text:Current native model')?.fontSize,
+        context: app.spanStyle(providerRow + ' >> text:400k ctx')?.fontSize,
+      };
+    } finally { app.dispose(); }
+  }
+  const ios = await measure('ios');
+  const android = await measure('android');
+  expect(android.providerRowHeight).toBeLessThan(ios.providerRowHeight!);
+  expect(android.recentRowHeight).toBeLessThan(ios.recentRowHeight!);
+  expect(android.title).toBeLessThan(ios.title!);
+  expect(android.context).toBeLessThan(ios.context!);
+});`);
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 60_000 });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 test('a 400-model catalog mounts only the rows near the viewport when opened, jumped, scrolled and searched', () => {
   run([

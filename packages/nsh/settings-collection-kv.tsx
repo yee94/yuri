@@ -4,7 +4,7 @@ import { NativeSheet } from './native-sheet';
 import { t } from './i18n';
 import type { Row } from './model';
 import { mergeCollectionEnv } from './settings-collection-operations';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsAction, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsAction, settingsCanvasStyle, settingsPageContent } from './settings-controls';
 
 /** Secrets stay in this ephemeral Sheet draft. Cancel never publishes to the parent. */
 export function SettingsCollectionKV(props: { value: Row; headers?: boolean; disabled: boolean; current: () => boolean; onChange: (value: Row) => void }) {
@@ -24,7 +24,7 @@ export function SettingsCollectionKV(props: { value: Row; headers?: boolean; dis
       onLabelPress={() => { if (!props.current() || props.disabled) return; entries.set(seed(props.value)); error.set(''); generation++; open.set(true); }}>
       <SettingsValue numeric>{Object.keys(props.value).length}</SettingsValue>
     </SettingsRow></SettingsGroup>
-    <NativeSheet open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open) close(); }} onClose={() => { entries.set([]); error.set(''); }} popupClass="bg-background" detents={[.72, .98]}>
+    <NativeSheet open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open) close(); }} onClose={() => { entries.set([]); error.set(''); }} popupStyle={settingsCanvasStyle()} detents={[.72, .98]}>
       <SettingsEditorSheetHeader title={label} onClose={close} actions={<SettingsConfirmButton label={t('settings.common.actions.saveChanges')}
         disabled={props.disabled} onPress={() => { if (!props.current() || props.disabled) return; try { props.onChange(snapshot()); close(); } catch { error.set(t('assistants.state.invalidConfiguration')); } }} />} />
       <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="always">

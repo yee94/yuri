@@ -1,6 +1,5 @@
 import { cleanup, computed, effect, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
-import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { VOLCENGINE_TTS_RESOURCES, VOLCENGINE_TTS_VOICES } from '../ui/src/lib/voice/volcengine-catalog';
 import { t } from './i18n';
@@ -8,7 +7,7 @@ import type { SettingsCallbacks } from './settings';
 import { SettingsBasics } from './settings-basics';
 import { SettingsIntegration } from './settings-integration';
 import { SettingsProviders } from './settings-providers';
-import { createSettingsHeader, SettingsConfirmButton, SettingsChoice, SettingsGroup, SettingsInput, settingsAction, settingsPageLifetime, type SettingsHostOperation } from './settings-controls';
+import { createSettingsHeader, SettingsConfirmButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPalette, type SettingsHostOperation } from './settings-controls';
 import { createSetupTourDoubao, setupTourASRResources } from './setup-tour-voice';
 import type { SetupTourDetail } from './setup-tour';
 import type { SettingsVoiceConfirmationState } from './settings-voice-confirm';
@@ -24,9 +23,9 @@ export function NativeSetupTourDetailPage(props: SettingsCallbacks & {
   const detail = props.detail;
   const header = createSettingsHeader();
   const title = () => detail.kind === 'provider' ? t('tour.models') : t(detail.section === 'asr' ? 'tour.configureInput' : 'tour.configureReadAloud');
-  return <NavPage title={title()} headerBackTitle="" overlayContent class="flex-1 bg-background" headerRight={header.render()}>
+  return <NavPage title={title()} headerBackTitle="" overlayContent class="flex-1" style={header.canvasStyle()} fadeColor={header.fadeColor()} headerRight={header.render()}>
     <If when={detail.kind === 'provider' && !!detail.providerID}>
-      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><SettingsIntegration integrationID={detail.kind === 'provider' ? detail.providerID || '' : ''} directory={props.directory} disabled={!props.active} />
+      <Scroll class="flex-1" contentStyle={settingsPageContent()}><SettingsIntegration integrationID={detail.kind === 'provider' ? detail.providerID || '' : ''} directory={props.directory} disabled={!props.active} />
         <Button class={settingsAction} disabled={!props.active} onPress={() => props.onOpen({ page: 'providers', directory: props.directory })}><Text class="text-foreground">{t('settings.page.providers.title')}</Text></Button>
       </Scroll>
     </If>
@@ -83,27 +82,41 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
     if (disabled()) return;
     await life.perform(async () => { if (!(await openUrl('https://console.volcengine.com/speech/new')).opened) throw new Error(t('tour.operationFailed')); });
   }
-  return <NavPage testID="setup-tour-doubao-page" title={t('tour.configureVoice')} headerBackTitle="" overlayContent popOnBack={false} onBackPress={() => { void back(); }} class="flex-1 bg-background"
-    headerRight={<SettingsConfirmButton inNavigationBar testID="setup-tour-voice-save" label={t('settings.common.actions.saveChanges')} disabled={disabled()} onPress={() => { void save(); }} />}>
-    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
-      <If when={!!life.error()}><Text class="text-sm text-destructive">{life.error()}</Text><Button class={settingsAction} disabled={life.busy() || !active()} onPress={() => { if (ready()) void save(); else void life.perform(() => voice.load()); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-      <If when={ready()}><SettingsGroup title={t('settings.voice.volcengine.name')}>
-        <SettingsInput testID="setup-tour-voice-key" title={t('settings.voice.page.field.apiKey')} value={value('apiKey')} masked disabled={disabled()} onChange={next => voice.update('apiKey', next)} />
-        <Text class="text-xs text-muted-foreground">{t('settings.voice.volcengine.keyHelp')}</Text>
-        <If when={ready() && voice.configured()}><Text class="text-xs text-muted-foreground">{t('tour.saved')}</Text></If>
-        <Button class={settingsAction} disabled={disabled()} onPress={() => { void consoleLink(); }}><Text class="text-foreground">{t('settings.voice.volcengine.openLink')}</Text></Button>
-        <SettingsChoice title={t('settings.voice.volcengine.resource')} value={customResource() || !VOLCENGINE_TTS_RESOURCES.some(item => item.value === value('resourceId')) ? '$custom' : value('resourceId')} disabled={disabled()} items={[...VOLCENGINE_TTS_RESOURCES.map(item => ({ value: item.value, title: item.label })), { value: '$custom', title: t('settings.voice.volcengine.custom') }]} onChange={next => { customResource.set(next === '$custom'); if (next !== '$custom') voice.update('resourceId', next); }} />
-        <If when={customResource() || !VOLCENGINE_TTS_RESOURCES.some(item => item.value === value('resourceId'))}><SettingsInput title={t('settings.voice.volcengine.resource')} value={value('resourceId')} disabled={disabled()} onChange={next => voice.update('resourceId', next)} /></If>
-        <SettingsChoice title={t('settings.voice.volcengine.speaker')} value={customVoice() || value('resourceId') !== 'seed-tts-2.0' || !VOLCENGINE_TTS_VOICES.some(item => item.value === value('voice')) ? '$custom' : value('voice')} disabled={disabled()} items={[...(value('resourceId') === 'seed-tts-2.0' ? VOLCENGINE_TTS_VOICES.map(item => ({ value: item.value, title: item.label })) : []), { value: '$custom', title: t('settings.voice.volcengine.custom') }]} onChange={next => { customVoice.set(next === '$custom'); if (next !== '$custom') voice.update('voice', next); }} />
-        <If when={customVoice() || value('resourceId') !== 'seed-tts-2.0' || !VOLCENGINE_TTS_VOICES.some(item => item.value === value('voice'))}><SettingsInput title={t('settings.voice.volcengine.speaker')} value={value('voice')} disabled={disabled()} onChange={next => voice.update('voice', next)} /></If>
-        <SettingsChoice title={t('settings.voice.volcengine.asrResource')} value={value('asrResourceId')} disabled={disabled()} items={[...setupTourASRResources, ...(!setupTourASRResources.some(item => item.value === value('asrResourceId')) && value('asrResourceId') ? [{ value: value('asrResourceId'), title: value('asrResourceId') }] : [])]} onChange={next => voice.update('asrResourceId', next)} />
-        <Text class="text-xs text-muted-foreground">{t(value('asrResourceId').endsWith('.duration') ? 'settings.voice.volcengine.durationHelp' : 'settings.voice.volcengine.concurrentHelp')}</Text>
-        <SettingsInput title={t('settings.voice.volcengine.asrContext')} multiline value={value('asrContext')} disabled={disabled()} onChange={next => voice.update('asrContext', next)} />
-        <Text class="text-xs text-muted-foreground">{t('settings.voice.volcengine.asrContextHelp')}</Text>
+  const customTTSResource = () => customResource() || !VOLCENGINE_TTS_RESOURCES.some(item => item.value === value('resourceId'));
+  const customTTSSpeaker = () => customVoice() || value('resourceId') !== 'seed-tts-2.0' || !VOLCENGINE_TTS_VOICES.some(item => item.value === value('voice'));
+  const retryLoad = () => !ready() && !!life.error();
+  return <NavPage testID="setup-tour-doubao-page" title={t('tour.configureVoice')} headerBackTitle="" overlayContent popOnBack={false} onBackPress={() => { void back(); }}
+    class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}
+    headerRight={<SettingsConfirmButton inNavigationBar testID="setup-tour-voice-save" status={life.busy() ? 'saving' : undefined}
+      label={t(retryLoad() ? 'settings.voice.volcengine.retry' : 'settings.common.actions.saveChanges')} icon={retryLoad() ? 'refresh' : 'check'}
+      disabled={!active() || (!ready() && !retryLoad())} onPress={() => { if (retryLoad()) void life.perform(() => voice.load()); else void save(); }} />}>
+    <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
+      <If when={ready()}><SettingsGroup label={t('settings.voice.volcengine.name')} description={t('settings.voice.volcengine.asrContextHelp')}>
+        <SettingsRow label={t('settings.voice.page.field.apiKey')} description={voice.configured() ? t('tour.saved') : undefined}>
+          <SettingsTextInput testID="setup-tour-voice-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={value('apiKey')} masked autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={next => voice.update('apiKey', next)} />
+        </SettingsRow>
+        <SettingsRow separated layout="stacked" description={t('settings.voice.volcengine.keyHelp')}>
+          <View class="items-end"><Button class={settingsAction} disabled={disabled()} onPress={() => { void consoleLink(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.openLink')}</Text></Button></View>
+        </SettingsRow>
+        <SettingsRow label={t('settings.voice.volcengine.resource')} separated>
+          <SettingsSelect label={t('settings.voice.volcengine.resource')} value={customTTSResource() ? '$custom' : value('resourceId')} disabled={disabled()} searchable items={[...VOLCENGINE_TTS_RESOURCES.map(item => ({ value: item.value, title: item.label })), { value: '$custom', title: t('settings.voice.volcengine.custom') }]} onChange={next => { customResource.set(next === '$custom'); if (next !== '$custom') voice.update('resourceId', next); }} />
+        </SettingsRow>
+        <If when={customTTSResource()}><SettingsRow separated><SettingsTextInput fullWidth accessibilityLabel={t('settings.voice.volcengine.resource')} value={value('resourceId')} disabled={disabled()} autoCapitalize="none" autoCorrect={false} onChange={next => voice.update('resourceId', next)} /></SettingsRow></If>
+        <SettingsRow label={t('settings.voice.volcengine.speaker')} separated>
+          <SettingsSelect label={t('settings.voice.volcengine.speaker')} value={customTTSSpeaker() ? '$custom' : value('voice')} disabled={disabled()} searchable items={[...(value('resourceId') === 'seed-tts-2.0' ? VOLCENGINE_TTS_VOICES.map(item => ({ value: item.value, title: item.label })) : []), { value: '$custom', title: t('settings.voice.volcengine.custom') }]} onChange={next => { customVoice.set(next === '$custom'); if (next !== '$custom') voice.update('voice', next); }} />
+        </SettingsRow>
+        <If when={customTTSSpeaker()}><SettingsRow separated><SettingsTextInput fullWidth accessibilityLabel={t('settings.voice.volcengine.speaker')} value={value('voice')} disabled={disabled()} autoCapitalize="none" autoCorrect={false} onChange={next => voice.update('voice', next)} /></SettingsRow></If>
+        <SettingsRow label={t('settings.voice.volcengine.asrResource')} description={t(value('asrResourceId').endsWith('.duration') ? 'settings.voice.volcengine.durationHelp' : 'settings.voice.volcengine.concurrentHelp')} separated>
+          <SettingsSelect label={t('settings.voice.volcengine.asrResource')} value={value('asrResourceId')} disabled={disabled()} searchable items={[...setupTourASRResources, ...(!setupTourASRResources.some(item => item.value === value('asrResourceId')) && value('asrResourceId') ? [{ value: value('asrResourceId'), title: value('asrResourceId') }] : [])]} onChange={next => voice.update('asrResourceId', next)} />
+        </SettingsRow>
+        <SettingsRow layout="stacked" label={t('settings.voice.volcengine.asrContext')} separated>
+          <SettingsTextInput accessibilityLabel={t('settings.voice.volcengine.asrContext')} multiline value={value('asrContext')} disabled={disabled()} onChange={next => voice.update('asrContext', next)} />
+        </SettingsRow>
       </SettingsGroup></If>
       <If when={ready() && props.asrReady !== false}><SettingsVoiceTests tts asr active={active()} current={life.current} disabled={disabled()} dirty={Object.keys(state().changes).length > 0} draftRevision={state().draftRevision} confirm={confirm} asrAdapter={props.asrAdapter} /></If>
       <Text class="text-xs text-muted-foreground">{t('tour.voiceQuota')}</Text>
     </Scroll>
+    <SettingsFeedback state={life} />
     <View class="flex-row flex-wrap gap-2 p-4" style={{ glassEffect: 'regular' }}>
       <Button class={settingsAction} disabled={disabled()} onPress={() => { void back(); }}><Text class="text-foreground">{t('tour.later')}</Text></Button>
     </View>

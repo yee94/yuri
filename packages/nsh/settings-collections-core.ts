@@ -84,3 +84,23 @@ export function nativeMcpImport(source: string, currentName: string, create: boo
     oauth, timeout: remote && parsed.timeout ? Number(parsed.timeout) : null, enabled: parsed.enabled,
   } };
 }
+
+const PLUGIN_FILENAME_PATTERN = /^[a-z0-9][a-z0-9-_.]*\.(js|ts|mjs|cjs)$/;
+export function nativePluginFileNameValid(value: string): boolean {
+  return PLUGIN_FILENAME_PATTERN.test(value.trim());
+}
+export function parseNativePluginOptions(raw: string): { ok: true; value?: Row } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false };
+    return { ok: true, value: parsed as Row };
+  } catch {
+    return { ok: false };
+  }
+}
+export function stringifyNativePluginOptions(options: unknown): string {
+  if (!options || typeof options !== 'object' || Array.isArray(options) || !Object.keys(options).length) return '';
+  return JSON.stringify(options, null, 2);
+}

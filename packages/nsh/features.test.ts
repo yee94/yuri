@@ -164,9 +164,9 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
   it('Goal can be disabled and is saved false, with write invalidation before refresh', async () => {
     const f = featureFixture({ item }); const root = f.element('task'); await settle();
     const goal = f.find(root, node => node.props.testID === 'features-goal');
-    expect(goal.type).toBe('MobileSwitch');
+    expect(goal.type).toBe('SettingsToggleRow');
     expect(goal.props.checked).toBe(true);
-    (goal.props.onChange as (event: { checked: boolean }) => void)({ checked: false });
+    (goal.props.onChange as (checked: boolean) => void)(false);
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(record(record(f.calls.find(call => call.method === 'PATCH')?.body).task).execution).toMatchObject({ goalEnabled: false });
     expect(f.order.indexOf('invalidate')).toBeLessThan(f.order.indexOf('refresh')); expect(f.done()).toBe(1);
@@ -305,7 +305,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
       return call.path.startsWith('/api/agent') ? [] : { schemaVersion: 1, providers: [] };
     } });
     const root = f.element('task'); await settle();
-    (f.find(root, node => node.props.testID === 'features-goal').props.onChange as (event: { checked: boolean }) => void)({ checked: false });
+    (f.find(root, node => node.props.testID === 'features-goal').props.onChange as (checked: boolean) => void)(false);
     const save = (root.props.headerRight as { props: { onPress: () => void } }).props.onPress;
     save(); await settle(); save(); await settle();
     expect(f.done()).toBe(1); expect(f.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
@@ -361,8 +361,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
     const f = featureFixture({ item });
     const root = f.element('task'); await settle();
     const sheet = f.find(root, node => node.type === 'NativeSheet');
-    expect(sheet.props.popupClass).toBe('bg-background');
-    expect(sheet.props.popupStyle).toBeUndefined();
+    expect(sheet.props.popupStyle).toEqual({ backgroundColor: 'settings-canvas' });
     expect(sheet.props.detents).toEqual([.72, .98]);
     expect(sheet.children).not.toHaveLength(0);
   });
@@ -422,7 +421,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
       return call.path.startsWith('/api/agent') ? [] : call.path.includes('/catalog/') ? { schemaVersion: 1, providers: [] } : {};
     } });
     const page = first.element('task'); await settle();
-    (first.find(page, node => node.props.testID === 'features-task-name').props.onChange as (event: { value: string }) => void)({ value: 'Durable task' });
+    (first.find(page, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('Durable task');
     (first.find(page, node => node.type === 'TaskEditorPrompt').props.onChange as (value: string) => void)('Durable prompt');
     (first.header(page, 'features-task-save').props.onPress as () => void)(); await settle(); first.unmount(); await settle();
     const next = featureFixture({ receipts, request: async call => call.path.endsWith('/scheduled-tasks') ? { tasks: [stored] } : call.path.startsWith('/api/agent') ? [] : call.path.includes('/catalog/') ? { schemaVersion: 1, providers: [] } : {} });
@@ -496,7 +495,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(f.calls.find(call => call.method === 'PATCH')?.body).toMatchObject({ name: 'Unsaved' });
     const other = featureFixture({ item }); const task = other.element('task'); await settle();
-    (other.find(task, node => node.props.testID === 'features-task-name').props.onChange as (event: { value: string }) => void)({ value: 'Draft' });
+    (other.find(task, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('Draft');
     other.setAnswer('discard'); (other.find(task, node => node.props.testID === 'features-task-cancel').props.onPress as () => void)(); await settle();
     expect(other.done()).toBe(1); expect(other.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
@@ -508,7 +507,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
     } }); const root = f.element('task'); await settle(); const save = (root.props.headerRight as { props: { onPress: () => void } }).props.onPress;
     save(); await settle(); expect(f.state(root).committed()).toBe(true); expect(f.state(root).notice()).toContain('SYNC_PENDING'); expect(f.done()).toBe(0);
     save(); await settle(); expect(f.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
-    await f.state(root).perform(f.state(root).finish, true); expect(f.done()).toBe(1);
+    expect(f.done()).toBe(1);
   });
 
   it('failed save retains editability and draft; stale Host cannot accept a completion', async () => {

@@ -5,7 +5,7 @@ import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { bindRawRequest } from './runtime';
 import { app, captureHostOperation, epoch } from './state';
-import { SettingsConfirmButton, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsOperationLifetime, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsCanvasStyle, settingsOperationLifetime, settingsPageContent, settingsPalette } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createQuotaCredentials, quotaCredentialFields, quotaCredentialResponse, type QuotaCredentialAction, type QuotaCredentialField, type QuotaCredentialProvider, type QuotaCredentialsDependencies, type QuotaCredentialsState } from './settings-quota-credentials-core';
 
@@ -109,7 +109,7 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
       props.onSaved?.(result.status, action); props.onBack();
     }
   }
-  return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={false} onBackPress={close}
+  return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas} popOnBack={false} onBackPress={close}
     headerRight={<If when={state().open}><SettingsConfirmButton inNavigationBar testID="quota-form-save" label={t('settings.providers.page.openCodeGo.save')} disabled={blocked()} onPress={() => { void perform('save'); }} /></If>}>
     <Scroll class="flex-1" contentStyle={settingsPageContent()}>
       <SettingsGroup description={t('settings.providers.quota.description')}>

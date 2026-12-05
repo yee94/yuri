@@ -1,7 +1,46 @@
+import type { GestureResponderEvent } from 'nsh';
 import { expect, test, vi } from 'vitest';
-import { createNativeChatChrome } from './chat-chrome';
+import { createComposerOutsideTap, createNativeChatChrome } from './chat-chrome';
 
 const frame = (distance: number, content = 5000, height = 700) => ({ offset: { y: content - height - distance }, contentSize: { height: content }, size: { height } });
+
+function touch(timestamp: number, pageX: number, count: number): GestureResponderEvent {
+  const point = { identifier: 1, pageX, pageY: 100, timestamp, coalesced: [] };
+  return { ...point, touches: Array.from({ length: count }, () => point) } as GestureResponderEvent;
+}
+
+test('an outside tap blurs the active composer once, on release', () => {
+  const blur = vi.fn();
+  const tap = createComposerOutsideTap(() => true, blur);
+  tap.onTouchStartCapture(touch(0, 50, 1));
+  expect(blur).not.toHaveBeenCalled();
+  tap.onTouchEndCapture(touch(100, 53, 0));
+  tap.onTouchEndCapture(touch(110, 53, 0));
+  expect(blur).toHaveBeenCalledTimes(1);
+});
+
+test('outside drags, holds, multitouch and cancelled or stale touches leave focus alone', () => {
+  const blur = vi.fn();
+  let active = true;
+  const tap = createComposerOutsideTap(() => active, blur);
+  const start = () => tap.onTouchStartCapture(touch(0, 50, 1));
+  const end = (timestamp = 100) => tap.onTouchEndCapture(touch(timestamp, 50, 0));
+  start();
+  tap.onTouchMoveCapture(touch(25, 70, 1));
+  end();
+  start();
+  end(500);
+  start();
+  tap.onTouchStartCapture(touch(20, 53, 2));
+  end();
+  start();
+  tap.onTouchCancelCapture();
+  end();
+  start();
+  active = false;
+  end();
+  expect(blur).not.toHaveBeenCalled();
+});
 
 test('reading history hides the header and accessories until the List returns to latest', () => {
   const publish = vi.fn();

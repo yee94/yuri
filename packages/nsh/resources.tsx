@@ -1,5 +1,5 @@
-import { cleanup, computed, effect, host, lifecycle, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef, type ScrollRef } from 'nsh';
-import { Button, Editor, Input } from 'nsh/base';
+import { cleanup, computed, effect, host, lifecycle, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
+import { Button, Editor, Input, type EditorProps, type EditorRef } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
 import { NativeMessageText } from './message-text';
@@ -330,15 +330,6 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   let htmlController: ResourceHtmlViewerController | undefined;
   const presentationKey = (owner?: ResourceHtmlDialog) => owner ? `${viewerOwner}_${owner.generation}` : undefined;
   const html = () => !!webPreview && !remote && /\.html?$/i.test(name());
-  let lineList: ListRef | undefined, revealedTarget = '';
-  const lines = computed(() => content()?.kind === 'text' && targetLine() !== undefined ? (content()?.text ?? '').split('\n') : []);
-  const targetIndex = () => { const line = targetLine(); return line !== undefined && Number.isInteger(line) && line > 0 && line <= lines().length ? line - 1 : -1; };
-  function revealLine() {
-    const index = targetIndex(), key = `${sourceKey()}:${content()?.lease}:${index}`;
-    if (index < 0 || !lineList || key === revealedTarget) return;
-    lineList.scrollToIndex({ index, animated: false, viewPosition: .25 });
-    revealedTarget = key;
-  }
   const fence = resourceFence(epoch);
   let disposed = false, readAuthority = true, retirement: Promise<void> | undefined, retired = false;
   const mediaActive = signal(true);
@@ -628,16 +619,9 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     {error() && !blockingReadError() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
     {usesGuiPreview() && guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
-  const codeStyle = computed(() => nativeChatTextStyle('code'));
-  const codeLineHeight = () => 20 * codeStyle().fontSize / 13;
-  const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={
-    <If when={rich()} else={<Editor testID="resource-source-editor" class="flex-1 bg-background"
-      value={content()?.text ?? ''} language={name()} readOnly lineNumbers softWrap
-      folding={false} activeLine={false} indentGuides={false} completion={false}
-      scrollBeyondLastLine={false}
-      fontFamily={codeStyle().fontFamily} fontSize={codeStyle().fontSize} lineHeight={codeLineHeight()}
-      classes={{ content: 'p-0', gutter: 'py-0', lineNumber: 'text-muted-foreground' }}
-      accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4"
+  const renderSource = () => content()?.kind === 'text' ? <If when={rich()} else={
+    <ResourceSourceEditor value={content()?.text ?? ''} name={name()} targetLine={targetLine()} />
+  }><View class="flex-1"><Scroll class="flex-1" contentClass="p-4"
     ref={speechFollow ? value => speechScroll.set(value) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause}
     onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
     <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()}
@@ -670,10 +654,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       else if (resourceWebPreviewIntent({ directory: file.directory, href: event.url }).supported) void previewHTML(event.url);
     }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">
       {speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}
-    </View></If></View></If>}>
-      <If when={targetIndex() < 0}><Text class="text-muted-foreground">{t('diffView.actions.openFileAtFirstChangedLine')} · {t('common.unavailable')}</Text></If>
-      <List testID="resource-source-lines" class="flex-1" ref={value => { lineList = value; }} each={lines()} keyExtractor={(_, index) => String(index)} initialScrollIndex={Math.max(0, targetIndex())} onLayout={revealLine}>{(line, index) => <View selectable testID={`resource-line-${index() + 1}`} class={index() === targetIndex() ? 'flex-row gap-3 px-2 py-0.5 bg-accent' : 'flex-row gap-3 px-2 py-0.5'}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('code'), width: 48 }}>{index() + 1}</Text><Text class="flex-1 text-foreground" style={nativeChatTextStyle('code')}>{line() || ' '}</Text></View>}</List>
-    </If> : null;
+    </View></If></View></If> : null;
   const previewUnavailable = () => {
     const value = content();
     if (!value || contentSource !== sourceKey() || guiState().matched) return false;
@@ -742,6 +723,38 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       </If>
     </If>
   </View>;
+}
+
+function ResourceSourceEditor(props: { value: string; name: string; targetLine?: number }) {
+  const codeStyle = computed(() => nativeChatTextStyle('code'));
+  const target = computed(() => {
+    const line = props.targetLine;
+    if (line === undefined || !Number.isSafeInteger(line) || line < 1 || line > props.value.length + 1) return undefined;
+    if (props.value.split(/\r\n?|\n/, line).length === line) return { line: line - 1, column: 0 };
+  });
+  const decorations = computed(() => {
+    const position = target();
+    return position ? [{ range: { start: position, end: position }, lineClass: 'bg-accent' }] : [];
+  });
+  let editor: EditorRef | undefined;
+  let revealedLine: number | undefined;
+  const revealTarget: NonNullable<EditorProps['onScroll']> = ({ size }) => {
+    const position = target();
+    if (!editor || !position || position.line === revealedLine || size.height <= 0 || size.width <= 0) return;
+    revealedLine = position.line;
+    editor.revealPosition(position, true);
+  };
+
+  return <>
+    <If when={props.targetLine !== undefined && !target()}><Text class="text-muted-foreground">{t('diffView.actions.openFileAtFirstChangedLine')} · {t('common.unavailable')}</Text></If>
+    <Editor testID="resource-source-editor" class="flex-1 bg-background"
+      ref={value => { editor = value; }} onScroll={props.targetLine === undefined ? undefined : revealTarget}
+      value={props.value} language={props.name} readOnly lineNumbers softWrap decorations={decorations()}
+      folding={false} activeLine={false} indentGuides={false} completion={false} scrollBeyondLastLine={false}
+      fontFamily={codeStyle().fontFamily} fontSize={codeStyle().fontSize} lineHeight={20 * codeStyle().fontSize / 13}
+      classes={{ content: 'p-0', gutter: 'py-0', lineNumber: 'text-muted-foreground' }}
+      accessibilityLabel={props.name} />
+  </>;
 }
 
 export function resolveResourceLink(base: string, href: string, root: string): string | null {

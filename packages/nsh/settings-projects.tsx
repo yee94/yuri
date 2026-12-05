@@ -7,7 +7,7 @@ import { Icon } from './Icon';
 import { projectsFrom, record, text, type Row } from './model';
 import { app } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { createSettingsHeader, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { createSettingsHeader, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject, settingsRows } from './settings-protocol';
 import { settingsProjectColors, settingsProjectIcons, settingsProjectPatch } from './settings-projects-core';
 import { createProjectSettingsEditor, emptyProjectSettings, projectSettingsActionIcons, projectSettingsActionsValid, projectSettingsErrorKey, projectSettingsIdentityMatches, projectSettingsSetupEditable, type ProjectSettingsAction, type ProjectSettingsSection } from './project-settings';
@@ -385,7 +385,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
           <If when={showSectionFeedback('setup')}>{sectionFeedback('setup')}</If>
         </If>
       </SettingsGroup>
-      <Sheet open={!!iconPicker()} onOpenChange={event => { if (!event.open) iconPicker.set(null); }} popupClass="bg-card rounded-t-3xl p-5 gap-3">
+      <Sheet open={!!iconPicker()} onOpenChange={event => { if (!event.open) iconPicker.set(null); }} popupClass="rounded-t-3xl p-5 gap-3" popupStyle={settingsCanvasStyle()}>
         <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl border ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'border-foreground/30 bg-foreground/20' : 'border-foreground/12 bg-foreground/10 active:bg-foreground/20')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>
     </If>

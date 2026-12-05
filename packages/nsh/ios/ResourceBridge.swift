@@ -287,11 +287,14 @@ import NativeShell
     private var leaseObservers: [String: [UUID: () -> Void]] = [:]
     var makeSVGPreview: ((String, RuntimeHostScope) throws -> UIViewController)?
     private let folder: URL
+    private let imageCache: ResourceImageCache
     init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> ResourceTransport,
          captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)? = nil,
-         captureRemoteMedia: ((RuntimeHostScope, [String: Any], String) async throws -> (ResourceTransport, ResourceMediaSource.Read))? = nil) throws {
+         captureRemoteMedia: ((RuntimeHostScope, [String: Any], String) async throws -> (ResourceTransport, ResourceMediaSource.Read))? = nil,
+         imageCache: ResourceImageCache = ResourceImageCache(directory: ResourceImageCache.defaultDirectory())) throws {
         self.controller = controller; self.capture = capture; self.captureMedia = captureMedia
         self.captureRemoteMedia = captureRemoteMedia
+        self.imageCache = imageCache
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("resources-" + UUID().uuidString, isDirectory: true)
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
@@ -320,6 +323,23 @@ import NativeShell
                 if self.presented == key { await withCheckedContinuation { self.presentationWaiters.append($0) } }
             }; return true
         }
+        app.handle("resources.clearCache") { [weak self] _ async throws -> Any? in
+            guard let self else { throw CancellationError() }
+            try await self.clearImageCache()
+            return true
+        }
+    }
+    func retireAuthorization(connectionID: String, authorizationID: String) async throws {
+        let cache = imageCache
+        try await Task.detached(priority: .utility) {
+            try cache.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
+        }.value
+    }
+    func clearImageCache() async throws {
+        let cache = imageCache
+        try await Task.detached(priority: .utility) {
+            try cache.clearAll()
+        }.value
     }
     /// Call synchronously whenever RuntimeBridge changes/stops its selected Host, and on teardown.
     func invalidate() {
@@ -426,17 +446,50 @@ import NativeShell
             try Task.checkCancellation()
         }
         if let icon = request.projectIcon {
+            let iconPartition: (String, String)? = {
+                guard let cid = local.connectionID, let aid = local.authorizationID else { return nil }
+                return (cid, aid)
+            }()
+            let iconKey: String? = iconPartition.map { _ in
+                let remoteTag = icon.remote.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                return ResourceImageCache.entryKey(["projectIcon", icon.route, remoteTag])
+            }
+            if let (cid, aid) = iconPartition, let iconKey {
+                let cache = imageCache
+                if let cached = await Task.detached(priority: .userInitiated, operation: { cache.lookupProjectIcon(connectionID: cid, authorizationID: aid, key: iconKey) }).value,
+                   let image = try? ProjectIconResource.imageSource(status: 200, mime: cached.mime, data: cached.data) {
+                    try Task.checkCancellation()
+                    guard scope == generation, local.isCurrent() else { throw CancellationError() }
+                    return image
+                }
+            }
+            let cacheEpoch = imageCache.currentEpoch()
             if let remote = icon.remote {
                 guard let readRemoteIcon else { throw RuntimeHostScopeFailure.invalid }
                 let image = try await readRemoteIcon(request.expectedHost, remote, icon.route)
                 try Task.checkCancellation()
                 guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+                if let (cid, aid) = iconPartition, let iconKey,
+                   let comma = image.firstIndex(of: ","),
+                   let semicolon = image.firstIndex(of: ";"),
+                   image.hasPrefix("data:"),
+                   let bytes = Data(base64Encoded: String(image[image.index(after: comma)...])) {
+                    let mime = String(image[image.index(image.startIndex, offsetBy: 5)..<semicolon])
+                    let cache = imageCache
+                    Task.detached(priority: .utility) { cache.storeProjectIcon(connectionID: cid, authorizationID: aid, key: iconKey, mime: mime, data: bytes, maxBytes: ProjectIconResource.limit, expectedEpoch: cacheEpoch) }
+                }
                 return image
             }
             let reply = try await transport.read(icon.route, ProjectIconResource.limit)
             try Task.checkCancellation()
             guard scope == generation, transport.isCurrent() else { throw CancellationError() }
-            return try ProjectIconResource.imageSource(status: reply.status, mime: reply.mime, data: reply.data)
+            let image = try ProjectIconResource.imageSource(status: reply.status, mime: reply.mime, data: reply.data)
+            if let (cid, aid) = iconPartition, let iconKey {
+                let cache = imageCache
+                let mime = reply.mime, data = reply.data
+                Task.detached(priority: .utility) { cache.storeProjectIcon(connectionID: cid, authorizationID: aid, key: iconKey, mime: mime, data: data, maxBytes: ProjectIconResource.limit, expectedEpoch: cacheEpoch) }
+            }
+            return image
         }
         guard let path = request.path else { throw RuntimeHostScopeFailure.invalid }
         guard leases.count < 32 else { throw failure("打开文件过多，请关闭部分预览后重试") }
@@ -448,6 +501,72 @@ import NativeShell
             leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: "avkit",
                 asset: nil, sourcePath: nil, mime: media.mime, contact: nil, transport: nil, publicURL: publicURL)
             return ["kind": kind, "lease": key, "preview": "avkit", "size": 0]
+        }
+        let cachePartition: (String, String)? = {
+            guard let cid = transport.connectionID, let aid = transport.authorizationID else { return nil }
+            return (cid, aid)
+        }()
+        let isImmutablePromptAttachment: Bool = {
+            guard request.contact == nil, request.linkedMedia == nil else { return false }
+            let components = path.split(separator: "/")
+            return components.contains(where: { $0.hasPrefix("yuri-prompt-") })
+                || (components.contains("prompt-attachments") && components.count >= 3)
+        }()
+        let remoteCacheTag: String = {
+            guard let remote = request.linkedMedia?.remote else { return "" }
+            let target = (try? JSONSerialization.data(withJSONObject: remote.target, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            return "\(remote.directory)\0\(target)"
+        }()
+        let cacheKey: String? = {
+            guard cachePartition != nil else { return nil }
+            if let contact = request.contact {
+                return ResourceImageCache.entryKey(["contact", contact.assistantID, contact.attachmentID, contact.sha256, String(contact.size), contact.mime, contact.name])
+            }
+            if request.linkedMedia?.data != nil { return nil }
+            if remoteCacheTag.isEmpty {
+                return ResourceImageCache.entryKey(["file", path])
+            }
+            return ResourceImageCache.entryKey(["remoteFile", remoteCacheTag, path])
+        }()
+        func adoptCachedImage(_ cached: ResourceImageCache.CachedImage) async throws -> [String: Any] {
+            let key = UUID().uuidString
+            let directory = folder.appendingPathComponent(key, isDirectory: true)
+            let url = directory.appendingPathComponent((path as NSString).lastPathComponent)
+            let cache = imageCache
+            try await Task.detached(priority: .userInitiated) {
+                try cache.materialize(cachedOriginal: cached.originalURL, to: url)
+            }.value
+            try Task.checkCancellation()
+            guard scope == generation, transport.isCurrent() else {
+                try? FileManager.default.removeItem(at: directory)
+                throw CancellationError()
+            }
+            guard leases.count < 32 else {
+                try? FileManager.default.removeItem(at: directory)
+                throw failure("打开文件过多，请关闭部分预览后重试")
+            }
+            var result: [String: Any] = ["kind": cached.kind, "lease": key, "size": cached.size, "preview": cached.preview]
+            if request.contact == nil, let size = cached.statSize, let mtime = cached.statMtimeMs, let binary = cached.statIsBinary {
+                result["stat"] = ["size": size, "mtimeMs": mtime, "isBinary": binary]
+            }
+            if let thumbnail = cached.thumbnail { result["thumbnail"] = thumbnail }
+            if let width = cached.width, let height = cached.height, width > 0, height > 0 {
+                result["width"] = width
+                result["height"] = height
+            }
+            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: cached.kind, preview: cached.preview, asset: nil,
+                sourcePath: request.contact == nil ? path : nil, mime: cached.mime, contact: request.contact,
+                transport: request.contact == nil ? nil : transport)
+            return result
+        }
+        if isImmutablePromptAttachment, let (cid, aid) = cachePartition, let cacheKey,
+           ["image", "svg"].contains(ResourceMediaPolicy.kind(path: path)) {
+            let cache = imageCache
+            if let cached = await Task.detached(priority: .userInitiated, operation: { cache.lookupResource(connectionID: cid, authorizationID: aid, key: cacheKey) }).value {
+                try Task.checkCancellation()
+                guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+                if let adopted = try? await adoptCachedImage(cached) { return adopted }
+            }
         }
         let metadata: [String: Any]
         if let contact = request.contact {
@@ -463,6 +582,26 @@ import NativeShell
             metadata = fields
         }
         let initialKind = ResourceMediaPolicy.kind(path: path, mime: request.contact?.mime ?? metadata["mimeType"] as? String ?? "", binary: metadata["isBinary"] as? Bool == true)
+        if ["image", "svg"].contains(initialKind), let (cid, aid) = cachePartition, let cacheKey {
+            if let contact = request.contact {
+                let cache = imageCache
+                if let cached = await Task.detached(priority: .userInitiated, operation: { cache.lookupResource(connectionID: cid, authorizationID: aid, key: cacheKey) }).value {
+                    try await contact.validateGeneration(current: transport.isCurrent, read: transport.read)
+                    try Task.checkCancellation()
+                    guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+                    if let adopted = try? await adoptCachedImage(cached) { return adopted }
+                }
+            } else if !isImmutablePromptAttachment,
+                      let statSize = (metadata["size"] as? NSNumber)?.int64Value,
+                      let statMtime = (metadata["mtimeMs"] as? NSNumber)?.doubleValue {
+                let cache = imageCache
+                if let cached = await Task.detached(priority: .userInitiated, operation: { cache.lookupResource(connectionID: cid, authorizationID: aid, key: cacheKey, expectedSize: statSize, expectedMtimeMs: statMtime) }).value {
+                    try Task.checkCancellation()
+                    guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+                    if let adopted = try? await adoptCachedImage(cached) { return adopted }
+                }
+            }
+        }
         if request.contact == nil, ["video", "audio"].contains(initialKind), remoteRead != nil || (metadata["size"] as? Int64 ?? 0) > ResourceMediaPolicy.binaryLimit {
             guard let size = metadata["size"] as? Int64, let rangeRead = try remoteRead ?? captureMedia?(request.expectedHost) else { throw RuntimeHostScopeFailure.invalid }
             let source = try await ResourceMediaSource.open(path: path, size: size, read: rangeRead)
@@ -534,6 +673,9 @@ import NativeShell
                 guard let text = String(data: response.data, encoding: .utf8) else { throw failure("文件不是有效的 UTF-8 文本，可按二进制文件导出") }
                 result["text"] = text
             }
+            var thumbnailJPEG: Data? = nil
+            var decodedWidth: Int? = nil
+            var decodedHeight: Int? = nil
             if kind == "image" {
                 let data = response.data
                 let decoded = try await Task.detached(priority: .userInitiated) {
@@ -548,10 +690,13 @@ import NativeShell
                 }.value
                 guard scope == generation, transport.isCurrent() else { throw CancellationError() }
                 guard let thumbnail = decoded.0 else { throw failure("无法生成缩略图") }
+                thumbnailJPEG = thumbnail
                 // Only a bounded, downsampled thumbnail crosses JS; original bytes stay native.
                 result["thumbnail"] = "data:image/jpeg;base64," + thumbnail.base64EncodedString()
                 // Optional intrinsic display size so a fullscreen owner can fit before decode.
                 if decoded.1.width > 0, decoded.1.height > 0 {
+                    decodedWidth = decoded.1.width
+                    decodedHeight = decoded.1.height
                     result["width"] = decoded.1.width
                     result["height"] = decoded.1.height
                 }
@@ -563,6 +708,26 @@ import NativeShell
             leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview, asset: asset,
                 sourcePath: request.contact == nil ? path : nil, mime: response.mime, contact: request.contact,
                 transport: request.contact == nil ? nil : transport)
+            if ["image", "svg"].contains(kind), let (cid, aid) = cachePartition, let cacheKey {
+                let cache = imageCache
+                let cacheEpoch = cache.currentEpoch()
+                let originalData = response.data
+                let fileName = (path as NSString).lastPathComponent
+                let statSize = request.contact == nil ? (metadata["size"] as? NSNumber)?.int64Value : nil
+                let statMtime = request.contact == nil ? (metadata["mtimeMs"] as? NSNumber)?.doubleValue : nil
+                let statIsBinary = request.contact == nil ? metadata["isBinary"] as? Bool : nil
+                let mime = response.mime
+                let previewMode = preview
+                let thumb = thumbnailJPEG
+                let width = decodedWidth, height = decodedHeight
+                Task.detached(priority: .utility) {
+                    cache.storeResource(connectionID: cid, authorizationID: aid, key: cacheKey, fileName: fileName,
+                                        kind: kind, mime: mime, preview: previewMode, originalData: originalData,
+                                        thumbnailJPEG: thumb, width: width, height: height,
+                                        statSize: statSize, statMtimeMs: statMtime, statIsBinary: statIsBinary,
+                                        expectedEpoch: cacheEpoch)
+                }
+            }
             return result
         } catch { try? FileManager.default.removeItem(at: directory); throw error }
     }

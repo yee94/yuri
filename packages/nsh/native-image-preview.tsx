@@ -736,6 +736,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const closeRequested = signal(false);
   const origin = signal<NativeImagePreviewRect | null>(null);
   const failed = signal(false);
+  const loadedSrc = signal('');
   const loadedSize = signal<NativeImagePreviewSize | null>(null);
   const gallerySources = signal<readonly GallerySource[]>([]);
   const galleryStart = signal(0);
@@ -746,18 +747,20 @@ export function NativeContentImage(props: NativeContentImageProps) {
   let alive = true;
 
   const compact = (): boolean => props.compact === true;
+  const currentLoaded = (): boolean => Boolean(props.src) && loadedSrc() === props.src;
+  const currentLoadedSize = (): NativeImagePreviewSize | null => currentLoaded() ? loadedSize() : null;
   const intrinsicSize = (): NativeImagePreviewSize | undefined => {
     if (props.intrinsicSize && props.intrinsicSize.width > 0 && props.intrinsicSize.height > 0) return props.intrinsicSize;
     if (props.width && props.width > 0 && props.height && props.height > 0) {
       return { width: props.width, height: props.height };
     }
-    return loadedSize() ?? undefined;
+    return currentLoadedSize() ?? undefined;
   };
   const frameWidth = (): number => Math.max(1, props.frameWidth ?? (compact() ? COMPACT_FRAME : DEFAULT_FRAME_WIDTH));
   // A message frame is fixed at 160pt like the Web contentFrame: late metadata never resizes it.
   const frameHeight = (): number => Math.max(1, props.frameHeight ?? (compact() ? COMPACT_FRAME : DEFAULT_FRAME_HEIGHT));
   // A left-aligned message picture keeps the fixed height; its frame narrows to the decoded aspect.
-  const fittedSize = () => props.thumbnailPosition === 'left' && !compact() && !failed() ? loadedSize() ?? intrinsicSize() : undefined;
+  const fittedSize = () => props.thumbnailPosition === 'left' && !compact() && !failed() ? currentLoadedSize() ?? intrinsicSize() : undefined;
   const displayWidth = (): number => {
     const size = fittedSize();
     return size ? Math.max(1, Math.min(frameWidth(), frameHeight() * size.width / size.height)) : frameWidth();
@@ -766,7 +769,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const renderable = (): boolean => Boolean(props.src) || Boolean(props.renderImage);
   const stillActive = (): boolean => props.active !== false && (props.current?.() ?? true);
   const customThumbnail = () => !!props.renderImage && props.renderImageInThumbnail !== false;
-  const showLoading = () => props.showLoadingPlaceholder === true && stillActive() && !customThumbnail() && !failed() && !loadedSize();
+  const showLoading = () => props.showLoadingPlaceholder === true && stillActive() && !customThumbnail() && !failed() && !currentLoaded();
 
   const ownItem = (): NativeImagePreviewItem => ({
     src: props.src,
@@ -876,9 +879,15 @@ export function NativeContentImage(props: NativeContentImageProps) {
     props.onClosed?.();
   };
 
+  let lastSrc = props.src;
   effect(() => {
-    props.src;
-    untracked(() => { failed.set(false); loadedSize.set(null); });
+    const nextSrc = props.src;
+    untracked(() => {
+      if (nextSrc === lastSrc) return;
+      lastSrc = nextSrc;
+      failed.set(false);
+      if (loadedSrc() !== nextSrc) { loadedSrc.set(''); loadedSize.set(null); }
+    });
   });
 
   let lastIdentity = sourceIdentity();
@@ -919,9 +928,12 @@ export function NativeContentImage(props: NativeContentImageProps) {
         style={{ width: '100%', height: '100%', objectFit: compact() ? 'cover' : 'contain', objectPosition: props.thumbnailPosition === 'left' ? 'left center' : 'center' }}
         fadeDuration={0}
         onLoad={event => {
-          if (event.size.width > 0 && event.size.height > 0) loadedSize.set({ width: event.size.width, height: event.size.height });
+          const src = props.src;
+          if (!src) return;
+          loadedSrc.set(src);
+          if (event?.size?.width > 0 && event?.size?.height > 0) loadedSize.set({ width: event.size.width, height: event.size.height });
         }}
-        onError={() => failed.set(true)} />
+        onError={() => { failed.set(true); loadedSrc.set(''); loadedSize.set(null); }} />
     </If>
     <If when={!customThumbnail() && (failed() || (!props.src && !props.hidePendingIcon && !showLoading()))}>
       <View class="flex-1 items-center justify-center">

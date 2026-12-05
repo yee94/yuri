@@ -3,7 +3,7 @@ import { AlertDialog, Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import { connectionSnapshotFrom, native } from './runtime';
-import { SettingsConfirmButton, SettingsField, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPalette } from './settings-controls';
 import { connectionEditorDirty, connectionEditorFailureKey, connectionEditorInput, createConnectionEditor, createConnectionEditorLeaveGuard, type ConnectionEditorDescriptor, type ConnectionEditorMutation, type ConnectionEditorSnapshot } from './connection-editor-core';
 
 export type NativeConnectionEditorProps = {
@@ -73,10 +73,12 @@ export function NativeConnectionEditor(props: NativeConnectionEditorProps) {
   const urlTitle = () => t('mobile.connect.url.label');
   const urlDisabled = () => disabled() || baseline()?.transport === 'relay';
   const blocked = () => confirming() || leave.blocked();
-  return <NavPage title={t('mobile.instances.editTitle')} headerBackTitle="" overlayContent class="flex-1 bg-background"
+  const retryLoad = () => !baseline() && !!error();
+  return <NavPage title={t('mobile.instances.editTitle')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}
     popOnBack={!blocked()} popOnSwipe={!blocked()} onBackPress={() => { if (blocked()) void back(); }}
-    headerRight={<SettingsConfirmButton inNavigationBar testID="connection-editor-save" label={t('mobile.instances.saveEdit')}
-      disabled={disabled() || !dirty() || !label().trim()} onPress={() => { void save(); }} />}>
+    headerRight={<SettingsConfirmButton inNavigationBar testID="connection-editor-save" status={busy() && !!baseline() ? 'saving' : undefined}
+      label={t(retryLoad() ? 'settings.voice.volcengine.retry' : 'mobile.instances.saveEdit')} icon={retryLoad() ? 'refresh' : 'check'}
+      disabled={disabled() || (!retryLoad() && (!dirty() || !label().trim()))} onPress={() => { if (retryLoad()) void load(); else void save(); }} />}>
     <Scroll testID="connection-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
       <If when={!!baseline()}>
         <SettingsGroup description={t('mobile.instances.nativeEditor.pairingRequired')}>
@@ -98,12 +100,7 @@ export function NativeConnectionEditor(props: NativeConnectionEditorProps) {
           </SettingsRow>
         </SettingsGroup>
       </If>
-      <If when={!!error()}>
-        <SettingsField layout="stacked">
-          <Text testID="connection-editor-error" role="alert" class="text-sm text-destructive">{error()}</Text>
-          <If when={!baseline()}><Button class={settingsAction} disabled={busy()} onPress={() => { void load(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-        </SettingsField>
-      </If>
     </Scroll>
+    <SettingsErrorToast testID="connection-editor-error" title={error()} />
   </NavPage>;
 }

@@ -5,7 +5,7 @@ import { t } from './i18n';
 import type { Row } from './model';
 import { nativeMcpImport } from './settings-collections-core';
 import { nativeEditorTextStyle } from './native-editor-style';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime } from './settings-controls';
 
 /** Import owns only a disposable draft. Save/connect remain with their existing owners. */
 export function SettingsMcpImport(props: { name: string; disabled: boolean; onOpenChange: (open: boolean) => void; onImport: (name: string, fields: Row) => void }) {
@@ -30,7 +30,7 @@ export function SettingsMcpImport(props: { name: string; disabled: boolean; onOp
     <SettingsGroup><SettingsRow>
       <Button testID="mcp-import-open" class={settingsAction} disabled={props.disabled} onPress={begin}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.server.importJson')}</Text></Button>
     </SettingsRow></SettingsGroup>
-    <Sheet open={open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open && state.current()) close(); }} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
+    <Sheet open={open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open && state.current()) close(); }} popupClass="rounded-t-3xl" popupStyle={settingsCanvasStyle()} backdropClass="bg-background/50">
       <SettingsEditorSheetHeader title={t('settings.mcp.page.importDialog.title')} closeTestID="mcp-import-cancel" onClose={close}
         actions={<SettingsConfirmButton testID="mcp-import-apply" disabled={props.disabled} onPress={apply} label={t('settings.mcp.page.server.importJson')} />} />
       <Scroll testID="mcp-import-sheet" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always"><If when={open()}>

@@ -3,7 +3,7 @@ import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
 import { t } from './i18n';
 import { text, type Row } from './model';
-import { SettingsFeedback, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsValue, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { SettingsFeedback, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsValue, settingsCanvasStyle, settingsPageContent, settingsPageLifetime } from './settings-controls';
 import { settingsObject, settingsRows } from './settings-protocol';
 
 export function SettingsCollectionDirectory(props: { directory?: string; disabled: boolean; selectingDisabled: boolean; current: () => boolean; onChange: (directory: string | undefined) => void }) {
@@ -27,7 +27,7 @@ export function SettingsCollectionDirectory(props: { directory?: string; disable
       <SettingsValue>{props.directory || global}</SettingsValue>
     </SettingsRow></SettingsGroup>
     <NativeSheet open={open()} detents={[.5, 1]} closeOnSwipe onOpen={() => { void load(); }} onOpenChange={event => open.set(event.open)}
-      onClose={() => { const next = selection; selection = undefined; if (next?.current() && !props.selectingDisabled) props.onChange(next.directory); }} popupClass="bg-background">
+      onClose={() => { const next = selection; selection = undefined; if (next?.current() && !props.selectingDisabled) props.onChange(next.directory); }} popupStyle={settingsCanvasStyle()}>
       <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="always">
         <Text class="text-base font-semibold text-foreground">{label}</Text>
         <If when={!!state.error()}>

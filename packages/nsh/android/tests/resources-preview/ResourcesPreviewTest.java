@@ -550,9 +550,13 @@ public final class ResourcesPreviewTest {
         Map<String, Object> pdf = new LinkedHashMap<>(input);
         pdf.put("pageSize", "a4");
         check("export pdf filename", new YuriViewExportRenderer.Request(pdf, true).filename.equals("report.pdf"));
+        pdf.put("filename", "report.v2.pdf");
+        check("export preserves a versioned filename", new YuriViewExportRenderer.Request(pdf, true).filename.equals("report.v2.pdf"));
         Map<String, Object> badPage = new LinkedHashMap<>(input);
         badPage.put("pageSize", "a4");
         expectCode("export page without pdf", "EXPORT_INVALID_INPUT", () -> new YuriViewExportRenderer.Request(badPage, false));
+        badPage.put("pageSize", false);
+        expectCode("export invalid PDF page size", "EXPORT_INVALID_INPUT", () -> new YuriViewExportRenderer.Request(badPage, true));
 
         Map<String, Object> script = new LinkedHashMap<>(input);
         Map<String, Object> scriptSnapshot = new LinkedHashMap<>(snapshot);
@@ -583,7 +587,8 @@ public final class ResourcesPreviewTest {
         Map<String, Object> tallest = new LinkedHashMap<>(input);
         tallest.put("snapshot", tall);
         tallest.put("pageSize", "letter");
-        check("export tall pdf", new YuriViewExportRenderer.Request(tallest, true).letter);
+        YuriViewExportRenderer.Request letter = new YuriViewExportRenderer.Request(tallest, true);
+        check("export tall PDF uses letter and paginates", letter.letter && letter.pageCount() == 34);
         Map<String, Object> pixels = new LinkedHashMap<>(input);
         Map<String, Object> pixelSnapshot = new LinkedHashMap<>(snapshot);
         pixelSnapshot.put("width", 2048.0);
@@ -591,6 +596,9 @@ public final class ResourcesPreviewTest {
         pixels.put("snapshot", pixelSnapshot);
         expectCode("export max pixels", "EXPORT_TOO_LARGE", () -> new YuriViewExportRenderer.Request(pixels, false));
         check("export limits", YuriViewExportRenderer.Request.limits().get("maxPixels").equals(YuriViewExportRenderer.MAX_PIXELS));
+        Map<String, Object> capabilities = GuiPluginDeviceBridge.exportCapabilities();
+        check("Android exposes both export contracts", Boolean.TRUE.equals(capabilities.get("exportPDF"))
+                && Boolean.TRUE.equals(capabilities.get("exportLongImage")));
     }
 
     private static void devicePolicy() {

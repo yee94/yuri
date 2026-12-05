@@ -159,13 +159,6 @@ import CryptoKit
                     }
                 })
                 self.authorizationCacheCleanup = cacheCleanup
-                bridge.onAuthorizationRetired = { [weak notifications, weak cacheCleanup] connectionID, authorizationID in
-                    guard let notifications, let cacheCleanup else { throw CancellationError() }
-                    cacheCleanup.requestSweep()
-                    try cacheCleanup.requireCompletion(connectionID: connectionID, authorizationID: authorizationID)
-                    try await notifications.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
-                }
-                Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
                 let terminal = TerminalBridge(capture: { [weak bridge] expectedHost in
                     guard let bridge else { throw CancellationError() }
                     return try bridge.terminalTransport(expectedHost: expectedHost)
@@ -186,6 +179,14 @@ import CryptoKit
                     guard let bridge else { throw CancellationError() }
                     return try await bridge.remoteResourceMediaTransport(expectedHost: expectedHost, input: target, directory: directory)
                 })
+                bridge.onAuthorizationRetired = { [weak notifications, weak cacheCleanup, weak resources] connectionID, authorizationID in
+                    guard let notifications, let cacheCleanup else { throw CancellationError() }
+                    cacheCleanup.requestSweep()
+                    try cacheCleanup.requireCompletion(connectionID: connectionID, authorizationID: authorizationID)
+                    try await resources?.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
+                    try await notifications.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
+                }
+                Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
                 resources.readRemoteIcon = { [weak bridge] expectedHost, target, path in
                     guard let bridge else { throw CancellationError() }
                     let (status, mime, data) = try await bridge.readRemoteProjectIcon(expectedHost: expectedHost, input: target, path: path, limit: ProjectIconResource.limit)

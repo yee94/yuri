@@ -4,7 +4,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsActionCompact, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject, settingsRows } from './settings-protocol';
 import { SettingsGitHub } from './settings-github';
 import { SettingsGitCredentials } from './settings-git-credentials';
@@ -115,7 +115,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
   const cancel = () => { if (canClose()) closeEditor(); };
   const title = () => t(readOnly ? 'settings.gitIdentities.editor.title.globalIdentity' : props.create ? 'settings.gitIdentities.editor.title.newIdentity' : 'settings.gitIdentities.editor.title.editIdentity');
   const description = () => t(readOnly ? 'settings.gitIdentities.editor.description.globalReadOnly' : props.create ? 'settings.gitIdentities.editor.description.newProfile' : 'settings.gitIdentities.editor.description.editProfile');
-  if (editing) return <NativeSheet testID="settings-git-editor" open={editorOpen()} detents={[.85, 1]} popupClass="bg-background"
+  if (editing) return <NativeSheet testID="settings-git-editor" open={editorOpen()} detents={[.85, 1]} popupStyle={settingsCanvasStyle()}
     closeOnSwipe={canClose()} closeOnEscape={canClose()} closeOnBackdropPress={canClose()}
     onOpenChange={event => { if (!event.open) cancel(); }} onClose={props.onBack}>
     <SettingsEditorSheetHeader title={title()} closeTestID="settings-git-cancel" onClose={cancel} closeDisabled={!canClose()}

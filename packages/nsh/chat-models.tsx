@@ -19,8 +19,6 @@ import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 
-const modelRowHeight = 64;
-
 type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?: {
   value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose: (ref: ModelRef) => void; catalogScope?: string;
 } } | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
@@ -29,6 +27,37 @@ type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?:
 export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
   const generation = epoch(), tab = props.initialTab ?? 'model';
   const compactModelPicker = platform.os === 'android' && tab === 'model';
+  const modelRowLayout = compactModelPicker ? {
+    minHeight: 48,
+    minHeightWithProvider: 60,
+    estimatedHeight: 58,
+    paddingVertical: 6,
+    title: { fontSize: 13, lineHeight: 19 },
+    meta: { fontSize: 11.5, lineHeight: 15 },
+    providerLineHeight: 14,
+    logoSize: 13,
+    checkSize: 15,
+    capabilitySize: 11,
+    capabilityBox: 14,
+    dividerHeight: 10,
+    chevronSize: 13,
+    starSize: 15,
+  } : {
+    minHeight: 52,
+    minHeightWithProvider: 66,
+    estimatedHeight: 64,
+    paddingVertical: 8,
+    title: { fontSize: 14, lineHeight: 20 },
+    meta: { fontSize: 12, lineHeight: 16 },
+    providerLineHeight: 15,
+    logoSize: 14,
+    checkSize: 16,
+    capabilitySize: 12,
+    capabilityBox: 15,
+    dividerHeight: 11,
+    chevronSize: 14,
+    starSize: 16,
+  };
   const draft = props.draft, target = props.target;
   const remote = draft?.remoteProject?.remote ?? target?.remote;
   const remoteOperation = remote ? draft?.captureOperation?.() ?? captureHostOperation(remote) : undefined;
@@ -216,36 +245,32 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     const expanded = () => expandedModel() === row().key;
     const pressed = signal(false);
     const pressFeedback = { onPressDown: () => pressed.set(true), onPressUp: () => pressed.set(false) };
-    const titleSize = 14;
-    const titleLineHeight = 20;
-    const metaSize = 12;
-    const metaLineHeight = 16;
     return <View>
       <View class="mx-1 px-2 rounded-lg flex-row items-center gap-1.5 hover:bg-accent" classList={{ 'bg-accent': pressed() }}>
         <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-w-0 flex-1 flex-row items-center disabled:opacity-40"
-          style={{ minHeight: showProvider() ? 66 : 52, paddingVertical: 8 }}
+          style={{ minHeight: showProvider() ? modelRowLayout.minHeightWithProvider : modelRowLayout.minHeight, paddingVertical: modelRowLayout.paddingVertical }}
           disabled={pending() || loading() || !selectionReady()} onPress={() => selectModel(entry(), resolveVariant(entry(), showProvider()))}>
           <View class="min-w-0 flex-1 gap-0.5">
-            <If when={showProvider()}><Text class="text-muted-foreground" style={{ fontSize: metaSize, lineHeight: 15, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
+            <If when={showProvider()}><Text class="text-muted-foreground" style={{ ...modelRowLayout.meta, lineHeight: modelRowLayout.providerLineHeight, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
             <View class="flex-row items-center gap-1.5">
-              <NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={14} />
-              <Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: titleSize, lineHeight: titleLineHeight, fontWeight: '500' }}>{modelLabel(entry())}</Text>
-              <If when={sameModel(entry(), selectedModel())}><Icon name="check" size={16} /></If>
+              <NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={modelRowLayout.logoSize} />
+              <Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...modelRowLayout.title, fontWeight: '500' }}>{modelLabel(entry())}</Text>
+              <If when={sameModel(entry(), selectedModel())}><Icon name="check" size={modelRowLayout.checkSize} /></If>
             </View>
             <View class="flex-row items-center gap-1.5">
-              <If when={contextText(entry())}><Text class="text-muted-foreground" style={{ fontSize: metaSize, lineHeight: metaLineHeight }}>{contextText(entry())}</Text></If>
-              <If when={contextText(entry()) && modelCapabilities(entry().model).length > 0}><View class="bg-border/50" style={{ width: 1, height: 11 }} /></If>
-              <View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{capability => <View class="items-center justify-center" style={{ width: 15, height: 15, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${capability().label}`)}><Icon name={capability().icon} size={12} /></View>}</Each></View>
+              <If when={contextText(entry())}><Text class="text-muted-foreground" style={modelRowLayout.meta}>{contextText(entry())}</Text></If>
+              <If when={contextText(entry()) && modelCapabilities(entry().model).length > 0}><View class="bg-border/50" style={{ width: 1, height: modelRowLayout.dividerHeight }} /></If>
+              <View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{capability => <View class="items-center justify-center" style={{ width: modelRowLayout.capabilityBox, height: modelRowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${capability().label}`)}><Icon name={capability().icon} size={modelRowLayout.capabilitySize} /></View>}</Each></View>
             </View>
           </View>
         </Button>
         <If when={modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-0.5"
           style={compactModelPicker ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')}
           disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}>
-          <Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: metaSize, lineHeight: metaLineHeight, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text>
-          <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} />
+          <Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...modelRowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text>
+          <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={modelRowLayout.chevronSize} />
         </Button></If>
-        <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={16} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
+        <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={modelRowLayout.starSize} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
       </View>
       <If when={expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={pending() || loading() || !selectionReady()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={variant => selectModel(entry(), variant)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
     </View>;
@@ -330,7 +355,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       </If>
       <If when={showingModels() && rows().length > 0}><View class="bg-card rounded-2xl overflow-hidden pb-1.5">
         {/* A list keeps its reading position when rows change, so each query starts with a new one at the top. */}
-        <Each of={[search().trim()]}>{() => <List viewport="parent" ref={node => { if (node) modelList = node; }} each={rows()} keyExtractor={row => row.key} estimatedItemSize={modelRowHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>
+        <Each of={[search().trim()]}>{() => <List viewport="parent" ref={node => { if (node) modelList = node; }} each={rows()} keyExtractor={row => row.key} estimatedItemSize={modelRowLayout.estimatedHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>
           {(row, index) => <View testID={sectionID(row())}><If when={row().entry} else={<View class={index() > 0 ? 'px-3 pt-4 pb-1' : 'px-3 pt-2.5 pb-1'}><Text class="font-semibold text-muted-foreground" style={{ fontSize: 12, lineHeight: 16 }}>{row().title}</Text></View>}>{() => renderModel(row)}</If></View>}
         </List>}</Each>
       </View></If>

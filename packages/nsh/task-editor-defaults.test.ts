@@ -25,7 +25,7 @@ describe('Scheduled Task captured defaults', () => {
     expect(f.calls[0].path).toBe('/api/config/catalog/providers?directory=%2Factual%2Fworktree');
     (f.find(root, node => node.props.testID === 'features-task-cancel').props.onPress as () => void)(); await settle();
     expect(f.dialogs).toHaveLength(0); expect(f.done()).toBe(1);
-    (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (event: { value: string }) => void)({ value: 'New task' });
+    (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('New task');
     (f.find(root, node => node.type === 'TaskEditorPrompt').props.onChange as (value: string) => void)('Inspect @src/main.ts');
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(f.calls.find(call => call.method === 'PUT')?.body).toMatchObject({ task: { name: 'New task', execution: { ...context.selection, prompt: 'Inspect @src/main.ts', goalEnabled: false } } });
@@ -41,9 +41,9 @@ describe('Scheduled Task captured defaults', () => {
     } });
     f.app.projects.set([{ id: 'project', path: '/root', name: 'Actual' }, { id: 'other', path: '/other', name: 'Other' }]);
     const root = f.element('task'); await settle();
-    (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (event: { value: string }) => void)({ value: 'Keep task' });
+    (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('Keep task');
     (f.find(root, node => node.type === 'TaskEditorPrompt').props.onChange as (value: string) => void)('Keep full draft');
-    const project = f.find(root, node => typeof node.type === 'function' && node.type.name === 'Choice' && node.props.title === 'mobile.tabs.projects');
+    const project = f.find(root, node => node.type === 'SettingsSelect' && node.props.label === 'mobile.tabs.projects');
     (project.props.onChange as (value: string) => void)('other'); await settle();
     expect(f.calls.some(call => call.path === '/api/config/catalog/providers?directory=%2Fother')).toBe(true);
     const press = (root.props.headerRight as { props: { onPress: () => void } }).props.onPress;
@@ -63,7 +63,7 @@ describe('Scheduled Task captured defaults', () => {
       return { tasks: [stored] };
     } });
     const root = f.element('task'); await settle();
-    (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (event: { value: string }) => void)({ value: 'Keep task' });
+    (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('Keep task');
     (f.find(root, node => node.type === 'TaskEditorPrompt').props.onChange as (value: string) => void)('Keep full draft');
     const press = (root.props.headerRight as { props: { onPress: () => void } }).props.onPress;
     press(); await settle(); expect(f.state(root).error()).toBe('write offline');

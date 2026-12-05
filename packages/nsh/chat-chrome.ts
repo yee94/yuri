@@ -1,8 +1,32 @@
+import type { GestureResponderEvent, TouchPoint } from 'nsh';
 import { COMPOSER_SWAP_INTENT_TRAVEL_PX, distanceFromBottomOf, resolveNativeComposerDock, type NativeComposerDockRest } from '../ui/src/components/chat/mobileComposerSwap';
 
 export type ChatChromeState = Readonly<{ dock: number }>;
 export type ChatScrollFrame = { offset: { y: number }; size: { height: number }; contentSize: { height: number } };
 export const createChatChromeState = (): ChatChromeState => ({ dock: 0 });
+
+export function createComposerOutsideTap(active: () => boolean, blur: () => void) {
+  let start: Pick<TouchPoint, 'identifier' | 'pageX' | 'pageY' | 'timestamp'> | undefined;
+  function withinTapDistance(point: Pick<TouchPoint, 'pageX' | 'pageY'>) {
+    return !!start && Math.hypot(point.pageX - start.pageX, point.pageY - start.pageY) < 8;
+  }
+  function cancel() { start = undefined; }
+  return {
+    onTouchStartCapture({ identifier, pageX, pageY, timestamp, touches }: GestureResponderEvent) {
+      start = touches.length === 1 && active() ? { identifier, pageX, pageY, timestamp } : undefined;
+    },
+    onTouchMoveCapture(event: GestureResponderEvent) {
+      if (start && (!withinTapDistance(event) || event.coalesced.some(point => !withinTapDistance(point)))) cancel();
+    },
+    onTouchEndCapture(event: GestureResponderEvent) {
+      const tap = start && start.identifier === event.identifier && event.touches.length === 0
+        && event.timestamp - start.timestamp < 500 && withinTapDistance(event);
+      cancel();
+      if (tap && active()) blur();
+    },
+    onTouchCancelCapture: cancel,
+  };
+}
 
 /** The header and accessories share scroll geometry. Editor focus is independent. */
 export function createNativeChatChrome(publish: (state: ChatChromeState) => void, onReadHistory?: () => void) {

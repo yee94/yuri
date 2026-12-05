@@ -3,7 +3,7 @@ import { Button, Progress, TextView } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
-import { settingsAction, settingsActionCompact, SettingsEditorSheetHeader, SettingsErrorToast, SettingsGroup, settingsPalette, SettingsRow, settingsType } from './settings-controls';
+import { settingsAction, settingsActionCompact, settingsCanvasStyle, SettingsEditorSheetHeader, SettingsErrorToast, SettingsGroup, settingsPageContent, settingsPalette, SettingsRow, settingsType } from './settings-controls';
 
 export function AboutAction(props: { label: string; icon?: 'refresh' | 'loader' | 'download' | 'question'; disabled?: boolean; testID?: string; onPress(): void }) {
   return <Button testID={props.testID} disabled={props.disabled} onPress={props.onPress}
@@ -20,9 +20,9 @@ export function AboutUpdateSheet(props: {
   action?: { label: string; testID: string; disabled?: boolean; press(): void };
 }) {
   const versionLabel = () => [props.currentVersion, props.version].filter(Boolean).join(' → ');
-  return <NativeSheet open={props.open} onOpenChange={event => { if (!event.open) props.onClose(); }} detents={[.75]} popupClass="bg-background">
+  return <NativeSheet open={props.open} onOpenChange={event => { if (!event.open) props.onClose(); }} detents={[.75]} popupStyle={settingsCanvasStyle()}>
     <SettingsEditorSheetHeader title={props.title} onClose={props.onClose} closeTestID={`${props.progressID}-close`} />
-    <Scroll class="flex-1" contentStyle={{ padding: 18, gap: 16 }}>
+    <Scroll class="flex-1" contentStyle={settingsPageContent()}>
       <If when={versionLabel()}><Text class="text-sm text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{versionLabel()}{props.method ? ` · ${props.method}` : ''}</Text></If>
       <If when={props.description}><Text class="text-sm text-muted-foreground">{props.description}</Text></If>
       <If when={props.warning}><Text class="text-sm text-muted-foreground">{props.warning}</Text></If>

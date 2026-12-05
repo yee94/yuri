@@ -13,6 +13,7 @@ import * as collectionOperations from './settings-collection-operations';
 import * as collectionJSONC from './settings-collection-jsonc';
 import * as collectionScope from './settings-collection-scope';
 import * as settingsSearch from './settings-search-core';
+import * as pluginRuntime from './settings-plugin-runtime-core';
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -107,6 +108,7 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
     './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' },
     './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' },
+    './settings-plugin-runtime-core': pluginRuntime,
     './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
   };
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children });

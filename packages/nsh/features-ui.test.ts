@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 let temporary: string | undefined;
@@ -92,3 +93,36 @@ it('native editor Back/Cancel guard keeps drafts and only explicit discard leave
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { rmSync(engineDirectory, { recursive: true, force: true }); }
 }, 75_000);
+
+it('Android narrow schedule editor uses compact time rows and keeps each schedule type editable', () => {
+  const result = runSettingsEngineFixture(directory, 'features-ui-test-app.tsx', 'tests/features-host.js', [
+    'await app.setViewport(350, 750);',
+    'await app.setColorScheme("dark");',
+    'await app.press("id:features-open-daily");',
+    'const field = "id:features-daily-time", remove = "id:features-time-remove", add = "id:features-time-add", type = "id:features-schedule-type";',
+    'await app.waitUntil(() => app.enabled(type));',
+    'const timeFrame = app.layout(field), removeFrame = app.layout(remove);',
+    'expect(timeFrame.clipped).toBe(false);',
+    'expect(timeFrame.height).toBeLessThan(48);',
+    'expect(timeFrame.x + timeFrame.width).toBeLessThanOrEqual(removeFrame.x + 1);',
+    'expect(removeFrame.x + removeFrame.width).toBeLessThan(334);',
+    'await app.press(add);',
+    'expect(app.count(field)).toBe(2);',
+    'await app.press(remove + " >> nth=1");',
+    'expect(app.count(field)).toBe(1);',
+    'await app.press(type); await app.press("label:Weekly");',
+    'await app.waitFor("text:Weekdays");',
+    'await app.press(type); await app.press("label:One-time");',
+    'await app.waitFor("id:features-date");',
+    'expect(app.layout("id:features-once-time").height).toBeLessThan(48);',
+    'await app.press(type); await app.press("label:Cron");',
+    'await app.waitFor("id:features-cron");',
+    'await app.clear("id:features-cron");',
+    'await app.type("id:features-cron", "0 9 * * *");',
+    'expect(app.value("id:features-cron")).toBe("0 9 * * *");',
+    'await app.press("text:Every 5 minutes");',
+    'expect(app.value("id:features-cron")).toBe("*/5 * * * *");',
+  ], 40_000, [], 'android');
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 50_000);

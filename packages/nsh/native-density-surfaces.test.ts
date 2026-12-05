@@ -152,15 +152,14 @@ describe('real Bot/Task fields and list props', () => {
 
   it.each([50, 100, 105, 200])('keeps fields, exact edit callbacks, list keys/rows/ref and prior reader at %s%%', padding => {
     const density = nativeLayoutDensity(padding), { SettingsTextInput } = settingsControls(density);
-    // The Bot name moved to the shared SettingsTextInput; render through it to reach the real Input.
-    for (const [tag, id, signalName] of [['SettingsTextInput', 'features-bot-name', 'name'], ['Input', 'features-task-name', 'name'], ['Input', 'features-timezone', 'timezone'], ['Input', 'features-cron', 'cron']]) {
+    // Render through the shared SettingsTextInput to reach the real Input.
+    for (const [id, signalName] of [['features-bot-name', 'name'], ['features-task-name', 'name'], ['features-timezone', 'timezone'], ['features-cron', 'cron']]) {
       let value = 'original'; const set = vi.fn((next: string) => { value = next; });
-      const element = render(opening('features.tsx', tag, `testID="${id}"`), { nativeDensity: () => density, SettingsTextInput, field: 'existing-field', [signalName]: Object.assign(() => value, { set }), disabled: () => false, t: (key: string) => key });
-      const node = typeof element.type === 'function' ? (element.type as (props: Node['props']) => Node)(element.props) : element;
+      const element = render(opening('features.tsx', 'SettingsTextInput', `testID="${id}"`), { SettingsTextInput, [signalName]: Object.assign(() => value, { set }), disabled: () => false, t: (key: string) => key });
+      const node = (element.type as (props: Node['props']) => Node)(element.props);
       expect(node.props.value).toBe('original'); expect(node.props.testID).toBe(id);
       // SETTINGS-DESIGN.md specifies a compact 36pt baseline for SettingsTextInput.
-      if (tag === 'SettingsTextInput') expect((node.props.style as { minHeight: number }).minHeight).toBe(density.settings.control.minHeight);
-      else expect((node.props.style as { minHeight: number }).minHeight).toBeGreaterThanOrEqual(44);
+      expect((node.props.style as { minHeight: number }).minHeight).toBe(density.settings.control.minHeight);
       (node.props.onChange as (event: unknown) => void)({ value: '编辑中' }); expect(set).toHaveBeenCalledExactlyOnceWith('编辑中');
     }
     const rows = [{ id: 'run-b' }, { id: 'run-a' }], load = vi.fn(), reader = { runs: () => rows, loading: () => false, load };

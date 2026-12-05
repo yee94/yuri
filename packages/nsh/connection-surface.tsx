@@ -1,7 +1,6 @@
-import { cleanup, Clipboard, computed, platform, reduceMotion, Scroll, signal, Text, View } from 'nsh';
-import { Button, Input } from 'nsh/base';
-import { appClass, nav, type Route } from './app-navigation';
-import { YuriMark, YuriWordmark } from './branding';
+import { cleanup, Clipboard, computed, platform, Scroll, signal, Text, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { nav, type Route } from './app-navigation';
 import type { ConnectionEditorMutation, ConnectionEditorSnapshot } from './connection-editor-core';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -13,11 +12,11 @@ import {
   type PendingWelcomeConnection,
 } from './mobile-welcome';
 import { record, text } from './model';
-import { androidNavigationHeaderTopInset } from './navigation-inset';
+import { navigationIconActionClass } from './navigation-actions';
 import { NavPage } from './navigation-page';
 import { connectionSnapshotFrom, native } from './runtime';
 import { app, disconnectConnection, epoch, loadConnections, refresh, report, switchConnection } from './state';
-import { Group, Hint } from './workspace-surfaces';
+import { SettingsConfirmButton, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsTextInput, SettingsToggleRow, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPalette } from './settings-controls';
 
 export const RECOVERY_DELAY_MS = 8000;
 export const welcomeController = createWelcomeUiController();
@@ -331,146 +330,68 @@ export function ReauthorizeConnection(props: { edit: ConnectionEditorMutation })
   return (
     <NavPage
       title={t('mobile.connect.welcome.title')}
+      headerBackTitle=""
       overlayContent
-      class="flex-1 bg-background"
+      class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}
+      headerRight={<SettingsConfirmButton inNavigationBar testID="connect-submit" label={t('mobile.connect.connectButton')}
+        status={pending() ? 'saving' : undefined} disabled={pending() || scanning()} onPress={() => { void connect(); }} />}
     >
-      <Scroll class="flex-1" contentClass="p-5 gap-6 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
-        <View class="py-6 gap-3">
-          <YuriMark size="hero" decorative />
-          <YuriWordmark size="hero" />
-          <Hint value={t('mobile.connect.welcome.pairingHint')} />
-        </View>
-        <If when={canScanQr()}><Button
-          testID="connect-scan-qr"
-          class={appClass.action}
-          disabled={pending() || scanning()}
-          onPress={() => { void scanQr(); }}
-        >
-          <View class="flex-row items-center gap-2">
-            <View class={(pending() || scanning()) && !reduceMotion() ? 'animate-spin' : undefined}>
-              <Icon name={pending() || scanning() ? 'loader-4' : 'scan-2'} size={18} />
+      <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
+        <SettingsGroup description={t('mobile.connect.link.help')}>
+          <SettingsRow label={t('mobile.connect.link.label')} description={t('mobile.connect.welcome.pairingHint')} layout="stacked">
+            <View class="flex-row items-center gap-2">
+              <View class="flex-1 min-w-0"><SettingsTextInput testID="pairing-link" fullWidth inputStyle={{ textAlign: 'left' }} value={link()}
+                onChange={value => { link.set(value); error.set(''); pasteError.set(''); }} autoCapitalize="none" autoCorrect={false}
+                placeholder={t('mobile.connect.link.placeholder')} accessibilityLabel={t('mobile.connect.link.label')} /></View>
+              <Button testID="pairing-link-paste" class={navigationIconActionClass('group')} disabled={pending() || scanning()}
+                accessibilityLabel={t('mobile.connect.link.paste')} onPress={() => { void pasteLink(); }}><Icon name="clipboard" size={18} /></Button>
             </View>
-            <Text class="text-foreground">{t(pending() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
-          </View>
-        </Button></If>
-        <Group title={t('mobile.connect.link.label')}>
-          <View class="flex-row items-center gap-2">
-            <Input
-              testID="pairing-link"
-              class={appClass.field + ' flex-1 min-w-0'}
-              value={link()}
-              onChange={(e) => { link.set(e.value); error.set(''); pasteError.set(''); }}
-              placeholder={t('mobile.connect.link.placeholder')}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <Button
-              testID="pairing-link-paste"
-              class={appClass.action}
-              disabled={pending() || scanning()}
-              accessibilityLabel={t('mobile.connect.link.paste')}
-              onPress={() => { void pasteLink(); }}
-            >
-              <Icon name="clipboard" size={18} />
+          </SettingsRow>
+          <If when={canScanQr()}><SettingsRow separated>
+            <Button testID="connect-scan-qr" class={`${settingsActionCompact} flex-row gap-2`} disabled={pending() || scanning()} onPress={() => { void scanQr(); }}>
+              <Icon name="scan-2" size={18} /><Text class="text-sm font-medium text-foreground">{t('mobile.connect.scanQr')}</Text>
             </Button>
-          </View>
-          <Text class="text-xs text-muted-foreground">
-            {t('mobile.connect.link.help')}
-          </Text>
-          <If when={!!pasteError()}>
-            <Text class="text-xs text-destructive">{pasteError()}</Text>
+          </SettingsRow></If>
+        </SettingsGroup>
+        <SettingsGroup>
+          <SettingsToggleRow label={t('mobile.connect.manual.toggle')} checked={advanced()} disabled={pending() || scanning()} onChange={value => advanced.set(value)} />
+          <If when={advanced()}>
+            <SettingsRow label={t('mobile.connect.url.label')} layout="stacked" separated>
+              <SettingsTextInput testID="server-url" fullWidth inputStyle={{ textAlign: 'left' }} value={url()} onChange={value => { url.set(value); error.set(''); }}
+                keyboardType="url" autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('mobile.connect.url.label')} />
+            </SettingsRow>
+            <SettingsRow label={t('mobile.instances.label.label')} separated>
+              <SettingsTextInput value={label()} onChange={value => label.set(value)} placeholder={t('mobile.instances.label.placeholder')} accessibilityLabel={t('mobile.instances.label.label')} />
+            </SettingsRow>
+            <SettingsRow label={t('mobile.connect.password.label')} separated>
+              <SettingsTextInput masked value={password()} onChange={value => { password.set(value); error.set(''); }} accessibilityLabel={t('mobile.connect.password.label')} />
+            </SettingsRow>
+            <SettingsRow label={t('mobile.connect.token.label')} separated>
+              <SettingsTextInput masked value={credential()} onChange={value => { credential.set(value); error.set(''); }}
+                autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('mobile.connect.token.label')} />
+            </SettingsRow>
           </If>
-        </Group>
-        <If when={!!error()}>
-          <Text testID="connect-error" class="text-sm text-destructive">{error()}</Text>
-        </If>
-        <Button
-          testID="connect-submit"
-          class="min-h-12 px-4 py-3 rounded-full bg-primary active:opacity-90 disabled:opacity-40 items-center justify-center"
-          disabled={pending() || scanning()}
-          onPress={() => {
-            void connect();
-          }}
-        >
-          <Text class="text-primary-foreground font-medium">
-            {pending()
-              ? t('mobile.connect.connecting')
-              : t('mobile.connect.connectButton')}
-          </Text>
-        </Button>
-        <Button class={appClass.quiet} onPress={() => advanced.set(!advanced())}>
-          <Text class="text-muted-foreground">
-            {t('mobile.connect.manual.toggle')}
-          </Text>
-        </Button>
-        <If when={advanced()}>
-          <Group title={t('mobile.connect.advanced')}>
-            <Input
-              testID="server-url"
-              class={appClass.field}
-              value={url()}
-              onChange={(e) => { url.set(e.value); error.set(''); }}
-              placeholder={t('mobile.connect.url.label')}
-              keyboardType="url"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <Input
-              class={appClass.field}
-              value={label()}
-              onChange={(e) => label.set(e.value)}
-              placeholder={t('mobile.instances.label.placeholder')}
-            />
-            <Input
-              class={appClass.field}
-              masked
-              value={password()}
-              onChange={(e) => { password.set(e.value); error.set(''); }}
-              placeholder={t('mobile.connect.password.label')}
-            />
-            <Input
-              class={appClass.field}
-              masked
-              value={credential()}
-              onChange={(e) => { credential.set(e.value); error.set(''); }}
-              placeholder={t('mobile.connect.token.label')}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </Group>
-        </If>
+        </SettingsGroup>
         <If when={app.connections().length > 0}>
-          <Group title={t('mobile.connect.saved.title')}>
-            <Each of={app.connections()}>
-              {(connection) => (
-                <Button
-                  class={appClass.quiet}
-                  disabled={pending() || scanning()}
-                  onPress={() => {
-                    error.set('');
-                    pending.set(true);
-                    void (async () => {
-                      try { await switchConnection(connection().id); nav.popToRoot(); }
-                      catch (failure) { error.set(t(connectErrorKey(failure))); }
-                      finally { pending.set(false); }
-                    })();
-                  }}
-                >
-                  <View class="flex-row items-center gap-2">
-                    <Text class="text-foreground flex-1">{connection().label}</Text>
-                    <If when={connection().transport === 'relay'}>
-                      <Text class="text-xs text-muted-foreground">{t('mobile.connect.relay.badge')}</Text>
-                    </If>
-                  </View>
-                  <Text class="text-xs text-muted-foreground">
-                    {connection().url}
-                  </Text>
-                </Button>
-              )}
-            </Each>
-          </Group>
+          <SettingsGroup label={t('mobile.connect.saved.title')}>
+            <Each of={app.connections()}>{(connection, index) => (
+              <SettingsRow label={connection().label} description={connection().url} separated={index() > 0}
+                onLabelPress={() => {
+                  error.set('');
+                  pending.set(true);
+                  void (async () => {
+                    try { await switchConnection(connection().id); nav.popToRoot(); }
+                    catch (failure) { error.set(t(connectErrorKey(failure))); }
+                    finally { pending.set(false); }
+                  })();
+                }} labelDisabled={pending() || scanning()}>
+                <If when={connection().transport === 'relay'}><Text class="text-xs text-muted-foreground">{t('mobile.connect.relay.badge')}</Text></If>
+              </SettingsRow>
+            )}</Each>
+          </SettingsGroup>
         </If>
       </Scroll>
+      <SettingsErrorToast testID="connect-error" title={error() || pasteError()} />
     </NavPage>
   );
 }

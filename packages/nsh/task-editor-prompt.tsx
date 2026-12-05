@@ -1,7 +1,8 @@
 import { cleanup, computed, effect, keymap, lifecycle, List, signal, Text, untracked, View, windowSize, type InputRef, type ListRef } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { Button } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { language, t } from './i18n';
+import { SettingsTextInput, settingsPalette } from './settings-controls';
 import { NativeAutocompleteRowIcon } from './composer-references-controls';
 import { captureHostRequest } from './state';
 import type { ReferenceScope } from './composer-references';
@@ -11,7 +12,7 @@ import { createTaskPromptSearch, insertTaskPromptChoice, taskPromptTrigger, type
 
 /** Plain scheduled prompt text, not a Chat reference document or submission compiler. */
 export function TaskEditorPrompt(props: {
-  value: string; onChange: (value: string) => void; fieldClass: string; disabled: boolean;
+  value: string; onChange: (value: string) => void; disabled: boolean;
   scope: ReferenceScope; active?: boolean; current: () => boolean; commandContext?: TaskCommandContext;
 }) {
   const request = captureHostRequest();
@@ -65,8 +66,8 @@ export function TaskEditorPrompt(props: {
   });
   cleanup(search.dispose);
   return <View class="gap-2" style={nativeDensity().forms.compact}>
-    <Input testID="features-task-prompt" ref={node => { input = node; }} class={props.fieldClass + ' min-h-36'} style={{ ...nativeDensity().settings.field, minHeight: 144 * nativeDensity().scale }} multiline value={props.value} disabled={props.disabled} selectedRange={selection()} onSelectionChange={range => { selection.set(undefined); caret.set(range); }} onCompositionChange={event => composing.set(event.composing)} onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} submitBehavior={snapshot() ? 'submit' : 'newline'} onSubmit={() => key('enter')} onChange={event => { selection.set(undefined); caret.set(null); dismissed.set(''); props.onChange(event.value); }} placeholder={t('sessions.scheduledTasks.editor.prompt.placeholder')} accessibilityLabel={t('sessions.scheduledTasks.editor.prompt.label')} />
-    <If when={!!snapshot()}><View testID="task-editor-autocomplete" class="bg-card rounded-2xl border border-border/30 gap-1 py-2">
+    <SettingsTextInput testID="features-task-prompt" ref={node => { input = node; }} multiline value={props.value} disabled={props.disabled} selectedRange={selection()} onSelectionChange={range => { selection.set(undefined); caret.set(range); }} onCompositionChange={event => composing.set(event.composing)} onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} submitBehavior={snapshot() ? 'submit' : 'newline'} onSubmit={() => key('enter')} onChange={value => { selection.set(undefined); caret.set(null); dismissed.set(''); props.onChange(value); }} placeholder={t('sessions.scheduledTasks.editor.prompt.placeholder')} accessibilityLabel={t('sessions.scheduledTasks.editor.prompt.label')} />
+    <If when={!!snapshot()}><View testID="task-editor-autocomplete" class="gap-1 py-2" style={{ backgroundColor: settingsPalette().inset, borderRadius: nativeDensity().settings.control.borderRadius }}>
       <View class="flex-row items-center justify-between px-3"><Text class="text-xs text-muted-foreground">{t(snapshot()?.trigger.kind === 'slash-command' ? 'chat.autocomplete.tabs.commands' : 'chat.autocomplete.tabs.files')}</Text><Button testID="task-editor-autocomplete-close" class="min-h-8 min-w-8 items-center justify-center" accessibilityLabel={t('gitView.common.close')} onPress={dismiss}><Text class="text-foreground">×</Text></Button></View>
       <If when={state().failed}><Button testID="task-editor-autocomplete-retry" class="min-h-11 px-3" onPress={() => retry.set(retry() + 1)}><Text class="text-xs text-destructive">{t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={!!state().rows.length}><List testID="task-editor-autocomplete-list" ref={node => { list = node; }} keyboardDismissMode="none" each={state().rows} keyExtractor={row => row.presentation.id} style={{ height: referencePanelMetrics(state().rows, windowSize().height).listHeight }}>{row => <View testID={`task-editor-choice-${row().candidate?.kind ?? 'command'}-${row().candidate?.value ?? row().command}`} role="button" accessible focusable={false} accessibilityState={{ selected: activeID() === row().presentation.id }} class="active:bg-accent rounded-lg px-3 py-2 flex-row items-center gap-2" style={{ minHeight: referenceRowDensity.minHeight }} onPress={() => choose(row().presentation.id)}><NativeAutocompleteRowIcon row={row().presentation} /><View class="flex-1"><Text class="text-foreground" style={referenceTitleStyle}>{row().presentation.title}</Text><If when={!!row().presentation.subtitle}><Text class="text-muted-foreground" style={{ ...referenceDescriptionStyle, numberOfLines: 1 }}>{row().presentation.subtitle}</Text></If></View><If when={!!row().presentation.badge}><Text class="text-xs text-muted-foreground">{row().presentation.badge}</Text></If></View>}</List></If>
