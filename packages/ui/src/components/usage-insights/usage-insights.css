@@ -374,13 +374,11 @@
   0%, 100% { box-shadow: 0 0 0 0 rgba(255, 176, 64, 0.55); }
   50% { box-shadow: 0 0 0 5px rgba(255, 176, 64, 0); }
 }
-.yuri-usage .us-quota-list { display: flex; flex-direction: column; gap: 12px; }
+.yuri-usage .us-quota-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; gap: 12px; }
 .yuri-usage .us-quota-card { overflow: hidden; }
 .yuri-usage .us-quota-card.is-urgent { border-color: color-mix(in srgb, var(--warn) 38%, var(--card-bd)); }
-.yuri-usage .us-qc-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px 28px; padding: 18px 20px; }
-.yuri-usage.is-ios .us-qc-main { padding: 16px; gap: 14px; }
-.yuri-usage .us-qc-id { flex: 0 0 218px; min-width: 0; display: flex; align-items: flex-start; gap: 12px; }
-.yuri-usage.is-ios .us-qc-id { flex: 1 1 100%; }
+.yuri-usage .us-qc-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px 20px; }
+.yuri-usage .us-qc-id { min-width: 0; display: flex; align-items: flex-start; gap: 12px; }
 .yuri-usage .us-qc-meta { min-width: 0; flex: 1; }
 .yuri-usage .us-qc-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .yuri-usage .us-qc-meta h3 { margin: 0; font-size: 15px; font-weight: 680; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; }
@@ -391,15 +389,15 @@
 .yuri-usage .us-inline-expand { margin-left: 4px; min-height: 0; min-width: 0; border: 0; background: var(--fill); color: var(--accent-text); height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 550; display: inline-flex; align-items: center; gap: 2px; cursor: pointer; }
 .yuri-usage .us-inline-expand .us-caret { width: 12px; height: 12px; transition: transform 180ms ease; }
 .yuri-usage .us-inline-expand .us-caret.is-rot { transform: rotate(180deg); }
-.yuri-usage .us-qc-windows { flex: 1 1 420px; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 18px 28px; }
-.yuri-usage.is-ios .us-qc-windows { flex: 1 1 100%; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-.yuri-usage .us-qc-account-list { flex: 1 1 420px; min-width: 0; display: grid; gap: 18px; }
+.yuri-usage .us-qc-windows { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 24px; }
+.yuri-usage .us-qc-windows > :only-child { grid-column: 1 / -1; }
+.yuri-usage .us-qc-account-list { min-width: 0; display: grid; gap: 18px; }
 .yuri-usage .us-qc-account { min-width: 0; display: grid; gap: 12px; }
 .yuri-usage .us-qc-account + .us-qc-account { border-top: 1px solid var(--sep); padding-top: 16px; }
 .yuri-usage .us-qc-account-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 11.5px; color: var(--l2); overflow-wrap: anywhere; }
 .yuri-usage .us-qc-account-heading h4 { margin: 0; color: var(--l1); font-size: 13px; font-weight: 650; }
-.yuri-usage .us-qc-error { flex: 1 1 420px; min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--crit-bg); color: var(--crit); font-size: 12px; }
-.yuri-usage .us-qc-idle { flex: 1 1 420px; min-width: 0; padding: 14px 12px; border-radius: 10px; border: 0.5px dashed var(--sep); color: var(--l3); font-size: 12px; text-align: center; }
+.yuri-usage .us-qc-error { min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--crit-bg); color: var(--crit); font-size: 12px; }
+.yuri-usage .us-qc-idle { min-width: 0; padding: 14px 12px; border-radius: 10px; border: 0.5px dashed var(--sep); color: var(--l3); font-size: 12px; text-align: center; }
 .yuri-usage .us-qw { min-width: 0; }
 .yuri-usage .us-qw-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .yuri-usage .us-qw-name { min-width: 0; font-size: 12px; font-weight: 600; color: var(--l2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -474,7 +472,7 @@
 .yuri-usage.is-ios .us-rank-row { padding: 7px 6px; }
 .yuri-usage.is-ios .us-share-track { margin-top: 5px; height: 3px; }
 
-.yuri-usage.is-ios .us-quota-list { gap: 10px; }
+.yuri-usage.is-ios .us-quota-list { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .yuri-usage.is-ios .us-quota-card { border-radius: 18px; }
 .yuri-usage.is-ios .us-qc-main { padding: 12px 14px 14px; gap: 12px; }
 .yuri-usage.is-ios .us-qc-id { gap: 10px; align-items: center; }
@@ -484,7 +482,7 @@
 .yuri-usage.is-ios .us-qc-meta > small { display: inline; font-size: 11px; margin-top: 0; }
 .yuri-usage.is-ios .us-qc-updated { display: inline-flex; margin: 0 0 0 6px; gap: 4px; font-size: 11px; vertical-align: middle; }
 .yuri-usage.is-ios .us-inline-expand { height: 18px; padding: 0 6px; font-size: 10.5px; margin-left: 2px; }
-.yuri-usage.is-ios .us-qc-windows { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.yuri-usage.is-ios .us-qc-windows { gap: 12px 14px; }
 .yuri-usage.is-ios .us-qw-name { font-size: 11px; }
 .yuri-usage.is-ios .us-pace-pill { font-size: 10px; padding: 1px 6px; }
 .yuri-usage.is-ios .us-qw-num { margin-top: 2px; }

@@ -105,7 +105,7 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
           class: 'flex-1 bg-transparent text-foreground android:placeholder:text-foreground/70', returnKeyType: 'search', autoCapitalize: 'none', autoCorrect: false });
         expect(rendered.input.props.style).toEqual([{ minHeight: 44, fontSize: 17, placeholderColor: 'muted-foreground', paddingHorizontal: 0, borderWidth: 0 }, undefined]);
         const androidStyle = realSearch({ compact: true, placeholder: label }, 'android').input.props.style;
-        expect(androidStyle).toEqual([{ minHeight: 44, fontSize: 17, placeholderColor: undefined, paddingHorizontal: 0, borderWidth: 0 }, undefined]);
+        expect(androidStyle).toEqual([{ minHeight: 44, fontSize: 15, placeholderColor: undefined, paddingHorizontal: 0, borderWidth: 0 }, undefined]);
         expect(rendered.input.props.onChange).toBe(exports.change);
         exports.change!({ value: 'reasoning model' }); expect(query).toBe('reasoning model'); expect(expanded).toBe('');
         expanded = 'all:provider/model'; exports.change!({ value: '' }); expect(query).toBe(''); expect(expanded).toBe('');

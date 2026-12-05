@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/lib/queryRuntime';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { resetQuotaStoreForRuntimeSwitch, useQuotaStore } from './useQuotaStore';
+import { resetQuotaStoreForRuntimeSwitch, selectHasUnreadLowQuota, useQuotaStore } from './useQuotaStore';
 import type { ProviderResult } from '@/types';
 
 const directory = vi.hoisted(() => ({ currentDirectory: '/project-a' }));
@@ -57,6 +57,40 @@ describe('dynamic Magpie quota lifecycle', () => {
     await useQuotaStore.getState().fetchMagpieQuotas();
     expect(useQuotaStore.getState().results).toEqual([quota('a')]);
     expect(useQuotaStore.getState().magpieError).toBeTruthy();
+  });
+  it('keeps the unread dot stable while a session directory changes and its quota refresh fails', async () => {
+    const low = quota('a');
+    low.usage = { windows: { '5h': {
+      usedPercent: 88, remainingPercent: 12, windowSeconds: null, resetAfterSeconds: null,
+      resetAt: null, resetAfterFormatted: null, resetAtFormatted: null,
+    } } };
+    respond([source('a', [low])]);
+    const refresh = useQuotaStore.getState().fetchMagpieQuotas;
+    const hasUnread = () => selectHasUnreadLowQuota(useQuotaStore.getState());
+    await refresh();
+    expect(hasUnread()).toBe(true);
+
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => { finish = resolve; }));
+    directory.currentDirectory = '/project-b';
+    const pending = refresh();
+    expect(hasUnread()).toBe(true);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    finish(Response.json({ sources: [{ ...source('a', []), error: 'offline' }] }));
+    await pending;
+    expect(hasUnread()).toBe(true);
+
+    respond([source('a', [low])]);
+    await refresh();
+    expect(hasUnread()).toBe(true);
+    useQuotaStore.getState().markLowQuotaRead();
+    directory.currentDirectory = '/project-a';
+    await refresh();
+    expect(hasUnread()).toBe(false);
+
+    respond([]);
+    await refresh();
+    expect(useQuotaStore.getState().results).toEqual([]);
   });
   it('deduplicates concurrent reads and carries the current directory', async () => {
     const fetch = vi.fn(async (input: string) => {

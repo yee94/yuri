@@ -7,11 +7,18 @@ import { projectDraftAgent } from './new-session-ui-helpers';
 import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
 import { t } from './i18n';
 
+type Providers = { providers: Row[]; partial: boolean; complete: boolean };
+const catalogKey = (scope: string | undefined, directory: string, domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
+
+/** Providers a scoped picker already confirmed for this directory; never reads the Host. */
+export function peekNewSessionProviders(directory: string, scope: string | undefined): Row[] {
+  return scope ? nativeCatalogCache.peek<Providers>(catalogKey(scope, directory, 'providers'))?.providers ?? [] : [];
+}
+
 /** One present picker owns its reads. No session reads or selection mutations. */
 export function createNewSessionCatalog(directory: string, current: () => boolean, send: typeof request, scope?: string, remote = false) {
-  type Providers = { providers: Row[]; partial: boolean; complete: boolean };
   const cache = scope ? nativeCatalogCache : createNativeCatalogCache();
-  const key = (domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
+  const key = (domain: string) => catalogKey(scope, directory, domain);
   const seed = cache.peek<Providers>(key('providers')), saved = cache.peek<Row>(key('preferences')), agentSeed = cache.peek<Row[]>(key('agents'));
   const providers = signal<Row[]>(seed?.providers ?? []), agents = signal<Row[]>(agentSeed ?? []), preferences = signal<Row>(saved ?? {});
   const populated = (rows: Row[]) => rows.some(provider => Object.keys(record(provider.models)).length > 0);

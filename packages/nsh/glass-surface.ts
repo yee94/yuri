@@ -31,13 +31,17 @@ export function observeAndroidGlassMotion(topPage: () => object | undefined) {
  * nothing here costs a blur, a layer or a per-frame re-record.
  */
 function androidRaisedEdge(): ViewStyle {
-  const dark = colorScheme() === 'dark';
   const foreground = token('foreground');
+  if (colorScheme() === 'dark') return {
+    borderColor: `color-mix(in srgb, ${foreground} 12%, transparent)`,
+    borderTopColor: `color-mix(in srgb, ${foreground} 20%, transparent)`,
+    backgroundImage: `linear-gradient(to bottom, color-mix(in srgb, ${foreground} 4%, transparent), transparent 24px)`,
+  };
+  // A light fill sits on a near-white page, so a white top edge or sheen would erase the outline.
+  // The edge stays dark all around and a slightly deeper bottom edge stands in for the Web shadow.
   return {
-    borderColor: `color-mix(in srgb, ${foreground} ${dark ? 12 : 10}%, transparent)`,
-    // White over a light fill, the theme's own light foreground over a dark one.
-    borderTopColor: dark ? `color-mix(in srgb, ${foreground} 20%, transparent)` : 'rgb(255 255 255 / 0.45)',
-    backgroundImage: `linear-gradient(to bottom, ${dark ? `color-mix(in srgb, ${foreground} 4%, transparent)` : 'rgb(255 255 255 / 0.3)'}, transparent 24px)`,
+    borderColor: `color-mix(in srgb, ${foreground} 16%, transparent)`,
+    borderBottomColor: `color-mix(in srgb, ${foreground} 24%, transparent)`,
   };
 }
 

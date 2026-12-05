@@ -78,9 +78,10 @@ labels, unlimited windows and absolute reset timestamps are preserved. Window du
 and pace prediction is disabled rather than inferred. Upstream error bodies are never returned.
 
 The UI shares Query flights keyed by transport, directory, manual URL and refresh mode. Directory/runtime
-switches fence late completions. Failed sources retain previous readings with an error; complete empty
-sources remove their rows. `magpieHiddenProviders` preserves opt-outs while newly discovered providers
-are visible by default. Web/Electron/hosted-mobile/Capacitor use the host route; VS Code invokes the same
+switches fence late completions. During a directory change within the same runtime, the UI keeps its last
+quota snapshot until the new discovery result arrives. Failed sources retain previous readings with an
+error, and complete empty sources remove their rows. `magpieHiddenProviders` preserves opt-outs while
+newly discovered providers are visible by default. Web/Electron/hosted-mobile/Capacitor use the host route; VS Code invokes the same
 module through `api:quota:magpie` and its current manager/credential resolver.
 
 ## Internal-only provider module

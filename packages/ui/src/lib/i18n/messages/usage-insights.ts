@@ -99,7 +99,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '{count} services connected',
     'usageInsights.limits.collapse': 'Collapse',
     'usageInsights.limits.trackTime': 'Time',
-    'usageInsights.limits.footnote': 'Plans are sorted by least remaining first. The tick bar shows the plan allowance and the thin line below shows the time left in the current window, so you can read the burn rate at a glance.',
+    'usageInsights.limits.footnote': 'The tick bar shows the plan allowance. The thin line below shows progress through the current quota window.',
   },
   'zh-CN': {
     'usageInsights.title': '用量与套餐',
@@ -201,7 +201,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '已接入 {count} 个服务',
     'usageInsights.limits.collapse': '收起',
     'usageInsights.limits.trackTime': '时间',
-    'usageInsights.limits.footnote': '套餐卡片按「剩余最少」优先排序；上层刻度条表示套餐额度，下层细线表示当前窗口剩余时间，两者上下对照即可一眼判断消耗节奏。',
+    'usageInsights.limits.footnote': '上方的刻度条表示套餐额度，下方的细线表示当前额度窗口的时间进度。',
   },
   'zh-TW': {
     'usageInsights.title': '用量與方案',
@@ -303,7 +303,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '已接入 {count} 個服務',
     'usageInsights.limits.collapse': '收合',
     'usageInsights.limits.trackTime': '時間',
-    'usageInsights.limits.footnote': '方案卡片依「剩餘最少」優先排序；上層刻度條表示方案額度，下層細線表示目前視窗剩餘時間，上下對照即可一眼判斷消耗節奏。',
+    'usageInsights.limits.footnote': '上方的刻度條表示方案額度，下方的細線表示目前額度週期的時間進度。',
   },
   ja: {
     'usageInsights.title': '使用量と上限',
@@ -405,7 +405,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '{count} 件のサービスを接続済み',
     'usageInsights.limits.collapse': '閉じる',
     'usageInsights.limits.trackTime': '時間',
-    'usageInsights.limits.footnote': 'プランは残量の少ない順に並びます。上の目盛りバーがプラン枠、下の細線が現在のウィンドウの残り時間を示し、上下を比べると消費ペースがひと目でわかります。',
+    'usageInsights.limits.footnote': '上の目盛り付きバーはプランの利用枠を、下の細い線は現在の利用期間の時間経過を示します。',
   },
   ko: {
     'usageInsights.title': '사용량 및 한도',
@@ -507,7 +507,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '서비스 {count}개 연결됨',
     'usageInsights.limits.collapse': '접기',
     'usageInsights.limits.trackTime': '시간',
-    'usageInsights.limits.footnote': '플랜은 잔여량이 적은 순으로 정렬됩니다. 위쪽 눈금 막대는 플랜 한도, 아래 가는 선은 현재 구간의 남은 시간을 나타내므로 위아래를 비교하면 소비 속도를 한눈에 알 수 있습니다.',
+    'usageInsights.limits.footnote': '위쪽 눈금 막대는 플랜 한도를, 아래쪽 가는 선은 현재 한도 적용 기간의 시간 진행 상황을 나타냅니다.',
   },
   fr: {
     'usageInsights.title': 'Utilisation et quotas',
@@ -609,7 +609,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '{count} services connectés',
     'usageInsights.limits.collapse': 'Replier',
     'usageInsights.limits.trackTime': 'Temps',
-    'usageInsights.limits.footnote': 'Les forfaits sont triés du moins restant au plus restant. La barre graduée indique le quota et la fine ligne en dessous le temps restant dans la fenêtre actuelle : comparez-les pour lire le rythme de consommation.',
+    'usageInsights.limits.footnote': 'La barre graduée indique le quota du forfait. Le trait fin en dessous indique la progression de la période de quota en cours.',
   },
   es: {
     'usageInsights.title': 'Uso y límites',
@@ -711,7 +711,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '{count} servicios conectados',
     'usageInsights.limits.collapse': 'Contraer',
     'usageInsights.limits.trackTime': 'Tiempo',
-    'usageInsights.limits.footnote': 'Los planes se ordenan de menor a mayor cuota restante. La barra de marcas muestra la cuota y la línea fina inferior el tiempo restante de la ventana actual; compáralas para ver el ritmo de consumo.',
+    'usageInsights.limits.footnote': 'La barra graduada muestra la cuota del plan. La línea fina inferior indica el avance del periodo de cuota actual.',
   },
   'pt-BR': {
     'usageInsights.title': 'Uso e limites',
@@ -813,7 +813,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': '{count} serviços conectados',
     'usageInsights.limits.collapse': 'Recolher',
     'usageInsights.limits.trackTime': 'Tempo',
-    'usageInsights.limits.footnote': 'Os planos são ordenados do menor para o maior saldo. A barra graduada mostra a cota e a linha fina abaixo o tempo restante da janela atual; compare as duas para ver o ritmo de consumo.',
+    'usageInsights.limits.footnote': 'A barra graduada mostra a cota do plano. A linha fina abaixo indica o andamento do período de cota atual.',
   },
   pl: {
     'usageInsights.title': 'Użycie i limity',
@@ -915,7 +915,7 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': 'Połączone usługi: {count}',
     'usageInsights.limits.collapse': 'Zwiń',
     'usageInsights.limits.trackTime': 'Czas',
-    'usageInsights.limits.footnote': 'Plany są posortowane od najmniejszego pozostałego limitu. Pasek z podziałką pokazuje limit, a cienka linia pod nim czas pozostały w bieżącym oknie — porównaj je, aby ocenić tempo zużycia.',
+    'usageInsights.limits.footnote': 'Pasek z podziałką pokazuje limit planu. Cienka linia poniżej wskazuje upływ czasu w bieżącym okresie rozliczania limitu.',
   },
   uk: {
     'usageInsights.title': 'Використання та ліміти',
@@ -1017,6 +1017,6 @@ export const usageInsightsMessages = {
     'usageInsights.limits.connectedCount': 'Під’єднано сервісів: {count}',
     'usageInsights.limits.collapse': 'Згорнути',
     'usageInsights.limits.trackTime': 'Час',
-    'usageInsights.limits.footnote': 'Плани впорядковано від найменшого залишку. Шкала з поділками показує ліміт, а тонка лінія під нею — час, що лишився в поточному вікні; порівняйте їх, щоб оцінити темп витрат.',
+    'usageInsights.limits.footnote': 'Шкала з поділками показує ліміт плану. Тонка лінія під нею показує перебіг поточного періоду дії ліміту.',
   },
 } as const;

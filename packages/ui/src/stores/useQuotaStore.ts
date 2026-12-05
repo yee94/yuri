@@ -16,7 +16,7 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 const DEFAULT_REFRESH_INTERVAL_MS = 60000;
 let refreshGeneration = 0;
 let quotaRuntimeGeneration = 0;
-let magpieScope: string | undefined;
+let magpieScope: { directory: string; manualURL: string } | undefined;
 let magpieGeneration = 0;
 let magpieRequestSequence = 0;
 let magpieAppliedSequence = 0;
@@ -45,8 +45,10 @@ interface QuotaStore extends QuotaSettingsState {
   isFetchingProvider: Record<string, boolean>;
   lastUpdated: number | null;
   error: string | null;
+  readLowQuotaProviders: ReadonlySet<QuotaProviderId>;
 
   loadSettings: () => Promise<void>;
+  markLowQuotaRead: () => void;
   fetchAllQuotas: () => Promise<void>;
   fetchProviderQuota: (providerId: QuotaProviderId) => Promise<void>;
   setSelectedProvider: (providerId: QuotaProviderId | null) => void;
@@ -62,6 +64,30 @@ interface QuotaStore extends QuotaSettingsState {
   toggleFamilyExpanded: (providerId: string, familyId: string) => void;
   applyDefaultSelections: (providerId: string, availableModels: string[]) => void;
 }
+
+const hasLowQuota = (result: ProviderResult): boolean => {
+  if (!result?.configured || !result.usage) return false;
+  const { windows, accounts } = result.usage;
+  return [windows, ...(accounts ?? []).map((account) => account.windows)].some((group) =>
+    Object.values(group ?? {}).some((window) =>
+      typeof window?.remainingPercent === 'number' && window.remainingPercent <= 20,
+    ),
+  );
+};
+
+export const selectHasUnreadLowQuota = (state: QuotaStore): boolean =>
+  state.results.some((result) => hasLowQuota(result) && !state.readLowQuotaProviders.has(result.providerId));
+
+const clearRecoveredLowQuotas = (state: QuotaStore, refreshed: ProviderResult[]): ReadonlySet<QuotaProviderId> => {
+  const read = new Set(state.readLowQuotaProviders);
+  for (const result of refreshed) {
+    if (!read.has(result.providerId) || !result.ok) continue;
+    if (!result.configured || (result.usage && !result.usage.accounts?.some((account) => account.stale || account.error) && !hasLowQuota(result))) {
+      read.delete(result.providerId);
+    }
+  }
+  return read.size === state.readLowQuotaProviders.size ? state.readLowQuotaProviders : read;
+};
 
 const parseSettings = (data: Record<string, unknown> | null): QuotaSettingsState => {
   const allProviderIds = QUOTA_PROVIDERS.map((provider) => provider.id);
@@ -200,7 +226,10 @@ const refreshProviderQuota = async (
     if (!isProviderResult(result)) {
       throw new Error('Invalid quota response');
     }
-    set((state) => ({ results: replaceProviderResult(state.results, providerId, result) }));
+    set((state) => ({
+      results: replaceProviderResult(state.results, providerId, result),
+      readLowQuotaProviders: clearRecoveredLowQuotas(state, [result]),
+    }));
     return { providerId, result };
   } catch (error) {
     if (runtimeGeneration !== quotaRuntimeGeneration) {
@@ -245,6 +274,7 @@ export const resetQuotaStoreForRuntimeSwitch = (): void => {
     magpieSources: [],
     magpieError: null,
     results: [],
+    readLowQuotaProviders: new Set(),
     isLoading: false,
     isFetchingProvider: {},
     lastUpdated: null,
@@ -260,6 +290,7 @@ export const useQuotaStore = create<QuotaStore>()(
       magpieHiddenProviders: [],
       magpieUsageUrl: '',
       results: [],
+      readLowQuotaProviders: new Set(),
       selectedProviderId: null,
       isLoading: false,
       isFetchingProvider: {},
@@ -285,6 +316,14 @@ export const useQuotaStore = create<QuotaStore>()(
           console.warn('Failed to load usage settings:', error);
         }
       },
+
+      markLowQuotaRead: () => set((state) => {
+        const readLowQuotaProviders = new Set(state.readLowQuotaProviders);
+        for (const result of state.results) {
+          if (hasLowQuota(result)) readLowQuotaProviders.add(result.providerId);
+        }
+        return readLowQuotaProviders.size === state.readLowQuotaProviders.size ? state : { readLowQuotaProviders };
+      }),
 
       fetchAllQuotas: async () => {
         const generation = ++refreshGeneration;
@@ -317,11 +356,13 @@ export const useQuotaStore = create<QuotaStore>()(
         const generation = quotaRuntimeGeneration;
         const directory = useDirectoryStore.getState().currentDirectory;
         const manualURL = get().magpieUsageUrl;
-        const scope = JSON.stringify([directory, manualURL]);
-        if (magpieScope !== scope) {
-          magpieScope = scope;
+        if (magpieScope?.directory !== directory || magpieScope.manualURL !== manualURL) {
+          const manualURLChanged = magpieScope !== undefined && magpieScope.manualURL !== manualURL;
+          magpieScope = { directory, manualURL };
           magpieGeneration += 1;
-          set((state) => ({ results: state.results.filter((r) => r?.source !== 'magpie'), magpieSources: [], magpieError: null }));
+          if (manualURLChanged) {
+            set((state) => ({ results: state.results.filter((r) => r?.source !== 'magpie'), magpieSources: [], magpieError: null }));
+          }
         }
         const requestGeneration = magpieGeneration;
         const sequence = ++magpieRequestSequence;
@@ -339,9 +380,10 @@ export const useQuotaStore = create<QuotaStore>()(
             }
             const results = state.results.filter((r) => r?.providerId && (r.source !== 'magpie' || failed.has(r.sourceId ?? '')))
               .map((r) => r.source === 'magpie' && failed.has(r.sourceId ?? '') ? { ...r, ok: false, error: failed.get(r.sourceId ?? '') } : r);
-            results.push(...sources.flatMap((s) => s.results));
+            const refreshed = sources.flatMap((s) => s.results);
+            results.push(...refreshed);
             const dynamic = results.filter((r) => r.source === 'magpie').map((r) => r.providerId);
-            return { results, magpieSources: sources, magpieError: null,
+            return { results, readLowQuotaProviders: clearRecoveredLowQuotas(state, refreshed), magpieSources: sources, magpieError: null,
               dropdownProviderIds: [...state.dropdownProviderIds.filter((id) => !id.startsWith('magpie:')),
                 ...dynamic.filter((id) => !state.magpieHiddenProviders.includes(id))] };
           });

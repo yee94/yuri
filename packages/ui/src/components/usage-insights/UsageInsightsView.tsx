@@ -3,7 +3,7 @@ import { useEvent } from '@reactuses/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
-import { useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
+import { selectHasUnreadLowQuota, useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
 import { useUIStore, type UsageInsightsView as UsageTab } from '@/stores/useUIStore';
 import {
   fetchUsageAnalytics,
@@ -22,38 +22,12 @@ import './usage-insights.css';
 
 const REFRESH_TOAST_MS = 2800;
 
-function selectLowQuotaCount(state: ReturnType<typeof useQuotaStore.getState>): number {
-  let count = 0;
-  for (const result of state.results) {
-    if (!result.configured || !result.ok || !result.usage) continue;
-    let isLow = false;
-    for (const win of Object.values(result.usage.windows ?? {})) {
-      if (typeof win?.remainingPercent === 'number' && win.remainingPercent <= 20) {
-        isLow = true;
-        break;
-      }
-    }
-    if (!isLow && result.usage.accounts) {
-      for (const acc of result.usage.accounts) {
-        for (const win of Object.values(acc.windows ?? {})) {
-          if (typeof win?.remainingPercent === 'number' && win.remainingPercent <= 20) {
-            isLow = true;
-            break;
-          }
-        }
-        if (isLow) break;
-      }
-    }
-    if (isLow) count += 1;
-  }
-  return count;
-}
-
 export const UsageInsightsView: React.FC = () => {
   const { t, locale } = useI18n();
   const queryClient = useQueryClient();
 
   const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);
+  const isSettingsDialogOpen = useUIStore((state) => state.isSettingsDialogOpen);
   const isMobile = useUIStore((state) => state.isMobile);
   const activeTab = useUIStore((state) => state.usageInsightsView);
   const setActiveTab = useUIStore((state) => state.setUsageInsightsView);
@@ -61,7 +35,9 @@ export const UsageInsightsView: React.FC = () => {
   const loadQuotaSettings = useQuotaStore((state) => state.loadSettings);
   const fetchAllQuotas = useQuotaStore((state) => state.fetchAllQuotas);
   const quotaLoading = useQuotaStore((state) => state.isLoading);
-  const lowQuotaCount = useQuotaStore(selectLowQuotaCount);
+  const hasUnreadLowQuota = useQuotaStore(selectHasUnreadLowQuota);
+  const markLowQuotaRead = useQuotaStore((state) => state.markLowQuotaRead);
+  const isViewingLimits = activeTab === 'limits' && !isSettingsDialogOpen;
 
   useQuotaAutoRefresh();
 
@@ -104,6 +80,10 @@ export const UsageInsightsView: React.FC = () => {
     void loadQuotaSettings();
     void fetchAllQuotas();
   }, [loadQuotaSettings, fetchAllQuotas]);
+
+  React.useEffect(() => {
+    if (isViewingLimits && hasUnreadLowQuota) markLowQuotaRead();
+  }, [isViewingLimits, hasUnreadLowQuota, markLowQuotaRead]);
 
   React.useEffect(() => {
     if (!toastVisible) return;
@@ -184,7 +164,7 @@ export const UsageInsightsView: React.FC = () => {
 
   const segmentOptions = [
     { value: 'overview' as const, label: t('usageInsights.tabs.overview') },
-    { value: 'limits' as const, label: t('usageInsights.tabs.limits'), dot: lowQuotaCount > 0 },
+    { value: 'limits' as const, label: t('usageInsights.tabs.limits'), dot: !isViewingLimits && hasUnreadLowQuota },
   ] as const;
 
   const refreshing = isManualRefreshing || analyticsQuery.isFetching || quotaLoading;

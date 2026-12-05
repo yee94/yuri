@@ -11,7 +11,9 @@ import {
   formatRemainingTime,
   formatWindowLabel,
   isUnlimitedOnly,
+  quotaProviders,
 } from '@/lib/quota';
+import { orderQuotaProviders } from '@/lib/quota/providers';
 import { formatTimeForPreference } from '@/lib/timeFormat';
 import { useQuotaStore } from '@/stores/useQuotaStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -31,12 +33,11 @@ interface RankedWindow {
   usedPercent: number | null;
 }
 
-interface RankedProviderCard {
+interface QuotaProviderCard {
   result: ProviderResult;
   primaryWindows: RankedWindow[];
   accounts: Array<{ account: QuotaAccount; windows: RankedWindow[] }>;
   modelCount: number;
-  minRemainingPercent: number | null;
   hasLowQuota: boolean;
   isMagpie: boolean;
 }
@@ -231,6 +232,7 @@ export function UsageLimitsPanel({
 }): React.ReactElement {
   const { t } = useI18n();
   const results = useQuotaStore((state) => state.results);
+  const providerOrder = useQuotaStore((state) => state.providerOrder);
   const isLoading = useQuotaStore((state) => state.isLoading);
   const error = useQuotaStore((state) => state.error);
   const displayMode = useQuotaStore((state) => state.displayMode);
@@ -245,9 +247,11 @@ export function UsageLimitsPanel({
     setExpandedProviders((prev) => ({ ...prev, [providerId]: !prev[providerId] }));
   });
 
-  const rankedCards = React.useMemo<RankedProviderCard[]>(() => {
-    const cards: RankedProviderCard[] = [];
-    for (const result of results) {
+  const cards = React.useMemo<QuotaProviderCard[]>(() => {
+    const order = [...providerOrder, ...quotaProviders(results).map((provider) => provider.id)];
+    const orderedResults = orderQuotaProviders(results.map((result) => ({ id: result.providerId, result })), order);
+    const cards: QuotaProviderCard[] = [];
+    for (const { result } of orderedResults) {
       if (!result.configured) continue;
       const accounts = (result.usage?.accounts ?? []).map((account) => ({
         account,
@@ -262,51 +266,31 @@ export function UsageLimitsPanel({
         continue;
       }
 
-      let minRem: number | null = null;
-      for (const w of accounts.length > 0 ? accounts.flatMap(({ windows }) => windows) : primaryWindows) {
-        if (w.remainingPercent !== null) {
-          minRem = minRem === null ? w.remainingPercent : Math.min(minRem, w.remainingPercent);
-        }
-      }
+      const windows = accounts.length > 0 ? accounts.flatMap((account) => account.windows) : primaryWindows;
 
       cards.push({
         result,
         primaryWindows,
         accounts,
         modelCount: Object.keys(result.usage?.models ?? {}).length,
-        minRemainingPercent: minRem,
-        hasLowQuota: minRem !== null && minRem <= 20,
+        hasLowQuota: windows.some((window) => window.remainingPercent !== null && window.remainingPercent <= 20),
         isMagpie: result.source === 'magpie' || result.providerId.startsWith('magpie:'),
       });
     }
 
-    // Urgency-first: lowest remaining % at top; errored or unmeasured cards below active meters.
-    cards.sort((a, b) => {
-      if (a.minRemainingPercent !== null && b.minRemainingPercent !== null) {
-        if (a.minRemainingPercent !== b.minRemainingPercent) {
-          return a.minRemainingPercent - b.minRemainingPercent;
-        }
-      } else if (a.minRemainingPercent !== null) {
-        return -1;
-      } else if (b.minRemainingPercent !== null) {
-        return 1;
-      }
-      return a.result.providerName.localeCompare(b.result.providerName);
-    });
-
     return cards;
-  }, [results]);
+  }, [results, providerOrder]);
 
-  const lowCount = rankedCards.filter((card) => card.hasLowQuota).length;
-  const magpieCount = rankedCards.filter((card) => card.isMagpie).length;
+  const lowCount = cards.filter((card) => card.hasLowQuota).length;
+  const magpieCount = cards.filter((card) => card.isMagpie).length;
   const visibleCards = filter === 'low'
-    ? rankedCards.filter((c) => c.hasLowQuota)
+    ? cards.filter((c) => c.hasLowQuota)
     : filter === 'magpie'
-      ? rankedCards.filter((c) => c.isMagpie)
-      : rankedCards;
+      ? cards.filter((c) => c.isMagpie)
+      : cards;
 
   const filterOptions: Array<{ value: LimitsFilter; label: string; count: number }> = [
-    { value: 'all', label: t('usageInsights.limits.filterAll'), count: rankedCards.length },
+    { value: 'all', label: t('usageInsights.limits.filterAll'), count: cards.length },
     { value: 'low', label: t('usageInsights.limits.filterLow'), count: lowCount },
     ...(magpieCount > 0 ? [{ value: 'magpie' as const, label: 'Magpie', count: magpieCount }] : []),
   ];
@@ -319,7 +303,7 @@ export function UsageLimitsPanel({
         <div className="us-limits-summary">
           <span className="us-summary-chip">
             <Icon name="dashboard-3" className="size-[13px]" />
-            <span>{t('usageInsights.limits.connectedCount', { count: rankedCards.length })}</span>
+            <span>{t('usageInsights.limits.connectedCount', { count: cards.length })}</span>
           </span>
           {lowCount > 0 ? (
             <span className="us-summary-chip is-warn">
@@ -372,12 +356,12 @@ export function UsageLimitsPanel({
         </div>
       ) : null}
 
-      {isLoading && rankedCards.length === 0 ? (
-        <>
+      {isLoading && cards.length === 0 ? (
+        <div className="us-quota-list">
           <div className="us-skeleton" />
           <div className="us-skeleton" />
-        </>
-      ) : rankedCards.length === 0 ? (
+        </div>
+      ) : cards.length === 0 ? (
         <section className="us-card us-empty us-enter">
           <span className="us-empty-icon"><Icon name="pulse" className="size-5" /></span>
           <h3>{t('usageInsights.limits.emptyTitle')}</h3>

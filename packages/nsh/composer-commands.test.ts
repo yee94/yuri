@@ -107,7 +107,13 @@ test('floating controls keep a solid theme fill and read as raised through a qui
   expect(androidFloatingSurface().filter).toBeUndefined();
   expect(androidFloatingSurface('#dedede')).toMatchObject({ backgroundColor: '#dedede', backdropFilter: 'none' });
   appearance.scheme = 'light';
-  expect(androidFloatingSurface()).toMatchObject({ borderTopColor: 'rgb(255 255 255 / 0.45)' });
+  // Light fills sit on a near-white page: no white edge or sheen may erase the outline.
+  expect(androidFloatingSurface()).toMatchObject({
+    borderColor: 'color-mix(in srgb, #dedede 16%, transparent)',
+    borderBottomColor: 'color-mix(in srgb, #dedede 24%, transparent)',
+  });
+  expect(androidFloatingSurface().borderTopColor).toBeUndefined();
+  expect(androidFloatingSurface().backgroundImage).toBeUndefined();
   appearance.scheme = 'dark';
   appearance.platform.os = 'ios';
   expect(androidFloatingSurface()).toEqual({});

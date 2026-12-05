@@ -94,6 +94,8 @@ export type NativeReplyStatus = { turnID?: string; label: string; generic: boole
 type NativeReplyStatusInput = {
   sending: boolean; pendingID?: string; live: boolean; sessionID: string; translate: Parameters<typeof createParsedStatus>[2];
   retry?: Row | null; permission?: boolean; executionFailed?: boolean;
+  /** The pending send is a new session's first message; it keeps the draft page's label until the reply starts. */
+  establishing?: boolean;
 };
 
 /** A blank label allows a brief idle gap. Null is an authoritative dismissal. */
@@ -125,7 +127,7 @@ export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: 
     if (checkpoint.status === 'running') return specific('chat.activity.compacting');
   }
   if (state.live && !checkpoint && turn?.activityPresentationKind === 'compaction') return specific('chat.activity.compacting');
-  if (matchesSend && !assistant && !state.live) return specific('chat.assistantStatus.sendingMessage');
+  if (matchesSend && !assistant && !state.live) return specific(state.establishing ? 'chat.emptyState.establishingConversation' : 'chat.assistantStatus.sendingMessage');
   if (!state.live && !matchesSend) return { turnID, label: '', generic: false };
   const parsed = createParsedStatus(assistant?.parts ?? [], `${state.sessionID}:${assistant?.info.id ?? ''}`, t);
   return { turnID, turnStartedAt, label: parsed.statusText, generic: parsed.isGenericStatus };

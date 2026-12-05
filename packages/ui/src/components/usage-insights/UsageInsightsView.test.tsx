@@ -317,6 +317,8 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
       isLoading: false,
       error: null,
       displayMode: 'remaining',
+      providerOrder: [],
+      readLowQuotaProviders: new Set(),
       fetchAllQuotas: vi.fn(async () => undefined),
       loadSettings: vi.fn(async () => undefined),
     });
@@ -335,10 +337,12 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
     });
   });
 
-  it('renders Usage overview, switches to Limits sorted by urgency, and triggers SidebarFooter usage button', async () => {
+  it('clears both unread dots on viewing Limits and follows the saved provider order', async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    useQuotaStore.setState({ providerOrder: ['openai', 'claude'] });
+    const onOpenUsage = vi.fn();
 
     await act(async () => {
       root!.render(
@@ -346,37 +350,6 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
           <QueryClientProvider client={queryClient}>
             <TooltipProvider>
               <UsageInsightsView />
-            </TooltipProvider>
-          </QueryClientProvider>
-        </I18nProvider>,
-      );
-    });
-    await flushMicrotasks();
-
-    expect(container!.textContent).toContain('claude-sonnet-4.5');
-    expect(container!.textContent).toContain('yuri');
-
-    // Switch to Limits tab and verify urgency ordering (Claude 12% left appears before OpenAI 75% left)
-    const tabs = Array.from(container!.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
-    const limitsTab = tabs.find((el) => /Limits|套餐额度/i.test(el.textContent ?? ''));
-    expect(limitsTab).toBeTruthy();
-
-    await act(async () => {
-      limitsTab!.click();
-    });
-    await flushMicrotasks();
-
-    const headings = Array.from(container!.querySelectorAll('h3')).map((h) => h.textContent);
-    expect(headings[0]).toBe('Claude');
-    expect(headings[1]).toBe('OpenAI');
-
-    // SidebarFooter usage button triggers callback and marks active state
-    const onOpenUsage = vi.fn();
-    await act(async () => {
-      root!.render(
-        <I18nProvider>
-          <QueryClientProvider client={queryClient}>
-            <TooltipProvider>
               <SidebarFooter
                 onOpenSettings={vi.fn()}
                 onOpenUsage={onOpenUsage}
@@ -388,13 +361,53 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
         </I18nProvider>,
       );
     });
+    await flushMicrotasks();
 
-    const btn = container!.querySelector('[data-testid="sidebar-footer-usage-button"]') as HTMLButtonElement | null;
-    expect(btn).toBeTruthy();
-    expect(btn!.getAttribute('aria-current')).toBe('page');
+    expect(container!.textContent).toContain('claude-sonnet-4.5');
+    expect(container!.textContent).toContain('yuri');
+
+    const tabs = Array.from(container!.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    const [overviewTab, limitsTab] = tabs;
+    const footerButton = container!.querySelector<HTMLButtonElement>('[data-testid="sidebar-footer-usage-button"]')!;
+    const limitsDot = () => limitsTab.querySelector('.us-seg-dot');
+    const footerDot = () => footerButton.querySelector('span[aria-hidden="true"]');
+    expect(limitsDot()).toBeTruthy();
+    expect(footerDot()).toBeTruthy();
+
     await act(async () => {
-      btn!.click();
+      limitsTab.click();
     });
+    expect(limitsDot()).toBeNull();
+    expect(footerDot()).toBeNull();
+    expect(container!.querySelector('.us-summary-chip.is-warn')).toBeTruthy();
+
+    const headings = () => Array.from(container!.querySelectorAll('.us-quota-card h3'), (h) => h.textContent);
+    expect(headings()).toEqual(['OpenAI', 'Claude']);
+    await act(async () => useQuotaStore.setState({ providerOrder: ['claude', 'openai'] }));
+    expect(headings()).toEqual(['Claude', 'OpenAI']);
+
+    await act(async () => overviewTab.click());
+    await act(async () => {
+      useQuotaStore.setState(({ results }) => ({
+        results: results.map((result) => ({ ...result, fetchedAt: result.fetchedAt + 1000 })),
+      }));
+    });
+    expect(limitsDot()).toBeNull();
+    expect(footerDot()).toBeNull();
+
+    await act(async () => {
+      useQuotaStore.setState(({ results }) => ({
+        results: results.map((result) => result.providerId === 'openai'
+          ? { ...result, usage: results[1].usage }
+          : result),
+      }));
+    });
+    expect(limitsDot()).toBeTruthy();
+    expect(footerDot()).toBeTruthy();
+
+    // SidebarFooter usage button triggers callback and marks active state
+    expect(footerButton.getAttribute('aria-current')).toBe('page');
+    await act(async () => footerButton.click());
     expect(onOpenUsage).toHaveBeenCalledTimes(1);
   });
 

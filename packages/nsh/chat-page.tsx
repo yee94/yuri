@@ -92,6 +92,7 @@ import { id, nameOf, record, text, type ChatTarget, type ContactAttachment, type
 import { hasFixedNavigationBack, NavPage } from './navigation-page';
 import { NativeImagePreview } from './native-image-preview';
 import type { NativeNewSessionPageHandoff } from './new-session';
+import { peekNewSessionProviders } from './new-session-selection';
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { createPageOperations } from './page-operations';
@@ -262,7 +263,9 @@ export function Chat(props: ChatPageProps) {
   const contactBranches = mode.isAssistant ? createContactCardBranches(operations.operation) : undefined;
 
   const headerSelection = signal<Row>({});
-  const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory);
+  // Seed from the picker catalog so a new session's first header keeps the name its draft painted.
+  const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory,
+    remote ? [] : peekNewSessionProviders(props.target.directory, app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined));
   const changesGenerationContext = () => {
     const selected = headerSelection(), model = record(selected.model);
     return {
@@ -368,6 +371,7 @@ export function Chat(props: ChatPageProps) {
     ? nativeSessionReplyStatus(bodyRows().at(-1), {
       sending: chat.sending(),
       pendingID: dispatch.sendDispatch()?.message.id,
+      establishing: !!props.handoff && dispatch.sendDispatch()?.message.id === props.handoff.receipt.inputID,
       live: chat.busy(),
       sessionID: props.target.id,
       translate: t,
@@ -1100,6 +1104,7 @@ export function Chat(props: ChatPageProps) {
                 const hasReplyFooter = () => session && presentation()?.footer === true;
                 const followedByStatus = () => latestRowKey() === row().key && statusBelowRows();
                 const provisionalActions = () => item().role === 'user' && (dispatch.sendFlight.hidden(item().id) || dispatch.optimisticMessage()?.id === item().id);
+                const concealedActions = () => item().role === 'user' && dispatch.sendFlight.hidden(item().id);
                 const cardTurn = () => session && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
                 const renderActions = (footer?: { followsChanges: boolean }) => (
                   /* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */
@@ -1110,6 +1115,7 @@ export function Chat(props: ChatPageProps) {
                     tps={presentation()?.tps}
                     duration={presentation()?.duration}
                     provisional={provisionalActions()}
+                    concealed={concealedActions()}
                     class={footer ? (footer.followsChanges ? 'pt-1.5 pb-2 justify-center' : 'pt-0.5 pb-2 justify-center') : undefined}
                     style={footer ? { minHeight: footer.followsChanges ? 38 : 34 } : undefined}
                   />

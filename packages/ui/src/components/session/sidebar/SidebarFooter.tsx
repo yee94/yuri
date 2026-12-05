@@ -11,7 +11,7 @@ import { Icon } from "@/components/icon/Icon";
 import { useI18n } from "@/lib/i18n";
 import { DeviceConnections } from './DeviceConnections';
 import { useUpdateStore } from '@/stores/useUpdateStore';
-import { useQuotaStore } from '@/stores/useQuotaStore';
+import { selectHasUnreadLowQuota, useQuotaStore } from '@/stores/useQuotaStore';
 import { SidebarBackgroundTasks } from './SidebarBackgroundTasks';
 
 type Props = {
@@ -117,30 +117,6 @@ function SidebarUpdateButton({ onOpenUpdate, hideDownload }: { onOpenUpdate: () 
   );
 }
 
-function selectHasLowQuota(state: ReturnType<typeof useQuotaStore.getState>): boolean {
-  for (const result of state.results) {
-    if (!result.configured || !result.ok || !result.usage) continue;
-    const windows = result.usage.windows;
-    if (windows) {
-      for (const win of Object.values(windows)) {
-        if (typeof win?.remainingPercent === 'number' && win.remainingPercent <= 20) {
-          return true;
-        }
-      }
-    }
-    if (result.usage.accounts) {
-      for (const account of result.usage.accounts) {
-        for (const win of Object.values(account.windows ?? {})) {
-          if (typeof win?.remainingPercent === 'number' && win.remainingPercent <= 20) {
-            return true;
-          }
-        }
-      }
-    }
-  }
-  return false;
-}
-
 function SidebarUsageButton({
   onOpenUsage,
   active,
@@ -149,7 +125,7 @@ function SidebarUsageButton({
   active: boolean;
 }) {
   const { t } = useI18n();
-  const hasLowQuota = useQuotaStore(selectHasLowQuota);
+  const hasUnreadLowQuota = useQuotaStore(selectHasUnreadLowQuota);
   const label = t('usageInsights.entry.tooltip');
 
   return (
@@ -169,7 +145,7 @@ function SidebarUsageButton({
             name="bar-chart-2"
             className={active ? 'size-4 text-foreground transition-colors' : footerIconClassName}
           />
-          {hasLowQuota ? (
+          {hasUnreadLowQuota ? (
             <span
               aria-hidden="true"
               className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-[var(--status-warning)] ring-1 ring-[var(--surface-background)]"

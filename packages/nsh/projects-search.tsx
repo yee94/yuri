@@ -222,7 +222,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   return <NavPage title={t('commandPalette.title')} headerVisible={false} class="flex-1 bg-background"
     fixedBack={{ id: 'projects-search-back', onPress: props.onBack }}>
     <View style={{ paddingTop: safeArea().top }}>
-      <View class="flex-row items-center gap-[9px] mb-2.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
+      <View class="flex-row items-center gap-[9px] mb-1.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
         <If when={!nativeBack} else={<View class="size-11 shrink-0" />}><Button testID="projects-search-back" accessibilityLabel={t('header.actions.backAria')} class="size-11 rounded-full items-center justify-center" style={material()} onPress={props.onBack}>
           <Icon name="arrow-left-s" size={20} />
         </Button></If>
@@ -230,15 +230,15 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
           hint={hint()} label={label()} onChange={event => { if (active()) changeInput(event.value); }} onSubmit={submitSearch} />
           : <View class="h-11 flex-1 flex-row items-center gap-[9px] px-3.5 rounded-full" style={material()}>
             <Icon name="search" size={18} color={String(token('muted-foreground'))} />
-            <Input testID="projects-global-search" class="h-11 flex-1 text-foreground android:placeholder:text-foreground/70" style={{ fontSize: 17, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={hint()} accessibilityLabel={label()} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch} onChange={event => changeInput(event.value)} />
+            <Input testID="projects-global-search" class="h-11 flex-1 text-foreground android:placeholder:text-foreground/70" style={{ fontSize: 15, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={hint()} accessibilityLabel={label()} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch} onChange={event => changeInput(event.value)} />
           </View>}
       </View>
-      <Scroll horizontal style={{ height: 49, flexGrow: 0 }} contentClass="flex-row items-start gap-1 pt-1 pb-1.5" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
-        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} class="h-10 px-4 rounded-[11px] flex-row items-center gap-[9px] selected:bg-accent" selected={key() === category()} onPress={() => {
+      <Scroll horizontal style={{ height: 40, flexGrow: 0 }} contentClass="flex-row items-center gap-1" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
+        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} class="h-[34px] min-w-[44px] px-2.5 rounded-[9px] flex-row items-center justify-center gap-1 selected:bg-accent" hitSlop={{ top: 5, bottom: 5 }} selected={key() === category()} onPress={() => {
           category.set(key()); list?.scrollToOffset({ offset: 0, animated: false });
         }}>
-          <Text class={key() === category() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 14 }}>{labels()[key()]}</Text>
-          <If when={!busy() && ranked().counts[key()] > 0}><Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If>
+          <Text class={key() === category() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 11 }}>{labels()[key()]}</Text>
+          <If when={!busy() && ranked().counts[key()] > 0}><Text class="text-muted-foreground" style={{ fontSize: 10, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If>
         </Button>}</Each>
       </Scroll>
       <If when={Object.keys(visibleErrors()).length > 0}><View class="px-4 gap-1">
@@ -246,27 +246,27 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
         <Button testID="projects-search-retry" class={quiet} onPress={() => { if (timer) clearTimeout(timer); void controller.search(input()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button>
       </View></If>
     </View>
-    <List testID="projects-search-results" ref={node => { list = node; }} class="flex-1" style={{ marginTop: 15, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={row => row.key}
+    <List testID="projects-search-results" ref={node => { list = node; }} class="flex-1" style={{ marginTop: 7, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={row => row.key}
       empty={() => <View class="py-8 items-center"><If when={!busy() && Object.keys(visibleErrors()).length === 0}><Text class="text-xs text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></View>}>{(row, index) => {
       const more = () => row().key.startsWith('more:');
       const session = () => row().group === 'sessions' && !more();
       const detail = () => more() || row().group === 'files' || row().group === 'projects' ? row().detail
         : category() === 'all' ? labels()[row().group] : undefined;
-      return <View class="pb-0.5"><Button testID={`projects-search-${row().key}`} class={`min-h-[49px] rounded-[11px] px-[18px] py-2 gap-[11px] flex-row items-center active:bg-accent ${index() === 0 ? 'bg-accent/40' : ''}`} onPress={() => activate(row())}>
-        <If when={session()} else={<View class="min-w-0 flex-1 flex-row items-baseline gap-4">
+      return <View class="pb-0.5"><Button testID={`projects-search-${row().key}`} class={`min-h-[44px] rounded-[11px] px-3 py-1.5 gap-2 flex-row items-center active:bg-accent ${index() === 0 ? 'bg-accent/40' : ''}`} onPress={() => activate(row())}>
+        <If when={session()} else={<View class="min-w-0 flex-1 flex-row items-baseline gap-2">
           <Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: 13, numberOfLines: 1 }}>{more() ? row().title : marked(row().title)}</Text>
-          <If when={!!detail()}><Text class="text-muted-foreground/65" style={{ flex: 1, fontSize: 12, numberOfLines: 1 }}>{more() ? detail() : marked(detail()!)}</Text></If>
+          <If when={!!detail()}><Text class="text-muted-foreground/65" style={{ flex: 1, fontSize: 11, numberOfLines: 1 }}>{more() ? detail() : marked(detail()!)}</Text></If>
         </View>}>
           <View class="min-w-0 flex-1">
-            <View class="flex-row items-baseline gap-3">
-              <Text class="text-foreground font-medium" style={{ minWidth: 0, flexShrink: 1, fontSize: 14, numberOfLines: 1 }}>{marked(row().title)}</Text>
-              <If when={row().time !== undefined}><Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: 'tabular-nums', numberOfLines: 1 }}>{timeFormat()(row().time!)}</Text></If>
+            <View class="flex-row items-baseline gap-2">
+              <Text class="text-foreground font-medium" style={{ minWidth: 0, flexShrink: 1, fontSize: 13, numberOfLines: 1 }}>{marked(row().title)}</Text>
+              <If when={row().time !== undefined}><Text class="text-muted-foreground" style={{ maxWidth: '50%', fontSize: 10, fontVariant: 'tabular-nums', numberOfLines: 1 }}>{timeFormat()(row().time!)}</Text></If>
             </View>
-            <If when={!!row().detail}><Text class="mt-1 text-muted-foreground" style={{ fontSize: 13, lineHeight: 20, numberOfLines: 2 }}>{row().speaker ? `${row().speaker}: ` : ''}{marked(row().detail ?? '')}</Text></If>
+            <If when={!!row().detail}><Text class="mt-0.5 text-muted-foreground" style={{ fontSize: 12, lineHeight: 17, numberOfLines: 2 }}>{row().speaker ? `${row().speaker}: ` : ''}{marked(row().detail ?? '')}</Text></If>
           </View>
-          <View class="w-20 flex-row items-center justify-end gap-1.5">
-            <If when={!!row().project?.iconImage}><NativeProjectIcon project={row().project} active={controller.current()} size={14} fallback={null} /></If>
-            <Text class="text-muted-foreground" style={{ flexShrink: 1, fontSize: 12, numberOfLines: 1, textAlign: 'right' }}>{row().projectLabel}</Text>
+          <View class="flex-row items-center justify-end gap-1" style={{ width: '22%', maxWidth: 76 }}>
+            <If when={!!row().project?.iconImage}><NativeProjectIcon project={row().project} active={controller.current()} size={12} fallback={null} /></If>
+            <Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: 11, numberOfLines: 1, textAlign: 'right' }}>{row().projectLabel}</Text>
           </View>
         </If>
       </Button></View>;

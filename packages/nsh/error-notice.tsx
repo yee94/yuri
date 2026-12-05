@@ -7,7 +7,7 @@ import { t } from './i18n';
 import { native } from './runtime';
 import theme from './theme.json';
 
-export type ToastMessage = { title: string; kind: 'success' | 'error' };
+export type ToastMessage = { title: string; kind: 'success' | 'error'; action?: ToastAction };
 
 type ToastAction = { label: string; onPress: () => void };
 type ActionableToast = { title: string; deadline: number; duration: number; undo: ToastAction; secondary?: ToastAction };
@@ -59,12 +59,13 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
   const visible = () => props.active !== false && props.message && props.message !== expired() ? props.message : null;
   const actionable = () => { const message = visible(); return message && 'undo' in message ? message : null; };
   const status = () => { const message = visible(); return message && 'kind' in message ? message.kind : undefined; };
+  const action = () => { const message = visible(); return message && 'kind' in message ? message.action : undefined; };
   const inset = () => {
     const area = safeArea();
     return Math.max(Math.max(area.left, area.right) + 16, (windowSize().width - 320) / 2);
   };
   const actionClass = 'shrink-0 h-[26px] px-2 rounded-md flex-row items-center gap-1 active:bg-accent';
-  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), pointerEvents: actionable() ? 'box-none' : 'none' }}>
+  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), pointerEvents: action() || actionable() ? 'box-none' : 'none' }}>
     <View testID={props.testID} role={status() === 'error' ? 'alert' : status() ? 'summary' : undefined} class="flex-row items-center" style={{
       borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, gap: 10, minHeight: actionable() ? 48 : undefined,
       ...(platform.os === 'android' ? androidMenuSurface() : {
@@ -74,6 +75,11 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
     }}>
       <If when={status()}><Icon name={status() === 'error' ? 'close-circle' : 'checkbox-circle'} size={20} color={token(status() === 'error' ? 'destructive' : 'success')} /></If>
       <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: actionable() ? 1 : undefined }}>{message().title}</Text>
+      <If when={action()}>{retry => <Button testID={`${props.testID}-action`} class={actionClass} onPress={() => {
+        const onPress = retry().onPress;
+        expired.set(message());
+        onPress();
+      }}><Text class="text-xs text-foreground">{retry().label}</Text></Button>}</If>
       <If when={actionable()}>{actions => <View class="shrink-0 flex-row items-center gap-1.5">
         <If when={actions().secondary}>{action => <Button testID={`${props.testID}-secondary`} class={actionClass} onPress={() => action().onPress()}>
           <Text class="text-xs text-foreground">{action().label}</Text>

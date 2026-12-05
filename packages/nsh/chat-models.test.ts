@@ -76,9 +76,10 @@ test('native sheet navigates provider sections, disables the rail during flat se
     'await app.press("id:open-model");',
     'await app.waitFor("id:model-fixture-current");',
     'expect(app.texts()).toContain("400k ctx");',
-    'expect(app.spanStyle("id:model-provider-group-fixture >> text:400k ctx").fontSize).toBe(13);',
+    'expect(app.spanStyle("id:model-provider-group-fixture >> text:400k ctx").fontSize).toBe(12);',
     'expect(app.spanStyle("id:model-provider-group-fixture >> text:Current native model").fontSize).toBe(14);',
     'expect(app.spanStyle("id:model-provider-group-fixture >> text:Current native model").fontWeight).toBe(500);',
+    'expect(app.spanStyle("id:model-provider-group-fixture >> text:Fixture provider").fontSize).toBe(12);',
     'expect(app.shows("id:model-fixture-hidden")).toBe(false);',
     'expect(app.accessibility("id:model-rail-all").selected).toBe(true);',
     'await app.press("id:model-provider-fixture");',
@@ -141,7 +142,7 @@ test('Chinese context has no number-unit whitespace and uses the mobile metadata
     'await app.press("id:open-model");',
     'await app.waitFor("text:40万 ctx");',
     'expect(app.texts()).not.toContain("40 万 ctx");',
-    'expect(app.spanStyle("id:model-provider-group-fixture >> text:40万 ctx").fontSize).toBe(13);',
+    'expect(app.spanStyle("id:model-provider-group-fixture >> text:40万 ctx").fontSize).toBe(12);',
   ]);
 }, 75_000);
 test('recent-write failure restores authoritative selection and retry never resends the successful model write', () => {

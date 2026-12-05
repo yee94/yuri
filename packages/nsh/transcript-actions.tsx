@@ -45,8 +45,21 @@ export async function confirmNativeHistoryRevert() {
   return result.action === 'revert';
 }
 
+/** Inert copy of a session user footer for a message whose session does not exist yet; same geometry as `NativeMessageActions`. */
+export function NativeProvisionalUserActions(props: { message: () => Message; concealed?: boolean }) {
+  const iconSize = platform.os === 'android' ? 14 : 16;
+  const icon = (name: 'arrow-go-back' | 'edit' | 'git-branch' | 'file-copy') => <View class={iconAction}><Icon name={name} size={iconSize} color={token('muted-foreground')} /></View>;
+  return <View class="gap-2" accessibilityElementsHidden style={{ pointerEvents: 'none', ...(props.concealed ? { opacity: 0 } : undefined) }}>
+    <View testID={`history-actions-${props.message().id}-provisional`} class="flex-row items-center justify-end gap-2">
+      <If when={!!props.message().time?.created}><NativeUserTimestamp created={props.message().time!.created!} /></If>
+      {icon('arrow-go-back')}{icon('edit')}{icon('git-branch')}
+      <If when={!!(props.message().text || props.message().error)}>{icon('file-copy')}</If>
+    </View>
+  </View>;
+}
+
 /** Keep mounted with the chat (not inside the hidden reverted tail) to retain redo. */
-export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; speech?: NativeSpeech; provisional?: boolean; class?: string; style?: ViewStyle }) {
+export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; speech?: NativeSpeech; provisional?: boolean; concealed?: boolean; class?: string; style?: ViewStyle }) {
   const binding = computed(() => {
     const options = props.history.props(props.message);
     return { options, scope: options.scope, actions: createTranscriptActions(options) };
@@ -78,7 +91,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   }
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'}
     accessibilityElementsHidden={props.provisional}
-    style={props.provisional || props.style ? { ...props.style, ...(props.provisional ? { opacity: 0, pointerEvents: 'none' as const } : undefined) } : undefined}>
+    style={props.provisional || props.concealed || props.style ? { ...props.style, ...(props.provisional ? { pointerEvents: 'none' as const } : undefined), ...(props.concealed ? { opacity: 0 } : undefined) } : undefined}>
     <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
       <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
       <If when={message().role !== 'user' && !!(message().text || message().error)}>

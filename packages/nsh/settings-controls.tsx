@@ -13,10 +13,14 @@ import { androidNavigationHeaderTopInset } from './navigation-inset';
 export const settingsAction = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
-export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean }) {
-  return <Button testID={props.testID} accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
+export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
+  return <Button testID={props.testID} accessibilityLabel={props.status === 'saving' ? t('filesView.editor.saving') : props.status === 'saved' ? t('filesView.editor.saved') : props.label}
+    disabled={props.disabled || props.status === 'saving'} onPress={props.onPress} style={props.status ? { opacity: 1 } : undefined}
     class={navigationIconActionClass(props.inNavigationBar ? 'navigation' : 'sheet')}>
-    <Icon name={props.icon ?? 'check'} size={20} />
+    <If when={props.status === 'saving'} else={<Icon name={props.status === 'saved' ? 'check' : props.icon ?? 'check'} size={20}
+      color={props.status === 'saved' ? token('success') : undefined} />}>
+      <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 20, height: 20 }}><Icon name="loader-4" size={20} /></View>
+    </If>
   </Button>;
 }
 

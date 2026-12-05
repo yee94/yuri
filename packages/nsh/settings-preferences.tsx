@@ -6,7 +6,7 @@ import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { nativeAppearance, nativeDensity, refreshNativeAppearance, saveNativeAppearanceMode } from './appearance';
 import { nativeAppearanceModeFromSettings } from './appearance-core';
 import { settingsObject, settingsRows } from './settings-protocol';
-import { SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsPageActions, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { settingsPreferenceFields, settingsPreferencePatch, settingsPreferenceReadbackMatches } from './settings-preferences-core';
 import { hasPreferenceChoicePresentation, SettingsPreferenceChoiceField, SettingsPreferenceSegments } from './settings-preferences-fields';
 import { createPreferencePreviewVisibility } from './settings-preferences-preview-visibility';
@@ -26,6 +26,7 @@ import { deviceEditorFontSize, deviceFileEditorKeymap, type DeviceAppearance } f
 import { localCompatibilityPreferences } from './local-compatibility-preferences';
 import type { IosNativeUiPreference, SidebarBrandPreference, LocalPreferenceOwner } from './local-compatibility-preferences-core';
 import { Icon } from './Icon';
+import { NativeToast, type ToastMessage } from './error-notice';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 
 const isDeviceFontSize = (key: string): key is 'codeFontSize' | 'editorFontSize' => key === 'codeFontSize' || key === 'editorFontSize';
@@ -91,49 +92,62 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   const pending = signal<Receipt | null>(null), pendingUnsent = signal(false), confirming = signal(false);
   const edits: Record<string, number> = {};
   let editRevision = 0;
-  const cacheBusy = signal(false), cacheConfirming = signal(false), cacheError = signal(false), cacheCleared = signal(false);
+  const cacheBusy = signal(false), cacheConfirming = signal(false);
   const immediateFlight = signal<{ operation: SettingsOperation; queued: Set<string> } | null>(null);
-  const codeReadBusy = signal(false), codeSaveBusy = signal(false), codeReadFailed = signal(false);
-  const preferenceSaveBusy = signal(false), localSaveError = signal('');
+  const codeReadBusy = signal(false), codeSaveBusy = signal(false);
+  const preferenceSaveBusy = signal(false), operationSaving = signal<SettingsOperation | null>(null);
   let savingOperation: { operation: SettingsOperation } | null = null;
-  const deviceSaveFailed = signal<Partial<Record<string, boolean>>>({}), deviceSaved = signal<Partial<Record<string, boolean>>>({});
   let pageAlive = true;
+  const feedback = signal<ToastMessage | null>(null), saved = signal(false);
+  let savedTimer: ReturnType<typeof setTimeout> | undefined;
+  const pageActive = () => pageAlive && props.active !== false && lifecycle() === 'active';
+  function clearSaved() { clearTimeout(savedTimer); saved.set(false); }
+  function showSaved() {
+    if (!pageActive()) return;
+    clearSaved(); saved.set(true);
+    savedTimer = setTimeout(() => saved.set(false), 1200);
+  }
+  function notifyError(title: string, retry?: () => void) {
+    if (pageActive()) feedback.set({ kind: 'error', title, action: retry && { label: t('settings.voice.volcengine.retry'), onPress: retry } });
+  }
+  const saving = () => preferenceSaveBusy() || operationSaving()?.current() === true || cacheBusy();
+  effect(() => { if (!pageActive()) untracked(() => { clearSaved(); feedback.set(null); }); });
+  cleanup(clearSaved);
   const brandTransportID = app.connection()?.transportID ?? null;
-  const brandPreference = signal<SidebarBrandPreference | null>(null), brandReadBusy = signal(false), brandReadFailed = signal(false);
+  const brandPreference = signal<SidebarBrandPreference | null>(null), brandReadBusy = signal(false);
   let brandOwner: LocalPreferenceOwner<SidebarBrandPreference> | null = null;
   async function reloadBrandPreference() {
     const owner = brandOwner;
     if (!owner || brandReadBusy() || !state.current()) return;
-    brandReadBusy.set(true); brandReadFailed.set(false);
+    brandReadBusy.set(true);
     try { await owner.load(); }
-    catch { if (brandOwner === owner && state.current()) brandReadFailed.set(true); }
+    catch { if (brandOwner === owner && state.current()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void reloadBrandPreference(); }); }
     finally { if (brandOwner === owner) brandReadBusy.set(false); }
   }
   effect(() => {
     const operation = state.operation(), active = props.active !== false && lifecycle() === 'active', transportID = app.connection()?.transportID;
     untracked(() => {
-      brandOwner?.dispose(); brandOwner = null; brandPreference.set(null); brandReadBusy.set(false); brandReadFailed.set(false);
-      deviceSaved.set({ ...deviceSaved(), sidebarBrandName: false });
+      brandOwner?.dispose(); brandOwner = null; brandPreference.set(null); brandReadBusy.set(false);
       if (props.page !== 'appearance' || !active || !operation?.current() || !operation.scope || !brandTransportID || transportID !== brandTransportID) return;
       brandOwner = localCompatibilityPreferences.openSidebarBrand({ transportID: brandTransportID, expectedHost: operation.scope, current: () => pageAlive && operation.current(), currentHost: app.runtimeScope, currentTransportID: () => app.connection()?.transportID ?? null }, value => brandPreference.set(value));
       void reloadBrandPreference();
     });
   });
   cleanup(() => { brandOwner?.dispose(); brandOwner = null; });
-  const iosPreference = signal<IosNativeUiPreference | null>(null), iosReadBusy = signal(false), iosReadFailed = signal(false);
+  const iosPreference = signal<IosNativeUiPreference | null>(null), iosReadBusy = signal(false);
   let iosOwner: LocalPreferenceOwner<IosNativeUiPreference> | null = null;
   async function reloadIosPreference() {
     const owner = iosOwner;
     if (!owner || iosReadBusy() || !state.current()) return;
-    iosReadBusy.set(true); iosReadFailed.set(false);
+    iosReadBusy.set(true);
     try { await owner.load(); }
-    catch { if (iosOwner === owner && state.current()) iosReadFailed.set(true); }
+    catch { if (iosOwner === owner && state.current()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void reloadIosPreference(); }); }
     finally { if (iosOwner === owner) iosReadBusy.set(false); }
   }
   effect(() => {
     const operation = state.operation(), active = props.active !== false && lifecycle() === 'active';
     untracked(() => {
-      iosOwner?.dispose(); iosOwner = null; iosPreference.set(null); iosReadBusy.set(false); iosReadFailed.set(false);
+      iosOwner?.dispose(); iosOwner = null; iosPreference.set(null); iosReadBusy.set(false);
       if (props.page !== 'appearance' || !active || !operation?.current()) return;
       iosOwner = localCompatibilityPreferences.openIosNativeUi({ current: () => pageAlive && operation.current(), changed: value => iosPreference.set(value) });
       void reloadIosPreference();
@@ -172,8 +186,25 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
 
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
-  const customThemes = signal<Theme[]>([]), themeError = signal(''), themeBusy = signal(false);
+  const customThemes = signal<Theme[]>([]), themeBusy = signal(false);
   const fields = settingsPreferenceFields.filter(field => field.page === props.page);
+  const validationMessage = (field?: (typeof fields)[number]) => `${field ? t(field.title) : t('common.unavailable')}${field?.kind === 'number' ? `: ${field.min}–${field.max}` : ''}`;
+  function reportOperationFailure(message: string, fallback: string, retry?: () => void) {
+    const known = [t('settings.github.native.unknown'), t('settings.preferences.native.notApplied'), t('chat.chatInput.toast.reloadFailed'), t('settings.voice.volcengine.saveFailed'), ...fields.map(validationMessage)];
+    notifyError(known.includes(message) ? message : fallback, retry);
+  }
+  async function perform(work: (operation: SettingsOperation) => Promise<void>, operation = state.operation(), save = false) {
+    if (!operation?.current() || state.busy()) return;
+    if (save) { clearSaved(); feedback.set(null); operationSaving.set(operation); }
+    try {
+      await state.perform(work, operation);
+      if (!operation.current() || !state.error()) return;
+      const retry = pending() || !receiptReady() ? () => { void retryRefresh(); } : !state.ready() ? () => { void load(); } : undefined;
+      reportOperationFailure(state.error(), t(save && !pending()?.acknowledged ? 'settings.voice.volcengine.saveFailed' : 'chat.chatInput.toast.reloadFailed'), retry);
+    } finally {
+      if (save && operationSaving() === operation) operationSaving.set(null);
+    }
+  }
   const initial = (key: string) => key === 'sidebarBrandName' ? brandPreference()?.sidebarBrandName : key === 'iosNativeUiEnabled' ? iosPreference()?.iosNativeUiEnabled : isDeviceAppearancePreference(key) ? deviceAppearance()?.[key] : isDeviceChatPreference(key) ? deviceChatPreferences()?.[key] : settings()[key] ?? settingsPreferenceFields.find(field => field.key === key)?.initial;
   const value = (key: string) => key in changes() ? changes()[key] : initial(key);
   const disabled = () => state.busy() || preferenceSaveBusy() || confirming() || cacheBusy() || cacheConfirming() || !receiptReady() || !state.ready();
@@ -186,16 +217,16 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     return !state.current() || !!pending() || disabled();
   };
   const hasIndependentDraft = () => Object.keys(changes()).some(isIndependentDevicePreference);
-  const cacheDisabled = () => state.busy() || confirming() || cacheBusy() || cacheConfirming();
+  const cacheDisabled = () => state.busy() || preferenceSaveBusy() || confirming() || cacheBusy() || cacheConfirming();
   async function reloadDeviceCodeFontSize() {
     if (!pageAlive || props.active === false || !state.current() || codeReadBusy() || codeSaveBusy()) return;
-    codeReadBusy.set(true); codeReadFailed.set(false);
+    codeReadBusy.set(true);
     try { await loadDeviceAppearance(); }
-    catch { if (pageAlive) codeReadFailed.set(true); }
+    catch { if (state.current()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void reloadDeviceCodeFontSize(); }); }
     finally { if (pageAlive) codeReadBusy.set(false); }
   }
   async function requestCacheClear() {
-    if (!pageAlive || cacheBusy() || cacheConfirming() || state.busy() || confirming()) return;
+    if (!pageActive() || cacheDisabled()) return;
     const clear = props.clearHistoryCache ?? clearHistoryCache;
     cacheConfirming.set(true);
     try {
@@ -204,12 +235,12 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         { id: 'clear', label: t('settings.yuri.visual.transcriptCache.action'), role: 'destructive' },
       ] });
       if (!pageAlive || answer.action !== 'clear') return;
-      cacheBusy.set(true); cacheError.set(false); cacheCleared.set(false);
+      clearSaved(); feedback.set(null); cacheBusy.set(true);
       // This is one device-local cache operation, independent of Host leases.
       // Its durable cleanup journal and retry belong to the singleton cache.
       await clear();
-      if (pageAlive) cacheCleared.set(true);
-    } catch { if (pageAlive) cacheError.set(true); }
+      showSaved();
+    } catch { notifyError(t('settings.yuri.visual.transcriptCache.toast.failed'), () => { void requestCacheClear(); }); }
     finally { if (pageAlive) { cacheBusy.set(false); cacheConfirming.set(false); } }
   }
   function update(key: string, next: unknown) {
@@ -218,16 +249,14 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     if (immediate && next === value(key)) return;
     if (key === 'iosNativeUiEnabled') {
       if (!iosPreference() || iosReadBusy() || !state.current()) return;
-      deviceSaved.set({ ...deviceSaved(), [key]: false });
     }
     if (key === 'sidebarBrandName') {
       if (!brandOwner?.snapshot() || brandReadBusy() || !state.current()) return;
-      deviceSaved.set({ ...deviceSaved(), [key]: false });
     }
     if (isDeviceAppearancePreference(key)) {
       if (props.active === false || !state.current() || !deviceAppearance() || codeReadBusy()) return;
-      deviceSaved.set({ ...deviceSaved(), [key]: false });
     }
+    clearSaved();
     edits[key] = ++editRevision;
     const retained = { ...changes() };
     if (next === initial(key) && !(key in (pending()?.patch ?? {}))) delete retained[key]; else retained[key] = next;
@@ -259,7 +288,12 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
       ] });
       if (operation.current() && answer.action === 'discard') props.onBack();
-    } catch { if (operation.current()) state.error.set(t('settings.voice.volcengine.saveFailed')); }
+    } catch {
+      if (operation.current()) {
+        state.error.set(t('settings.voice.volcengine.saveFailed'));
+        notifyError(state.error(), () => { void back(); });
+      }
+    }
     finally { if (pageAlive) confirming.set(false); }
   }
   effect(() => {
@@ -293,10 +327,16 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     }
     if (receipt) clearSubmitted(receipt);
     pending.set(null);
-    if (notify) state.notice.set(t('filesView.editor.saved'));
+    if (notify) { state.notice.set(t('filesView.editor.saved')); showSaved(); }
   }
   async function retryRefresh() {
-    await state.perform(async operation => { await restoreReceipt(true); await refreshCommitted(operation); });
+    await perform(async operation => { await restoreReceipt(true); await refreshCommitted(operation); }, state.operation(), true);
+  }
+  async function retryAppearance() {
+    await perform(async operation => {
+      await refreshNativeAppearance();
+      if (operation.current() && nativeAppearance.error()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void retryAppearance(); });
+    });
   }
   async function clearUnsent(receipt: Receipt, captured: NonNullable<typeof journal>) {
     if (journal !== captured || !pendingUnsent()) throw new Error(t('settings.voice.volcengine.saveFailed'));
@@ -349,7 +389,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     }
     const flight = { operation, queued: new Set([key]) };
     immediateFlight.set(flight);
-    await state.perform(async () => {
+    await perform(async () => {
       let wrote = false;
       try {
         // Each activation queues only its own field. A newer value can replace
@@ -368,32 +408,45 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
           await writePreferences(operation, settingsPreferencePatch({ [field]: next }), { [field]: next }, false);
           wrote = true;
         }
-        if (wrote && operation.current() && !pending()) state.notice.set(t('filesView.editor.saved'));
+        if (wrote && operation.current() && !pending()) { state.notice.set(t('filesView.editor.saved')); showSaved(); }
       } finally {
         // Failed or retired flights leave unsent edits in the normal draft.
         if (immediateFlight() === flight) immediateFlight.set(null);
       }
-    }, operation);
+    }, operation, true);
   }
   async function loadThemes(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
     if (themeBusy() || !operation.current()) return;
-    themeBusy.set(true); themeError.set('');
+    themeBusy.set(true);
     try {
       const result = settingsObject(await operation.request('/api/config/themes'));
       const rows: unknown[] = settingsRows(result.themes);
       const valid = rows.filter(isValidTheme);
       if (valid.length !== rows.length) throw new Error('Invalid theme catalog');
       if (operation.current()) customThemes.set(valid);
-    } catch { if (operation.current()) themeError.set(t('common.unavailable')); }
+    } catch { if (operation.current()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void loadThemes(); }); }
     finally { if (operation.current()) themeBusy.set(false); }
+  }
+  function refreshFromPull() {
+    const recover = !!pending() || !receiptReady() && state.ready();
+    if (recover) void retryRefresh();
+    else if (!state.ready()) void load();
+    if (props.page !== 'appearance') return;
+    if (state.ready() && !recover) {
+      void loadThemes();
+      if (nativeAppearance.error()) void retryAppearance();
+    }
+    if (deviceAppearanceError()) void reloadDeviceCodeFontSize();
+    if (!brandPreference()) void reloadBrandPreference();
+    if (!iosPreference()) void reloadIosPreference();
   }
   async function load(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
     // Delegate cold reads to the existing singleton. The appearance root still
     // owns projection into native consumers; no second device store is created.
     if (props.page === 'appearance' && !deviceAppearance() && !deviceAppearanceError()) void reloadDeviceCodeFontSize();
-    await state.perform(async (operation) => {
+    await perform(async (operation) => {
       if (props.page === 'chat') await deviceChatPreferenceStore.load();
       const result = settingsObject(await operation.request('/api/config/settings'));
       if (!operation.current()) return;
@@ -404,13 +457,25 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     if (props.page === 'appearance' && state.ready()) await loadThemes(operation);
   }
   effect(() => { const operation = state.operation(), active = props.active !== false && lifecycle() === 'active'; untracked(() => { if (active && operation?.current()) void load(operation); }); });
-  state.observeOperation(() => { immediateFlight.set(null); themeBusy.set(false); confirming.set(false); });
+  state.observeOperation(() => { immediateFlight.set(null); themeBusy.set(false); confirming.set(false); clearSaved(); feedback.set(null); });
+  effect(() => {
+    if (deviceAppearanceError() !== 'device-appearance-read-failed') return;
+    untracked(() => {
+      if (props.page === 'appearance' && state.current() && !codeReadBusy()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void reloadDeviceCodeFontSize(); });
+    });
+  });
+  effect(() => {
+    if (!nativeAppearance.error()) return;
+    untracked(() => {
+      if (props.page === 'appearance' && state.current() && !state.busy()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void retryAppearance(); });
+    });
+  });
   async function save(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current() || preferenceSaveBusy() || codeSaveBusy()) return;
     const hostAdmitted = !disabled();
     if (!hostAdmitted && (deviceDisabled() || !hasIndependentDraft())) return;
     const capturedSave = { operation };
-    savingOperation = capturedSave; preferenceSaveBusy.set(true); localSaveError.set('');
+    savingOperation = capturedSave; preferenceSaveBusy.set(true); clearSaved(); feedback.set(null);
     const work = async (operation: SettingsOperation) => {
       if (!operation.current()) return;
       let patch: Row;
@@ -442,21 +507,20 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
       }
       catch (failure) {
         const field = fields.find(item => item.key === (failure instanceof Error ? failure.message : ''));
-        throw new Error(`${field ? t(field.title) : t('common.unavailable')}${field?.kind === 'number' ? `: ${field.min}–${field.max}` : ''}`);
+        throw new Error(validationMessage(field));
       }
       for (const key of ['codeFontSize', 'editorFontSize', 'fileEditorKeymap'] as const) {
         if (deviceValues[key] === undefined) continue;
-        codeSaveBusy.set(true); deviceSaveFailed.set({ ...deviceSaveFailed(), [key]: false }); deviceSaved.set({ ...deviceSaved(), [key]: false });
+        codeSaveBusy.set(true);
         try {
           if (key === 'fileEditorKeymap') await saveDeviceFileEditorKeymap(deviceValues[key]!);
           else await (key === 'codeFontSize' ? saveDeviceCodeFontSize : saveDeviceEditorFontSize)(deviceValues[key]!);
         }
-        catch { if (pageAlive) deviceSaveFailed.set({ ...deviceSaveFailed(), [key]: true }); throw new Error(t('settings.voice.volcengine.saveFailed')); }
+        catch { throw new Error(t('settings.voice.volcengine.saveFailed')); }
         finally { if (pageAlive) codeSaveBusy.set(false); }
         if (!pageAlive) return;
-        codeReadFailed.set(false); deviceSaveFailed.set({ ...deviceSaveFailed(), [key]: false });
         const retained = { ...changes() };
-        if (edits[key] === submittedEdits[key]) { delete retained[key]; deviceSaved.set({ ...deviceSaved(), [key]: true }); }
+        if (edits[key] === submittedEdits[key]) delete retained[key];
         changes.set(retained);
         // Device success survives a lease change; the old captured Host lane
         // must never dispatch its mixed Host patch on the renewed connection.
@@ -476,9 +540,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         catch { throw new Error(t('settings.voice.volcengine.saveFailed')); }
         if (!operation.current() || iosOwner !== owner) return;
         const retained = { ...changes() };
-        if (edits.iosNativeUiEnabled === submittedEdits.iosNativeUiEnabled) {
-          delete retained.iosNativeUiEnabled; deviceSaved.set({ ...deviceSaved(), iosNativeUiEnabled: true });
-        }
+        if (edits.iosNativeUiEnabled === submittedEdits.iosNativeUiEnabled) delete retained.iosNativeUiEnabled;
         changes.set(retained);
       }
       if ('sidebarBrandName' in snapshot) {
@@ -488,22 +550,23 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         catch { throw new Error(t('settings.voice.volcengine.saveFailed')); }
         if (!operation.current() || brandOwner !== owner || app.connection()?.transportID !== brandTransportID) return;
         const retained = { ...changes() };
-        if (edits.sidebarBrandName === submittedEdits.sidebarBrandName) {
-          delete retained.sidebarBrandName; deviceSaved.set({ ...deviceSaved(), sidebarBrandName: true });
-        }
+        if (edits.sidebarBrandName === submittedEdits.sidebarBrandName) delete retained.sidebarBrandName;
         changes.set(retained);
       }
-      if (!hostAdmitted) return;
+      if (!hostAdmitted) { showSaved(); return; }
       if (savingOperation === capturedSave) { preferenceSaveBusy.set(false); savingOperation = null; }
       if (pending()) { await refreshCommitted(operation); return; }
-      if (!Object.keys(patch).length) { if (!Object.keys(changes()).length) state.notice.set(t('filesView.editor.saved')); return; }
+      if (!Object.keys(patch).length) {
+        if (!Object.keys(changes()).length) { state.notice.set(t('filesView.editor.saved')); showSaved(); }
+        return;
+      }
       await writePreferences(operation, patch, Object.fromEntries(Object.keys(patch).map(key => [key, snapshot[key]])));
     };
     try {
-      if (hostAdmitted) await state.perform(work, operation);
+      if (hostAdmitted) await perform(work, operation, true);
       else await work(operation);
     } catch (failure) {
-      if (operation.current()) localSaveError.set(failure instanceof Error ? failure.message : t('settings.voice.volcengine.saveFailed'));
+      if (operation.current()) reportOperationFailure(failure instanceof Error ? failure.message : '', t('settings.voice.volcengine.saveFailed'));
     } finally {
       if (savingOperation === capturedSave) {
         if (pageAlive) preferenceSaveBusy.set(false);
@@ -521,26 +584,32 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   const themeValue = (variant: 'light' | 'dark') => nativeAppearance.current()?.themeIDs[variant] || text(settings()[variant === 'light' ? 'lightThemeId' : 'darkThemeId']);
   async function selectTheme(variant: 'light' | 'dark', id: string, operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current() || disabled()) return;
-    await state.perform(async (operation) => {
+    await perform(async (operation) => {
       if (pending()) { await refreshCommitted(operation); return; }
       if (!themeItems(variant).some(item => item.value === id)) return;
       const current = settingsObject(await operation.request('/api/config/settings'));
       if (!operation.current()) return;
       const patch = { [variant === 'light' ? 'lightThemeId' : 'darkThemeId']: id, ...(nativeAppearanceModeFromSettings(current) === variant ? { themeId: id, themeVariant: variant } : {}) };
       await writePreferences(operation, patch);
-    }, operation);
+    }, operation, true);
   }
   async function selectThemeMode(next: string) {
-    await state.perform(async operation => {
+    if (disabled()) return;
+    await perform(async operation => {
       if (next !== 'system' && next !== 'light' && next !== 'dark') return;
       if (pending()) { await refreshCommitted(operation); return; }
-      await saveNativeAppearanceMode(next, operation.current, (path, method, body) => {
-        if (path === '/api/config/settings' && method?.toUpperCase() === 'PUT') return dispatchPreferences(operation, settingsObject(body));
-        return operation.request(path, method, body);
-      });
+      try {
+        await saveNativeAppearanceMode(next, operation.current, (path, method, body) => {
+          if (path === '/api/config/settings' && method?.toUpperCase() === 'PUT') return dispatchPreferences(operation, settingsObject(body));
+          return operation.request(path, method, body);
+        });
+      } catch (failure) {
+        if (pending() && !pendingUnsent() && !pending()!.acknowledged) throw new Error(t('settings.github.native.unknown'));
+        throw failure;
+      }
       if (operation.current() && pending()) await refreshCommitted(operation);
       if (operation.current()) props.onAppearanceChange?.(next);
-    });
+    }, state.operation(), true);
   }
   const groups: readonly PreferenceGroup[] = props.page === 'appearance' ? appearanceGroups : chatGroups;
   const visibleRows = (group: PreferenceGroup) => group.rows.map(row => `${props.page}.${row}`).filter(id => {
@@ -562,15 +631,14 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   };
   const previewVisible = signal(false);
   const previewVisibility = createPreferencePreviewVisibility(visible => previewVisible.set(visible));
+  const recovering = () => !!pending() && !hasIndependentDraft();
   return <View class="flex-1"><Scroll ref={scroll} onLayout={previewVisibility.onViewportLayout} onScroll={event => { navigation.onScroll(event); previewVisibility.onScroll(event); }} class="flex-1" contentStyle={settingsPageContent()}
-    onScrollDragEnd={settingsPullToRefresh(() => { if (!state.ready()) void load(); else if (props.page === 'appearance') void loadThemes(); })}>
-    <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-preferences-save" label={t('settings.plugins.page.action.save')} disabled={preferenceSaveBusy() || codeSaveBusy() || !Object.keys(changes()).length || disabled() && (deviceDisabled() || !hasIndependentDraft())} onPress={() => { void save(); }} /></SettingsPageActions>
-    <If when={!!state.error() || !!state.notice()}>
-      <SettingsFeedback state={state} retry={pending() || !receiptReady() ? () => { void retryRefresh(); } : !state.ready() ? () => { void load(); } : undefined} />
-    </If>
-    <If when={!!localSaveError()}><Text testID="settings-device-save-error" class="text-sm text-destructive">{localSaveError()}</Text><Button testID="settings-device-save-retry" class={settingsAction} disabled={deviceDisabled() || preferenceSaveBusy() || codeSaveBusy() || !hasIndependentDraft()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-    <If when={!!pending() && !pendingUnsent() && !pending()!.acknowledged}><Text testID="settings-preferences-unknown" class="text-sm text-destructive">{t('settings.github.native.unknown')}</Text></If>
-    <If when={!!nativeAppearance.error()}><Text class="text-sm text-destructive">{t('chat.chatInput.toast.reloadFailed')}</Text><Button class={settingsAction} disabled={state.busy()} onPress={() => { void refreshNativeAppearance(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+    onScrollDragEnd={settingsPullToRefresh(refreshFromPull)}>
+    <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-preferences-save"
+      label={t(recovering() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')} icon={recovering() ? 'refresh' : 'check'}
+      status={saving() ? 'saving' : saved() ? 'saved' : undefined}
+      disabled={recovering() ? !state.current() || disabled() : !Object.keys(changes()).length || disabled() && (deviceDisabled() || !hasIndependentDraft())}
+      onPress={() => { if (recovering()) void retryRefresh(); else void save(); }} /></SettingsPageActions>
     {/* The preview anchor measures its position in Scroll content coordinates. */}
     <Each of={state.ready() ? fields.filter(field => field.id === 'chat.render-mode') : []}>{field =>
       <SettingsTarget id={field().id} target={props.target} onReveal={node => { void navigation.reveal(node); }} onLayout={previewVisibility.onFieldLayout}>
@@ -600,21 +668,23 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
           <If when={id() === 'appearance.language'}><SettingsRow label={t('settings.appearance.language.label')} description={t('settings.appearance.language.description')}>
             <SettingsSelect label={t('settings.appearance.language.select')} value={language()}
               items={Object.entries(languageLabelKeys).map(([value, key]) => ({ value, title: t(key) }))}
-              onChange={next => { void state.perform(async (operation) => { await Storage.setItem('language', next); if (operation.current()) language.set(next); }); }} />
+               disabled={disabled()} onChange={next => {
+                 if (disabled() || next === language()) return;
+                 void perform(async operation => {
+                   await Storage.setItem('language', next);
+                   if (operation.current()) { language.set(next); showSaved(); }
+                 }, state.operation(), true);
+               }} />
           </SettingsRow></If>
           <Each of={(['light', 'dark'] as const).filter(variant => id() === `appearance.${variant}-theme`)}>{variant => <SettingsRow separated
-            label={t(variant() === 'light' ? 'settings.yuri.visual.field.lightTheme' : 'settings.yuri.visual.field.darkTheme')}
-            footer={<If when={variant() === 'dark' && !!themeError()}><Text class="text-sm text-destructive">{themeError()}</Text></If>}>
+             label={t(variant() === 'light' ? 'settings.yuri.visual.field.lightTheme' : 'settings.yuri.visual.field.darkTheme')}>
             <SettingsSelect testID={`settings-theme-${variant()}`} searchable label={t(variant() === 'light' ? 'settings.yuri.visual.field.selectLightThemeAria' : 'settings.yuri.visual.field.selectDarkThemeAria')}
               value={themeValue(variant())} items={themeItems(variant())} disabled={disabled() || themeBusy() || nativeAppearance.saving()} onChange={next => { void selectTheme(variant(), next); }} />
           </SettingsRow>}</Each>
           <Each of={fields.filter(field => field.id === id())}>{field => <>
             <If when={field().consumer === 'device-cache'}><SettingsRow separated={index() > 0} label={t(field().title)}
-              description={t('settings.yuri.visual.transcriptCache.description')} footer={<>
-                <If when={cacheCleared()}><Text testID="settings-transcript-cache-cleared" class="text-sm text-muted-foreground">{t('settings.yuri.visual.transcriptCache.toast.cleared')}</Text></If>
-                <If when={cacheError()}><Text testID="settings-transcript-cache-error" class="text-sm text-destructive">{t('settings.yuri.visual.transcriptCache.toast.failed')}</Text><Button testID="settings-transcript-cache-retry" class={settingsAction} disabled={cacheDisabled()} onPress={() => { void requestCacheClear(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-              </>}>
-              <Button testID="settings-transcript-cache-clear" class={settingsAction} disabled={cacheDisabled()} onPress={() => { void requestCacheClear(); }}><Text class="text-foreground">{t(cacheBusy() ? 'settings.yuri.visual.transcriptCache.dialog.clearing' : 'settings.yuri.visual.transcriptCache.action')}</Text></Button>
+               description={t('settings.yuri.visual.transcriptCache.description')}>
+               <Button testID="settings-transcript-cache-clear" class={settingsAction} disabled={cacheDisabled()} onPress={() => { void requestCacheClear(); }}><Text class="text-foreground">{t('settings.yuri.visual.transcriptCache.action')}</Text></Button>
             </SettingsRow></If>
             <If when={field().consumer !== 'device-cache' && !hasPreferenceChoicePresentation(field().key)}>
               <If when={field().kind === 'boolean' && (field().key !== 'iosNativeUiEnabled' || !!iosPreference())} else={
@@ -624,13 +694,17 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                       items={field().key === 'monoFont' ? CODE_FONT_OPTIONS.map(option => ({ value: option.id, title: option.label })) : (field().options ?? []).map(option => ({ value: option.value, title: t(option.title) }))}
                       disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
                   </If>
-                  <If when={field().kind !== 'boolean' && !field().options && field().key !== 'monoFont' && (field().key !== 'sidebarBrandName' || !!brandPreference())}>
+                   <If when={field().kind !== 'boolean' && !field().options && field().key !== 'monoFont' && (field().key !== 'sidebarBrandName' || !!brandPreference())}>
                     <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={t(field().title)}
                       accessibilityDescription={field().kind === 'number' ? `${field().min}–${field().max}` : undefined}
                       keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined}
                       autoCapitalize="none" autoCorrect={false} value={value(field().key) === undefined ? '' : String(value(field().key))}
-                      disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
-                  </If>
+                       placeholder={isDeviceFontSize(field().key) && !deviceAppearance() && !codeReadBusy() ? t('common.unavailable') : undefined}
+                       disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
+                   </If>
+                   <If when={field().key === 'sidebarBrandName' && !brandPreference() && !brandReadBusy() || field().key === 'iosNativeUiEnabled' && !iosPreference() && !iosReadBusy()}>
+                     <SettingsValue>{t('common.unavailable')}</SettingsValue>
+                   </If>
                   <If when={field().kind !== 'boolean' && !!resetLabels[field().key]}>
                     <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')}
                       class="size-9 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40" disabled={fieldUnavailable(field().key)}
@@ -649,26 +723,11 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                 disabled={fieldUnavailable(field().key) || props.active === false || !state.current()}
                 onChange={next => { if (props.active !== false && state.current() && !fieldUnavailable(field().key)) update(field().key, next); }} />
             </If>
-            <If when={isDeviceFontSize(field().key)}>
-              <If when={!deviceAppearance()}><Text testID={`settings-${field().key === 'codeFontSize' ? 'code' : 'editor'}-font-size-unknown`} class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
-              <If when={codeReadFailed() || deviceSaveFailed()[field().key] || deviceAppearanceError() === 'device-appearance-read-failed'}><Text testID={`settings-${field().key === 'codeFontSize' ? 'code' : 'editor'}-font-size-error`} class="text-sm text-destructive">{t(deviceSaveFailed()[field().key] ? 'settings.voice.volcengine.saveFailed' : 'chat.chatInput.toast.reloadFailed')}</Text><Button testID={`settings-${field().key === 'codeFontSize' ? 'code' : 'editor'}-font-size-retry`} class={settingsAction} disabled={deviceDisabled() || codeReadBusy() || codeSaveBusy()} onPress={() => { if (deviceSaveFailed()[field().key]) void save(); else void reloadDeviceCodeFontSize(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-              <If when={deviceSaved()[field().key]}><Text testID={`settings-${field().key === 'codeFontSize' ? 'code' : 'editor'}-font-size-saved`} class="text-sm text-muted-foreground">{t('filesView.editor.saved')}</Text></If>
-            </If>
-            <If when={field().key === 'sidebarBrandName' && (!brandTransportID || app.connection()?.transportID !== brandTransportID)}><Text testID="settings-sidebar-brand-scope-required" class="text-sm text-muted-foreground">{t('settings.preferences.native.brandScopeDescription')}</Text></If>
-            <If when={field().key === 'sidebarBrandName' && !brandPreference()}><Text testID="settings-sidebar-brand-unknown" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
-            <If when={field().key === 'sidebarBrandName' && brandReadFailed()}><Text testID="settings-sidebar-brand-error" class="text-sm text-destructive">{t('chat.chatInput.toast.reloadFailed')}</Text><Button testID="settings-sidebar-brand-retry" class={settingsAction} disabled={disabled() || brandReadBusy() || !state.current()} onPress={() => { void reloadBrandPreference(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-            <If when={field().key === 'sidebarBrandName' && deviceSaved().sidebarBrandName}><Text testID="settings-sidebar-brand-saved" class="text-sm text-muted-foreground">{t('filesView.editor.saved')}</Text></If>
-            <If when={field().key === 'iosNativeUiEnabled' && !iosPreference()}><Text testID="settings-ios-native-ui-unknown" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
-            <If when={field().key === 'iosNativeUiEnabled' && iosReadFailed()}><Text testID="settings-ios-native-ui-error" class="text-sm text-destructive">{t('chat.chatInput.toast.reloadFailed')}</Text><Button testID="settings-ios-native-ui-retry" class={settingsAction} disabled={deviceDisabled() || iosReadBusy()} onPress={() => { void reloadIosPreference(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-            <If when={field().key === 'iosNativeUiEnabled' && deviceSaved().iosNativeUiEnabled}><Text testID="settings-ios-native-ui-saved" class="text-sm text-muted-foreground">{t('filesView.editor.saved')}</Text></If>
-            <If when={field().key === 'fileEditorKeymap'}><View class="gap-2" style={nativeDensity().settings.section}>
-              <If when={!deviceAppearance()}><Text testID="settings-file-editor-keymap-unknown" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
-              <If when={codeReadFailed() || deviceSaveFailed().fileEditorKeymap || deviceAppearanceError() === 'device-appearance-read-failed'}><Text testID="settings-file-editor-keymap-error" class="text-sm text-destructive">{t(deviceSaveFailed().fileEditorKeymap ? 'settings.voice.volcengine.saveFailed' : 'chat.chatInput.toast.reloadFailed')}</Text><Button testID="settings-file-editor-keymap-retry" class={settingsAction} disabled={deviceDisabled() || codeReadBusy() || codeSaveBusy()} onPress={() => { if (deviceSaveFailed().fileEditorKeymap) void save(); else void reloadDeviceCodeFontSize(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-              <If when={deviceSaved().fileEditorKeymap}><Text testID="settings-file-editor-keymap-saved" class="text-sm text-muted-foreground">{t('filesView.editor.saved')}</Text></If>
-            </View></If>
           </>}</Each>
         </SettingsTarget>}</Each>
       </SettingsGroup>
     </If>}</Each>
-  </Scroll><If when={themeBusy() || state.busy() && !state.ready()}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={state.busy() && !state.ready() && !saving()}><SettingsSheetLoading /></If>
+    <NativeToast testID="settings-preferences-feedback" message={feedback()} active={pageActive()} topInset={androidNavigationHeaderTopInset()} />
+  </View>;
 }

@@ -124,7 +124,7 @@ describe('business production request owners: immutable Host lease (pure, no nat
     b.respond(() => read.promise);
     const request = b.captureHostRequest();
     const make = productionFunction('new-session-selection.ts', 'createNewSessionCatalog', {
-      ...base, ...pickerModel, record, createNativeCatalogCache: () => ({ peek: () => undefined }),
+      ...base, ...pickerModel, record, createNativeCatalogCache: () => ({ peek: () => undefined }), catalogKey: (...parts: unknown[]) => JSON.stringify(parts),
     });
     // Deliberately permissive presentation fence: the immutable request is still mandatory.
     const catalog = make('/neutral', () => true, request);
@@ -155,7 +155,7 @@ describe('business production request owners: immutable Host lease (pure, no nat
     const createContextUsageRoute = vi.fn(() => ({ setActive: () => {}, dispose: () => {} }));
     const lane = { request: b.captureHostRequest(), current: () => true };
     const make = owner('context-usage-route.tsx', 'ContextUsageRoute', 'route', { ...base, effect: (work: () => void) => work(), untracked: (work: () => void) => work(), lifecycle: () => 'active', createPageOperations: () => ({ operation: () => lane }), createContextUsageRoute });
-    make({ appearance: null, chat: { messageScope: {} }, current: () => true });
+    make({ appearance: null, chat: { messageScope: {} }, target: { id: 'ses_1', directory: '/neutral' }, active: true, current: () => true });
     const read = createContextUsageRoute.mock.calls[0]![0].read;
     b.switchHost('B'); b.switchHost('A');
     await expect(read('/api/config/settings')).rejects.toThrow('runtime_stale');

@@ -14,9 +14,9 @@ import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_
 import { formatDuration } from '../ui/src/lib/formatDuration';
 
 /** One catalog read per page; it labels historical IDs, never supplies their identity. */
-export function createNativeTurnModelNames(current: () => boolean, directory: string) {
+export function createNativeTurnModelNames(current: () => boolean, directory: string, seed: ReturnType<typeof list> = []) {
   const operations = createPageOperations(current);
-  const catalog = signal<ReturnType<typeof list>>([]);
+  const catalog = signal<ReturnType<typeof list>>(seed);
   effect(() => {
     const lane = operations.operation();
     if (!lane?.current()) return;

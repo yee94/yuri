@@ -19,6 +19,8 @@ import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerTex
 import { NativeTranscriptBody } from './transcript-body';
 import { nativeBodyRows } from './transcript-body-model';
 import { createNativeReplyStatusPresentation, NativeSessionReplyStatus, NativeTurnHeader } from './transcript-tools-turn';
+import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
+import { NativeProvisionalUserActions } from './transcript-actions';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { nativeDensity } from './appearance';
 import { Icon } from './Icon';
@@ -150,9 +152,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     const row = preview();
     return !row || previewFlight.awaitsReveal(row.head.id);
   };
+  // Chat derives the same establishing label and turn clock for this input ID, so the handoff repaints nothing.
   const previewStatus = createNativeReplyStatusPresentation(() => {
     const row = preview();
-    return row ? { turnID: row.key, label: t(owner.target() ? 'chat.assistantStatus.sendingMessage' : 'chat.emptyState.establishingConversation'), generic: false } : null;
+    return row ? nativeSessionReplyStatus(row, { sending: false, pendingID: row.head.id, establishing: true, live: false, sessionID: '', translate: t }) : null;
   }, current);
   const showError = (title: string) => notice.set({ kind: 'error', title });
   const attachmentPicker = createAttachmentPick({ target: previewTarget, current, call: native,
@@ -361,15 +364,20 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
         <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
       </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
-        <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} />} />
-        <View class="mt-8">
+        {/* Same row geometry as Chat: bubble, its inert footer once landed, then the 28pt user-row gap before the reply. */}
+        <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <View style={{ flexShrink: 0 }}>
+          <NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} />
+          <NativeProvisionalUserActions message={() => row().head} concealed={previewFlight.hidden(row().head.id)} />
+        </View>} />
+        <View style={{ marginTop: 28 }}>
           <NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(provider => provider.id === row().head.providerID), row().head.modelID)} />
           <NativeSessionReplyStatus presentation={previewStatus} current={current} />
         </View>
       </View>}</If>
       </View>
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
-        <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
+        {/* Chat has no target bar; it leaves on send so the flying bubble is never covered and the handoff keeps the composer still. */}
+        <If when={!preview() && !owner.submitting()}><View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
           <Button testID="new-session-project" class={pickerChip} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
             accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => openPanel('project')}>
             <If when={!!remote} else={<NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />}><Icon name="computer" size={14} /></If>
@@ -382,7 +390,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
               <Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text>
             </Button>
           </If>
-        </View>
+        </View></If>
         <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach"
           surfaceRef={node => anchor.set(node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !panel()} decorate={current()}
           value={preview() ? '' : owner.durable.draft()} decorationText={preview() ? '' : owner.durable.draft()} references={preview() ? [] : owner.durable.references()}
