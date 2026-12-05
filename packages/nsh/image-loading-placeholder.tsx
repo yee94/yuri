@@ -1,4 +1,4 @@
-import { lifecycle, reduceMotion, Shader, token } from 'nsh';
+import { Image, lifecycle, platform, reduceMotion, Shader, token, View } from 'nsh';
 import { t } from './i18n';
 
 // Match the two drifting radial masks and the 11pt grid in Web's image-loading.css.
@@ -44,7 +44,21 @@ fn shade(uv: vec2f) -> vec4f {
   return vec4f(color, alpha);
 }`;
 
+function androidDotPattern() {
+  const dot = String(token('muted-foreground'));
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 88 88"><defs><pattern id="d" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="5.5" cy="5.5" r="1.05" fill="${dot}" fill-opacity="0.28"/></pattern></defs><rect width="88" height="88" fill="url(#d)"/></svg>`,
+  );
+}
+
 export function NativeImageLoadingPlaceholder() {
+  if (platform.os === 'android') {
+    // Avoid per-frame wgpu shader CPU readback and Bitmap texture upload on Android.
+    return <View testID="image-loading-placeholder" role="progressbar" accessible accessibilityLabel={t('chat.fileAttachment.image.loading')}
+      class="absolute inset-0 bg-muted overflow-hidden" style={{ pointerEvents: 'none' }}>
+      <Image accessible={false} src={androidDotPattern()} fadeDuration={0} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+    </View>;
+  }
   return <Shader testID="image-loading-placeholder" role="progressbar" accessible accessibilityLabel={t('chat.fileAttachment.image.loading')}
     source={dots} paused={lifecycle() !== 'active' || reduceMotion()}
     uniforms={{ foreground: token('foreground'), mutedForeground: token('muted-foreground'), reduced: reduceMotion() ? 1 : 0 }}

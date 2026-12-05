@@ -219,3 +219,15 @@ test('the scan reports unguarded Tailwind shadow classes and accepts guarded or 
   expect(scan(`const a = <View class="rounded-xl drop-shadow-md" />`)).toBe(0);
   expect(scan(`const a = <View class="rounded-xl focus-visible:ring-2 focus-visible:ring-ring" />`)).toBe(0);
 });
+
+test('no Android home or chat surface mounts a live Shader without an Android fallback', () => {
+  // Welcome art only renders on the unpaired onboarding screen, never in connected Home/Chat hot paths.
+  const onboardingOnly = new Set(['mobile-welcome-art.tsx']);
+  const unguarded = productionSources().filter(file => {
+    if (onboardingOnly.has(file)) return false;
+    const code = readFileSync(path.join(root, file), 'utf8');
+    if (!/<Shader(?:Effect)?\b/.test(code)) return false;
+    return !/if\s*\(\s*platform\.os\s*===\s*['"]android['"]\s*\)/.test(code);
+  });
+  expect(unguarded).toEqual([]);
+});

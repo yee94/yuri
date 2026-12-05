@@ -803,6 +803,418 @@ impl Detents {
         int maxInset = Math.max(0, scroll.getHeight() - px(48));
         scroll.setSheetPaddingBottom(Math.min(Math.round(ty), maxInset));
     }`);
+  // Do not force-draw the hidden lower ScreenBox on every frame: with a deep Home tab hierarchy (~3,800 views),
+  // drawing the covered screen at alpha 0 forces HWUI to sync all of its RenderNodes on every single chat/IME frame.
+  // Use GONE for settled non-top screens so ViewGroup skips them completely until pop/back transition restores VISIBLE.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        if (shown.size() < 2 || !canvas.isHardwareAccelerated()) return;
+        ScreenBox below = shown.get(shown.size() - 2);
+        if (below.getVisibility() == INVISIBLE && below.getAlpha() == 0 && below.getParent() == this) {
+            drawChild(canvas, below, getDrawingTime());
+        }
+    }`, `    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java',
+    '            s.setVisibility(top ? VISIBLE : INVISIBLE);',
+    '            s.setVisibility(top ? VISIBLE : GONE);');
+  // Pause infinite keyframe ValueAnimators while the target view is off-screen, GONE/INVISIBLE, or laid out to 0x0
+  // so hidden screens and display:none subtrees never wake Choreographer VSync.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        a.addUpdateListener(animation -> {
+            Effects.keyframes(kind, (float) animation.getAnimatedValue(), v.getHeight(), easing, motion);
+            Dynamic d = statics.get(id);
+            if (d != null) applyDynamic(v, d);
+        });
+        keyframeAnimators.put(id, a);
+        a.start();
+    }`, `        a.addUpdateListener(animation -> {
+            if (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0) {
+                if (a.getRepeatCount() == ValueAnimator.INFINITE && !a.isPaused()) a.pause();
+                return;
+            }
+            Effects.keyframes(kind, (float) animation.getAnimatedValue(), v.getHeight(), easing, motion);
+            Dynamic d = statics.get(id);
+            if (d != null) applyDynamic(v, d);
+        });
+        keyframeAnimators.put(id, a);
+        a.start();
+        if (fx.iterations < 0 && (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0)) a.pause();
+    }
+
+    void syncKeyframeVisibility(int id, View v, boolean visible) {
+        ValueAnimator a = keyframeAnimators.get(id);
+        if (a == null || a.getRepeatCount() != ValueAnimator.INFINITE) return;
+        boolean active = visible && v.isShown() && v.getWidth() > 0 && v.getHeight() > 0;
+        if (active) {
+            if (a.isPaused()) a.resume();
+        } else if (!a.isPaused()) {
+            a.pause();
+        }
+    }`);
+  // Mark empty-frame display:none Box subtrees (0x0 without overflow or shader) as GONE so HWUI skips
+  // syncing thousands of hidden descendant RenderNodes during prepareTree.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    /** \`visibility: hidden\`. */
+    boolean hidden;
+
+    /** Hides \`view\` while it is turned away, with \`backfaceVisibility: hidden\`,
+     * or \`visibility: hidden\`. */
+    void applyBackface(View view) {
+        boolean away = hidden;
+        if (backfaceHidden && !away) {
+            double rx = Math.toRadians(view.getRotationX()), ry = Math.toRadians(view.getRotationY());
+            away = Math.cos(rx) * Math.cos(ry) < 0;
+        }
+        int visibility = away ? View.INVISIBLE : View.VISIBLE;
+        if (view.getVisibility() != visibility) view.setVisibility(visibility);
+    }`, `    /** \`visibility: hidden\`. */
+    boolean hidden;
+    /** Hidden by an empty 0x0 Box frame (\`display: none\`). */
+    boolean collapsed;
+
+    /** Hides \`view\` while it is turned away, with \`backfaceVisibility: hidden\`,
+     * or \`visibility: hidden\`, or collapsed to an empty 0x0 frame. */
+    void applyBackface(View view) {
+        if (collapsed) {
+            if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+            return;
+        }
+        boolean away = hidden;
+        if (backfaceHidden && !away) {
+            double rx = Math.toRadians(view.getRotationX()), ry = Math.toRadians(view.getRotationY());
+            away = Math.cos(rx) * Math.cos(ry) < 0;
+        }
+        int visibility = away ? View.INVISIBLE : View.VISIBLE;
+        if (view.getVisibility() != visibility) view.setVisibility(visibility);
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `    /** Places \`v\` at its frame right away (no layout pass). */
+    static void place(View v) {
+        Frame f = frame(v);
+        int w = f.right - f.left, h = f.bottom - f.top;
+        f.width = w;
+        f.height = h;
+        v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+        v.layout(f.left, f.top, f.right, f.bottom);
+    }`, `    /** Updates collapsed GONE visibility for 0x0 Box subtrees that do not overflow or host a shader. */
+    void syncCollapsed() {
+        Frame f = frame(this);
+        boolean collapse = getClass() == Box.class
+                && !contentWrapper
+                && id != 1
+                && !(getParent() instanceof StackBox.ScreenBox)
+                && f.mover == null
+                && f.right <= f.left
+                && f.bottom <= f.top
+                && overflow == null
+                && !hasShader();
+        if (decor.collapsed != collapse) {
+            decor.collapsed = collapse;
+            decor.applyBackface(this);
+        }
+        mounter.syncKeyframeVisibility(id, this, !collapse && isShown());
+    }
+
+    @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        mounter.syncKeyframeVisibility(id, this, isVisible);
+    }
+
+    /** Places \`v\` at its frame right away (no layout pass). */
+    static void place(View v) {
+        Frame f = frame(v);
+        int w = f.right - f.left, h = f.bottom - f.top;
+        f.width = w;
+        f.height = h;
+        v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+        v.layout(f.left, f.top, f.right, f.bottom);
+        if (v instanceof Box) ((Box) v).syncCollapsed();
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                        ((Box) v).overflow = some
+                                ? new android.graphics.RectF(x * density, y * density, (x + w) * density, (y + h) * density)
+                                : null;`, `                        ((Box) v).overflow = some
+                                ? new android.graphics.RectF(x * density, y * density, (x + w) * density, (y + h) * density)
+                                : null;
+                        ((Box) v).syncCollapsed();`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    '                    if (v instanceof Box) ((Box) v).setShader(on, role, overflow, inputs);',
+    '                    if (v instanceof Box) { ((Box) v).setShader(on, role, overflow, inputs); ((Box) v).syncCollapsed(); }');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (f.mover == animation) f.mover = null;
+                }`, `                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (f.mover == animation) {
+                        f.mover = null;
+                        if (v instanceof Box) ((Box) v).syncCollapsed();
+                    }
+                }`);
+  // Avoid per-frame Skia CPU mask rasterization and texture upload for uniform-width rounded borders
+  // whose side colors differ (e.g. androidFloatingSurface top/bottom highlight): stroke the uniform
+  // round-rect with hardware paths clipped to simple rectangles instead of filling an EVEN_ODD ring path.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    boolean uniformBorder() {
+        for (int i = 1; i < 4; i++) {
+            if (borderWidths[i] != borderWidths[0] || borderColors[i] != borderColors[0]) return false;
+        }
+        return true;
+    }`, `    boolean uniformBorder() {
+        for (int i = 1; i < 4; i++) {
+            if (borderWidths[i] != borderWidths[0] || borderColors[i] != borderColors[0]) return false;
+        }
+        return true;
+    }
+
+    private boolean uniformBorderWidth() {
+        float w = borderWidths[0];
+        return w > 0 && borderWidths[1] == w && borderWidths[2] == w && borderWidths[3] == w;
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        // Sides differ: fill the ring between the outer and inner edges, each
+        // color within its sides' parts of the box.
+        ring(b);`, `        // Fast path for uniform-width solid borders with differing top/bottom colors (e.g. subtle top/bottom edge):
+        // stroke the round-rect with disjoint rectangular clips so HWUI uses the GPU RRect shader instead of
+        // CPU-rasterizing an EVEN_ODD ring path and uploading a bitmap mask every frame.
+        if (borderStyle == 0 && uniformBorderWidth() && uniformRadius() && borderColors[1] == borderColors[3]) {
+            float w = borderWidths[0];
+            float inset = w / 2f;
+            float r = Math.max(0f, fit(b)[0] - inset);
+            rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(w);
+            int baseColor = borderColors[1];
+            float band = Math.max(w * 2f, Math.min(r, b.height() * 0.35f));
+            float topCut = borderColors[0] != baseColor ? b.top + band : b.top;
+            float bottomCut = borderColors[2] != baseColor ? b.bottom - band : b.bottom;
+            if (topCut > bottomCut) {
+                float mid = (b.top + b.bottom) * 0.5f;
+                topCut = mid;
+                bottomCut = mid;
+            }
+            if (Color.alpha(baseColor) > 0 && bottomCut > topCut) {
+                canvas.save();
+                canvas.clipRect(b.left, topCut, b.right, bottomCut);
+                paint.setColor(baseColor);
+                canvas.drawRoundRect(rect, r, r, paint);
+                canvas.restore();
+            }
+            if (borderColors[0] != baseColor && Color.alpha(borderColors[0]) > 0) {
+                canvas.save();
+                canvas.clipRect(b.left, b.top, b.right, topCut);
+                paint.setColor(borderColors[0]);
+                canvas.drawRoundRect(rect, r, r, paint);
+                canvas.restore();
+            }
+            if (borderColors[2] != baseColor && Color.alpha(borderColors[2]) > 0) {
+                canvas.save();
+                canvas.clipRect(b.left, bottomCut, b.right, b.bottom);
+                paint.setColor(borderColors[2]);
+                canvas.drawRoundRect(rect, r, r, paint);
+                canvas.restore();
+            }
+            return;
+        }
+        // Sides differ: fill the ring between the outer and inner edges, each
+        // color within its sides' parts of the box.
+        ring(b);`);
+  // Use drawRect / drawRoundRect for uniform-radius gradients too so HWUI avoids generic path masks.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        Path box = shape(b, 0, path);
+        for (int i = gradients.length - 1; i >= 0; i--) {
+            paint.setShader(shader(gradients[i], b));
+            paint.setColor(0xff000000);
+            canvas.drawPath(box, paint);
+            paint.setShader(null);
+        }`, `        boolean simple = uniformRadius();
+        float r = simple ? fit(b)[0] : 0f;
+        Path box = simple ? null : shape(b, 0, path);
+        if (simple && r > 0f) rect.set(b);
+        for (int i = gradients.length - 1; i >= 0; i--) {
+            paint.setShader(shader(gradients[i], b));
+            paint.setColor(0xff000000);
+            if (simple) {
+                if (r <= 0f) canvas.drawRect(b, paint);
+                else canvas.drawRoundRect(rect, r, r, paint);
+            } else {
+                canvas.drawPath(box, paint);
+            }
+            paint.setShader(null);
+        }`);
+  // Use drawRoundRect for plain uniform-radius fills and uniform solid borders so Skia avoids generic path tessellation.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        if (Color.alpha(fill) > 0) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(fill);
+            canvas.drawPath(shape(b, 0, path), paint);
+        }`, `        if (Color.alpha(fill) > 0) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(fill);
+            if (uniformRadius()) {
+                float r = fit(b)[0];
+                if (r <= 0f) canvas.drawRect(b, paint);
+                else {
+                    rect.set(b);
+                    canvas.drawRoundRect(rect, r, r, paint);
+                }
+            } else {
+                canvas.drawPath(shape(b, 0, path), paint);
+            }
+        }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `            canvas.drawPath(shape(b, w / 2, path), paint);`, `            if (borderStyle == 0 && uniformRadius()) {
+                float inset = w / 2f;
+                float r = Math.max(0f, fit(b)[0] - inset);
+                rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+                if (r <= 0f) canvas.drawRect(rect, paint);
+                else canvas.drawRoundRect(rect, r, r, paint);
+            } else {
+                canvas.drawPath(shape(b, w / 2, path), paint);
+            }`);
+  // Allow single-gradient leaves (e.g. scrims and equalizer bars) to apply alpha directly without an offscreen saveLayer.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    boolean hasSingleDecoration() {
+        if (gradients.length > 0 || backdrop != null || masks.length > 0 || boxShadows.length > 0 || outlineWidth > 0) {
+            return false;
+        }
+        if (Color.alpha(fill) > 0 && hasBorder()) return false;
+        return !hasBorder() || uniformBorder();
+    }`, `    boolean hasSingleDecoration() {
+        if (backdrop != null || masks.length > 0 || boxShadows.length > 0 || outlineWidth > 0) {
+            return false;
+        }
+        boolean hasFill = Color.alpha(fill) > 0;
+        boolean border = hasBorder();
+        int parts = (hasFill ? 1 : 0) + (border ? 1 : 0) + gradients.length;
+        if (parts > 1) return false;
+        return !border || uniformBorder();
+    }`);
+  // Avoid offscreen saveLayer on translucent plain TextBox and undecorated Box wrappers with disjoint non-overlapping children.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/TextBox.java', `    @Override
+    public boolean hasOverlappingRendering() {
+        return !decor.hasOuterShadows();
+    }`, `    @Override
+    public boolean hasOverlappingRendering() {
+        if (decor.hasOuterShadows()) return false;
+        if (!decor.hasAnyDecoration() && getForeground() == null && selStart < 0 && areaStart < 0 && !colored && !transitioning) {
+            return false;
+        }
+        return true;
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `    @Override
+    public boolean hasOverlappingRendering() {
+        if (decor.hasOuterShadows()) return false;
+        if (getClass() == Box.class
+                && getChildCount() == 0
+                && !hasShader()
+                && getForeground() == null
+                && (getBackground() == null || getBackground() == decor)
+                && decor.hasSingleDecoration()) {
+            return false;
+        }
+        return true;
+    }`, `    @Override
+    public boolean hasOverlappingRendering() {
+        if (decor.hasOuterShadows()) return false;
+        if (getClass() == Box.class
+                && !hasShader()
+                && getForeground() == null
+                && (getBackground() == null || getBackground() == decor)) {
+            int count = getChildCount();
+            if (count == 0 && decor.hasSingleDecoration()) return false;
+            if (count > 0 && count <= 4 && !decor.hasAnyDecoration()) {
+                for (int i = 0; i < count; i++) {
+                    View a = getChildAt(i);
+                    if (a == null || a.getVisibility() != VISIBLE || a.getWidth() <= 0 || a.getHeight() <= 0) continue;
+                    if (a.hasOverlappingRendering()
+                            || a.getTranslationX() != 0f || a.getTranslationY() != 0f
+                            || a.getRotation() != 0f || a.getRotationX() != 0f || a.getRotationY() != 0f
+                            || a.getScaleX() != 1f || a.getScaleY() != 1f) {
+                        return true;
+                    }
+                    int al = a.getLeft(), at = a.getTop(), ar = a.getRight(), ab = a.getBottom();
+                    for (int j = i + 1; j < count; j++) {
+                        View b = getChildAt(j);
+                        if (b == null || b.getVisibility() != VISIBLE || b.getWidth() <= 0 || b.getHeight() <= 0) continue;
+                        if (al < b.getRight() && b.getLeft() < ar && at < b.getBottom() && b.getTop() < ab) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        }
+        return true;
+    }`);
+  // Allow HWUI to skip Box.onDraw / background drawing when a Box has no decoration, ripple, or shader.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `        setBackground(decor);
+        setWillNotDraw(false);
+    }`, `        setBackground(decor);
+        setWillNotDraw(true);
+    }
+
+    void syncWillNotDraw() {
+        boolean needsDraw = shader
+                || decor.hasAnyDecoration()
+                || getForeground() != null
+                || (getBackground() != null && getBackground() != decor);
+        if (willNotDraw() == needsDraw) setWillNotDraw(!needsDraw);
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java',
+    '        shaderInputs = on ? inputs : 0;\n        shaderOverflow = Math.round(Math.max(0, overflow) * mounter.density);',
+    '        shaderInputs = on ? inputs : 0;\n        shaderOverflow = Math.round(Math.max(0, overflow) * mounter.density);\n        syncWillNotDraw();');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    '        if (v instanceof Box) {\n            ((Box) v).clip = overflow;\n            ((Box) v).updateClip();\n        }',
+    '        if (v instanceof Box) {\n            ((Box) v).clip = overflow;\n            ((Box) v).updateClip();\n            ((Box) v).syncWillNotDraw();\n        }');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if (decor != null && (decor.fill != d.background || !java.util.Arrays.equals(decor.borderColors, d.borderColors))) {
+            decor.fill = d.background;
+            System.arraycopy(d.borderColors, 0, decor.borderColors, 0, 4);
+            v.invalidate();
+            filled(v);
+        }`, `        if (decor != null && (decor.fill != d.background || !java.util.Arrays.equals(decor.borderColors, d.borderColors))) {
+            decor.fill = d.background;
+            System.arraycopy(d.borderColors, 0, decor.borderColors, 0, 4);
+            if (v instanceof Box) ((Box) v).syncWillNotDraw();
+            v.invalidate();
+            filled(v);
+        }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if (f.rippleForeground) {
+            v.setForeground(ripple);
+        } else {
+            v.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {decor, ripple}));
+        }`, `        if (f.rippleForeground) {
+            v.setForeground(ripple);
+        } else {
+            v.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {decor, ripple}));
+        }
+        if (v instanceof Box) ((Box) v).syncWillNotDraw();`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (colors) {
+                    decor.fill = lerpColor(from.fill, fill, t);
+                    for (int i = 0; i < 4; i++) decor.borderColors[i] = lerpColor(from.borderColors[i], borders[i], t);
+                    filled(v);
+                }`, `                if (colors) {
+                    decor.fill = lerpColor(from.fill, fill, t);
+                    for (int i = 0; i < 4; i++) decor.borderColors[i] = lerpColor(from.borderColors[i], borders[i], t);
+                    if (v instanceof Box) ((Box) v).syncWillNotDraw();
+                    filled(v);
+                }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if ((flags & 1) == 0) return;`,
+    `        if ((flags & 1) == 0) { if (v instanceof Box) ((Box) v).syncWillNotDraw(); return; }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (decor != null && decor.fill != color) {
+                    decor.fill = color;
+                    v.invalidate();
+                    filled(v);
+                }`, `                if (decor != null && decor.fill != color) {
+                    decor.fill = color;
+                    if (v instanceof Box) ((Box) v).syncWillNotDraw();
+                    v.invalidate();
+                    filled(v);
+                }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (decor != null && (decor.borderColors[0] != color || decor.borderColors[1] != color
+                        || decor.borderColors[2] != color || decor.borderColors[3] != color)) {
+                    java.util.Arrays.fill(decor.borderColors, color);
+                    v.invalidate();
+                }`, `                if (decor != null && (decor.borderColors[0] != color || decor.borderColors[1] != color
+                        || decor.borderColors[2] != color || decor.borderColors[3] != color)) {
+                    java.util.Arrays.fill(decor.borderColors, color);
+                    if (v instanceof Box) ((Box) v).syncWillNotDraw();
+                    v.invalidate();
+                }`);
 }
 
 // xtask embeds its checkout path and reads build products directly from it.

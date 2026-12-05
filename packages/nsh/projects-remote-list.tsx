@@ -743,7 +743,7 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
               accessibilityLabel={title()} disabled={!state().online} activeStyle={rowPress()}
               onPress={() => { if (drag?.consumeClick(node().key)) return; if (selection()) { if (!pending() && state().online) toggleSelected(row()); } else openSession(row()); }}
               style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth) }}>
-               <If when={selection()?.has(sessionKey(row()))} else={<ProjectsSessionIndicator sessionID={row().id}
+               <If when={selection()?.has(sessionKey(row()))} else={<ProjectsSessionIndicator sessionID={row().id} active={props.list.current()}
                  indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount,
                    hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
                <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>

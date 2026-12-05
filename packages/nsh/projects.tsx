@@ -1338,7 +1338,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
         if (props.drag?.consumeClick(props.row.id)) { swiped = false; return; }
          if (swiped) { swiped = false; return; } if (offset()) { closeRail(); return; } props.scroll?.dismissSwipe(); props.controller.markViewed(props.row.id); props.onOpen({ kind: 'session', ...props.row });
       }}>
-        <ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} />
+        <ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} />
         <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
           <View class="flex-row items-center" style={{ gap: 6 * nativeDensity().scale }}>
             <Text class={props.home ? `text-foreground ${unread() ? 'font-semibold' : 'font-medium'}` : `text-sm font-medium ${props.controller.attention().currentSessionID === props.row.id ? 'text-primary' : 'text-foreground'}`}
@@ -1885,11 +1885,11 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const scroll = createProjectsScroll();
   const taskViewport: TaskListViewport = { measure: scroll.measure };
   const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
-  const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
+  const homeView = signal<'projects' | 'tasks'>('projects'), projectsMounted = signal(true), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
   const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && !searching(), () => homeView() === 'tasks' && taskFilter() === 'archived');
   let viewChanged = false, disposed = false;
   void Storage.getItem('yuri.mobile.homeView').then(value => {
-    if (!disposed && !viewChanged && value === 'tasks') { tasksVisited.set(true); homeView.set('tasks'); }
+    if (!disposed && !viewChanged && value === 'tasks') { tasksVisited.set(true); projectsMounted.set(false); homeView.set('tasks'); }
   }).catch(() => {});
   cleanup(() => { disposed = true; });
   let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -1957,6 +1957,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     scroll.dismissSwipe();
     viewChanged = true;
     if (view === 'tasks') tasksVisited.set(true);
+    if (view === 'projects') projectsMounted.set(true);
     homeView.set(view);
     void Storage.setItem('yuri.mobile.homeView', view).catch(() => {});
     scroll.drag.scrollTo(0);
@@ -2049,7 +2050,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>
         {props.leadingActions?.()}
         <OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
-          <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
+          <Icon name="search" size={16} opacity={.55} />
         </OuterHeaderAction>
         <OuterHeaderAddMenu menu={addMenu} />
     </OuterHeader>
@@ -2064,7 +2065,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
             viewport={taskViewport} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={archiveRefresh()}
             remote={props.onOpenRemoteSession ? remote : undefined} onOpenRemoteSession={props.onOpenRemoteSession} />
        </View></If>
-       <View class="flex-col self-stretch" style={{ display: homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
+       <If when={projectsMounted()}><View class="flex-col self-stretch" style={{ display: homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
         <If when={pinnedCount() > 0}><View testID="projects-pinned-card" style={cardMaterial()}>
          <View class="flex-row items-center" role="button" accessible accessibilityLabel={`${t('directoryTree.section.pinned')}, ${sessionCount(pinnedCount())}`}
            style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap, borderRadius: geometry.radius }}
@@ -2143,7 +2144,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
            </Button>
          </View>
        </If>
-       </View>
+       </View></If>
        </View>
       </View>
     </Scroll>
