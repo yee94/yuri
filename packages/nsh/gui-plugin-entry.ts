@@ -9,6 +9,8 @@ import { installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+/** Same Lucide sprite as native header icons; size and stroke come from the toolbar CSS. */
+const toolbarIcon = (artwork: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`;
 const text = (value: unknown): string => { if (typeof value !== 'string' || !value) throw new Error('GUI_INVALID_BOOTSTRAP'); return value; };
 
 /** The emitted IIFE exports this entry for the native document and synthetic
@@ -73,7 +75,7 @@ export async function startGuiPluginPreview(input: {
       const closeButton = document.createElement('button');
       closeButton.type = 'button'; closeButton.className = 'gui-close';
       closeButton.setAttribute('aria-label', text(bootstrap.labels.close));
-      closeButton.textContent = '×';
+      closeButton.innerHTML = toolbarIcon(iconSpriteData.close);
       closeButton.onclick = () => { void channel.state('closed').catch(close); };
       toolbar.append(closeButton);
     }
@@ -102,7 +104,7 @@ export async function startGuiPluginPreview(input: {
   const surface = composition;
   function close() {
     if (!current) return;
-    current = false; revision++; input.window.removeEventListener('pagehide', close);
+    current = false; revision++; input.window.removeEventListener('pagehide', close); input.window.removeEventListener('yuri.gui.refresh', revalidated);
     try { composition?.close(); } finally { resources.close(); device.close(); channel.close(); root?.replaceChildren(); }
   }
   function setModeAction(showingSource: boolean) {
@@ -110,7 +112,7 @@ export async function startGuiPluginPreview(input: {
     const artwork = showingSource ? iconSpriteData.eye : iconSpriteData['file-code'];
     toggle.setAttribute('aria-label', label);
     toggle.title = label;
-    toggle.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`;
+    toggle.innerHTML = toolbarIcon(artwork);
   }
   retry.onclick = () => { factory?.readPreferences(); void surface.refresh(); };
   if (file) toggle.onclick = () => {
@@ -124,6 +126,9 @@ export async function startGuiPluginPreview(input: {
     }).catch(() => { if (current && sourceMode && revision === attempt) source.textContent = labels.failed; });
   };
   input.window.addEventListener('pagehide', close, { once: true });
+  // Native served cached plugin reads and found a newer Host answer; same revisions keep their DOM.
+  function revalidated() { if (current) { factory?.readPreferences(); void surface.refresh().catch(() => {}); } }
+  input.window.addEventListener('yuri.gui.refresh', revalidated);
   try {
     const catalog = await surface.refresh();
     if (intent.kind === 'catalog') {

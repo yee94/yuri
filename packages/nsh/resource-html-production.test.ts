@@ -429,9 +429,11 @@ test('compiled native close failure rejects the production retirement and retrie
   } finally { native.close(); }
 }, 150_000);
 
-test('production targetLine retains the original source List and never prepares either GUI or HTML WK', async () => {
+test('production targetLine tries the GUI preview first, then falls back to the source List without HTML WK', async () => {
   const f = production({ targetLine: 1 }); await flush();
-  expect(f.guiPresent).not.toHaveBeenCalled(); expect(f.nodes().filter(node => node.type === 'HTMLNative')).toHaveLength(0);
+  expect(f.guiPresent).toHaveBeenCalledTimes(1);
+  f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush(); f.nodes(); await flush();
+  expect(f.nodes().filter(node => node.type === 'HTMLNative')).toHaveLength(0);
   expect(f.nodes().find(node => node.props.testID === 'resource-source-lines')?.type).toBe('List');
   expect(f.controller().state().mode).toBe('source');
 });

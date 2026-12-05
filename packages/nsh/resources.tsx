@@ -341,7 +341,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const connection = app.connection();
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
-  const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined
+  const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown()
     && (!remote || !/\.html?$/i.test(name()))
     && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
   const inlineOwner = fs() && sheetClose ? viewerOwner : undefined;

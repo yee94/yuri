@@ -238,6 +238,7 @@ struct GuiPluginAppCatalog {
     var bootstrap: GuiPluginPreviewBootstrap? = nil
     var storage: GuiPluginPreviewStorage? = nil
     var bundleCache: GuiPluginBundleCodeCache? = nil
+    var responseCache: GuiPluginResponseCache? = nil
     /// Current resource.readFile only allows fs/stat and fs/serve. The Runtime
     /// owner must explicitly capture the same authorized Host for GUI GET/RPC.
     /// Missing wiring fails unsupported; never bypass its existing allowlist.
@@ -375,6 +376,113 @@ struct GuiPluginPreviewResponse {
     }
 }
 
+/// Stale-while-revalidate answers for the two GUI bootstrap reads, so any entry that opens the
+/// same plugin set loads locally. The inventory projection (only id/features.gui/state.status)
+/// persists per Host; full `/api/plugin/gui` responses carry plugin options and stay in memory for
+/// this app run only. Every served hit is revalidated with the Host in the background.
+@MainActor final class GuiPluginResponseCache {
+    enum Key: Hashable { case inventory(directory: String), bundle(directory: String, pluginID: String) }
+    private let directory: URL
+    private var responses: [Key: GuiPluginPreviewResponse] = [:]
+    private var validatedAt: [Key: Date] = [:]
+    private let revalidateAfter: TimeInterval = 30
+    private let maxInventoryBytes = 1024 * 1024
+
+    init(directory: URL) throws {
+        guard directory.isFileURL else { throw GuiPluginPreviewFailure.invalid }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory
+    }
+
+    static func key(for request: GuiPluginPreviewRequest) -> Key? {
+        guard request.method == "GET", request.body == nil, request.headers["x-opencode-workspace"] == nil else { return nil }
+        let scope = request.headers["x-opencode-directory"] ?? ""
+        if request.route == "/api/plugin" { return .inventory(directory: scope) }
+        if let pluginID = GuiPluginBundleCodeCache.pluginID(from: request) { return .bundle(directory: scope, pluginID: pluginID) }
+        return nil
+    }
+
+    private func fileURL(for scope: String) -> URL {
+        let digest = SHA256.hash(data: Data(("inventory\0" + scope).utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(digest + ".json")
+    }
+
+    func cached(_ key: Key) -> GuiPluginPreviewResponse? {
+        if let hit = responses[key] { return hit }
+        guard case .inventory(let scope) = key, let data = try? Data(contentsOf: fileURL(for: scope)), data.count <= maxInventoryBytes,
+              let projected = Self.inventoryProjection(data), projected == data else { return nil }
+        let response = Self.inventoryResponse(projected)
+        responses[key] = response
+        return response
+    }
+
+    /// Only revalidate a served hit once per window, so repeated opens never fan out to the Relay.
+    func shouldRevalidate(_ key: Key, now: Date = Date()) -> Bool {
+        guard let last = validatedAt[key] else { return true }
+        return now.timeIntervalSince(last) > revalidateAfter
+    }
+
+    /// Stores the authoritative response and reports whether a served value changed.
+    @discardableResult func store(_ key: Key, _ response: GuiPluginPreviewResponse, now: Date = Date()) -> Bool {
+        let previous = responses[key]
+        validatedAt[key] = now
+        guard response.status == 200 else {
+            responses.removeValue(forKey: key)
+            if case .inventory(let scope) = key { try? FileManager.default.removeItem(at: fileURL(for: scope)) }
+            return previous != nil
+        }
+        let next: GuiPluginPreviewResponse
+        if case .inventory(let scope) = key {
+            guard let projected = Self.inventoryProjection(response.data), projected.count <= maxInventoryBytes else {
+                responses.removeValue(forKey: key); return previous != nil
+            }
+            next = Self.inventoryResponse(projected)
+            #if os(iOS)
+            try? projected.write(to: fileURL(for: scope), options: [.atomic, .completeFileProtection])
+            #else
+            try? projected.write(to: fileURL(for: scope), options: [.atomic])
+            #endif
+        } else {
+            next = response
+        }
+        responses[key] = next
+        guard let previous else { return false }
+        return previous.data != next.data || previous.headers != next.headers
+    }
+
+    func clear() { responses.removeAll(); validatedAt.removeAll() }
+
+    private static func inventoryResponse(_ data: Data) -> GuiPluginPreviewResponse {
+        GuiPluginPreviewResponse(status: 200, mime: "application/json; charset=utf-8", data: data)
+    }
+
+    /// Keeps exactly the fields `readGuiPluginInventory` consumes; anything else never reaches disk.
+    static func inventoryProjection(_ data: Data) -> Data? {
+        guard let parsed = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        let list = parsed as? [Any] ?? ((parsed as? [String: Any])?["data"] as? [Any])
+        guard let list else { return nil }
+        var items: [[String: Any]] = []
+        for entry in list {
+            guard let item = entry as? [String: Any], let id = item["id"] as? String, !id.isEmpty,
+                  let features = item["features"] as? [String: Any], let state = item["state"] as? [String: Any],
+                  let status = state["status"] as? String else { return nil }
+            items.append(["id": id, "features": ["gui": features["gui"] as? Bool == true], "state": ["status": status]])
+        }
+        return try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])
+    }
+
+    /// Enabled GUI plugins in an inventory response (raw array or `{data}` envelope).
+    static func activeGuiCount(_ data: Data) -> Int? {
+        guard let parsed = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        guard let list = parsed as? [[String: Any]] ?? ((parsed as? [String: Any])?["data"] as? [[String: Any]]) else { return nil }
+        return list.filter { item in
+            guard let features = item["features"] as? [String: Any], features["gui"] as? Bool == true,
+                  let state = item["state"] as? [String: Any], state["status"] as? String == "active" else { return false }
+            return true
+        }.count
+    }
+}
+
 /// Host-lease scoped inventory cache: avoids spinning up an offscreen WKWebView on every ordinary
 /// file preview when the current Host has zero enabled GUI plugins, and avoids re-fetching /api/plugin
 /// repeatedly during the same Host lease while still refreshing when plugins change.
@@ -408,6 +516,7 @@ struct GuiPluginPreviewResponse {
     private let storageDirectory: URL
     private var selectedStorage: (String, GuiPluginPreviewStorage)?
     private var selectedBundleCache: (String, GuiPluginBundleCodeCache)?
+    private var responseCaches: [String: GuiPluginResponseCache] = [:]
     init(stagedDirectory: URL, storageDirectory: URL) throws {
         guard storageDirectory.isFileURL else { throw GuiPluginPreviewFailure.invalid }
         assets = try GuiPluginPreviewAssets(stagedDirectory: stagedDirectory)
@@ -431,9 +540,17 @@ struct GuiPluginPreviewResponse {
             bundleCache = try GuiPluginBundleCodeCache(directory: root.appendingPathComponent("bundle-cache", isDirectory: true), hostID: expectedHost.hostID)
             selectedBundleCache = (key, bundleCache)
         }
+        let responseCache: GuiPluginResponseCache
+        if let existing = responseCaches[key] { responseCache = existing }
+        else {
+            let hostDigest = SHA256.hash(data: Data(GuiPluginNativeContext.runtimeKey(hostID: expectedHost.hostID).utf8)).map { String(format: "%02x", $0) }.joined()
+            responseCache = try GuiPluginResponseCache(directory: root.appendingPathComponent("response-cache", isDirectory: true).appendingPathComponent(hostDigest, isDirectory: true))
+            if responseCaches.count >= 8 { responseCaches.removeAll() }
+            responseCaches[key] = responseCache
+        }
         let assets = self.assets
         var captured = GuiPluginPreviewCapture(expectedHost: expectedHost, isCurrent: isCurrent, resource: resource, readAsset: { path, limit in try assets.read(path, limit: limit) })
-        captured.storage = storage; captured.bundleCache = bundleCache; captured.readGui = readGui; captured.openGui = openGui
+        captured.storage = storage; captured.bundleCache = bundleCache; captured.responseCache = responseCache; captured.readGui = readGui; captured.openGui = openGui
         return captured
     }
 }
@@ -1145,6 +1262,7 @@ import Network
     private var web: WKWebView?
     private weak var entryNavigation: WKNavigation?
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var revalidations: [GuiPluginResponseCache.Key: Task<Void, Never>] = [:]
     private var requestsByID: [String: UUID] = [:]
     private var streams: [String: GuiPluginPreviewStreamLease] = [:]
     private var schemes: [ObjectIdentifier: UUID] = [:]
@@ -1284,7 +1402,7 @@ import Network
         // Native system controls supply localized labels; raw plugin errors never cross to UIKit.
         if let close = navigationItem.rightBarButtonItems?.first, let retryButton { navigationItem.rightBarButtonItems = [close, retryButton] }
     }
-    private func cancelAll() { resourceResolver?.stop(); resourceResolver = nil; device?.stop(); device = nil; tasks.values.forEach { $0.cancel() }; tasks.removeAll(); schemes.removeAll(); requestsByID.removeAll(); streams.values.forEach { $0.stop() }; streams.removeAll(); web?.stopLoading() }
+    private func cancelAll() { resourceResolver?.stop(); resourceResolver = nil; device?.stop(); device = nil; tasks.values.forEach { $0.cancel() }; tasks.removeAll(); revalidations.values.forEach { $0.cancel() }; revalidations.removeAll(); schemes.removeAll(); requestsByID.removeAll(); streams.values.forEach { $0.stop() }; streams.removeAll(); web?.stopLoading() }
     func stop() {
         guard !stopped else { return }; stopped = true; lease.close(); cancelAll()
         if networkReady { web?.configuration.userContentController.add(rules) }
@@ -1337,6 +1455,50 @@ import Network
         }
     }
     func cancel(_ scheme: WKURLSchemeTask) { if let id = schemes.removeValue(forKey: ObjectIdentifier(scheme)) { tasks.removeValue(forKey: id)?.cancel() } }
+    /// One buffered Host read through the captured lane (readGui, or the pull stream drained here).
+    private func readBuffered(_ request: GuiPluginPreviewRequest, generation: UUID) async throws -> GuiPluginPreviewResponse {
+        if captured.readGui != nil { return try await lease.read(request) }
+        guard let open = captured.openGui else { throw GuiPluginPreviewFailure.unsupported }
+        try lease.check()
+        let raw = try await open(lease.expectedHost, request)
+        let stream = try GuiPluginPreviewStreamLease(raw, check: { [weak self] in
+            guard let self, !self.stopped, self.current(), self.documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
+            try self.lease.check()
+        })
+        defer { stream.stop() }
+        var data = Data()
+        while let chunk = try await stream.next() {
+            guard chunk.count <= GuiPluginPreviewScope.replyLimit - data.count else { throw GuiPluginPreviewFailure.limit }
+            data.append(chunk)
+        }
+        return GuiPluginPreviewResponse(status: stream.status, mime: stream.mime, data: data, headers: stream.headers)
+    }
+    /// Authoritative inventory or bundle read; bundles reuse persisted code via X-Yuri-Gui-Revision.
+    private func fetchCacheable(_ request: GuiPluginPreviewRequest, generation: UUID) async throws -> GuiPluginPreviewResponse {
+        guard let bundleCache = captured.bundleCache, let pluginID = GuiPluginBundleCodeCache.pluginID(from: request) else {
+            return try await readBuffered(request, generation: generation)
+        }
+        let cached = bundleCache.read(pluginID: pluginID)
+        let first = try await readBuffered(GuiPluginBundleCodeCache.withRevisionHeader(request, token: cached?.token), generation: generation)
+        try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
+        if let materialized = GuiPluginBundleCodeCache.materialize(pluginID: pluginID, cached: cached, response: first, cache: bundleCache) { return materialized }
+        let fallback = try await readBuffered(GuiPluginBundleCodeCache.withRevisionHeader(request, token: nil), generation: generation)
+        try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
+        return GuiPluginBundleCodeCache.materialize(pluginID: pluginID, cached: nil, response: fallback, cache: bundleCache) ?? fallback
+    }
+    /// Background check after a cache hit; a changed answer refreshes the live document in place.
+    private func revalidate(_ request: GuiPluginPreviewRequest, key: GuiPluginResponseCache.Key, generation: UUID) {
+        guard revalidations[key] == nil else { return }
+        revalidations[key] = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.revalidations.removeValue(forKey: key) } }
+            guard let fresh = try? await self.fetchCacheable(request, generation: generation), !Task.isCancelled,
+                  !self.stopped, self.current(), self.documentGeneration == generation, let cache = self.captured.responseCache else { return }
+            if cache.store(key, fresh) {
+                self.web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", arguments: [:], in: nil, in: .page, completionHandler: nil)
+            }
+        }
+    }
     func receive(_ message: WKScriptMessage, reply: @escaping (Any?, String?) -> Void) {
         guard !stopped, current(), message.frameInfo.isMainFrame, message.webView === web,
               let url = message.frameInfo.request.url, (try? GuiPluginPreviewScope.asset(url, owner: owner)) == GuiPluginPreviewScope.entry,
@@ -1444,36 +1606,23 @@ import Network
                     guard request.method == "GET", request.route == "/api/plugin", request.headers["x-opencode-directory"] == nil,
                           request.headers["x-opencode-workspace"] == nil else { throw GuiPluginPreviewFailure.unsupported }
                 }
-                if let bundleCache = captured.bundleCache, let pluginID = GuiPluginBundleCodeCache.pluginID(from: request) {
-                    let cached = bundleCache.read(pluginID: pluginID)
-                    let fetchBundle: (String?) async throws -> GuiPluginPreviewResponse = { token in
-                        let req = GuiPluginBundleCodeCache.withRevisionHeader(request, token: token)
-                        if self.captured.readGui != nil { return try await self.lease.read(req) }
-                        guard let open = self.captured.openGui else { throw GuiPluginPreviewFailure.unsupported }
-                        try self.lease.check()
-                        let raw = try await open(self.lease.expectedHost, req)
-                        let stream = try GuiPluginPreviewStreamLease(raw, check: { [weak self] in
-                            guard let self, !self.stopped, self.current(), self.documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
-                            try self.lease.check()
-                        })
-                        defer { stream.stop() }
-                        var data = Data()
-                        while let chunk = try await stream.next() {
-                            guard chunk.count <= GuiPluginPreviewScope.replyLimit - data.count else { throw GuiPluginPreviewFailure.limit }
-                            data.append(chunk)
-                        }
-                        return GuiPluginPreviewResponse(status: stream.status, mime: stream.mime, data: data, headers: stream.headers)
-                    }
-                    let first = try await fetchBundle(cached?.token)
-                    try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
-                    let resolved: GuiPluginPreviewResponse
-                    if let materialized = GuiPluginBundleCodeCache.materialize(pluginID: pluginID, cached: cached, response: first, cache: bundleCache) {
-                        resolved = materialized
+                if let responseCache = captured.responseCache, let cacheKey = GuiPluginResponseCache.key(for: request) {
+                    let response: GuiPluginPreviewResponse
+                    if let hit = responseCache.cached(cacheKey) {
+                        response = hit
+                        if responseCache.shouldRevalidate(cacheKey) { revalidate(request, key: cacheKey, generation: generation) }
                     } else {
-                        let fallback = try await fetchBundle(nil)
+                        let fresh = try await fetchCacheable(request, generation: generation)
                         try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
-                        resolved = GuiPluginBundleCodeCache.materialize(pluginID: pluginID, cached: nil, response: fallback, cache: bundleCache) ?? fallback
+                        responseCache.store(cacheKey, fresh)
+                        response = responseCache.cached(cacheKey) ?? fresh
                     }
+                    if case .inventory = cacheKey, intent.kind == .file, let count = GuiPluginResponseCache.activeGuiCount(response.data) { onInventoryCount?(count) }
+                    reply(["status": response.status, "mime": response.mime, "headers": response.headers, "base64": response.data.base64EncodedString()], nil)
+                    return
+                }
+                if captured.bundleCache != nil, GuiPluginBundleCodeCache.pluginID(from: request) != nil {
+                    let resolved = try await fetchCacheable(request, generation: generation)
                     reply(["status": resolved.status, "mime": resolved.mime, "headers": resolved.headers, "base64": resolved.data.base64EncodedString()], nil)
                     return
                 }
@@ -1481,22 +1630,7 @@ import Network
                     if intent.kind == .file, request.method == "GET", request.route == "/api/plugin" {
                         let result = try await lease.read(request)
                         try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
-                        if let parsed = try? JSONSerialization.jsonObject(with: result.data) as? [[String: Any]] {
-                            let count = parsed.filter { item in
-                                guard let features = item["features"] as? [String: Any], features["gui"] as? Bool == true,
-                                      let state = item["state"] as? [String: Any], state["status"] as? String == "active" else { return false }
-                                return true
-                            }.count
-                            onInventoryCount?(count)
-                        } else if let envelope = try? JSONSerialization.jsonObject(with: result.data) as? [String: Any],
-                                  let parsed = envelope["data"] as? [[String: Any]] {
-                            let count = parsed.filter { item in
-                                guard let features = item["features"] as? [String: Any], features["gui"] as? Bool == true,
-                                      let state = item["state"] as? [String: Any], state["status"] as? String == "active" else { return false }
-                                return true
-                            }.count
-                            onInventoryCount?(count)
-                        }
+                        if let count = GuiPluginResponseCache.activeGuiCount(result.data) { onInventoryCount?(count) }
                         reply(["status": result.status, "mime": result.mime, "headers": result.headers, "base64": result.data.base64EncodedString()], nil)
                         return
                     }

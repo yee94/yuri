@@ -258,9 +258,9 @@ test('production file effect captures GUI context from its original owner and ne
   expect(f.guiFactory).toHaveBeenCalledTimes(1);
   expect(f.call.mock.calls.every(([name]) => !name.startsWith('plugins.preview.'))).toBe(true); // No fake context fallback.
 });
-test('production explicit targetLine and inline images keep their native/source lane without GUI capture', async () => {
+test('production targetLine still tries the GUI preview while inline images keep their native lane', async () => {
   const f = fixture(); f.mount({ targetLine: 3 }); f.effects.forEach(fn => fn()); await flush();
-  expect(f.guiFactory).not.toHaveBeenCalled();
+  expect(f.guiFactory).toHaveBeenCalledTimes(1);
   const inline = fixture(); inline.mount({ guiPreview: false }); inline.effects.forEach(fn => fn()); await flush();
   expect(inline.guiFactory).not.toHaveBeenCalled();
 });

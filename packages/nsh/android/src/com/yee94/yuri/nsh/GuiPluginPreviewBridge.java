@@ -580,6 +580,125 @@ public final class GuiPluginPreviewBridge {
         }
     }
 
+    /**
+     * Stale-while-revalidate answers for the two GUI bootstrap reads (same contract as iOS
+     * `GuiPluginResponseCache`). The inventory projection (only id/features.gui/state.status)
+     * persists per Host; full `/api/plugin/gui` responses carry plugin options and stay in memory
+     * for this process only. Every served hit is revalidated with the Host in the background.
+     */
+    static final class ResponseCache {
+        private static final long REVALIDATE_AFTER_MS = 30_000L;
+        private static final int MAX_INVENTORY_BYTES = 1024 * 1024;
+        private final File directory;
+        private final Map<String, Response> responses = new HashMap<>();
+        private final Map<String, Long> validatedAt = new HashMap<>();
+
+        ResponseCache(File directory) throws Exception {
+            if (directory == null || !directory.isAbsolute()) throw ResourceFailure.invalid();
+            if (!directory.isDirectory() && !directory.mkdirs()) throw ResourceFailure.response();
+            this.directory = directory;
+        }
+
+        static String key(Request request) {
+            if (request == null || !"GET".equals(request.method) || (request.body != null && request.body.length > 0)
+                    || request.headers.containsKey("x-opencode-workspace")) return null;
+            String scope = request.headers.getOrDefault("x-opencode-directory", "");
+            if ("/api/plugin".equals(request.route)) return "inventory\0" + scope;
+            String pluginID = BundleCodeCache.pluginID(request);
+            return pluginID == null ? null : "gui\0" + scope + "\0" + pluginID;
+        }
+
+        private File fileFor(String key) throws Exception {
+            return new File(directory, BundleCodeCache.sha256Hex(key) + ".json");
+        }
+
+        synchronized Response cached(String key) {
+            Response hit = responses.get(key);
+            if (hit != null || !key.startsWith("inventory\0")) return hit;
+            try {
+                File file = fileFor(key);
+                if (!file.isFile()) return null;
+                byte[] data = readAll(file, MAX_INVENTORY_BYTES);
+                byte[] projected = inventoryProjection(data);
+                if (projected == null || !Arrays.equals(projected, data)) return null;
+                Response response = inventoryResponse(projected);
+                responses.put(key, response);
+                return response;
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
+        /** Revalidates a served hit at most once per window so repeated opens never fan out to the Relay. */
+        synchronized boolean shouldRevalidate(String key) {
+            Long last = validatedAt.get(key);
+            return last == null || System.currentTimeMillis() - last > REVALIDATE_AFTER_MS;
+        }
+
+        /** Stores the authoritative response and reports whether a served value changed. */
+        synchronized boolean store(String key, Response response) {
+            Response previous = responses.get(key);
+            validatedAt.put(key, System.currentTimeMillis());
+            boolean inventory = key.startsWith("inventory\0");
+            byte[] projected = response.status == 200 && inventory ? inventoryProjection(response.data) : null;
+            if (response.status != 200 || (inventory && (projected == null || projected.length > MAX_INVENTORY_BYTES))) {
+                responses.remove(key);
+                if (inventory) try { //noinspection ResultOfMethodCallIgnored
+                    fileFor(key).delete(); } catch (Exception ignored) { }
+                return previous != null;
+            }
+            Response next = response;
+            if (inventory) {
+                next = inventoryResponse(projected);
+                try {
+                    File target = fileFor(key);
+                    File temporary = new File(directory, target.getName() + ".tmp");
+                    try (FileOutputStream output = new FileOutputStream(temporary)) {
+                        output.write(projected);
+                        output.getFD().sync();
+                    }
+                    if (!temporary.renameTo(target)) { //noinspection ResultOfMethodCallIgnored
+                        temporary.delete(); }
+                } catch (Exception ignored) {
+                    // Disk persistence is best-effort; the memory entry still serves this process.
+                }
+            }
+            responses.put(key, next);
+            if (previous == null) return false;
+            return !Arrays.equals(previous.data, next.data) || !previous.headers.equals(next.headers);
+        }
+
+        private static Response inventoryResponse(byte[] data) {
+            return new Response(200, "application/json; charset=utf-8", data, new LinkedHashMap<>());
+        }
+
+        /** Keeps exactly the fields `readGuiPluginInventory` consumes; anything else never reaches disk. */
+        static byte[] inventoryProjection(byte[] data) {
+            Object parsed = ResourceJson.parse(new String(data, StandardCharsets.UTF_8));
+            List<Object> list = ResourceJson.array(parsed);
+            if (list == null) {
+                Map<String, Object> envelope = ResourceJson.object(parsed);
+                if (envelope != null) list = ResourceJson.array(envelope.get("data"));
+            }
+            if (list == null) return null;
+            List<Object> items = new ArrayList<>();
+            for (Object entry : list) {
+                Map<String, Object> item = ResourceJson.object(entry);
+                Map<String, Object> features = item == null ? null : ResourceJson.object(item.get("features"));
+                Map<String, Object> state = item == null ? null : ResourceJson.object(item.get("state"));
+                String id = item == null ? null : ResourceJson.text(item.get("id"));
+                String status = state == null ? null : ResourceJson.text(state.get("status"));
+                if (id == null || id.isEmpty() || features == null || status == null) return null;
+                Map<String, Object> projected = new LinkedHashMap<>();
+                projected.put("features", Map.of("gui", Boolean.TRUE.equals(features.get("gui"))));
+                projected.put("id", id);
+                projected.put("state", Map.of("status", status));
+                items.add(projected);
+            }
+            return ResourceJson.stringify(items, true).getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
     /** Host-lease scoped inventory cache to avoid spinning up a WebView when 0 GUI plugins are enabled. */
     static final class HostHintCache {
         private static final long TTL_MS = 30_000L;
@@ -784,6 +903,7 @@ public final class GuiPluginPreviewBridge {
         Bootstrap bootstrap;
         Storage storage;
         BundleCodeCache bundleCache;
+        ResponseCache responseCache;
         GuiReader readGui;
         String partition;
         Predicate<String> isHostResourceURL;
@@ -809,6 +929,7 @@ public final class GuiPluginPreviewBridge {
             next.retire = retire;
             next.storage = storage;
             next.bundleCache = bundleCache;
+            next.responseCache = responseCache;
             next.labels = context.labels;
             next.bootstrap = context.bootstrap();
             return next;
@@ -823,6 +944,7 @@ public final class GuiPluginPreviewBridge {
         private String selectedHost;
         private Storage selectedStorage;
         private BundleCodeCache selectedBundleCache;
+        private final Map<String, ResponseCache> responseCaches = new HashMap<>();
 
         Resources(File stagedDirectory, File storageDirectory) throws Exception {
             if (!storageDirectory.isAbsolute()) throw ResourceFailure.invalid();
@@ -859,6 +981,15 @@ public final class GuiPluginPreviewBridge {
                     });
             capture.storage = storage;
             capture.bundleCache = bundleCache;
+            ResponseCache responseCache = responseCaches.get(identity);
+            if (responseCache == null) {
+                File root = new File(storageDirectory, "response-cache");
+                if (partition != null) root = new File(root, partition);
+                responseCache = new ResponseCache(new File(root, BundleCodeCache.sha256Hex(Context.runtimeKey(expectedHost.hostID))));
+                if (responseCaches.size() >= 8) responseCaches.clear();
+                responseCaches.put(identity, responseCache);
+            }
+            capture.responseCache = responseCache;
             capture.readGui = readGui;
             return capture;
         }
@@ -1365,6 +1496,8 @@ public final class GuiPluginPreviewBridge {
         private int bytes = 0;
         private int requests = 0;
         private final Map<String, CompletableFuture<Response>> reads = new HashMap<>();
+        private final List<CompletableFuture<Response>> revalidations = new ArrayList<>();
+        private final Set<String> revalidating = new HashSet<>();
 
         Surface(Ownership.Ticket ticket, Response initial, Current current) throws ResourceFailure {
             super(activity);
@@ -1778,6 +1911,45 @@ public final class GuiPluginPreviewBridge {
         }
 
         private CompletableFuture<Response> executeRead(Request request) throws ResourceFailure {
+            ResponseCache cache = captured.responseCache;
+            String key = cache == null ? null : ResponseCache.key(request);
+            if (key == null) return fetchCacheable(request);
+            Response hit = cache.cached(key);
+            if (hit != null) {
+                recordInventoryCountIfApplicable(request, hit);
+                if (cache.shouldRevalidate(key)) revalidate(request, key);
+                return CompletableFuture.completedFuture(hit);
+            }
+            return fetchCacheable(request).thenApply(fresh -> {
+                cache.store(key, fresh);
+                Response stored = cache.cached(key);
+                return stored != null ? stored : fresh;
+            });
+        }
+
+        /** Background check after a cache hit; a changed answer refreshes the live document in place. */
+        private void revalidate(Request request, String key) {
+            if (!revalidating.add(key)) return;
+            CompletableFuture<Response> read;
+            try {
+                read = fetchCacheable(request);
+            } catch (ResourceFailure failure) {
+                revalidating.remove(key);
+                return;
+            }
+            revalidations.add(read);
+            read.whenComplete((fresh, error) -> main.post(() -> {
+                revalidations.remove(read);
+                revalidating.remove(key);
+                WebView target = web;
+                ResponseCache cache = captured.responseCache;
+                if (error != null || fresh == null || target == null || cache == null || !current.isCurrent(intent.expectedHost)) return;
+                if (cache.store(key, fresh)) target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", null);
+            }));
+        }
+
+        /** Authoritative inventory or bundle read; bundles reuse persisted code via X-Yuri-Gui-Revision. */
+        private CompletableFuture<Response> fetchCacheable(Request request) throws ResourceFailure {
             BundleCodeCache cache = captured.bundleCache;
             String pluginID = cache == null ? null : BundleCodeCache.pluginID(request);
             if (pluginID == null) {
@@ -1853,6 +2025,9 @@ public final class GuiPluginPreviewBridge {
             port = null;
             for (CompletableFuture<Response> read : reads.values()) read.cancel(true);
             reads.clear();
+            for (CompletableFuture<Response> read : new ArrayList<>(revalidations)) read.cancel(true);
+            revalidations.clear();
+            revalidating.clear();
             synchronized (this) {
                 if (resolver != null) {
                     resolver.stop();
