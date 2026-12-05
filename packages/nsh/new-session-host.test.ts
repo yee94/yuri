@@ -21,7 +21,7 @@ function isolatedModule(file: string): Record<string, unknown> {
     const source = ts.transpileModule(readFileSync(path.join(directory, filename), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
     const evaluate = vm.runInContext(`(function(exports, require) { ${source}\n})`, context);
     evaluate(exports, (specifier: string) => {
-      if (!/^\.\/new-session-[a-z-]+\.js$/.test(specifier)) throw new Error(`Unexpected fixture import: ${specifier}`);
+      if (specifier !== './host.js' && !/^\.\/new-session-[a-z-]+\.js$/.test(specifier)) throw new Error(`Unexpected fixture import: ${specifier}`);
       return load(specifier.slice(2));
     });
     return exports;
@@ -135,7 +135,8 @@ describe('new-session fake Host without browser URL globals', () => {
     '/api/session?order=asc', '/api/git/check?directory=',
     '/api/yuri/message-queue/worktrees/order?projectDirectory=%2Ffixture&projectDirectory=%2Fother',
   ])('rejects missing or invalid endpoint-specific query contracts: %s', resource => {
-    expect(() => read(isolatedHost('new-session-production-host.js'), resource)).toThrow();
+    const host = isolatedHost('new-session-production-host.js');
+    expect(() => read(host, resource)).toThrow();
   });
 
   it('rejects wrong methods and scope, and unknown routes remain errors rather than blanket 404 success', () => {

@@ -61,6 +61,53 @@ export async function requestNotificationEnable(call: NotificationCall): Promise
   return status;
 }
 
+export type NotificationOnboardingStorage = {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+};
+
+export const notificationOnboardingStorageKey = (os: 'ios' | 'android') => `yuri.${os}PushOnboardingAttempted`;
+
+/** Request system notification permission at most once per install after entering a connected instance. */
+export function createNotificationOnboarding(input: {
+  os: string;
+  call: NotificationCall;
+  storage: NotificationOnboardingStorage;
+  active: () => boolean;
+  onAuthorized?: () => void;
+}) {
+  let attempted = false;
+  let pending: Promise<boolean> | null = null;
+  return () => {
+    if (attempted || (input.os !== 'ios' && input.os !== 'android') || !input.active()) return pending ?? Promise.resolve(false);
+    if (pending) return pending;
+    const key = notificationOnboardingStorageKey(input.os);
+    const work = (async () => {
+      try {
+        if (await input.storage.getItem(key) === '1') { attempted = true; return false; }
+        if (!input.active()) return false;
+        const current = notificationStatus(await input.call('notification.status'));
+        if (current.authorization !== 'notDetermined') {
+          attempted = true;
+          await input.storage.setItem(key, '1').catch(() => {});
+          return false;
+        }
+        if (!input.active()) return false;
+        const next = notificationStatus(await input.call('notification.request'));
+        attempted = true;
+        await input.storage.setItem(key, '1').catch(() => {});
+        if (notificationAuthorized(next)) input.onAuthorized?.();
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    pending = work;
+    void work.finally(() => { if (pending === work) pending = null; });
+    return work;
+  };
+}
+
 export type NotificationLiveEvent = {
   origin: 'live'; scope: NotificationScope; eventID: string; kind: NotificationKind; target?: NotificationTarget;
 };

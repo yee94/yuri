@@ -21,7 +21,7 @@
 | 纯文字单选列表（Diff 布局） | 整行可点，右端强调色对勾，未选中留空位不挪动文字；行间用内缩细分隔线 | `SettingsCheckMark` |
 | 带示意图的选项（聊天渲染模式） | 选项是整行 `flush` 行：标题 + 右端选中圆标，下方示意图为无边框下沉填充；选中项的示意线条染强调色 | `SettingsSelectionMark`、`palette.inset` / `insetLine` / `accentLine` |
 
-按压、聚焦和选中状态都不额外加描边。次要操作按钮（`settingsAction`）与图标操作按钮统一为胶囊／圆形。
+按压、聚焦和选中状态都不额外加描边。次要操作按钮（`settingsAction`）使用在浅／深色设置卡片上均清晰可辨的中性胶囊填充与细轮廓（`bg-foreground/10 border border-foreground/12`），与图标操作按钮统一为胶囊／圆形。
 
 iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 倍移动基线计算。行最小高度以 `52 × sqrt(padding / 100)` 计算，iOS 再乘 1.06。
 

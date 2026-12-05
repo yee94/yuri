@@ -79,6 +79,7 @@ import { UsageInsightsPage } from './usage-insights';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
+import { createNotificationOnboarding } from './notification-core';
 import { createNativeNotificationRoot, nativeNotificationScope } from './notification-root';
 import { nativeNotificationAuthorization } from './notification-runtime';
 import { ProjectDetail, ProjectsHome } from './projects';
@@ -359,6 +360,18 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   effect(() => {
     const catalog = app.notificationCatalog(), active = lifecycle() === 'active';
     if (active && catalog.complete) untracked(() => { void notifications.recover(); });
+  });
+  const requestNotificationOnboarding = createNotificationOnboarding({
+    os: platform.os,
+    call: native,
+    storage: Storage,
+    active: () => lifecycle() === 'active' && homeSurface().phase === 'connected',
+    onAuthorized: () => { void notifications.refresh(); },
+  });
+  effect(() => {
+    if (homeSurface().phase === 'connected' && lifecycle() === 'active') {
+      untracked(() => { void requestNotificationOnboarding(); });
+    }
   });
 
   const iosLiveActivity = installIosLiveActivity(target => {

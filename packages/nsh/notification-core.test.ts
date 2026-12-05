@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createNotificationDelivery, notificationAuthorized, notificationConfiguration, notificationLanguage, notificationStatus, notificationTarget, requestNotificationEnable, type NotificationLiveEvent, type NotificationScope } from './notification-core';
+import { createNotificationDelivery, createNotificationOnboarding, notificationAuthorized, notificationConfiguration, notificationLanguage, notificationOnboardingStorageKey, notificationStatus, notificationTarget, requestNotificationEnable, type NotificationLiveEvent, type NotificationScope } from './notification-core';
 import { notificationMessageKeys } from './notification-messages';
 import { createNotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
@@ -40,6 +40,74 @@ describe('native notification boundary', () => {
     expect((await requestNotificationEnable(async name => { calls.push(name); return status(name === 'notification.status' ? 'notDetermined' : 'denied'); })).authorization).toBe('denied');
     expect(calls).toEqual(['notification.status', 'notification.request']);
     await expect(requestNotificationEnable(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
+  });
+  it('requests mobile notification permission at most once per install after connecting, notifies on grant, and retries only after transient failure', async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: async (key: string) => store.get(key) ?? null,
+      setItem: async (key: string, value: string) => { store.set(key, value); },
+    };
+    const desktopCalls: string[] = [];
+    const desktop = createNotificationOnboarding({ os: 'darwin', call: async name => { desktopCalls.push(name); return status('notDetermined'); }, storage, active: () => true });
+    expect(await desktop()).toBe(false);
+    expect(desktopCalls).toEqual([]);
+
+    let active = false, authorized = 0, failRequest = true;
+    const calls: string[] = [];
+    const ios = createNotificationOnboarding({
+      os: 'ios',
+      storage,
+      active: () => active,
+      onAuthorized: () => { authorized++; },
+      call: async name => {
+        calls.push(name);
+        if (name === 'notification.status') return status('notDetermined');
+        if (failRequest) throw new Error('notification_unavailable');
+        return status('authorized');
+      },
+    });
+    expect(await ios()).toBe(false);
+    expect(calls).toEqual([]);
+
+    active = true;
+    expect(await ios()).toBe(false);
+    expect(calls).toEqual(['notification.status', 'notification.request']);
+    expect(store.has(notificationOnboardingStorageKey('ios'))).toBe(false);
+    expect(authorized).toBe(0);
+
+    failRequest = false;
+    expect(await ios()).toBe(true);
+    expect(store.get(notificationOnboardingStorageKey('ios'))).toBe('1');
+    expect(authorized).toBe(1);
+
+    const beforeRepeat = calls.length;
+    expect(await ios()).toBe(false);
+    expect(calls).toHaveLength(beforeRepeat);
+
+    const freshAttemptCalls: string[] = [];
+    const secondLaunch = createNotificationOnboarding({
+      os: 'ios',
+      storage,
+      active: () => true,
+      call: async name => { freshAttemptCalls.push(name); return status('notDetermined'); },
+    });
+    expect(await secondLaunch()).toBe(false);
+    expect(freshAttemptCalls).toEqual([]);
+
+    const alreadyDecidedStore = new Map<string, string>();
+    const decidedCalls: string[] = [];
+    const alreadyDenied = createNotificationOnboarding({
+      os: 'ios',
+      storage: {
+        getItem: async key => alreadyDecidedStore.get(key) ?? null,
+        setItem: async (key, value) => { alreadyDecidedStore.set(key, value); },
+      },
+      active: () => true,
+      call: async name => { decidedCalls.push(name); return status('denied'); },
+    });
+    expect(await alreadyDenied()).toBe(false);
+    expect(decidedCalls).toEqual(['notification.status']);
+    expect(alreadyDecidedStore.get(notificationOnboardingStorageKey('ios'))).toBe('1');
   });
   it('preserves Web defaults and event toggles but never forwards settings text or secrets', () => {
     expect(config).toEqual({ hostID: 'host-a', enabled: true, mode: 'hidden-only', language: 'en', events: ['completion', 'error', 'question', 'permission', 'schedule', 'assistant', 'goal'] });

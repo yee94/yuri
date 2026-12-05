@@ -11,7 +11,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 
-export const settingsAction = 'min-h-10 px-4 py-2 rounded-full bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+export const settingsAction = 'min-h-10 px-4 py-2 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {

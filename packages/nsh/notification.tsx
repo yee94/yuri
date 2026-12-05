@@ -20,29 +20,31 @@ export function SettingsNativeNotifications(props: {
 }) {
   const call: NotificationCall = props.call ?? native;
   const status = signal<NotificationStatus | null>(null), busy = signal(false), toast = signal<ToastMessage | null>(null);
-  let alive = true, refreshRevision = 0;
+  let alive = true, refreshRevision = 0, actionTurn = 0;
   const current = () => alive && props.current();
   const disabled = () => busy() || props.disabled === true || props.active === false;
-  cleanup(() => { alive = false; ++refreshRevision; });
+  cleanup(() => { alive = false; ++refreshRevision; ++actionTurn; });
   async function refresh() {
     const turn = ++refreshRevision;
-    try { const next = notificationStatus(await call('notification.status')); if (current() && turn === refreshRevision) status.set(next); }
+    try { const next = notificationStatus(await call('notification.status')); if (alive && turn === refreshRevision) status.set(next); }
     catch { /* Keep the last confirmed permission state during a background read failure. */ }
   }
   async function perform(work: () => Promise<void>, failureKey: I18nKey = 'settings.notifications.page.toast.testNotificationFailed') {
     if (!current() || disabled()) return;
+    const turn = ++actionTurn;
     busy.set(true); props.onBusyChange?.(true); toast.set(null);
     try { await work(); }
-    catch { if (current()) toast.set({ kind: 'error', title: t(failureKey) }); }
-    finally { if (current()) { busy.set(false); props.onBusyChange?.(false); } }
+    catch { if (current() && turn === actionTurn) toast.set({ kind: 'error', title: t(failureKey) }); }
+    finally { if (alive && turn === actionTurn) { busy.set(false); props.onBusyChange?.(false); } }
   }
   async function enable(next: boolean) {
     await perform(async () => {
       if (!next) { await props.onEnabledChange(false); return; }
       const nextStatus = await requestNotificationEnable(call);
-      if (!current()) return;
+      if (!alive) return;
       ++refreshRevision;
       status.set(nextStatus);
+      if (!current()) return;
       if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true);
       else toast.set({ kind: 'error', title: t(nextStatus.authorization === 'denied'
         ? 'settings.notifications.page.toast.permissionDenied.title' : 'settings.notifications.page.toast.requestPermissionFailed') });
@@ -59,7 +61,7 @@ export function SettingsNativeNotifications(props: {
     if (props.active === false || lifecycle() !== 'active') return;
     untracked(() => { void refresh(); });
   });
-  const off = host.on('notification.status', () => { if (current() && props.active !== false && lifecycle() === 'active') void refresh(); });
+  const off = host.on('notification.status', () => { if (alive && props.active !== false && lifecycle() === 'active') void refresh(); });
   cleanup(off);
   const enableLabel = () => t('settings.notifications.page.delivery.enableLabel');
   return <>
@@ -73,13 +75,13 @@ export function SettingsNativeNotifications(props: {
       </SettingsRow>
       <If when={status()?.authorization === 'notDetermined'}>
         <SettingsRow separated>
-          <Button testID="notification-request" class={settingsAction} disabled={disabled()} onPress={() => { void enable(true); }}><Text class="text-foreground">{t('settings.notifications.native.request')}</Text></Button>
+          <Button testID="notification-request" class={settingsAction} disabled={disabled()} onPress={() => { void enable(true); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.native.request')}</Text></Button>
         </SettingsRow>
       </If>
       <SettingsRow separated>
         <View class="flex-row flex-wrap justify-end gap-2">
-          <Button testID="notification-settings" class={settingsAction} disabled={disabled()} onPress={() => { void perform(async () => { try { await call('notification.openSettings'); } catch (failure) { if (await AppSettings.available()) { await AppSettings.open(); return; } throw failure; } }, 'settings.notifications.page.toast.notificationsApiUnavailable'); }}><Text class="text-foreground">{t('settings.notifications.native.openSettings')}</Text></Button>
-          <Button testID="notification-test" class={settingsAction} disabled={disabled() || !status() || !notificationAuthorized(status()!)} onPress={() => { void test(); }}><Text class="text-foreground">{t('settings.notifications.page.delivery.testAction')}</Text></Button>
+          <Button testID="notification-settings" class={settingsAction} disabled={disabled()} onPress={() => { void perform(async () => { try { await call('notification.openSettings'); } catch (failure) { if (await AppSettings.available()) { await AppSettings.open(); return; } throw failure; } }, 'settings.notifications.page.toast.notificationsApiUnavailable'); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.native.openSettings')}</Text></Button>
+          <Button testID="notification-test" class={settingsAction} disabled={disabled() || !status() || !notificationAuthorized(status()!)} onPress={() => { void test(); }}><Text class="text-sm font-medium text-foreground">{t('settings.notifications.page.delivery.testAction')}</Text></Button>
         </View>
       </SettingsRow>
     </SettingsGroup>
