@@ -26,7 +26,7 @@ on:
         default: false
         type: boolean
       resume_run_id:
-        description: 'Resume a draft or failed post-publication deployment using verified installers from this completed Release run (no rebuild or iOS re-upload)'
+        description: 'Resume a completed Release run, reusing verified installers and retrying failed NSH Android packaging'
         required: false
         type: string
       relay_only:
