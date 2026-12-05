@@ -41,8 +41,8 @@ import {
 } from './service.js';
 
 const DEFAULT_RELAY_URL = 'wss://relay.example/ws';
-const createSettingsHarness = () => {
-  let settings = { privateRelay: { relayUrl: DEFAULT_RELAY_URL } };
+const createSettingsHarness = (initial = { privateRelay: { relayUrl: DEFAULT_RELAY_URL } }) => {
+  let settings = initial;
   return {
     read: async () => settings,
     write: async (next) => { settings = next; },
@@ -443,23 +443,45 @@ describe('relay host runtime gate', () => {
     expect(settings.current()).toEqual({ privateRelay: { relayUrl: DEFAULT_RELAY_URL } });
   });
 
-  it('defaults canHostRelay from YURI_RUNTIME=desktop', async () => {
-    const previous = process.env.YURI_RUNTIME;
-    process.env.YURI_RUNTIME = 'desktop';
+  it('accepts the desktop runtime only in the Electron main process', () => {
+    const env = { YURI_RUNTIME: 'desktop' };
+    const versions = { electron: '41.10.3' };
+    expect(isRelayHostRuntime(env, { type: 'browser', versions })).toBe(true);
+    expect(isRelayHostRuntime(env, { type: 'renderer', versions })).toBe(false);
+    expect(isRelayHostRuntime(env, { versions })).toBe(false);
+  });
+
+  it('does not reconcile or force-claim Relay from a Node launcher sharing desktop settings', async () => {
+    vi.stubEnv('YURI_RUNTIME', 'desktop');
     try {
-      expect(isRelayHostRuntime()).toBe(true);
-      const settings = createSettingsHarness();
+      const relaySettings = { privateRelay: { enabled: true, relayUrl: DEFAULT_RELAY_URL } };
+      const settings = createSettingsHarness(relaySettings);
+      const hostLock = { tryClaim: vi.fn(), forceClaim: vi.fn(), release: vi.fn() };
       const service = createRelayService({
         crypto: {},
         readSettingsFromDiskMigrated: settings.read,
         writeSettingsToDisk: settings.write,
         getLocalPort: () => 3000,
+        hostLock,
+        hasRelayDemand: async () => true,
       });
-      await service.ensureEnabledForPairing();
-      expect(relayMocks.starts).toEqual([DEFAULT_RELAY_URL]);
+      const app = express();
+      service.registerRoutes(app);
+
+      await service.reconcile();
+      await expect(service.getServerId()).resolves.toBeNull();
+      await expect(service.ensureEnabledForPairing()).rejects.toMatchObject({ statusCode: 403 });
+      await request(app).post('/api/yuri/relay/enable').send({}).expect(403);
+      await request(app).get('/api/yuri/relay/status').expect(200).expect(({ body }) => {
+        expect(body).toMatchObject({ state: 'unavailable', serverId: null });
+      });
+      expect(hostLock.tryClaim).not.toHaveBeenCalled();
+      expect(hostLock.forceClaim).not.toHaveBeenCalled();
+      expect(relayMocks.starts).toEqual([]);
+      expect(relayMocks.identityReads).toBe(0);
+      expect(settings.current()).toEqual(relaySettings);
     } finally {
-      if (previous === undefined) delete process.env.YURI_RUNTIME;
-      else process.env.YURI_RUNTIME = previous;
+      vi.unstubAllEnvs();
     }
   });
 

@@ -1641,6 +1641,34 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.attachments()).toEqual([]);
     expect(harness.call.mock.calls.filter(([name]) => name === 'runtime.discardStagedAttachment').map(([, input]) => input.uri)).toEqual(files.map(file => file.uri));
   });
+  it('previews a staged attachment prompt before its upload and returns a failed one to the composer on edit', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const chat = state.createChat(target);
+    await chat.draftReady;
+    const file = { uri: 'local-attachment:00000000-0000-4000-8000-000000000004', name: 'shot.png', mime: 'image/png' };
+    expect(chat.captureAttachment({ scope: fixtureScope, current: () => true }).adopt(file)).toBe(true);
+    chat.setDraftText(`look ${chat.draft()}`.trimEnd());
+    const document = chat.referenceDocument();
+    const bridge = harness.call.getMockImplementation()!;
+    const order: string[] = [];
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') { order.push('upload'); throw new Error('offline'); }
+      return bridge(name, input);
+    });
+    const previews: Array<{ id: string; text: string; files: Array<{ uri: string; name?: string }> }> = [];
+    expect(await chat.send({ onPromptPreview: input => { order.push('preview'); previews.push(input); } })).toBe(false);
+    expect(order).toEqual(['preview', 'upload']);
+    expect(previews[0]?.files).toEqual([{ uri: file.uri, name: file.name }]);
+    expect(chat.pendingSend()).toMatchObject({ id: previews[0]?.id, uncertain: false });
+    expect(chat.pendingPreview()).toMatchObject({ id: previews[0]?.id, files: [{ uri: file.uri, name: file.name }] });
+    chat.setDraftText('typed after the failure');
+    expect(await chat.editPendingSend()).toBe(true);
+    expect(chat.pendingSend()).toBeNull();
+    expect(chat.draft()).toBe(`${document.text}\ntyped after the failure`);
+    expect(chat.attachments()).toEqual([expect.objectContaining({ uri: file.uri, name: file.name })]);
+    expect(harness.call.mock.calls.some(([name]) => name === 'runtime.discardStagedAttachment')).toBe(false);
+  });
   it('sends a staged remote attachment through the same captured target as its prompt', async () => {
     const state = await import('./state');
     await state.loadConnections();

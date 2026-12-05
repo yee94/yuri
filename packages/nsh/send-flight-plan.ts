@@ -7,7 +7,8 @@ type Landing = SendFlightRect & { composerHeight: number; rowHeight: number; dis
 type Decision = { kind: 'wait' | 'capture' | 'reveal' } | { kind: 'animate'; landing: Landing };
 
 export const initialSendRowHeight = 1;
-export const sendFlightLayoutDeadline = 150;
+// Covers markdown layout of long text and the media stability + snapshot handshake; the composer keeps showing the sent text meanwhile.
+export const sendFlightLayoutDeadline = 300;
 export const sendFlightDuration = 230;
 export const sendFlightEase: [number, number, number, number] = [.46, .04, .22, 1];
 const tolerance = .5;
@@ -32,9 +33,10 @@ export function bottomScrollDelta(delta: number, viewport?: TranscriptViewport |
   return Math.max(0, overflow + delta) - Math.max(0, overflow);
 }
 
-function visibleOffset(desired: number, start: number, end: number, min: number, max: number) {
-  if (start < min || end > max) return 0;
-  return Math.min(max - end, Math.max(min - start, desired));
+/** `clipStart` lets a box taller than the surface rise with its top already clipped by the header. */
+function visibleOffset(desired: number, start: number, end: number, min: number, max: number, clipStart = false) {
+  if (!clipStart && start < min || end > max) return 0;
+  return Math.min(max - end, Math.max(clipStart && start < min ? -Infinity : min - start, desired));
 }
 
 /** A single send's geometry and capture handshake. All positions are untransformed layout coordinates. */
@@ -61,13 +63,14 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
     const bottom = surface.y + surface.height;
     const right = surface.x + surface.width;
     const paintedRight = target.x + target.width + (media ? 0 : options.tailOutset ?? 0);
-    if (target.y < surface.y || target.y + target.height > bottom || target.x < surface.x || paintedRight > right) return { dx: 0, dy: 0 };
+    // Long text lands with its bottom in view and its top behind the header; it still rises from the composer.
+    if ((media && target.y < surface.y) || target.y + target.height > bottom || target.x < surface.x || paintedRight > right) return { dx: 0, dy: 0 };
     const { dx, dy } = textOrigin(source, target);
     if ((media || options.requireUpward) && dy <= 0) return { dx: 0, dy: 0 };
     const maxBottom = !media && surface.launchBottom !== undefined ? Math.max(bottom, surface.launchBottom) : bottom;
     return {
       dx: media ? 0 : visibleOffset(dx, target.x, paintedRight, surface.x, right),
-      dy: visibleOffset(dy, target.y, target.y + target.height, surface.y, maxBottom),
+      dy: visibleOffset(dy, target.y, target.y + target.height, surface.y, maxBottom, !media),
     };
   }
 
@@ -89,7 +92,7 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
       const displacement = bottomScrollDelta(footprintDelta, viewport);
       const y = target.y - displacement;
       const placed = { ...target, y, height: target.height + heightDifference };
-      if (surface && (placed.height > surface.height || placed.width + (media ? 0 : options.tailOutset ?? 0) > surface.width)) {
+      if (surface && ((media && placed.height > surface.height) || placed.width + (media ? 0 : options.tailOutset ?? 0) > surface.width)) {
         phase = 'settled';
         return { kind: 'reveal' };
       }

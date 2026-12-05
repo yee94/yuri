@@ -106,7 +106,7 @@ import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './sessio
 import { NativeSpeechFollowButton } from './speech';
 import { app, createChat, epoch, report, reportOwnedError, run, sessionWork } from './state';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
-import { confirmNativeHistoryRevert, createNativeTranscriptHistory, NativeMessageActions } from './transcript-actions';
+import { confirmNativeHistoryRevert, createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageActions } from './transcript-actions';
 import { createTranscriptActions } from './transcript-actions-core';
 import { createNativeCompactionDisclosure, createNativeRetainedState, NativeTranscriptBody } from './transcript-body';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
@@ -372,7 +372,8 @@ export function Chat(props: ChatPageProps) {
   const latestIsReply = computed(() => bodyRows().at(-1)?.head.role === 'assistant');
 
   const projectPendingHeaders = createNativePendingHeaders();
-  const replyStatus = computed(() => session && statusCurrent() && !chat.forms().length
+  // A failed send has nothing on the way; its message carries the failure instead.
+  const replyStatus = computed(() => session && statusCurrent() && !chat.forms().length && !dispatch.failedMessageID()
     ? nativeSessionReplyStatus(bodyRows().at(-1), {
       sending: chat.sending(),
       pendingID: dispatch.sendDispatch()?.message.id,
@@ -385,6 +386,12 @@ export function Chat(props: ChatPageProps) {
       executionFailed: !!chat.executionError(),
     }) : null);
   replyStatusAccessor = replyStatus;
+  /** The outgoing message's own delivery mark: a spinner while it uploads and posts, a retry badge after a retryable failure. */
+  const userSendState = (id: string): 'sending' | 'failed' | undefined => {
+    if (!session || dispatch.optimisticMessage()?.id !== id) return undefined;
+    if (dispatch.failedMessageID() === id) return 'failed';
+    return chat.sending() && !dispatch.sendFlight.hidden(id) ? 'sending' : undefined;
+  };
   const replyStatusPresentation = session ? createNativeReplyStatusPresentation(replyStatus, statusCurrent) : undefined;
   const hasTranscript = () => mode.isAssistant ? bodyRows().length > 0 : dispatch.displayedMessages().length > 0 || !!replyStatusPresentation?.displayed();
   const statusBelowRows = () => !!latestRowKey() && !!replyStatusPresentation?.displayed();
@@ -985,7 +992,8 @@ export function Chat(props: ChatPageProps) {
       />
       <NativeToast testID="chat-toast" active={current() && chat.active() && !overlays.goalPanel()} message={chatToast()} topInset={mode.headerBottom()} />
       <If when={forkStage()}>{stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}</If>
-      <If when={!readOnlyPrompt() && !chat.sending() && !firstAdmissionPending() && ((!!chat.pendingSend() && !uncertainGoal()) || ['unconfirmed', 'error'].includes(dispatch.admissionState()))}>
+      {/* Failed prompts are retried from their message; this only covers pending input without one (queue, commands). */}
+      <If when={!readOnlyPrompt() && !chat.sending() && !firstAdmissionPending() && !dispatch.failedSend() && ((!!chat.pendingSend() && !uncertainGoal()) || ['unconfirmed', 'error'].includes(dispatch.admissionState()))}>
         <Button
           testID="chat-send-retry"
           class={appClass.quiet}
@@ -1162,7 +1170,9 @@ export function Chat(props: ChatPageProps) {
                       <NativeTranscriptBody
                         row={row()}
                         sendFlight={dispatch.sendFlight}
-                        stagedAttachmentPreview={props.route.firstSend?.preview?.id === row().head.id && dispatch.optimisticMessage()?.id === row().head.id}
+                        stagedAttachmentPreview={dispatch.optimisticMessage()?.id === row().head.id}
+                        userSendState={userSendState(row().head.id)}
+                        onRetrySend={dispatch.retryFailedSend}
                         contactBot={mode.isAssistant ? contactBot() : undefined}
                         live={working()}
                         activityMaterialization={chat.activityMaterialization}
@@ -1201,7 +1211,11 @@ export function Chat(props: ChatPageProps) {
                         }}
                       />
                     </AssistantTranscriptRow>
-                    <If when={session && nativeUserActionsVisible(row())}>{renderActions()}</If>
+                    <If when={session && nativeUserActionsVisible(row())}>
+                      <If when={dispatch.failedMessageID() === row().head.id} else={renderActions()}>
+                        <NativeFailedUserActions message={item} editDisabled={!dispatch.canEditFailedSend()} onEdit={dispatch.editFailedSend} />
+                      </If>
+                    </If>
                     <If when={hasPendingHeader()}><View style={{ marginTop: 28 }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
                     <If when={session}><NativeTurnInterruption row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
                     <If when={cardTurn()}>{turn => (

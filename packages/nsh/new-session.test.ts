@@ -282,6 +282,13 @@ describe('native new-session durable draft and handoff', () => {
     const draft = await open(); await draft.ready; draft.setDraftText('text'); await draft.select({ model: { providerID: 'p', id: 'm', variant: '' } }); await draft.submit();
     expect(draft.selection().model?.variant).toBe(''); expect(requests().find(input => input.path.includes('/model?'))?.body).toEqual({ model: { providerID: 'p', id: 'm' } });
   });
+  it('a send straight after an unawaited model pick configures the new session with that pick', async () => {
+    const draft = await open(); await draft.ready; draft.setDraftText('text');
+    void draft.select({ model: { providerID: 'p', id: 'picked' } });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    await draft.submit();
+    expect(requests().find(input => input.path.includes('/model?'))?.body).toEqual({ model: { providerID: 'p', id: 'picked' } });
+  });
   it('unknown session creation stays blocked across reopen rather than issuing another POST', async () => {
     const draft = await open(); await draft.ready; draft.setDraftText('text');
     const original = handle; handle = (path, method, body) => { if (path === '/api/session') throw new Error('lost response'); return original(path, method, body); };

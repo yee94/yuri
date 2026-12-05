@@ -236,11 +236,19 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
       receipt.set(saved); return saved;
     });
   }
-  async function select(selection: NativeNewSessionSelection) {
-    const captured = captureOperation();
-    await restoration; assertCurrent(captured);
-    if (receipt().phase !== 'draft' || submitting()) throw new Error('new-session-selection-frozen');
-    await write({ ...receipt(), selection: selectionFrom(selection) }, captured);
+  let selectionFlight: Promise<void> | undefined;
+  /** A pick closes its picker before the write lands; submit waits for it so the first send never uses a stale selection. */
+  function select(selection: NativeNewSessionSelection) {
+    const flight = (async () => {
+      const captured = captureOperation();
+      await restoration; assertCurrent(captured);
+      if (receipt().phase !== 'draft' || submitting()) throw new Error('new-session-selection-frozen');
+      await write({ ...receipt(), selection: selectionFrom(selection) }, captured);
+    })();
+    selectionFlight = flight;
+    const settle = () => { if (selectionFlight === flight) selectionFlight = undefined; };
+    flight.then(settle, settle);
+    return flight;
   }
   const setDraftText = (value: string) => { if (!current()) return false; durable.setDraftText(value); return true; };
   const setAttachments = (value: Attachment[]) => { if (!current()) return false; durable.attachments.set(value.map(file => ({ ...file }))); return true; };
@@ -286,6 +294,7 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
       submitting.set(true); error.set('');
       try {
         if (!hydrated || durable.status() !== 'ready') await restoration;
+        if (selectionFlight) await selectionFlight.catch(() => {});
         assertCurrent(captured);
         if (!directory) throw new Error('new-session-directory-required');
         let value = receipt();

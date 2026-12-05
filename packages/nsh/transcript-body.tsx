@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from 'nsh';
 import { Button, type TextViewImage, type TextViewRef } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
@@ -68,6 +68,9 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   sendFlight?: Pick<ReturnType<typeof createNativeSendFlight>, 'hidesBubble' | 'destination' | 'textTranslation'>;
   onOpenAttachment?: (file: Row) => void;
   stagedAttachmentPreview?: boolean;
+  /** Delivery mark beside the row's own user bubble. */
+  userSendState?: 'sending' | 'failed';
+  onRetrySend?: () => void;
   onOpenSkill?: (name: string) => void;
   onOpenLink?: (href: string) => void;
   onQuoteSelection?: (source: TextViewRef, text: string) => void;
@@ -349,6 +352,34 @@ function visibleAttachment(part: NativeBodyPart) {
   return part.source.type === 'file' && !isCodeSelectionFilePart({ filename: text(part.source.filename), mime: text(part.source.mime) });
 }
 
+const userSendSpinnerDelay = 400;
+/** WeChat-style mark left of an outgoing bubble: a delayed spinner while it is delivered, a red badge that resends after a failure. */
+function UserSendMark(props: { body: BodyProps; messageID: string }) {
+  const state = () => props.body.row.head.id === props.messageID ? props.body.userSendState : undefined;
+  const spinnerShown = signal(false);
+  effect(() => {
+    const sending = state() === 'sending';
+    untracked(() => spinnerShown.set(false));
+    if (!sending) return;
+    // Fast sends land before the spinner would flash.
+    const timer = setTimeout(() => spinnerShown.set(true), userSendSpinnerDelay);
+    cleanup(() => clearTimeout(timer));
+  });
+  return <>
+    <If when={state() === 'failed'}>
+      <Button testID={`user-send-retry-${props.messageID}`} class="h-6 w-6 min-h-0 min-w-0 items-center justify-center rounded-full" hitSlop={10}
+        accessibilityLabel={t('chat.message.sendFailedRetryAria')} onPress={() => { if (props.body.current()) { chatPressFeedback(); props.body.onRetrySend?.(); } }}>
+        <Icon name="error-warning-fill" size={18} color={token('destructive')} />
+      </Button>
+    </If>
+    <If when={state() === 'sending' && spinnerShown()}>
+      <View testID={`user-send-pending-${props.messageID}`} accessible accessibilityLabel={t('chat.chatInput.actions.sendingMessageAria')} class="h-6 w-6 items-center justify-center">
+        <View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={14} color={token('muted-foreground')} /></View>
+      </View>
+    </If>
+  </>;
+}
+
 function SessionUserAttachmentsBubble(props: { body: BodyProps; texts: NativeBodyPart[]; files: NativeBodyPart[]; filesHidden: boolean; onClamp: UserClamp }) {
   const hidden = () => props.body.sendFlight?.hidesBubble(props.body.row.head.id) === true;
   const translation = () => props.body.sendFlight?.textTranslation(props.body.row.head.id);
@@ -357,16 +388,19 @@ function SessionUserAttachmentsBubble(props: { body: BodyProps; texts: NativeBod
   let view: ViewRef | null = null;
   const land = () => { if (view) props.body.sendFlight?.destination(props.body.row.head.id, view); };
   return <View class="items-end">
-    <View testID="user-attachments-bubble" class={nativeSessionUserBubbleClass}
-      ref={hidden() ? next => { view = next; land(); } : undefined} onLayout={hidden() ? land : undefined} accessibilityElementsHidden={hidden()}
-      style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85, opacity: hidden() ? 0 : undefined, transform: translation() }}>
-      <Each of={props.texts} key={part => part.key}>{part => <UserText part={part()} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp} />}</Each>
-      <If when={!props.filesHidden}><View class="mt-1.5 gap-1.5">
-        <If when={otherFiles().length > 0}><View class="flex-row flex-wrap gap-1.5"><Each of={otherFiles()} key={part => part.key}>{part => <AttachmentPart part={part()} body={props.body} messageThumbnail />}</Each></View></If>
-        <If when={images().length > 0}><View testID="user-attachment-grid" class="flex-row flex-wrap gap-2">
-          <Each of={images()} key={part => part.key}>{part => <AttachmentPart part={part()} body={props.body} messageThumbnail />}</Each>
+    <View class="flex-row items-center gap-2">
+      <UserSendMark body={props.body} messageID={props.body.row.head.id} />
+      <View testID="user-attachments-bubble" class={nativeSessionUserBubbleClass}
+        ref={hidden() ? next => { view = next; land(); } : undefined} onLayout={hidden() ? land : undefined} accessibilityElementsHidden={hidden()}
+        style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85, opacity: hidden() ? 0 : undefined, transform: translation() }}>
+        <Each of={props.texts} key={part => part.key}>{part => <UserText part={part()} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp} />}</Each>
+        <If when={!props.filesHidden}><View class="mt-1.5 gap-1.5">
+          <If when={otherFiles().length > 0}><View class="flex-row flex-wrap gap-1.5"><Each of={otherFiles()} key={part => part.key}>{part => <AttachmentPart part={part()} body={props.body} messageThumbnail />}</Each></View></If>
+          <If when={images().length > 0}><View testID="user-attachment-grid" class="flex-row flex-wrap gap-2">
+            <Each of={images()} key={part => part.key}>{part => <AttachmentPart part={part()} body={props.body} messageThumbnail />}</Each>
+          </View></If>
         </View></If>
-      </View></If>
+      </View>
     </View>
   </View>;
 }
@@ -400,7 +434,8 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
     <If when={props.part.source.type === 'reasoning'}><Reasoning part={props.part} body={props.body} inActivity={props.inActivity} /></If>
     <If when={props.part.source.type === 'text'}>
       <If when={contact()} else={
-      <View class={role() === 'user' ? 'items-end' : ''}>
+      <View class={role() === 'user' ? 'flex-row items-center justify-end gap-2' : ''}>
+        <If when={role() === 'user'}><UserSendMark body={props.body} messageID={props.part.messageID} /></If>
         <View class={role() === 'user' ? nativeSessionUserBubbleClass : ''}
           testID={role() === 'user' ? 'session-user-text-bubble' : undefined}
           ref={flightHidden() ? registerFlight : undefined} onLayout={flightHidden() ? landFlight : undefined} accessibilityElementsHidden={flightHidden()}

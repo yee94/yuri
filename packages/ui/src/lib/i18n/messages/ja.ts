@@ -2429,6 +2429,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.attachmentsTooLarge': '添付ファイルが大きすぎて送信できません。画像の数またはサイズを減らしてください。',
   'chat.chatInput.toast.sendAttachmentsFailed': '添付ファイルの送信に失敗しました。ファイルを減らすかサイズを小さくしてください。',
   'chat.chatInput.toast.messageSendFailed': 'メッセージの送信に失敗しました。添付ファイルは復元されました。',
+  'chat.chatInput.toast.resendFailedFirst': '未送信のメッセージを先に再送信または編集してください。',
+  'chat.message.sendFailedRetryAria': 'メッセージを送信できませんでした。タップして再送信',
   'chat.chatInput.toast.sendStatusUnknown': 'メッセージの状態が不明です。確認して再試行してください。',
   'chat.chatInput.toast.queueOperationFailed': 'キュー操作に失敗しました。',
   'chat.chatInput.toast.queueOperationStatusUnknown': 'キュー操作の状態が不明です。サーバーの状態は自動的に更新されます。',

@@ -324,23 +324,27 @@ describe('production favorite closures (no native engine)', () => {
     const pending = fixture.api.toggleFavorite({ providerID: 'p', modelID: 'current' }); fixture.switchHost(); resolve({ favoriteModels: [] }); await pending;
     expect(fixture.request.mock.calls.some(([, method]) => method === 'PUT')).toBe(false);
   });
-  it('saves the local selection once then retries only recents; never creates or configures a session', async () => {
+  it('closes on the pick without waiting for recents, and a failed recent write stays silent; never creates or configures a session', async () => {
     const fixture = models(); await flush();
-    let failed = false;
-    fixture.handle((method, body) => {
-      if (method === 'PUT' && !failed) { failed = true; throw new Error('recent-failed'); }
-      return { ...fixture.settings(), ...model.record(body) };
-    });
+    fixture.handle(method => { if (method === 'PUT') throw new Error('recent-failed'); return fixture.settings(); });
     await fixture.api.save({ model: { providerID: 'p', id: 'next', variant: 'high' } });
     expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ agent: 'build', model: { providerID: 'p', id: 'next', variant: 'high' } });
-    expect(fixture.api.error()).toBeTruthy(); expect(fixture.onDone).not.toHaveBeenCalled();
-    await fixture.api.save({ model: { providerID: 'p', id: 'wrong' } });
-    await fixture.api.toggleFavorite({ providerID: 'p', modelID: 'wrong' });
-    expect(fixture.select).toHaveBeenCalledTimes(1);
-    await fixture.api.retry();
-    expect(fixture.select).toHaveBeenCalledTimes(1); expect(fixture.onDone).toHaveBeenCalledOnce();
-    expect(fixture.preferences().recentModels[0]).toEqual({ providerID: 'p', modelID: 'next', variant: 'high' });
+    expect(fixture.onDone).toHaveBeenCalledOnce();
+    await flush();
+    expect(fixture.api.error()).toBeFalsy(); expect(fixture.api.pending()).toBe(false);
     expect(fixture.request.mock.calls.every(([url]) => url === '/api/config/settings')).toBe(true);
+  });
+  it('persists the recent model in the background after the pick', async () => {
+    const fixture = models(); await flush();
+    await fixture.api.save({ model: { providerID: 'p', id: 'next', variant: 'high' } }); await flush();
+    expect(fixture.preferences().recentModels[0]).toEqual({ providerID: 'p', modelID: 'next', variant: 'high' });
+  });
+  it('keeps the previous selection and shows nothing when the local selection write is rejected', async () => {
+    const fixture = models(); await flush();
+    fixture.select.mockRejectedValueOnce(new Error('new-session-selection-frozen'));
+    await fixture.api.save({ model: { providerID: 'p', id: 'next' } }); await flush();
+    expect(fixture.api.error()).toBeFalsy();
+    expect(fixture.request.mock.calls.some(([, method]) => method === 'PUT')).toBe(false);
   });
   it('uses the default variant for provider rows, remembered only for recent/favorite clicks, and live for current display', async () => {
     const fixture = models(); await flush();

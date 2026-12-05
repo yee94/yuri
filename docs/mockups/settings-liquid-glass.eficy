@@ -1,0 +1,2167 @@
+import { signal, computed, component, batch } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  Search,
+  X,
+  ChevronRight,
+  ChevronLeft,
+  Server,
+  BarChart2,
+  Palette,
+  MessageSquare,
+  Bell,
+  History,
+  Archive,
+  Sparkles,
+  Folder,
+  GitBranch,
+  Cloud,
+  Network,
+  Bot,
+  Brain,
+  Terminal,
+  Plug,
+  Puzzle,
+  Wand2,
+  BookOpen,
+  Gauge,
+  Mic,
+  Info,
+  Sun,
+  Moon,
+  Calendar,
+  Settings,
+  Check,
+  Wifi,
+  Columns2,
+  Smartphone,
+  SlidersHorizontal,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Appearance = 'light' | 'dark';
+type IconStyle = 'vibrant' | 'glass';
+type SearchPlacement = 'bottom-orb' | 'top-pill';
+type LayoutMode = 'hero' | 'grouped';
+type TabId = 'projects' | 'assistant' | 'plan' | 'settings';
+
+type SettingItem = {
+  id: string;
+  title: string;
+  group: 'connection' | 'personalization' | 'workspace' | 'opencode' | 'content' | 'system';
+  icon: any;
+  gradient: [string, string];
+  glassTint: string;
+  value?: string;
+  badge?: 'online' | 'update';
+  keywords: string;
+  summary: string;
+  previewControls: { label: string; value: string; kind: 'toggle' | 'value' | 'status'; checked?: boolean }[];
+};
+
+const SETTINGS_GROUPS: readonly { id: SettingItem['group']; label: string }[] = [
+  { id: 'connection', label: '连接' },
+  { id: 'personalization', label: '个性化' },
+  { id: 'workspace', label: '工作区' },
+  { id: 'opencode', label: 'OpenCode' },
+  { id: 'content', label: '内容与自动化' },
+  { id: 'system', label: '系统' },
+];
+
+const SETTINGS_ITEMS: readonly SettingItem[] = [
+  {
+    id: 'instances',
+    title: '切换实例',
+    group: 'connection',
+    icon: Server,
+    gradient: ['#3498FF', '#007AFF'],
+    glassTint: '#007AFF',
+    value: 'MacBook Pro',
+    badge: 'online',
+    keywords: 'instance server connection switch 实例 服务器 切换 连接 relay',
+    summary: '管理已配对的本机与远程 Yuri Host 实例，支持直连与 Relay 自动切换。',
+    previewControls: [
+      { label: '当前实例', value: 'MacBook Pro · 14ms', kind: 'status' },
+      { label: '局域网优先直连', value: '', kind: 'toggle', checked: true },
+      { label: '后台自动重连', value: '', kind: 'toggle', checked: true },
+      { label: '已保存实例', value: '3 台设备', kind: 'value' },
+    ],
+  },
+  {
+    id: 'usage-insights',
+    title: '用量与套餐',
+    group: 'connection',
+    icon: BarChart2,
+    gradient: ['#34C759', '#1FA849'],
+    glassTint: '#30B856',
+    value: '¥18.40',
+    keywords: 'usage analytics tokens spend limits quota reset 用量 统计 套餐 额度',
+    summary: '查看跨供应商的 Token 消耗、人民币费用统计与各账号套餐重置倒计时。',
+    previewControls: [
+      { label: '今日总费用', value: '¥18.40', kind: 'value' },
+      { label: '本月累计', value: '¥342.60', kind: 'value' },
+      { label: '显示货币', value: 'CNY (¥)', kind: 'value' },
+      { label: '超额预警提醒', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'appearance',
+    title: '外观',
+    group: 'personalization',
+    icon: Palette,
+    gradient: ['#6366F1', '#4F46E5'],
+    glassTint: '#5856D6',
+    value: '跟随系统',
+    keywords: 'theme appearance dark light font density 外观 主题 深色 浅色 字体 密度',
+    summary: '自定义配色主题、字体大小、聊天气泡密度以及液态玻璃材质风格。',
+    previewControls: [
+      { label: '界面模式', value: '跟随系统', kind: 'value' },
+      { label: '液态玻璃材质', value: '', kind: 'toggle', checked: true },
+      { label: '代码字体', value: 'SF Mono · 13pt', kind: 'value' },
+      { label: '高帧率渲染', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'chat',
+    title: '聊天',
+    group: 'personalization',
+    icon: MessageSquare,
+    gradient: ['#38BDF8', '#0284C7'],
+    glassTint: '#0A84FF',
+    value: '自动追底',
+    keywords: 'chat composer markdown streaming 聊天 输入 发送 流式',
+    summary: '调整对话消息渲染、思考过程展开策略、附件引用与发送快捷键行为。',
+    previewControls: [
+      { label: '吸底时平滑追随', value: '', kind: 'toggle', checked: true },
+      { label: '默认展开思考摘要', value: '', kind: 'toggle', checked: false },
+      { label: '流式渲染平滑度', value: '标准', kind: 'value' },
+    ],
+  },
+  {
+    id: 'notifications',
+    title: '通知',
+    group: 'personalization',
+    icon: Bell,
+    gradient: ['#FF5E57', '#FF3B30'],
+    glassTint: '#FF3B30',
+    value: '已开启',
+    keywords: 'notification push alert sound 通知 推送 提醒 声音',
+    summary: '控制长任务完成提醒、审批确认推送以及免打扰时段。',
+    previewControls: [
+      { label: '允许推送通知', value: '', kind: 'toggle', checked: true },
+      { label: '需要审批时强提醒', value: '', kind: 'toggle', checked: true },
+      { label: '提示音', value: '三全音', kind: 'value' },
+    ],
+  },
+  {
+    id: 'sessions',
+    title: '会话',
+    group: 'personalization',
+    icon: History,
+    gradient: ['#2DD4BF', '#0D9488'],
+    glassTint: '#14B8A6',
+    value: '保留 30 天',
+    keywords: 'sessions retention passkey cli 会话 保留 清理 通行密钥',
+    summary: '配置默认智能体、会话保留周期、OpenCode CLI 路径与 Passkey 安全管理。',
+    previewControls: [
+      { label: '默认智能体', value: 'Build', kind: 'value' },
+      { label: '自动归档周期', value: '30 天', kind: 'value' },
+      { label: '通行密钥 (Passkey)', value: '2 把已绑定', kind: 'value' },
+    ],
+  },
+  {
+    id: 'archived-sessions',
+    title: '已归档会话',
+    group: 'personalization',
+    icon: Archive,
+    gradient: ['#94A3B8', '#64748B'],
+    glassTint: '#64748B',
+    value: '12',
+    keywords: 'archived sessions restore delete 已归档 历史 恢复',
+    summary: '浏览、恢复或彻底清理已归档的历史对话记录。',
+    previewControls: [
+      { label: '已归档数量', value: '12 条会话', kind: 'value' },
+      { label: '本地索引占用', value: '4.8 MB', kind: 'value' },
+    ],
+  },
+  {
+    id: 'summary-ai',
+    title: '智能摘要',
+    group: 'personalization',
+    icon: Sparkles,
+    gradient: ['#A855F7', '#7E22CE'],
+    glassTint: '#9333EA',
+    value: 'Haiku 4.5',
+    keywords: 'summary ai commit title prompt 智能摘要 标题 提交',
+    summary: '为自动生成会话标题与 Git Commit 信息指定轻量高速模型与提示词。',
+    previewControls: [
+      { label: '摘要模型', value: 'Claude Haiku 4.5', kind: 'value' },
+      { label: '自动生成会话标题', value: '', kind: 'toggle', checked: true },
+      { label: 'Git Commit 摘要提示词', value: '默认模板', kind: 'value' },
+    ],
+  },
+  {
+    id: 'projects',
+    title: '项目',
+    group: 'workspace',
+    icon: Folder,
+    gradient: ['#3B82F6', '#1D4ED8'],
+    glassTint: '#2563EB',
+    value: '5 个',
+    keywords: 'projects workspace directory worktree 项目 工作区 目录',
+    summary: '管理已添加的本地与远程代码仓库、默认工作目录与 Worktree 策略。',
+    previewControls: [
+      { label: '已连接仓库', value: '5 个项目', kind: 'value' },
+      { label: '自动同步 PC 排序', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'git',
+    title: 'Git',
+    group: 'workspace',
+    icon: GitBranch,
+    gradient: ['#FB923C', '#EA580C'],
+    glassTint: '#F97316',
+    value: 'yee94',
+    keywords: 'git github oauth credentials branch 凭据 授权 分支',
+    summary: '配置 GitHub OAuth 账号、已发现的 Git 凭据与默认提交身份。',
+    previewControls: [
+      { label: 'GitHub 账号', value: '@yee94', kind: 'status' },
+      { label: '自动拉取远端分支', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'providers',
+    title: '提供商',
+    group: 'opencode',
+    icon: Cloud,
+    gradient: ['#06B6D4', '#0284C7'],
+    glassTint: '#0891B2',
+    value: '4 个已连',
+    keywords: 'providers api key model anthropic openai gemini 提供商 模型',
+    summary: '管理大模型供应商授权、OAuth 连接、自定义中转端与可用模型列表。',
+    previewControls: [
+      { label: '已启用供应商', value: '4 个活跃', kind: 'status' },
+      { label: '默认推理模型', value: 'Gemini 4 Neon', kind: 'value' },
+    ],
+  },
+  {
+    id: 'agents',
+    title: '智能体配置',
+    group: 'opencode',
+    icon: Network,
+    gradient: ['#8B5CF6', '#6D28D9'],
+    glassTint: '#7C3AED',
+    value: '6',
+    keywords: 'agents subagent permissions system prompt 智能体 权限',
+    summary: '配置主代理与子代理的模型覆盖、工具权限矩阵与系统提示词。',
+    previewControls: [
+      { label: '自定义智能体', value: '6 个配置', kind: 'value' },
+      { label: '危险命令二次确认', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'assistants',
+    title: '助理',
+    group: 'opencode',
+    icon: Bot,
+    gradient: ['#60A5FA', '#2563EB'],
+    glassTint: '#3B82F6',
+    value: '3',
+    keywords: 'assistant bot avatar persona 助理 角色 头像',
+    summary: '管理常驻 AI 助理角色、专属形象与定时协作任务。',
+    previewControls: [
+      { label: '活跃助理', value: '3 位', kind: 'value' },
+      { label: '助理后台运行', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'behavior',
+    title: '行为',
+    group: 'opencode',
+    icon: Brain,
+    gradient: ['#F43F5E', '#E11D48'],
+    glassTint: '#E11D48',
+    value: '简洁',
+    keywords: 'behavior agents.md style response 行为 规则 风格',
+    summary: '编辑全局 AGENTS.md 行为规则以及首轮对话的自定义回复风格预设。',
+    previewControls: [
+      { label: '回复风格预设', value: '简洁 · 无废话', kind: 'value' },
+      { label: '启用全局 AGENTS.md', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'commands',
+    title: '命令',
+    group: 'opencode',
+    icon: Terminal,
+    gradient: ['#475569', '#1E293B'],
+    glassTint: '#475569',
+    value: '8',
+    keywords: 'commands slash template 命令 模板',
+    summary: '管理全局与项目级斜杠命令、参数模板与默认执行智能体。',
+    previewControls: [
+      { label: '已注册斜杠命令', value: '8 条', kind: 'value' },
+    ],
+  },
+  {
+    id: 'mcp',
+    title: 'MCP',
+    group: 'opencode',
+    icon: Plug,
+    gradient: ['#10B981', '#059669'],
+    glassTint: '#059669',
+    value: '5 运行中',
+    keywords: 'mcp server stdio remote oauth tools 服务器 工具',
+    summary: '查看与管理本地 stdio 及远程 HTTP MCP 服务器状态、环境变量与 OAuth。',
+    previewControls: [
+      { label: '运行中服务', value: '5 / 6 在线', kind: 'status' },
+      { label: '启动时自动连接', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'plugins',
+    title: '插件',
+    group: 'opencode',
+    icon: Puzzle,
+    gradient: ['#F59E0B', '#D97706'],
+    glassTint: '#D97706',
+    value: '3',
+    keywords: 'plugins extensions runtime 插件 扩展',
+    summary: '启用或管理 OpenCode 插件、运行时钩子与自定义界面扩展。',
+    previewControls: [
+      { label: '已安装插件', value: '3 个已启用', kind: 'value' },
+    ],
+  },
+  {
+    id: 'magic-prompts',
+    title: '魔法提示词',
+    group: 'content',
+    icon: Wand2,
+    gradient: ['#EC4899', '#BE185D'],
+    glassTint: '#DB2777',
+    value: '4',
+    keywords: 'magic prompts rewrite enhance 魔法提示词 润色',
+    summary: '配置输入框一键润色、翻译与结构化改写的快捷魔法提示词。',
+    previewControls: [
+      { label: '预设提示词', value: '4 个', kind: 'value' },
+    ],
+  },
+  {
+    id: 'skills.installed',
+    title: '技能',
+    group: 'content',
+    icon: BookOpen,
+    gradient: ['#EAB308', '#CA8A04'],
+    glassTint: '#CA8A04',
+    value: '14',
+    keywords: 'skills catalog installed instructions 技能 目录',
+    summary: '查看已安装的 Agent 技能说明、附属脚本与项目作用域分配。',
+    previewControls: [
+      { label: '已安装技能', value: '14 个技能', kind: 'value' },
+    ],
+  },
+  {
+    id: 'usage',
+    title: '用量',
+    group: 'system',
+    icon: Gauge,
+    gradient: ['#22C55E', '#15803D'],
+    glassTint: '#16A34A',
+    value: '实时额度',
+    keywords: 'usage quota window pace refresh 用量 额度 刷新',
+    summary: '配置各供应商额度窗口展示、顶部状态栏用量圆环与速率预测。',
+    previewControls: [
+      { label: '顶部栏显示用量环', value: '', kind: 'toggle', checked: true },
+      { label: '额度刷新频率', value: '每 5 分钟', kind: 'value' },
+    ],
+  },
+  {
+    id: 'voice',
+    title: '语音',
+    group: 'system',
+    icon: Mic,
+    gradient: ['#F43F5E', '#DC2626'],
+    glassTint: '#DC2626',
+    value: 'Whisper',
+    keywords: 'voice speech stt whisper mic 语音 识别 麦克风',
+    summary: '选择本地或云端语音转文字引擎、识别语言与长按听写灵敏度。',
+    previewControls: [
+      { label: '语音识别引擎', value: 'Whisper Turbo', kind: 'value' },
+      { label: '自动标点与润色', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+  {
+    id: 'about',
+    title: '关于',
+    group: 'system',
+    icon: Info,
+    gradient: ['#64748B', '#475569'],
+    glassTint: '#64748B',
+    value: 'v4.0.2',
+    badge: 'update',
+    keywords: 'about version update beta diagnostics 关于 版本 更新 诊断',
+    summary: '检查客户端 OTA 与 Host 服务更新、切换 Beta 通道或导出诊断快照。',
+    previewControls: [
+      { label: '客户端版本', value: 'v4.0.2 (Build 418)', kind: 'value' },
+      { label: '发现可用 OTA 更新', value: 'v4.0.3-beta.1', kind: 'status' },
+      { label: '接收 Beta 测试版', value: '', kind: 'toggle', checked: true },
+    ],
+  },
+];
+
+// Reactive design workbench state
+const appearance = signal<Appearance>('light');
+const iconStyle = signal<IconStyle>('vibrant');
+const searchPlacement = signal<SearchPlacement>('bottom-orb');
+const layoutMode = signal<LayoutMode>('hero');
+const compareOriginal = signal(false);
+
+// Interactive phone state
+const activeTab = signal<TabId>('settings');
+const searchOpen = signal(false);
+const searchQuery = signal('');
+const scrollTop = signal(0);
+const activeSubpageId = signal<string | null>(null);
+const toggleStates = signal<Record<string, boolean>>({});
+
+const isDark = computed(() => appearance.value === 'dark');
+const collapsedHeader = computed(() => scrollTop.value > 38);
+const activeSubpage = computed(() =>
+  activeSubpageId.value ? SETTINGS_ITEMS.find(item => item.id === activeSubpageId.value) ?? null : null
+);
+
+const filteredGroups = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  const skipHeroIds = layoutMode.value === 'hero' && !q ? new Set(['instances', 'usage-insights']) : new Set<string>();
+  return SETTINGS_GROUPS.map(group => {
+    const items = SETTINGS_ITEMS.filter(item => {
+      if (item.group !== group.id) return false;
+      if (skipHeroIds.has(item.id)) return false;
+      if (!q) return true;
+      return `${item.title} ${item.value ?? ''} ${item.keywords} ${item.summary}`.toLowerCase().includes(q);
+    });
+    return { ...group, items };
+  }).filter(group => group.items.length > 0);
+});
+
+const totalMatches = computed(() => filteredGroups.value.reduce((acc, g) => acc + g.items.length, 0));
+
+function getToggleValue(key: string, fallback: boolean) {
+  const map = toggleStates.value;
+  return key in map ? map[key] : fallback;
+}
+
+function flipToggle(key: string, fallback: boolean) {
+  const current = getToggleValue(key, fallback);
+  toggleStates.value = { ...toggleStates.value, [key]: !current };
+}
+
+function openSubpage(id: string) {
+  activeSubpageId.value = id;
+  searchOpen.value = false;
+}
+
+function closeSubpage() {
+  activeSubpageId.value = null;
+}
+
+function resetSearch() {
+  batch(() => {
+    searchQuery.value = '';
+    searchOpen.value = false;
+  });
+}
+
+// Custom Yuri Assistant smiling blue orb icon matching the real NSH tab bar
+const YuriAssistantGlyph = ({ active, dark }: { active: boolean; dark: boolean }) => (
+  <span
+    style={{
+      width: 24,
+      height: 24,
+      borderRadius: '50%',
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
+      background: active
+        ? 'radial-gradient(circle at 32% 28%, #82B8FF 0%, #4F8CFF 55%, #2C67E8 100%)'
+        : dark
+          ? 'radial-gradient(circle at 32% 28%, #6D9CE8 0%, #4779D6 70%, #345FB3 100%)'
+          : 'radial-gradient(circle at 32% 28%, #77ACFF 0%, #558DF2 65%, #3E74DB 100%)',
+      boxShadow: active
+        ? 'inset 0 1px 1.5px rgba(255,255,255,0.55), 0 2px 6px rgba(44,103,232,0.35)'
+        : 'inset 0 1px 1px rgba(255,255,255,0.4)',
+    }}
+  >
+    <span
+      style={{
+        position: 'absolute',
+        top: 6.5,
+        left: 9.5,
+        width: 2.6,
+        height: 4.5,
+        borderRadius: 2,
+        background: 'rgba(255,255,255,0.92)',
+        transform: 'rotate(-16deg)',
+      }}
+    />
+    <span
+      style={{
+        position: 'absolute',
+        top: 6.2,
+        left: 14,
+        width: 2.3,
+        height: 3.6,
+        borderRadius: 2,
+        background: 'rgba(255,255,255,0.88)',
+        transform: 'rotate(-12deg)',
+      }}
+    />
+  </span>
+);
+
+const StatusBar = component(() => {
+  const dark = isDark.value;
+  const fg = dark ? '#FFFFFF' : '#000000';
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        height: 54,
+        padding: '0 28px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        zIndex: 40,
+        pointerEvents: 'none',
+        color: fg,
+      }}
+    >
+      <span style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.02em', fontVariantNumeric: 'tabular-nums' }}>
+        23:50
+      </span>
+      <div
+        style={{
+          width: 120,
+          height: 35,
+          borderRadius: 20,
+          background: '#000000',
+          boxShadow: dark ? '0 0 0 0.5px rgba(255,255,255,0.12)' : 'none',
+        }}
+      />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <svg width="17" height="12" viewBox="0 0 17 12" fill={fg}>
+          <rect x="0" y="7.5" width="3" height="4.5" rx="1" />
+          <rect x="4.5" y="5" width="3" height="7" rx="1" />
+          <rect x="9" y="2.5" width="3" height="9.5" rx="1" />
+          <rect x="13.5" y="0" width="3" height="12" rx="1" />
+        </svg>
+        <Wifi size={15} strokeWidth={2.3} />
+        <div
+          style={{
+            width: 24,
+            height: 12,
+            borderRadius: 3.5,
+            border: `1.2px solid ${dark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.35)'}`,
+            padding: 1.5,
+            display: 'flex',
+            alignItems: 'center',
+          }}
+        >
+          <div style={{ width: '78%', height: '100%', borderRadius: 1.8, background: fg }} />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const SettingIconTile = component(({ item }: { item: SettingItem }) => {
+  const IconComp = item.icon;
+  const dark = isDark.value;
+  const style = iconStyle.value;
+
+  if (style === 'glass') {
+    return (
+      <div
+        style={{
+          width: 30,
+          height: 30,
+          borderRadius: 9,
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: dark
+            ? `linear-gradient(155deg, ${item.glassTint}38 0%, ${item.glassTint}18 100%)`
+            : `linear-gradient(155deg, ${item.glassTint}22 0%, ${item.glassTint}0F 100%)`,
+          boxShadow: dark
+            ? `inset 0 0.75px 0 rgba(255,255,255,0.22), inset 0 0 0 0.5px ${item.glassTint}44`
+            : `inset 0 1px 0 rgba(255,255,255,0.85), inset 0 0 0 0.5px ${item.glassTint}30, 0 1px 2px rgba(0,0,0,0.04)`,
+          color: dark ? item.gradient[0] : item.glassTint,
+        }}
+      >
+        <IconComp size={16} strokeWidth={2} />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: 30,
+        height: 30,
+        borderRadius: 8.5,
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: `linear-gradient(180deg, ${item.gradient[0]} 0%, ${item.gradient[1]} 100%)`,
+        boxShadow: dark
+          ? 'inset 0 0.75px 0.5px rgba(255,255,255,0.34), 0 1px 2px rgba(0,0,0,0.35)'
+          : 'inset 0 0.75px 0.5px rgba(255,255,255,0.45), 0 1px 2px rgba(0,0,0,0.10)',
+        color: '#FFFFFF',
+      }}
+    >
+      <IconComp size={16} strokeWidth={2.1} />
+    </div>
+  );
+});
+
+const HeroCards = component(() => {
+  const dark = isDark.value;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 22 }}>
+      {/* Apple Account-style Connected Instance Hero Card */}
+      <button
+        type="button"
+        className="ios-card ios-pressable"
+        onClick={() => openSubpage('instances')}
+        style={{
+          width: '100%',
+          textAlign: 'left',
+          border: 'none',
+          cursor: 'pointer',
+          padding: '14px 16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 14,
+          position: 'relative',
+          overflow: 'hidden',
+        }}
+      >
+        {/* Ambient specular sheen */}
+        <div
+          style={{
+            position: 'absolute',
+            top: -28,
+            right: -18,
+            width: 120,
+            height: 120,
+            borderRadius: '50%',
+            background: dark
+              ? 'radial-gradient(circle, rgba(10,132,255,0.18) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(0,122,255,0.10) 0%, transparent 70%)',
+            pointerEvents: 'none',
+          }}
+        />
+        <div
+          style={{
+            width: 54,
+            height: 54,
+            borderRadius: 17,
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            position: 'relative',
+            background: 'linear-gradient(155deg, #4DA1FF 0%, #007AFF 58%, #0055D4 100%)',
+            boxShadow:
+              'inset 0 1px 1px rgba(255,255,255,0.48), 0 6px 16px rgba(0,122,255,0.28)',
+            color: '#FFFFFF',
+          }}
+        >
+          <Server size={25} strokeWidth={1.9} />
+          <span
+            style={{
+              position: 'absolute',
+              right: -2,
+              bottom: -2,
+              width: 15,
+              height: 15,
+              borderRadius: '50%',
+              background: '#30D158',
+              border: `2.5px solid ${dark ? '#1C1C1E' : '#FFFFFF'}`,
+              boxShadow: '0 1px 3px rgba(0,0,0,0.18)',
+            }}
+          />
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <span
+              style={{
+                fontSize: 18,
+                fontWeight: 600,
+                letterSpacing: '-0.02em',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              MacBook Pro
+            </span>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '2px 7px',
+                borderRadius: 999,
+                background: dark ? 'rgba(48,209,88,0.16)' : 'rgba(52,199,89,0.13)',
+                color: dark ? '#30D158' : '#1E8E3E',
+                letterSpacing: '0.01em',
+              }}
+            >
+              直连 · 14ms
+            </span>
+          </div>
+          <div
+            style={{
+              marginTop: 3,
+              fontSize: 13,
+              color: dark ? '#98989D' : '#6E6E73',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Yuri Host v4.0 · 切换实例与配对管理
+          </div>
+        </div>
+        <ChevronRight size={18} strokeWidth={2.2} style={{ color: dark ? '#5A5A5E' : '#C7C7CC', flexShrink: 0 }} />
+      </button>
+
+      {/* At-a-glance Usage & Quota Split Glass Card */}
+      <button
+        type="button"
+        className="ios-card ios-pressable"
+        onClick={() => openSubpage('usage-insights')}
+        style={{
+          width: '100%',
+          textAlign: 'left',
+          border: 'none',
+          cursor: 'pointer',
+          padding: '13px 16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 13,
+        }}
+      >
+        {/* Mini Usage Ring */}
+        <div style={{ position: 'relative', width: 38, height: 38, flexShrink: 0 }}>
+          <svg width="38" height="38" viewBox="0 0 38 38" style={{ transform: 'rotate(-90deg)' }}>
+            <circle
+              cx="19"
+              cy="19"
+              r="15"
+              fill="none"
+              stroke={dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.07)'}
+              strokeWidth="4"
+            />
+            <circle
+              cx="19"
+              cy="19"
+              r="15"
+              fill="none"
+              stroke="url(#usageRingGrad)"
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeDasharray={`${2 * Math.PI * 15 * 0.64} ${2 * Math.PI * 15}`}
+            />
+            <defs>
+              <linearGradient id="usageRingGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#34C759" />
+                <stop offset="100%" stopColor="#007AFF" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <span
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 10,
+              fontWeight: 700,
+              color: dark ? '#F5F5F7' : '#1C1C1E',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            64%
+          </span>
+        </div>
+
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 15.5, fontWeight: 550, color: dark ? '#F5F5F7' : '#1C1C1E' }}>
+              用量与套餐
+            </span>
+            <span
+              style={{
+                fontSize: 15,
+                fontWeight: 600,
+                fontVariantNumeric: 'tabular-nums',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+              }}
+            >
+              ¥18.40
+              <span style={{ fontSize: 12, fontWeight: 400, color: dark ? '#8E8E93' : '#8E8E93', marginLeft: 3 }}>
+                今日
+              </span>
+            </span>
+          </div>
+          <div
+            style={{
+              marginTop: 2,
+              fontSize: 12.5,
+              color: dark ? '#8E8E93' : '#6E6E73',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <span>2.4M Tokens · Claude / Gemini 额度正常</span>
+          </div>
+        </div>
+
+        <ChevronRight size={17} strokeWidth={2.2} style={{ color: dark ? '#5A5A5E' : '#C7C7CC', flexShrink: 0 }} />
+      </button>
+    </div>
+  );
+});
+
+const SettingsRowItem = component(({ item, showDivider }: { item: SettingItem; showDivider: boolean }) => {
+  const dark = isDark.value;
+  const resolvedValue =
+    item.id === 'appearance' ? (dark ? '深色' : '浅色') : item.value;
+
+  return (
+    <button
+      type="button"
+      className="ios-row ios-pressable"
+      onClick={() => openSubpage(item.id)}
+      style={{
+        width: '100%',
+        border: 'none',
+        background: 'transparent',
+        cursor: 'pointer',
+        padding: '10px 14px 10px 15px',
+        minHeight: 50,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 13,
+        position: 'relative',
+        textAlign: 'left',
+      }}
+    >
+      <SettingIconTile item={item} />
+
+      <div
+        style={{
+          flex: 1,
+          minWidth: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
+        <span
+          style={{
+            fontSize: 16,
+            fontWeight: 430,
+            letterSpacing: '-0.012em',
+            color: dark ? '#F5F5F7' : '#1C1C1E',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {item.title}
+        </span>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {item.badge === 'online' && (
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background: '#30D158',
+                boxShadow: '0 0 0 2px rgba(48,209,88,0.18)',
+              }}
+            />
+          )}
+          {item.badge === 'update' && (
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: '#FF3B30',
+              }}
+            />
+          )}
+          {resolvedValue && (
+            <span
+              style={{
+                fontSize: 14.5,
+                color: dark ? '#8E8E93' : '#8E8E93',
+                fontVariantNumeric: 'tabular-nums',
+                maxWidth: 112,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {resolvedValue}
+            </span>
+          )}
+          <ChevronRight
+            size={16}
+            strokeWidth={2.2}
+            style={{ color: dark ? '#545458' : '#C7C7CC' }}
+          />
+        </div>
+      </div>
+
+      {/* Authentic iOS inset separator aligned with label text, never crossing the icon */}
+      {showDivider && (
+        <span
+          style={{
+            position: 'absolute',
+            left: 58,
+            right: 0,
+            bottom: 0,
+            height: 0.5,
+            background: dark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.11)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+    </button>
+  );
+});
+
+const SubpageOverlay = component(() => {
+  const item = activeSubpage.value;
+  if (!item) return null;
+  const dark = isDark.value;
+
+  return (
+    <div
+      className="ios-subpage-enter"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 35,
+        background: dark ? '#000000' : '#F2F2F7',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      {/* iOS 26 Liquid Glass Floating Top Bar with circular Glass Back Button */}
+      <div
+        style={{
+          paddingTop: 58,
+          paddingLeft: 16,
+          paddingRight: 16,
+          paddingBottom: 12,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          position: 'relative',
+          zIndex: 5,
+        }}
+      >
+        <button
+          type="button"
+          className="liquid-glass-pill ios-pressable"
+          onClick={closeSubpage}
+          aria-label="返回设置"
+          style={{
+            width: 40,
+            height: 40,
+            borderRadius: '50%',
+            border: 'none',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: dark ? '#FFFFFF' : '#1C1C1E',
+          }}
+        >
+          <ChevronLeft size={22} strokeWidth={2.2} style={{ marginLeft: -2 }} />
+        </button>
+
+        <span
+          style={{
+            fontSize: 17,
+            fontWeight: 600,
+            letterSpacing: '-0.02em',
+            color: dark ? '#F5F5F7' : '#1C1C1E',
+          }}
+        >
+          {item.title}
+        </span>
+
+        <div style={{ width: 40 }} />
+      </div>
+
+      {/* Subpage Scroll Body */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: '6px 16px 40px' }} className="ios-scroll">
+        {/* Header Summary Card */}
+        <div
+          className="ios-card"
+          style={{
+            padding: '20px 18px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            textAlign: 'center',
+            gap: 10,
+            marginBottom: 20,
+          }}
+        >
+          <div style={{ transform: 'scale(1.55)', margin: '6px 0 8px' }}>
+            <SettingIconTile item={item} />
+          </div>
+          <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em', color: dark ? '#F5F5F7' : '#1C1C1E' }}>
+            {item.title}
+          </div>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5, color: dark ? '#98989D' : '#6E6E73', maxWidth: 280 }}>
+            {item.summary}
+          </p>
+        </div>
+
+        {/* Grouped Controls */}
+        <div
+          style={{
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: dark ? '#8E8E93' : '#6E6E73',
+            padding: '0 16px 8px',
+          }}
+        >
+          常用配置
+        </div>
+        <div className="ios-card" style={{ overflow: 'hidden' }}>
+          {item.previewControls.map((ctrl, idx) => {
+            const key = `${item.id}:${ctrl.label}`;
+            const on = ctrl.kind === 'toggle' ? getToggleValue(key, !!ctrl.checked) : false;
+            return (
+              <div
+                key={ctrl.label}
+                style={{
+                  padding: '12px 16px',
+                  minHeight: 48,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  position: 'relative',
+                }}
+              >
+                <span style={{ fontSize: 15.5, color: dark ? '#F5F5F7' : '#1C1C1E' }}>
+                  {ctrl.label}
+                </span>
+
+                {ctrl.kind === 'toggle' ? (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    onClick={() => flipToggle(key, !!ctrl.checked)}
+                    style={{
+                      width: 51,
+                      height: 31,
+                      borderRadius: 999,
+                      border: 'none',
+                      padding: 2,
+                      cursor: 'pointer',
+                      background: on ? '#34C759' : dark ? '#39393D' : '#E9E9EB',
+                      transition: 'background 0.22s ease',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: on ? 'flex-end' : 'flex-start',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 27,
+                        height: 27,
+                        borderRadius: '50%',
+                        background: '#FFFFFF',
+                        boxShadow: '0 2px 5px rgba(0,0,0,0.22)',
+                      }}
+                    />
+                  </button>
+                ) : ctrl.kind === 'status' ? (
+                  <span
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      background: dark ? 'rgba(48,209,88,0.16)' : 'rgba(52,199,89,0.14)',
+                      color: dark ? '#30D158' : '#1E8E3E',
+                    }}
+                  >
+                    {ctrl.value}
+                  </span>
+                ) : (
+                  <span style={{ fontSize: 15, color: '#8E8E93', fontVariantNumeric: 'tabular-nums' }}>
+                    {ctrl.value}
+                  </span>
+                )}
+
+                {idx < item.previewControls.length - 1 && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      left: 16,
+                      right: 0,
+                      bottom: 0,
+                      height: 0.5,
+                      background: dark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.11)',
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Live Theme Switch Shortcut inside Appearance Subpage */}
+        {item.id === 'appearance' && (
+          <div style={{ marginTop: 18 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: dark ? '#8E8E93' : '#6E6E73', padding: '0 16px 8px' }}>
+              实时切换外观预览
+            </div>
+            <div className="ios-card" style={{ padding: 12, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {(['light', 'dark'] as const).map(mode => {
+                const selected = appearance.value === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => { appearance.value = mode; }}
+                    style={{
+                      padding: '12px 10px',
+                      borderRadius: 16,
+                      border: selected ? '2px solid #007AFF' : `1px solid ${dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.08)'}`,
+                      background: mode === 'light' ? '#F2F2F7' : '#111113',
+                      color: mode === 'light' ? '#1C1C1E' : '#F5F5F7',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      fontSize: 14,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {mode === 'light' ? <Sun size={16} /> : <Moon size={16} />}
+                    {mode === 'light' ? '浅色' : '深色'}
+                    {selected && <Check size={15} color="#007AFF" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const FloatingBottomDock = component(() => {
+  const dark = isDark.value;
+  const tab = activeTab.value;
+  const isOrbMode = searchPlacement.value === 'bottom-orb';
+  const isSearching = searchOpen.value && isOrbMode;
+
+  const tabs: { id: TabId; label: string; icon: any }[] = [
+    { id: 'projects', label: '项目', icon: Folder },
+    { id: 'assistant', label: '助理', icon: null },
+    { id: 'plan', label: '计划', icon: Calendar },
+    { id: 'settings', label: '设置', icon: Settings },
+  ];
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        padding: '28px 16px 26px',
+        zIndex: 25,
+        pointerEvents: 'none',
+        background: dark
+          ? 'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.52) 48%, rgba(0,0,0,0.82) 100%)'
+          : 'linear-gradient(180deg, rgba(242,242,247,0) 0%, rgba(242,242,247,0.62) 48%, rgba(242,242,247,0.90) 100%)',
+      }}
+    >
+      {isSearching ? (
+        /* Morphing iOS 26 Floating Liquid Glass Search Bar */
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            pointerEvents: 'auto',
+          }}
+        >
+          <div
+            className="liquid-glass-pill"
+            style={{
+              flex: 1,
+              height: 54,
+              borderRadius: 27,
+              padding: '0 16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <Search size={18} strokeWidth={2.2} style={{ color: dark ? '#AEAEB2' : '#6E6E73', flexShrink: 0 }} />
+            <input
+              type="text"
+              autoFocus
+              value={searchQuery.value}
+              onChange={e => { searchQuery.value = e.target.value; }}
+              placeholder="搜索设置、实例、MCP、模型…"
+              style={{
+                flex: 1,
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                fontSize: 15.5,
+                color: dark ? '#FFFFFF' : '#1C1C1E',
+              }}
+            />
+            {searchQuery.value && (
+              <button
+                type="button"
+                onClick={() => { searchQuery.value = ''; }}
+                aria-label="清空"
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: dark ? 'rgba(255,255,255,0.18)' : 'rgba(60,60,67,0.18)',
+                  color: dark ? '#1C1C1E' : '#FFFFFF',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <X size={13} strokeWidth={2.6} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            className="liquid-glass-pill ios-pressable"
+            onClick={resetSearch}
+            aria-label="关闭搜索"
+            style={{
+              width: 54,
+              height: 54,
+              borderRadius: '50%',
+              border: 'none',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: dark ? '#FFFFFF' : '#1C1C1E',
+              flexShrink: 0,
+            }}
+          >
+            <X size={20} strokeWidth={2.2} />
+          </button>
+        </div>
+      ) : (
+        /* Signature iOS 26 Liquid Glass Tab Capsule (+ Detached Search Orb) */
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            pointerEvents: 'auto',
+          }}
+        >
+          <div
+            className="liquid-glass-pill"
+            style={{
+              flex: 1,
+              height: 62,
+              borderRadius: 31,
+              padding: 4,
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, 1fr)',
+              alignItems: 'center',
+              position: 'relative',
+            }}
+          >
+            {tabs.map(item => {
+              const isActive = tab === item.id;
+              const IconComp = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => { activeTab.value = item.id; }}
+                  style={{
+                    height: 54,
+                    borderRadius: 27,
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: isActive
+                      ? dark
+                        ? 'rgba(255,255,255,0.15)'
+                        : 'rgba(255,255,255,0.82)'
+                      : 'transparent',
+                    boxShadow: isActive
+                      ? dark
+                        ? 'inset 0 1px 0 rgba(255,255,255,0.22), 0 2px 10px rgba(0,0,0,0.28)'
+                        : 'inset 0 1px 0 rgba(255,255,255,0.95), 0 2px 8px rgba(0,0,0,0.07)'
+                      : 'none',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 3,
+                    transition: 'all 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+                    color: isActive
+                      ? dark
+                        ? '#0A84FF'
+                        : '#007AFF'
+                      : dark
+                        ? 'rgba(255,255,255,0.72)'
+                        : '#3A3A3C',
+                  }}
+                >
+                  {item.id === 'assistant' ? (
+                    <YuriAssistantGlyph active={isActive} dark={dark} />
+                  ) : (
+                    <IconComp size={21} strokeWidth={isActive ? 2.2 : 1.85} />
+                  )}
+                  <span style={{ fontSize: 10.5, fontWeight: isActive ? 650 : 500, letterSpacing: '0.01em' }}>
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {isOrbMode && (
+            <button
+              type="button"
+              className="liquid-glass-pill ios-pressable"
+              onClick={() => { searchOpen.value = true; }}
+              aria-label="搜索设置"
+              style={{
+                width: 62,
+                height: 62,
+                borderRadius: '50%',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+                flexShrink: 0,
+              }}
+            >
+              <Search size={22} strokeWidth={2.1} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Home Indicator */}
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          bottom: 8,
+          transform: 'translateX(-50%)',
+          width: 134,
+          height: 5,
+          borderRadius: 999,
+          background: dark ? 'rgba(255,255,255,0.88)' : 'rgba(0,0,0,0.86)',
+        }}
+      />
+    </div>
+  );
+});
+
+const RedesignedPhone = component(() => {
+  const dark = isDark.value;
+  const collapsed = collapsedHeader.value;
+  const showTopSearch = searchPlacement.value === 'top-pill';
+  const showHero = layoutMode.value === 'hero' && !searchQuery.value.trim();
+  const groups = filteredGroups.value;
+
+  return (
+    <div
+      className={`iphone-bezel ${dark ? 'ios-dark' : 'ios-light'}`}
+      style={{
+        width: 393,
+        height: 830,
+        borderRadius: 56,
+        padding: 10,
+        background: dark
+          ? 'linear-gradient(145deg, #2D2D32 0%, #161618 48%, #27272B 100%)'
+          : 'linear-gradient(145deg, #E2E4E9 0%, #C6C9D2 50%, #D9DCE3 100%)',
+        boxShadow:
+          '0 34px 80px -20px rgba(0,0,0,0.52), 0 0 0 1px rgba(255,255,255,0.14) inset',
+        position: 'relative',
+        flexShrink: 0,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          borderRadius: 47,
+          overflow: 'hidden',
+          position: 'relative',
+          background: dark ? '#000000' : '#F2F2F7',
+          fontFamily:
+            '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif',
+        }}
+      >
+        <StatusBar />
+
+        {/* Progressive Blur Top Navigation Header (collapses smoothly on scroll) */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 98,
+            zIndex: 20,
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            paddingBottom: 11,
+            background: collapsed
+              ? dark
+                ? 'rgba(18, 18, 20, 0.72)'
+                : 'rgba(242, 242, 247, 0.78)'
+              : 'transparent',
+            backdropFilter: collapsed ? 'blur(26px) saturate(190%)' : 'none',
+            WebkitBackdropFilter: collapsed ? 'blur(26px) saturate(190%)' : 'none',
+            borderBottom: collapsed
+              ? dark
+                ? '0.5px solid rgba(255,255,255,0.10)'
+                : '0.5px solid rgba(60,60,67,0.12)'
+              : '0.5px solid transparent',
+            transition: 'background 0.2s ease, border-color 0.2s ease',
+          }}
+        >
+          <span
+            style={{
+              fontSize: 17,
+              fontWeight: 600,
+              letterSpacing: '-0.02em',
+              color: dark ? '#F5F5F7' : '#1C1C1E',
+              opacity: collapsed ? 1 : 0,
+              transform: collapsed ? 'translateY(0)' : 'translateY(6px)',
+              transition: 'opacity 0.2s ease, transform 0.22s ease',
+            }}
+          >
+            设置
+          </span>
+        </div>
+
+        {/* Scrollable Settings Body */}
+        <div
+          className="ios-scroll"
+          onScroll={e => { scrollTop.value = (e.currentTarget as HTMLDivElement).scrollTop; }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            overflowY: 'auto',
+            padding: '62px 16px 124px',
+          }}
+        >
+          {/* Large Title */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '4px 4px 14px',
+              opacity: collapsed ? 0.12 : 1,
+              transition: 'opacity 0.18s ease',
+            }}
+          >
+            <h1
+              style={{
+                margin: 0,
+                fontSize: 34,
+                fontWeight: 700,
+                letterSpacing: '-0.025em',
+                lineHeight: 1.15,
+                color: dark ? '#FFFFFF' : '#000000',
+              }}
+            >
+              设置
+            </h1>
+            {layoutMode.value === 'grouped' && (
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  background: dark ? 'rgba(48,209,88,0.14)' : 'rgba(52,199,89,0.12)',
+                  color: dark ? '#30D158' : '#1E8E3E',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#30D158' }} />
+                MacBook Pro
+              </span>
+            )}
+          </div>
+
+          {/* Optional Top Floating Liquid Glass Search Field */}
+          {showTopSearch && (
+            <div
+              className="liquid-glass-input"
+              style={{
+                height: 44,
+                borderRadius: 22,
+                padding: '0 14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                marginBottom: 18,
+              }}
+            >
+              <Search size={17} strokeWidth={2.1} style={{ color: dark ? '#8E8E93' : '#8E8E93', flexShrink: 0 }} />
+              <input
+                type="text"
+                value={searchQuery.value}
+                onChange={e => { searchQuery.value = e.target.value; }}
+                placeholder="搜索设置"
+                style={{
+                  flex: 1,
+                  border: 'none',
+                  outline: 'none',
+                  background: 'transparent',
+                  fontSize: 16,
+                  color: dark ? '#FFFFFF' : '#1C1C1E',
+                }}
+              />
+              {searchQuery.value && (
+                <button
+                  type="button"
+                  onClick={() => { searchQuery.value = ''; }}
+                  aria-label="清空搜索"
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: dark ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,67,0.22)',
+                    color: dark ? '#000000' : '#FFFFFF',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <X size={12} strokeWidth={2.8} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Active Search Filter Indicator (when searching via bottom orb) */}
+          {!showTopSearch && searchQuery.value.trim() && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 6px 12px',
+                fontSize: 13,
+                color: dark ? '#8E8E93' : '#6E6E73',
+              }}
+            >
+              <span>找到 {totalMatches.value} 项相关设置</span>
+              <button
+                type="button"
+                onClick={resetSearch}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: dark ? '#0A84FF' : '#007AFF',
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                清除筛选
+              </button>
+            </div>
+          )}
+
+          {/* Hero Identity & Usage Cards */}
+          {showHero && <HeroCards />}
+
+          {/* Grouped Inset Settings Sections */}
+          {groups.length === 0 ? (
+            <div
+              className="ios-card"
+              style={{
+                padding: '36px 20px',
+                textAlign: 'center',
+                color: dark ? '#8E8E93' : '#6E6E73',
+                fontSize: 14.5,
+              }}
+            >
+              没有找到与「{searchQuery.value}」匹配的设置项
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+              {groups.map(group => (
+                <section key={group.id}>
+                  <h2
+                    style={{
+                      margin: '0 0 7px',
+                      padding: '0 16px',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      letterSpacing: '0.01em',
+                      color: dark ? '#8E8E93' : '#6E6E73',
+                    }}
+                  >
+                    {group.label}
+                  </h2>
+                  <div className="ios-card" style={{ overflow: 'hidden' }}>
+                    {group.items.map((item, idx) => (
+                      <SettingsRowItem
+                        key={item.id}
+                        item={item}
+                        showDivider={idx < group.items.length - 1}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <FloatingBottomDock />
+        <SubpageOverlay />
+      </div>
+    </div>
+  );
+});
+
+// Faithful schematic of the current flat screenshot for Before/After comparison
+const OriginalSchematicPhone = component(() => {
+  const flatItems = [
+    { group: '连接', rows: [{ label: '切换实例', icon: Server }, { label: '用量与套餐', icon: BarChart2 }] },
+    {
+      group: '个性化',
+      rows: [
+        { label: '外观', icon: Palette },
+        { label: '聊天', icon: MessageSquare },
+        { label: '通知', icon: Bell },
+        { label: '会话', icon: History },
+        { label: '已归档会话', icon: Archive },
+        { label: '智能摘要', icon: Sparkles },
+      ],
+    },
+    { group: '工作区', rows: [{ label: '项目', icon: Folder }, { label: 'Git', icon: GitBranch }] },
+  ];
+
+  return (
+    <div
+      style={{
+        width: 393,
+        height: 830,
+        borderRadius: 56,
+        padding: 10,
+        background: 'linear-gradient(145deg, #27272A 0%, #18181B 100%)',
+        boxShadow: '0 24px 60px -24px rgba(0,0,0,0.45)',
+        opacity: 0.92,
+        flexShrink: 0,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          borderRadius: 47,
+          overflow: 'hidden',
+          background: '#FFFFFF',
+          color: '#18181B',
+          position: 'relative',
+          fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif',
+        }}
+      >
+        <div style={{ padding: '66px 18px 100px' }}>
+          <div style={{ fontSize: 32, fontWeight: 700, marginBottom: 16 }}>设置</div>
+          <div
+            style={{
+              height: 44,
+              borderRadius: 22,
+              border: '1px solid #DCDCDC',
+              background: '#FAFAFA',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '0 14px',
+              color: '#8E8E93',
+              fontSize: 15,
+              marginBottom: 20,
+            }}
+          >
+            <Search size={16} color="#18181B" />
+            <span>搜索设置</span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            {flatItems.map(sec => (
+              <div key={sec.group}>
+                <div style={{ fontSize: 13, color: '#6E6E73', marginBottom: 8, paddingLeft: 4 }}>
+                  {sec.group}
+                </div>
+                <div style={{ border: '1px solid #E5E5EA', borderRadius: 22, background: '#FAFAFA', overflow: 'hidden' }}>
+                  {sec.rows.map((r, i) => {
+                    const IconC = r.icon;
+                    return (
+                      <div
+                        key={r.label}
+                        style={{
+                          padding: '15px 16px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 12,
+                          borderTop: i > 0 ? '1px solid #ECECEF' : 'none',
+                        }}
+                      >
+                        <IconC size={16} strokeWidth={1.7} color="#18181B" />
+                        <span style={{ flex: 1, fontSize: 15.5 }}>{r.label}</span>
+                        <ChevronRight size={15} color="#8E8E93" />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Problem Callout Pills */}
+        <div
+          style={{
+            position: 'absolute',
+            left: 16,
+            right: 16,
+            bottom: 24,
+            background: 'rgba(24,24,27,0.88)',
+            color: '#F4F4F5',
+            borderRadius: 18,
+            padding: '12px 14px',
+            fontSize: 12,
+            lineHeight: 1.55,
+            backdropFilter: 'blur(12px)',
+          }}
+        >
+          <div style={{ fontWeight: 650, color: '#FCA5A5', marginBottom: 4 }}>现状痛点（对照原图）</div>
+          <div>1. 白底白卡 + 细灰框，缺乏 iOS 分组画布景深</div>
+          <div>2. 黑白细线图标无色块容器，22 项难以快速扫视</div>
+          <div>3. 全宽分割线切断图标列，行尾缺少实时状态值</div>
+          <div>4. 实例与用量埋在平铺列表里，缺少顶部锚点</div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const App = component(() => {
+  const dark = isDark.value;
+  return (
+    <main className="studio-root">
+      <style>{`
+        .studio-root {
+          min-height: 100dvh;
+          background: radial-gradient(circle at 18% 0%, #181E2E 0%, #0C0E14 52%, #090A0E 100%);
+          color: #F4F4F6;
+          font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+          padding: 24px 20px 44px;
+          box-sizing: border-box;
+        }
+        .studio-shell {
+          max-width: 1220px;
+          margin: 0 auto;
+          display: flex;
+          flex-direction: column;
+          gap: 22px;
+        }
+        .studio-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 14px;
+          padding: 14px 18px;
+          border-radius: 20px;
+          background: rgba(255, 255, 255, 0.04);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          backdrop-filter: blur(16px);
+        }
+        .ctrl-group {
+          display: inline-flex;
+          align-items: center;
+          padding: 3px;
+          border-radius: 12px;
+          background: rgba(255, 255, 255, 0.06);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          gap: 2px;
+        }
+        .ctrl-btn {
+          border: none;
+          background: transparent;
+          color: rgba(255, 255, 255, 0.68);
+          font-size: 12.5px;
+          font-weight: 500;
+          padding: 6px 11px;
+          border-radius: 9px;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          transition: all 0.16s ease;
+          white-space: nowrap;
+        }
+        .ctrl-btn:hover {
+          color: #FFFFFF;
+        }
+        .ctrl-btn[data-active="true"] {
+          background: rgba(255, 255, 255, 0.14);
+          color: #FFFFFF;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        }
+        .studio-stage {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: flex-start;
+          justify-content: center;
+          gap: 32px;
+        }
+        .ios-scroll::-webkit-scrollbar {
+          display: none;
+        }
+        .ios-scroll {
+          scrollbar-width: none;
+        }
+
+        /* Authentic iOS 26 Grouped Surface + Liquid Glass Tokens */
+        .ios-light .ios-card {
+          background: #FFFFFF;
+          border-radius: 26px;
+          box-shadow: 0 1px 2px rgba(0, 0, 0, 0.028), 0 0 0 0.5px rgba(0, 0, 0, 0.032);
+        }
+        .ios-dark .ios-card {
+          background: #1C1C1E;
+          border-radius: 26px;
+          box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+        }
+
+        .ios-light .ios-row:hover {
+          background: rgba(0, 0, 0, 0.025) !important;
+        }
+        .ios-light .ios-row:active {
+          background: rgba(0, 0, 0, 0.055) !important;
+        }
+        .ios-dark .ios-row:hover {
+          background: rgba(255, 255, 255, 0.04) !important;
+        }
+        .ios-dark .ios-row:active {
+          background: rgba(255, 255, 255, 0.08) !important;
+        }
+
+        .ios-pressable {
+          transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease;
+        }
+        .ios-pressable:active {
+          transform: scale(0.985);
+        }
+
+        .ios-light .liquid-glass-pill {
+          background: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(248, 248, 252, 0.64) 100%);
+          backdrop-filter: blur(26px) saturate(200%);
+          -webkit-backdrop-filter: blur(26px) saturate(200%);
+          box-shadow:
+            inset 0 1.2px 0.5px rgba(255, 255, 255, 0.95),
+            inset 0 -0.8px 0 rgba(0, 0, 0, 0.06),
+            0 0 0 0.5px rgba(0, 0, 0, 0.07),
+            0 12px 32px -6px rgba(0, 0, 0, 0.13);
+        }
+        .ios-dark .liquid-glass-pill {
+          background: linear-gradient(180deg, rgba(50, 50, 56, 0.72) 0%, rgba(30, 30, 34, 0.66) 100%);
+          backdrop-filter: blur(26px) saturate(210%);
+          -webkit-backdrop-filter: blur(26px) saturate(210%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.22),
+            inset 0 -0.5px 0 rgba(255, 255, 255, 0.06),
+            0 0 0 0.5px rgba(255, 255, 255, 0.12),
+            0 14px 36px -6px rgba(0, 0, 0, 0.58);
+        }
+
+        .ios-light .liquid-glass-input {
+          background: rgba(255, 255, 255, 0.72);
+          backdrop-filter: blur(20px) saturate(180%);
+          -webkit-backdrop-filter: blur(20px) saturate(180%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.92),
+            0 0 0 0.5px rgba(60, 60, 67, 0.10),
+            0 4px 14px -4px rgba(0, 0, 0, 0.06);
+        }
+        .ios-dark .liquid-glass-input {
+          background: rgba(44, 44, 46, 0.74);
+          backdrop-filter: blur(20px) saturate(190%);
+          -webkit-backdrop-filter: blur(20px) saturate(190%);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.14),
+            0 0 0 0.5px rgba(255, 255, 255, 0.10);
+        }
+
+        .ios-subpage-enter {
+          animation: iosSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        @keyframes iosSlideIn {
+          from { transform: translateX(28px); opacity: 0.4; }
+          to { transform: translateX(0); opacity: 1; }
+        }
+
+        .spec-panel {
+          width: 310px;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          flex-shrink: 0;
+        }
+        .spec-card {
+          border-radius: 20px;
+          padding: 16px 18px;
+          background: rgba(255, 255, 255, 0.04);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+      `}</style>
+
+      <div className="studio-shell">
+        {/* Compact Design Workbench Toolbar */}
+        <header className="studio-bar">
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: '-0.015em', color: '#FFFFFF' }}>
+              Yuri NSH · 设置页重设计（iOS 26 Liquid Glass）
+            </div>
+            <div style={{ fontSize: 12.5, color: 'rgba(255,255,255,0.56)', marginTop: 2 }}>
+              可滚动体验大标题收起、点击任意设置项下钻、点击右下液态搜索球实时检索全部 22 个设置项
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <div className="ctrl-group" role="group" aria-label="外观模式">
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={!dark}
+                onClick={() => { appearance.value = 'light'; }}
+              >
+                <Sun size={13.5} /> 浅色
+              </button>
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={dark}
+                onClick={() => { appearance.value = 'dark'; }}
+              >
+                <Moon size={13.5} /> 深色
+              </button>
+            </div>
+
+            <div className="ctrl-group" role="group" aria-label="图标风格">
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={iconStyle.value === 'vibrant'}
+                onClick={() => { iconStyle.value = 'vibrant'; }}
+              >
+                原生色块
+              </button>
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={iconStyle.value === 'glass'}
+                onClick={() => { iconStyle.value = 'glass'; }}
+              >
+                液态通透
+              </button>
+            </div>
+
+            <div className="ctrl-group" role="group" aria-label="搜索位置">
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={searchPlacement.value === 'bottom-orb'}
+                onClick={() => { searchPlacement.value = 'bottom-orb'; }}
+              >
+                底部搜索球
+              </button>
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={searchPlacement.value === 'top-pill'}
+                onClick={() => { searchPlacement.value = 'top-pill'; searchOpen.value = false; }}
+              >
+                顶部玻璃栏
+              </button>
+            </div>
+
+            <div className="ctrl-group" role="group" aria-label="顶部信息架构">
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={layoutMode.value === 'hero'}
+                onClick={() => { layoutMode.value = 'hero'; }}
+              >
+                实例头卡
+              </button>
+              <button
+                type="button"
+                className="ctrl-btn"
+                data-active={layoutMode.value === 'grouped'}
+                onClick={() => { layoutMode.value = 'grouped'; }}
+              >
+                标准分组
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="ctrl-btn"
+              data-active={compareOriginal.value}
+              onClick={() => { compareOriginal.value = !compareOriginal.value; }}
+              style={{
+                border: '1px solid rgba(255,255,255,0.12)',
+                background: compareOriginal.value ? 'rgba(10,132,255,0.28)' : 'rgba(255,255,255,0.05)',
+                color: '#FFFFFF',
+                padding: '7px 12px',
+              }}
+            >
+              {compareOriginal.value ? <Smartphone size={14} /> : <Columns2 size={14} />}
+              {compareOriginal.value ? '单机预览' : '对比原版'}
+            </button>
+          </div>
+        </header>
+
+        {/* Preview Stage */}
+        <div className="studio-stage">
+          {compareOriginal.value && (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'rgba(255,255,255,0.52)' }}>
+                原版（现状示意图）
+              </span>
+              <OriginalSchematicPhone />
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            {compareOriginal.value && (
+              <span style={{ fontSize: 12, fontWeight: 600, color: '#60A5FA' }}>
+                重设计（iOS 26 Liquid Glass）
+              </span>
+            )}
+            <RedesignedPhone />
+          </div>
+
+          {!compareOriginal.value && (
+            <aside className="spec-panel">
+              <div className="spec-card">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13.5, fontWeight: 650, color: '#FFFFFF', marginBottom: 10 }}>
+                  <SlidersHorizontal size={15} color="#60A5FA" />
+                  为什么这次看起来高级得多
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 11, fontSize: 12.5, lineHeight: 1.55, color: 'rgba(255,255,255,0.72)' }}>
+                  <div>
+                    <strong style={{ color: '#FFFFFF' }}>1. 真正的 iOS 分组画布景深</strong>
+                    <br />
+                    浅色改用 <code style={{ color: '#93C5FD' }}>#F2F2F7</code> 凉灰底 + 纯白无粗边框圆角卡（26px 同心圆角），深色为纯黑 OLED + <code style={{ color: '#93C5FD' }}>#1C1C1E</code>，彻底去掉廉价白底灰框感。
+                  </div>
+                  <div>
+                    <strong style={{ color: '#FFFFFF' }}>2. 顶部实例 & 用量头卡</strong>
+                    <br />
+                    对齐 iOS 设置顶部的 Apple 账号卡：把高频的「切换实例（在线延迟）」和「今日用量 / 额度环」提炼为头卡，第一屏直接给信息价值。
+                  </div>
+                  <div>
+                    <strong style={{ color: '#FFFFFF' }}>3. iOS 26 Squircle 图标 + 缩进分割线</strong>
+                    <br />
+                    30×30pt 渐变圆角图标（支持切「液态通透」），内缩分割线与文字左对齐、不切断图标列；行尾补充实时值与更新红点。
+                  </div>
+                  <div>
+                    <strong style={{ color: '#FFFFFF' }}>4. 底部液态玻璃胶囊 + 独立搜索球</strong>
+                    <br />
+                    采用 iOS 26 原生「Tab 胶囊 + 独立 🔍 玻璃球」布局：搜索不再傻占顶部大块留白，点击后平滑变形成悬浮玻璃搜索栏。
+                  </div>
+                </div>
+              </div>
+
+              <div className="spec-card">
+                <div style={{ fontSize: 13, fontWeight: 650, color: '#FFFFFF', marginBottom: 8 }}>
+                  落地到 Yuri NSH 建议参数
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 12px', fontSize: 12, color: 'rgba(255,255,255,0.68)' }}>
+                  <span style={{ color: 'rgba(255,255,255,0.45)' }}>画布背景</span>
+                  <span>systemGroupedBackground</span>
+                  <span style={{ color: 'rgba(255,255,255,0.45)' }}>卡片圆角</span>
+                  <span>26pt (continuous squircle)</span>
+                  <span style={{ color: 'rgba(255,255,255,0.45)' }}>行高 / 图标</span>
+                  <span>50pt / 30×30pt (r=8.5pt)</span>
+                  <span style={{ color: 'rgba(255,255,255,0.45)' }}>分割线缩进</span>
+                  <span>left: 58pt · 0.5pt hairline</span>
+                  <span style={{ color: 'rgba(255,255,255,0.45)' }}>液态玻璃</span>
+                  <span>iOS 26 .glassEffect() / Android 纯色降级</span>
+                </div>
+              </div>
+            </aside>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+});
+
+export default App;

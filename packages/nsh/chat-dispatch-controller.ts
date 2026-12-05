@@ -248,6 +248,17 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   operations.onRetire(() => { if (admissionAttempted && admissionState() === 'sending') admissionState.set('unconfirmed'); });
 
   const visibleMessages = computed(chat.presentedMessages);
+  // A retryable prompt that never reached the Host stays in the transcript as a failed message.
+  const failedSend = computed(() => {
+    if (isAssistant || chat.sending() || admissionState() === 'sending') return null;
+    const pending = chat.pendingSend();
+    if (!pending || pending.command || pending.inputMode === 'shell' || pending.delivery !== 'steer') return null;
+    return visibleMessages().some(row => row.id === pending.id) ? null : pending;
+  });
+  const failedMessageID = () => {
+    const id = failedSend()?.id;
+    return id && sendDispatch()?.message.id === id ? id : undefined;
+  };
   const optimisticMessage = computed(() => {
     const message = sendDispatch()?.message;
     return message && !visibleMessages().some(row => row.id === message.id) ? message : undefined;
@@ -296,6 +307,20 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   if (!contactFlight && deps.replyStatusLabel) effect(() => {
     const dispatch = sendDispatch();
     if (dispatch && !sendFlight.awaitsReveal(dispatch.message.id) && !chat.sending() && !optimisticMessage() && !deps.replyStatusLabel?.()) clearDispatch();
+  });
+  // A failed prompt restored from the durable draft (relaunch, page reopen) shows as the same failed message.
+  effect(() => {
+    const pending = failedSend();
+    if (!pending || sendDispatch()) return;
+    untracked(() => {
+      if (!current()) return;
+      const preview = chat.pendingPreview?.();
+      if (!preview || preview.id !== pending.id) return;
+      const message = outgoingMessage(preview.id, preview.text, preview.files, pending.files);
+      if (!message) return;
+      const draftShown = pending.text === chat.draft() && pending.files.length === chat.attachments().length && pending.files.every(file => chat.attachments().some(value => sameAttachment(value, file)));
+      sendDispatch.set({ message, draftRevision: draftShown ? chat.draftRevision() : undefined, attachments: pending.files, quotes: pending.quotes });
+    });
   });
 
   const commandContext = () => ({ hasSession: target.kind === 'session', hasMessages: chat.messages().length > 0, hasNewDraft: false });
@@ -354,9 +379,44 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   let composerAttachmentStrip: ViewRef | null = null;
   const bindComposerAttachmentStrip = (view: ViewRef | null) => { composerAttachmentStrip = view; };
 
+  function retryFailedSend() {
+    const pending = failedSend();
+    if (!pending || deps.readOnlyPrompt() || chat.sending()) return;
+    if (admission && admissionState() !== 'complete') { void admission.run(); return; }
+    const lane = operations.operation(); if (!lane?.current()) return;
+    clearTimeout(dispatchTimeout);
+    void chat.retrySend().then(success => {
+      if (!lane.current() || sendDispatch()?.message.id !== pending.id) return;
+      if (success) { keepDispatchUntilEcho(); return; }
+      if (failedSend()?.id === pending.id) return;
+      // The Host rejected the prompt for good: its draft returns to the composer.
+      clearDispatch();
+      if (chat.active() && chat.error() && chat.draftStatus() !== 'error') deps.showChatError('chat.chatInput.toast.messageSendFailed');
+    });
+  }
+
+  // The new-session first prompt belongs to its admission receipt until it completes; it can only be resent.
+  const canEditFailedSend = () => !!failedSend() && !failedSend()!.uncertain && !deps.readOnlyPrompt() && admissionState() === 'complete';
+  function editFailedSend() {
+    const pending = failedSend();
+    if (!pending || !canEditFailedSend()) return;
+    const lane = operations.operation(); if (!lane?.current()) return;
+    void chat.editPendingSend().then(restored => {
+      if (!restored || !lane.current()) return;
+      if (sendDispatch()?.message.id === pending.id) clearDispatch();
+      deps.editor()?.focus();
+    }, () => { if (lane.current()) deps.showChatError('miniChat.actions.failed'); });
+  }
+
   function sendDraft() {
     if (deps.readOnlyPrompt() || deps.selectionBar() || composerComposing()) return;
     const lane = operations.operation(); if (!lane?.current()) return;
+    if (failedSend()) {
+      // Return resends the failed message; new input waits until it is resent or edited.
+      if (!displayedDraft().trim() && !displayedAttachments().length) retryFailedSend();
+      else deps.showChatError('chat.chatInput.toast.resendFailedFirst');
+      return;
+    }
     if (target.kind === 'session' && commandRouter.submit() !== 'pass') return;
     const sourceRevision = chat.draftRevision();
     const sourceAttachments = chat.attachments();
@@ -416,8 +476,9 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
         else if (!chat.pendingSend()) deps.showChatError(target.kind === 'session' ? 'chat.chatInput.toast.messageSendFailed' : 'assistants.contact.sendFailed');
       }
       if (!lane.current() || !presentedID || sendDispatch()?.message.id !== presentedID) return;
-      if (!success) { sendFlight.cancel(); clearDispatch(); }
-      else if (!isAssistant) keepDispatchUntilEcho();
+      if (success) { if (!isAssistant) keepDispatchUntilEcho(); }
+      // A retryable failure keeps the landed message and marks it failed; the flight finishes on its own.
+      else if (failedSend()?.id !== presentedID) { sendFlight.cancel(); clearDispatch(); }
     });
   }
 
@@ -436,6 +497,11 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     animateInboxDelivery,
     presentFirstSend,
     visibleMessages,
+    failedSend,
+    failedMessageID,
+    retryFailedSend,
+    canEditFailedSend,
+    editFailedSend,
     optimisticMessage,
     displayedMessages,
     displayingSubmittedDraft,

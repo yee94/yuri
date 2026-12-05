@@ -83,7 +83,7 @@ function stage(contact: boolean, followToEnd = false) {
 }
 
 describe('the native send handoff', () => {
-  it.each([false, true])('retains the submitted draft until an oversized bubble is revealed (contact=%s)', async (contact) => {
+  it.each([false, true])('flies an oversized bubble instead of revealing it in place (contact=%s)', async (contact) => {
     const flight = stage(contact);
     expect(flight.composerSnapshot(held.text, true, held)).toBe(held.text);
     expect(flight.composerSnapshot('', false, held)).toBe(held.text); // Host acknowledgment before native paint.
@@ -93,14 +93,13 @@ describe('the native send handoff', () => {
     flight.measureRow(id, 700);
     flight.destination(id, view(measure));
     await vi.advanceTimersByTimeAsync(0);
-    expect(measure).toHaveBeenCalledOnce();
+    // Measured again once the List adopts the committed footprint.
+    expect(measure).toHaveBeenCalledTimes(2);
     expect(flight.rowHeight(id)).toBeUndefined();
+    expect(flight.naturalRevealed(id)).toBe(false);
+    expect(flight.moving()).toBe(true);
     expect(flight.hidesBubble(id)).toBe(false);
     expect(flight.composerSnapshot('', false, held)).toBe(held.text);
-    flight.confirmReveal(id, view(measure));
-    await vi.advanceTimersByTimeAsync(16);
-    expect(flight.composerSnapshot('', false, held)).toBe('');
-    expect(flight.moving()).toBe(false);
   });
 
   it('holds the draft across the List commit and clears only when the laid-out bubble is visible', async () => {
@@ -126,10 +125,10 @@ describe('the native send handoff', () => {
     expect(flight.composerSnapshot(held.text, true, held)).toBe('');
   });
 
-  it('reveals the row and clears the held draft after 150ms when no child layout is reported', async () => {
+  it('reveals the row and clears the held draft at the layout deadline when no child layout is reported', async () => {
     const flight = stage(false);
     flight.measureRow(id, 176);
-    await vi.advanceTimersByTimeAsync(149);
+    await vi.advanceTimersByTimeAsync(plan.sendFlightLayoutDeadline - 1);
     expect(flight.hidesBubble(id)).toBe(true);
     expect(flight.composerSnapshot('', false, held)).toBe(held.text);
     await vi.advanceTimersByTimeAsync(1);
@@ -142,7 +141,7 @@ describe('the native send handoff', () => {
 
   it('finishes the handoff even if the List does not report the reveal layout', async () => {
     const flight = stage(true);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(plan.sendFlightLayoutDeadline);
     expect(flight.hidesBubble(id)).toBe(false);
     await vi.advanceTimersByTimeAsync(48);
     expect(flight.pending()).toBeNull();
@@ -155,8 +154,9 @@ describe('the native send handoff', () => {
     const list = { ...view(async () => rect(0, 0, 390, 800)), scrollToEnd };
     flight.transcriptRef(list);
     flight.measureRow(id, 700);
-    flight.destination(id, view(async () => rect(65, 390, 300, 680)));
-    await vi.advanceTimersByTimeAsync(0);
+    // No destination layout arrives before the deadline, so the row is revealed in place.
+    await vi.advanceTimersByTimeAsync(plan.sendFlightLayoutDeadline);
+    expect(flight.naturalRevealed(id)).toBe(true);
     const marker = vi.fn<View['measure']>()
       .mockResolvedValueOnce(rect(0, 620, 1, 1))
       .mockResolvedValue(rect(0, 490, 1, 1));
