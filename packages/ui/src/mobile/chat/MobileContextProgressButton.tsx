@@ -13,7 +13,9 @@ import { scanContextTokenBaseline, buildSessionContextUsage } from '@/sync/conte
 
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/toast';
 import { UsageRingGrid } from '@/components/sections/usage/UsageRingGrid';
+import { MagpieQuotaRefreshButton, useMagpieQuotaRefreshAction } from '@/components/sections/usage/MagpieQuotaRefreshButton';
 import { SortableUsageItem, SortableUsageList, UsageProviderLogo } from '@/components/sections/usage/SortableUsageCards';
 import { preloadProviderLogos } from '@/hooks/useProviderLogo';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
@@ -21,6 +23,14 @@ import { useI18n } from '@/lib/i18n';
 import { formatWindowLabel, isUnlimitedOnly, quotaProviders } from '@/lib/quota';
 import { getDisplayModelName } from '@/lib/quota/model-families';
 import { tagWindowsWithAccount } from '@/lib/quota/accountGroups';
+import {
+  hasMultipleAccountSections,
+  isMagpieTargetRefreshing,
+  magpieRefreshKey,
+  resolveMagpieAccountTargetForWindows,
+  resolveMagpieRefreshTarget,
+  type MagpieRefreshTarget,
+} from '@/lib/quota/magpieRefresh';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { cn } from '@/lib/utils';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -34,7 +44,13 @@ import { useSessionContextUsage, useSessionMessages } from '@/sync/sync-context'
 import type { ProviderResult, QuotaProviderId, UsageWindow } from '@/types';
 
 import { ContextProgressIcon } from './ContextProgressIcon';
-import { remoteMobileGitOptions, remoteMobileQuotaOptions, remoteMobileQuotaSettingsOptions, remoteMobileMagpieOptions } from './remoteMobileMetadataQueries';
+import {
+  remoteMobileGitOptions,
+  remoteMobileQuotaOptions,
+  remoteMobileQuotaSettingsOptions,
+  remoteMobileMagpieOptions,
+  refreshRemoteMobileMagpieQuota,
+} from './remoteMobileMetadataQueries';
 import {
   buildMobileContextDisplay,
   getLatestUserMessageModel,
@@ -55,6 +71,7 @@ type MobileUsageLimitRow = {
 type MobileUsageProviderGroup = {
   providerId: QuotaProviderId;
   providerName: string;
+  result?: ProviderResult;
   rows: MobileUsageLimitRow[];
   status: string | null;
 };
@@ -80,7 +97,7 @@ function useMobileUsageGroups(quotaResults: ProviderResult[], dropdownProviderId
           const [label, window] = entries[0];
           rows.push({ key: `model-${modelName}-${label}`, label: formatWindowLabel(window.label ?? label), subtitle: getDisplayModelName(modelName), window });
         }
-        return { providerId: providerMeta.id, providerName: providerMeta.name, rows,
+        return { providerId: providerMeta.id, providerName: providerMeta.name, result, rows,
           status: !result.ok && result.error ? result.error : rows.length === 0 ? t('header.services.noRateLimitsReported') : null };
       })
       .filter((group) => !(group.status === null && isUnlimitedOnly(group.rows.map((row) => row.window))));
@@ -111,7 +128,9 @@ const MobileUsageLimits: React.FC<{
   timeFormatPreference: TimeFormatPreference;
   /** Only the local runtime saves the usage order; a remote host's popover shows its order as it is. */
   reorderable: boolean;
-}> = ({ groups, displayMode, isLoading, timeFormatPreference, reorderable }) => {
+  refreshingMagpieKeys: Record<string, boolean>;
+  onRefreshMagpieItem: (target: MagpieRefreshTarget) => void;
+}> = ({ groups, displayMode, isLoading, timeFormatPreference, reorderable, refreshingMagpieKeys, onRefreshMagpieItem }) => {
   const { t } = useI18n();
   const modeLabel = displayMode === 'remaining' ? t('header.services.remaining') : t('header.services.used');
 
@@ -134,7 +153,10 @@ const MobileUsageLimits: React.FC<{
 
       <div className="space-y-1.5">
         <SortableUsageList ids={groups.map((group) => group.providerId)} disabled={!reorderable}>
-        {groups.map((group) => (
+        {groups.map((group) => {
+          const multiAccount = hasMultipleAccountSections(group.rows.map((row) => row.window));
+          const cardRefreshTarget = !multiAccount && group.result ? resolveMagpieRefreshTarget(group.result) : null;
+          return (
           <SortableUsageItem key={group.providerId} id={group.providerId} className="min-w-0 rounded-xl bg-[var(--surface-muted)] p-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="size-4 shrink-0" />
@@ -145,6 +167,14 @@ const MobileUsageLimits: React.FC<{
                 <span className="min-w-0 max-w-[60%] truncate typography-micro text-muted-foreground">
                   {group.status}
                 </span>
+              ) : null}
+              {cardRefreshTarget ? (
+                <MagpieQuotaRefreshButton
+                  size="card"
+                  label={t('usageInsights.actions.refreshProvider', { provider: group.providerName })}
+                  refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, cardRefreshTarget)}
+                  onRefresh={() => onRefreshMagpieItem(cardRefreshTarget)}
+                />
               ) : null}
             </div>
             {group.rows.length > 0 ? (
@@ -159,13 +189,29 @@ const MobileUsageLimits: React.FC<{
                 }))}
                 displayMode={displayMode}
                 timeFormatPreference={timeFormatPreference}
+                renderSectionAction={multiAccount && group.result ? (section) => {
+                  const resolved = resolveMagpieAccountTargetForWindows(
+                    group.result,
+                    section.items.map((item) => item.window),
+                  );
+                  if (!resolved) return null;
+                  return (
+                    <MagpieQuotaRefreshButton
+                      size="account"
+                      label={t('usageInsights.actions.refreshAccount', { account: resolved.label })}
+                      refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, resolved.target)}
+                      onRefresh={() => onRefreshMagpieItem(resolved.target)}
+                    />
+                  );
+                } : undefined}
               />
             ) : null}
             {group.status && group.rows.length > 0 ? (
               <div className="mt-1.5 truncate typography-micro text-muted-foreground" title={group.status}>{group.status}</div>
             ) : null}
           </SortableUsageItem>
-        ))}
+          );
+        })}
         </SortableUsageList>
       </div>
     </div>
@@ -182,6 +228,8 @@ const SessionMetadataOverlay: React.FC<{
   isUsageLoading: boolean;
   timeFormatPreference: TimeFormatPreference;
   reorderable: boolean;
+  refreshingMagpieKeys: Record<string, boolean>;
+  onRefreshMagpieItem: (target: MagpieRefreshTarget) => void;
   error?: string;
   onRetry?: () => void;
 }> = ({
@@ -194,6 +242,8 @@ const SessionMetadataOverlay: React.FC<{
   isUsageLoading,
   timeFormatPreference,
   reorderable,
+  refreshingMagpieKeys,
+  onRefreshMagpieItem,
   error,
   onRetry,
 }) => {
@@ -281,6 +331,8 @@ const SessionMetadataOverlay: React.FC<{
             isLoading={isUsageLoading}
             timeFormatPreference={timeFormatPreference}
             reorderable={reorderable}
+            refreshingMagpieKeys={refreshingMagpieKeys}
+            onRefreshMagpieItem={onRefreshMagpieItem}
           />
           {error ? <div role="alert" className="px-2.5 py-2 typography-ui-label text-[var(--status-error)]">
             {error}
@@ -438,6 +490,10 @@ function LocalMobileContextProgressButton({
     : t('common.unavailable');
 
   const usageGroups = useMobileUsageGroups(quotaResults, dropdownProviderIds, selectedQuotaModels, providerOrder);
+  const { refreshingMagpieKeys, refreshItem: refreshLocalMagpieItem } = useMagpieQuotaRefreshAction();
+  const handleRefreshLocalMagpieItem = useEvent((target: MagpieRefreshTarget) => {
+    void refreshLocalMagpieItem(target);
+  });
 
   React.useEffect(() => {
     if (!open || usageGroups.length === 0) return;
@@ -476,6 +532,8 @@ function LocalMobileContextProgressButton({
         isUsageLoading={isQuotaLoading}
         timeFormatPreference={timeFormatPreference}
         reorderable
+        refreshingMagpieKeys={refreshingMagpieKeys}
+        onRefreshMagpieItem={handleRefreshLocalMagpieItem}
       />
     </>
   );
@@ -539,6 +597,23 @@ const RemoteMobileContextProgressButton = React.memo(function RemoteMobileContex
     if (visibleProviderIds.some((id) => id.startsWith('magpie:'))) void magpie.refetch();
     for (const query of quotaQueries) void query.refetch();
   });
+  const [remoteRefreshingKeys, setRemoteRefreshingKeys] = React.useState<Record<string, boolean>>({});
+  const handleRefreshRemoteMagpieItem = useEvent((target: MagpieRefreshTarget) => {
+    const key = magpieRefreshKey(target);
+    if (isMagpieTargetRefreshing(remoteRefreshingKeys, target)) return;
+    setRemoteRefreshingKeys((prev) => ({ ...prev, [key]: true }));
+    void refreshRemoteMobileMagpieQuota(entry, target).catch((cause) => {
+      if (cause instanceof DOMException && cause.name === 'AbortError') return;
+      toast.error(cause instanceof Error ? cause.message : String(cause));
+    }).finally(() => {
+      setRemoteRefreshingKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    });
+  });
   return <>
     <span className="inline-flex"><Button type="button" variant="mobileGlass" size="mobileIcon" aria-label={t('mobile.header.openMetadataAria')} aria-expanded={open} onClick={toggle}>
       <ContextProgressIcon percentage={display?.percentage ?? 0} pending={display?.pending} />
@@ -548,6 +623,8 @@ const RemoteMobileContextProgressButton = React.memo(function RemoteMobileContex
       usageGroups={groups} usageDisplayMode={settings.data?.displayMode ?? 'usage'}
       isUsageLoading={settings.isFetching || magpie.isFetching || quotaQueries.some((query) => query.isFetching)} timeFormatPreference={timeFormatPreference}
       reorderable={false}
+      refreshingMagpieKeys={remoteRefreshingKeys}
+      onRefreshMagpieItem={handleRefreshRemoteMagpieItem}
       error={error?.message} onRetry={retry} />
   </>;
 });

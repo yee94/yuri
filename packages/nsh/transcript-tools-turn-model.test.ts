@@ -18,7 +18,7 @@ describe('authoritative native turn identity and settle metadata', () => {
     expect(assistant.head.id).toBe('history-answer');
     expect(assistant.tail.id).toBe('history-final-answer');
     expect(assistant.turn).toMatchObject({ completionDisposition: 'normal', hasConfirmedFinalBody: true, durationMs: 4300 });
-    expect(nativeRowTurnPresentation(assistant, true)).toMatchObject({ header: true, footer: true, tps: '7.5 tok/s', duration: '4.3s' });
+    expect(nativeRowTurnPresentation(assistant, true)).toMatchObject({ header: true, footer: true, tps: '7.5 tok/s', duration: '4.3s', startedAt: 1000 });
     expect(nativeTurnPresentation(rows.slice(0, -1)).get('history-answer')).toEqual({ header: true, footer: false, tps: '', duration: '' });
   });
   it('projects persisted model/variant/agent without reading current session selections', () => {
@@ -35,7 +35,7 @@ describe('authoritative native turn identity and settle metadata', () => {
     ];
     const result = nativeTurnPresentation(rows);
     expect(result.get('z-step')).toEqual({ header: true, footer: false, tps: '', duration: '' });
-    expect(result.get('a-step')).toEqual({ header: false, footer: true, tps: '10.0 tok/s', duration: '4.3s' });
+    expect(result.get('a-step')).toEqual({ header: false, footer: true, tps: '10.0 tok/s', duration: '4.3s', startedAt: 1000 });
   });
   it('does not invent missing throughput clocks, elapsed start, or active footer', () => {
     const row = message({ id: 'a', type: 'assistant', modelID: 'one', tokens: { output: 10 }, time: { created: 10 } });

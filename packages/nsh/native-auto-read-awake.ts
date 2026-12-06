@@ -3,14 +3,13 @@ export type NativeAutoReadAwakeState = 'idle' | 'requesting' | 'held' | 'unsuppo
 /** Lifecycle coordinator only. The existing speech owner owns the native request and its revision fence. */
 export function createNativeAutoReadAwake(input: {
   awake: (enabled: boolean) => Promise<boolean>;
-  failed: () => void;
   changed: (state: NativeAutoReadAwakeState) => void;
 }) {
   let state: NativeAutoReadAwakeState = 'idle', desired = false, scope = '', generation = 0, disposed = false;
   const set = (next: NativeAutoReadAwakeState) => { state = next; if (!disposed) input.changed(next); };
   function failed(ticket: number) {
     if (disposed || ticket !== generation) return;
-    set('error'); input.failed();
+    set('error');
   }
   return {
     state: () => state,
@@ -24,7 +23,6 @@ export function createNativeAutoReadAwake(input: {
       void input.awake(true).then(held => {
         if (disposed || ticket !== generation) return;
         set(held ? 'held' : 'unsupported');
-        if (!held) input.failed();
       }).catch(() => failed(ticket));
     },
     async dispose() {

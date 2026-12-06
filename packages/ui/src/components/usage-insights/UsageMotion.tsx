@@ -165,6 +165,48 @@ export function UsageBarPlot({
   const lastIndex = buckets.length - 1;
   const inspected = activeIndex !== null ? buckets[activeIndex] ?? null : null;
   const stepLabelEvery = buckets.length <= 7 ? 1 : buckets.length <= 24 ? 4 : 5;
+  const slotsRef = React.useRef<HTMLDivElement | null>(null);
+  const scrubRef = React.useRef({ x: 0, y: 0, active: false, lastIndex: -1, suppressClickUntil: 0 });
+
+  const selectIndexAtClientX = (clientX: number) => {
+    const el = slotsRef.current;
+    if (!el || buckets.length === 0) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const idx = Math.max(0, Math.min(buckets.length - 1, Math.floor(((clientX - rect.left) / rect.width) * buckets.length)));
+    if (scrubRef.current.lastIndex !== idx) {
+      scrubRef.current.lastIndex = idx;
+      onActiveIndexChange(idx);
+    }
+  };
+
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    scrubRef.current.x = touch.clientX;
+    scrubRef.current.y = touch.clientY;
+    scrubRef.current.active = false;
+    scrubRef.current.lastIndex = activeIndex ?? -1;
+  };
+
+  const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (!scrubRef.current.active) {
+      const dx = Math.abs(touch.clientX - scrubRef.current.x);
+      const dy = Math.abs(touch.clientY - scrubRef.current.y);
+      if (dx <= 6 || dx <= dy) return;
+      scrubRef.current.active = true;
+    }
+    selectIndexAtClientX(touch.clientX);
+  };
+
+  const handleTouchEnd = () => {
+    if (scrubRef.current.active) {
+      scrubRef.current.active = false;
+      scrubRef.current.suppressClickUntil = performance.now() + 250;
+    }
+  };
 
   return (
     <div className="us-plot-wrap">
@@ -203,7 +245,14 @@ export function UsageBarPlot({
           <div className="us-gl" style={{ top: '50%' }}><span>{formatValue(maxVal / 2)}</span></div>
           <div className="us-gl" style={{ top: '100%' }}><span>0</span></div>
 
-          <div className="us-slots">
+          <div
+            ref={slotsRef}
+            className="us-slots"
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchEnd}
+          >
             {buckets.map((bucket, idx) => {
               const val = valueOf(bucket);
               const heightPct = Math.max(val > 0 ? 4 : 0, Math.round((val / scaleMax) * 100));
@@ -217,7 +266,10 @@ export function UsageBarPlot({
                   className={`us-slot${isNow ? ' is-now' : ''}${isSelected ? ' is-selected' : ''}`}
                   aria-label={`${bucket.label}: ${formatValue(readBucketValue(bucket, metric))}`}
                   onMouseEnter={() => onActiveIndexChange(idx)}
-                  onClick={() => onActiveIndexChange(isSelected ? null : idx)}
+                  onClick={() => {
+                    if (performance.now() < scrubRef.current.suppressClickUntil) return;
+                    onActiveIndexChange(isSelected ? null : idx);
+                  }}
                 >
                   {isGrouped ? (
                     <span

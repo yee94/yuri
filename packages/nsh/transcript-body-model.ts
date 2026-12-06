@@ -3,7 +3,7 @@ import type { Part } from '../ui/src/lib/opencode/v2-types';
 import { resolveActivityExpansionDisposition, resolveDefaultActivityExpanded, resolveTurnActivityPresentation } from '../ui/src/components/chat/lib/activityExpansion';
 import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { collectConsecutiveProcessTools, isProcessSuccessorPart, isProcessGroupActive, summarizeProcessTools, summarizeUsedToolDiffs } from '../ui/src/components/chat/message/parts/processToolGrouping';
-import { isProcessGroupTool, isSkillGroupTool, isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
+import { isProcessGroupTool, isSkillGroupTool, isToolPartActive, normalizeContextToolName } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { collectConsecutiveSkillTools, getSkillNameFromToolPart, summarizeSkillNames } from '../ui/src/components/chat/message/parts/skillToolGrouping';
 import { isTaskToolName } from '../ui/src/components/chat/message/parts/taskToolModel';
 import { projectTurnRecords } from '../ui/src/components/chat/lib/turns/projectTurnRecords';
@@ -16,7 +16,7 @@ import { splitTimelineRenderEntries } from '../ui/src/components/chat/lib/turns/
 import { activityTaskAvatarSeeds, slimActivityMessageIds } from '../ui/src/components/chat/message/parts/activityHeaderModel';
 import { projectionToolTime } from '../ui/src/sync/session-tool-content';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
-import { normalizeSessionProjectionMessage } from '../ui/src/sync/context-usage-projection';
+import { normalizeProjectionToolName, normalizeSessionProjectionMessage } from '../ui/src/sync/context-usage-projection';
 import { assistantReplyExcerpts } from './assistants-presentation';
 import { sameContactLocalDay } from '../ui/src/components/assistants/contactMessageTime';
 
@@ -167,7 +167,9 @@ function projectPart(message: Message, source: Row, index: number): NativeBodyPa
   else if (source.type === 'reasoning') projection = { ...source, ...base, type: 'reasoning', text: text(source.text) };
   else if (source.type === 'tool') {
     const state = record(source.state);
-    projection = { ...source, ...base, type: 'tool', callID: text(source.callID) || key, tool: text(source.name) || text(source.tool), state: { ...state, status: text(state.status), input: state.input, ...(source.time !== undefined ? { time: projectionToolTime(source.time) } : {}) }, metadata: record(source.metadata) };
+    const rawTool = text(source.name).trim() || text(source.tool).trim();
+    const toolName = normalizeContextToolName(rawTool) ? (normalizeProjectionToolName(rawTool) ?? rawTool) : 'tool';
+    projection = { ...source, ...base, type: 'tool', callID: text(source.callID) || key, tool: toolName, state: { ...state, status: text(state.status), input: state.input, ...(source.time !== undefined ? { time: projectionToolTime(source.time) } : {}) }, metadata: record(source.metadata) };
   } else if (source.type === 'file') projection = { ...source, ...base, type: 'file', mime: text(source.mime), url: text(source.url) || text(source.uri) };
   else projection = { ...source, ...base } as Part;
   return { key, messageID: message.id, source, projection };

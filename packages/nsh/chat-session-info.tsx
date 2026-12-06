@@ -8,6 +8,7 @@ import { chatHeaderContextRatio, createChatHeaderMetadata, type ChatHeaderMetada
 import { createHeaderQuotas, type HeaderQuotaSnapshot } from './chat-header-quota';
 import { NativeAgentAvatar } from './chat-identity';
 import { ChatSessionUsage } from './chat-session-usage';
+import { NativeTaskGlyph } from './chat-tasks';
 import { summarizeTasks, type NativeTask } from './chat-tasks-model';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -125,7 +126,7 @@ export function ChatSessionInfoSheet(props: {
         assigned = lane;
         children.set([]); worktree.set(null); remoteActive.set(null);
         childrenState.set('loading'); worktreeLoading.set(true); quota.set(emptyQuota);
-        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, read: lane.request,
+        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, read: lane.request, write: lane.request,
           current: authorized, changed: value => quota.set(value) }) : undefined;
       }
     });
@@ -212,9 +213,9 @@ export function ChatSessionInfoSheet(props: {
       <If when={tasks().length > 0}>
         <View class="rounded-2xl bg-muted px-3 py-2">
           <Text class="pb-1 text-sm font-semibold text-foreground">{t('chat.workStatus.todos.title')}</Text>
-          <Each of={tasks()} key={row => row.key}>{row => <View class="min-h-10 flex-row items-center gap-3 py-1">
-            <Icon name={row().status === 'completed' ? 'check' : row().status === 'in_progress' ? 'timer' : 'list-check-2'} size={16} color={token('muted-foreground')} />
-            <Text class="flex-1 text-sm text-foreground">{row().todo.content}</Text>
+          <Each of={tasks()} key={row => row.key}>{row => <View class="min-h-10 flex-row items-start gap-2.5 py-1.5">
+            <View style={{ paddingTop: 2 }}><NativeTaskGlyph status={row().status} size={14} animate={false} /></View>
+            <Text class={row().status === 'in_progress' ? 'flex-1 text-sm text-foreground' : row().status === 'completed' || row().status === 'cancelled' ? 'flex-1 text-sm text-muted-foreground line-through' : 'flex-1 text-sm text-muted-foreground'} style={{ numberOfLines: 3, opacity: row().status === 'completed' || row().status === 'cancelled' ? .6 : 1 }}>{row().todo.content}</Text>
           </View>}</Each>
         </View>
       </If>
@@ -245,7 +246,8 @@ export function ChatSessionInfoSheet(props: {
         <InfoRow testID="chat-info-context" icon="pie-chart" label={t('contextUsage.aria.label')} value={contextUsage()} detail={contextDetail()} />
       </View>
       <ChatSessionUsage snapshot={quota()} active={interactiveNow()}
-        onRefresh={() => interactiveNow() ? quotas?.refresh(true) ?? Promise.resolve() : Promise.resolve()} />
+        onRefresh={() => interactiveNow() ? quotas?.refresh(true) ?? Promise.resolve() : Promise.resolve()}
+        onRefreshMagpieItem={target => interactiveNow() ? quotas?.refreshMagpieItem(target) ?? Promise.resolve(false) : Promise.resolve(false)} />
     </Scroll>
   </NativeSheet>;
 }

@@ -80,6 +80,9 @@ public final class RelayTunnel {
         // Six preview TCP streams can return data and credit before the socket pump is scheduled.
         static Inbox remotePreview() { return new Inbox(16 * 1024 + 4, 1024, 1024 * 1024); }
 
+        // Initial WebRTC ready/offer/ICE candidates burst before fallback crosses the Relay.
+        static Inbox remoteDesktop() { return new Inbox(512 * 1024, 32, 1024 * 1024); }
+
         public synchronized void waitUntilOpen(long timeoutMs) throws RelayTunnelFailure {
             long deadline = System.currentTimeMillis() + timeoutMs;
             while (!opened && failure == null && closeCode == null) {
@@ -349,6 +352,7 @@ public final class RelayTunnel {
         ensureConnection(timeoutSeconds * 1000);
         final int id;
         final Inbox inbox;
+        final boolean guiNetwork = remoteScope != null || "/api/gui-network/ws".equals(path);
         synchronized (lock) {
             if (sockets.size() >= MAX_SOCKETS || pending.size() + sockets.size() >= MAX_STREAMS || nextStream > 0xffffffffL) {
                 throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
@@ -356,7 +360,8 @@ public final class RelayTunnel {
             id = (int) nextStream;
             nextStream += 2;
             if (sessionStream) inbox = Inbox.sessionStream();
-            else if (remoteScope != null) inbox = Inbox.remotePreview();
+            else if (guiNetwork) inbox = Inbox.remotePreview();
+            else if ("/api/remote-desktop/ws".equals(path)) inbox = Inbox.remoteDesktop();
             else inbox = new Inbox("/api/terminal/ws".equals(path) ? 1024 * 1024 : 512 * 1024);
             sockets.put(id, inbox);
         }
@@ -394,7 +399,7 @@ public final class RelayTunnel {
                 sendSocket(id, inbox, value, 8);
             },
             value -> {
-                if (!terminalPath && remoteScope == null) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+                if (!terminalPath && !guiNetwork) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
                 if (value.length > (terminalPath ? 1024 * 1024 : 16 * 1024 + 4)) {
                     throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
                 }

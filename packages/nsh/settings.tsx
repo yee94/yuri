@@ -335,7 +335,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
             returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch}
             autoCapitalize="none" autoCorrect={false} placeholder={t('settings.view.search.placeholder')} accessibilityLabel={t('settings.view.search.aria')} />
           <If when={hasQuery()}><Button testID="settings-search-clear" class="items-center justify-center rounded-full"
-            style={{ width: 22, height: 22, backgroundColor: settingsPalette().switchTrack }} hitSlop={8} accessibilityLabel={t('settings.view.search.clear')} onPress={clearSearch}>
+            style={{ width: 22, height: 22, backgroundColor: colorScheme() === 'dark' ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)' }} hitSlop={8} accessibilityLabel={t('settings.view.search.clear')} onPress={clearSearch}>
             <Icon name="close" size={12} color={settingsPalette().secondaryLabel} />
           </Button></If>
         </View></If>

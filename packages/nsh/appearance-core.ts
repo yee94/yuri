@@ -1,6 +1,7 @@
 import type { Theme } from '../ui/src/types/theme';
 import { getDefaultTheme, getThemeById } from '../ui/src/lib/theme/themes';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
+import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import { UI_FONT_OPTIONS, CODE_FONT_OPTIONS, DEFAULT_UI_FONT, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { MOBILE_SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey } from '../ui/src/lib/typography';
 import { agentAvatarThemeTokens } from '../ui/src/lib/agentAvatarPalette';
@@ -139,8 +140,10 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
     dark: nonempty(settings.darkThemeId) || (variant === 'dark' ? legacyID : undefined) || getDefaultTheme(true).metadata.id,
   };
   async function resolve(id: string, expected: 'light' | 'dark') {
-    const theme = await lookup(id);
-    if (!theme || theme.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
+    const resolved = await lookup(id);
+    if (!resolved || resolved.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
+    // Same primary-text brightness floor as Web's ThemeSystemContext/CSS generator.
+    const theme = withBaseTextFloor(resolved);
     const agentTokens = agentAvatarThemeTokens(theme.colors);
     if (Object.values(agentTokens).some(color => color.trim() !== color || !/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color))) throw new Error('Native Agent appearance requires hexadecimal semantic colors');
     return { tokens: nativeThemeTokens(theme), agentTokens, toolTokens: nativeToolThemeTokens(theme), contextUsageTokens: contextUsageThemeTokens(theme), theme };

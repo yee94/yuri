@@ -44,10 +44,17 @@ final class ResourceWebPreviewView extends FrameLayout {
         final Read read;
         final Diagnostic diagnostic;
         final ResourceLoopbackPreview loopback;
+        final boolean proxied;
 
         Prepared(ResourceWebPreviewScope scope, String owner, String entryPath,
                 ResourceWebPreviewScope.ResourceWebPreviewResponse initial,
                 Current current, Read read, Diagnostic diagnostic) {
+            this(scope, owner, entryPath, initial, current, read, diagnostic, false);
+        }
+
+        Prepared(ResourceWebPreviewScope scope, String owner, String entryPath,
+                ResourceWebPreviewScope.ResourceWebPreviewResponse initial,
+                Current current, Read read, Diagnostic diagnostic, boolean proxied) {
             this.scope = scope;
             this.owner = owner;
             this.entryPath = entryPath;
@@ -56,6 +63,7 @@ final class ResourceWebPreviewView extends FrameLayout {
             this.read = read;
             this.diagnostic = diagnostic;
             this.loopback = null;
+            this.proxied = proxied;
         }
 
         Prepared(ResourceLoopbackPreview loopback, Diagnostic diagnostic) {
@@ -67,6 +75,7 @@ final class ResourceWebPreviewView extends FrameLayout {
             this.read = null;
             this.diagnostic = diagnostic;
             this.loopback = loopback;
+            this.proxied = false;
         }
     }
 
@@ -101,7 +110,8 @@ final class ResourceWebPreviewView extends FrameLayout {
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setMixedContentMode(prepared.proxied
+                ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         created.setBackgroundColor(Color.WHITE);
         created.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -112,7 +122,9 @@ final class ResourceWebPreviewView extends FrameLayout {
                 boolean permitted = !stopped && prepared.current.current() && "GET".equals(request.getMethod())
                         && (logicalRoute(url) != null
                                 || (!request.isForMainFrame() && (url.equals("about:blank") || url.equals("about:srcdoc")
-                                        || url.startsWith("blob:") || GuiPluginPreviewScope.externalHttps(url))));
+                                        || url.startsWith("blob:")
+                                        || (prepared.proxied ? GuiPluginPreviewScope.proxiedHttpOrHttps(url)
+                                                : GuiPluginPreviewScope.externalHttps(url)))));
                 prepared.diagnostic.report("navigation.policy", permitted ? null : "invalid", permitted ? null : 0);
                 return !permitted;
             }
@@ -175,7 +187,9 @@ final class ResourceWebPreviewView extends FrameLayout {
         String url = request.getUrl().toString();
         String route = logicalRoute(url);
         if (route == null) {
-            if (!request.isForMainFrame() && GuiPluginPreviewScope.externalHttps(url)) return null;
+            if (!request.isForMainFrame()
+                    && (prepared.proxied ? GuiPluginPreviewScope.proxiedHttpOrHttps(url)
+                            : GuiPluginPreviewScope.externalHttps(url))) return null;
             return reject("scheme.admission", "invalid");
         }
         requests += 1;
@@ -202,7 +216,7 @@ final class ResourceWebPreviewView extends FrameLayout {
             }
             bytes += response.data.length;
             prepared.diagnostic.report("response.deliver", null, null);
-            Map<String, String> headers = response.webHeaders(true);
+            Map<String, String> headers = response.webHeaders(true, prepared.proxied);
             String mime = response.mime.split(";", 2)[0].trim();
             WebResourceResponse result = new WebResourceResponse(
                     mime.isEmpty() ? "application/octet-stream" : mime,

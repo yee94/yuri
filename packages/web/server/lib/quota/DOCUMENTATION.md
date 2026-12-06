@@ -36,7 +36,11 @@ These provider IDs are currently dispatchable via `fetchQuotaForProvider(provide
 
 ## Magpie aggregate source
 
-`magpie.js` owns `GET /api/quota/magpie?directory=...`; `refresh=1` requests a vendor refresh.
+`magpie.js` owns `GET /api/quota/magpie?directory=...` (`refresh=1` requests an aggregate vendor refresh)
+and `POST /api/quota/magpie/refresh` (`{ sourceId, provider, user?, directory? }`), which refreshes a
+single discovered Magpie card or account via upstream `POST /v1/magpie/quotas/refresh?provider=...&user=...`
+and then reads only `GET /v1/magpie/quotas?kept=1` to return that matched provider/account slice without
+refreshing unrelated sources, providers, or accounts.
 The host reads the active OpenCode service's location-scoped `config.get()` documents and selected
 credentials. Configured `providers.*.settings.baseURL` values are candidates, regardless of their names
 or ports. GET of the normalized versioned base must identify `name: magpie` and advertise
@@ -67,7 +71,11 @@ Discovery runs at most four candidates concurrently and deduplicates URL plus cr
 one request. Every gateway yields one aggregate read, not one read per account/provider.
 
 Each upstream provider gets a namespaced `magpie:<source>:<provider>` result, independent of built-ins.
-`usage.accounts` retains separate account windows, errors and reading timestamps. `usage.windows`
+`usage.accounts` retains separate account windows, errors, reading timestamps, and an optional
+`manualRefresh: true` flag when upstream Magpie marks the reading as manual/on-demand (`readWhenAsked`,
+`readDeferred`, or a `not read yet:` deferred notice — e.g. `agy-tui`, `agy-cli`, and deferred Claude
+accounts). Only `manualRefresh: true` items expose single-item manual refresh buttons in Yuri UI so
+ordinary auto-refreshed providers stay uncluttered. `usage.windows`
 is the account-keyed projection for existing header/mobile/tray consumers. Compact surfaces display
 `window.label` rather than the account-bearing key; account detail remains on the full Usage page.
 The known ZCode gift-plan sign-in hint is retained only in account details: upstream serializes

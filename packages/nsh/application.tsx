@@ -36,7 +36,6 @@ import {
   retentionController,
   settingsCallbacks,
   showChat,
-  voiceSettingsBridge,
   type Route,
 } from './app-navigation';
 import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from './appearance';
@@ -90,6 +89,7 @@ import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-
 import { ProjectsSearchPage } from './projects-search';
 import { onQuestionDelegateEvent } from './question-delegate';
 import { NativeRemoteDesktopPage } from './remote-desktop';
+import type { RemoteDesktopOrientation } from './remote-desktop-geometry';
 import { ResourceFilesPage, ResourcePreviewPage, SessionResourceSheet } from './resource-navigation';
 import { ContactAttachmentPreview } from './resources';
 import { resourcePath, resourceWithin } from './resources-model';
@@ -109,7 +109,7 @@ import {
   SetupTourDetailRoutePage,
   SetupTourRoutePage,
 } from './setup-tour-surface';
-import { invalidateNativeSpeechSettings } from './speech';
+import { invalidateNativeVoiceSettings } from './voice-settings';
 import {
   app,
   awaitNotificationCatalogReady,
@@ -286,12 +286,18 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     const operation = captureHostOperation();
     return operation.current() ? operation.scope : null;
   };
+  const appsHostKey = () => {
+    const connection = app.connection();
+    return connection && homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1
+      ? JSON.stringify([connection.id, connection.url, connection.authorizationID]) : null;
+  };
   const appsActive = () => homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1 && lifecycle() === 'active';
   const appsSource = props.guiApps ?? (platform.os === 'ios' || platform.os === 'android' ? createNativeGuiAppsSource(appsScope, appsActive) : undefined);
   const guiApps = appsSource && createGuiAppsController({
     source: appsSource,
     scope: appsScope,
     active: appsActive,
+    hostKey: appsHostKey,
   });
 
   cleanup(keymap.bind('mod+p', () => untracked(() => {
@@ -413,10 +419,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   observeRuntime(() => {
     void run(refresh, { retry: refresh, current: () => true });
   }, (event, scope) => {
-    if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') {
-      voiceSettingsBridge.invalidate();
-      invalidateNativeSpeechSettings();
-    }
+    if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') invalidateNativeVoiceSettings();
     notifications.onEvent(event, scope);
     onQuestionDelegateEvent(event);
     iosLiveActivity.onEvent(event);
@@ -492,7 +495,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     project: (route, ctx) => <ProjectDetail project={route.project} initialCreateWorktree={route.createWorktree} {...projectsNavigation} active={ctx.active} />,
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', remote }); }} />,
     'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
-    'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={false} statusBar={{ hidden: true, foreground: 'light' }} class="flex-1" style={{ backgroundColor: '#000000' }}><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} /></NavPage>,
+    'remote-desktop': (_route, ctx) => <RemoteDesktopRoute scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} />,
     'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => nav.push({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
@@ -567,6 +570,32 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
         );
       }}</Each>
     </View>
+  );
+}
+
+function RemoteDesktopRoute(props: { scopeKey: string; active: boolean; onClose: () => void }) {
+  const orientation = signal<RemoteDesktopOrientation | undefined>(undefined);
+  const supportedOrientations = () => {
+    const value = orientation();
+    return value ? [value] : undefined;
+  };
+  return (
+    <NavPage
+      title=""
+      headerVisible={false}
+      statusBar={{ hidden: true, foreground: 'light' }}
+      ios={{ supportedOrientations: supportedOrientations() }}
+      android={{ supportedOrientations: supportedOrientations() }}
+      class="flex-1"
+      style={{ backgroundColor: '#000000' }}
+    >
+      <NativeRemoteDesktopPage
+        scopeKey={props.scopeKey}
+        active={props.active}
+        onOrientationChange={value => orientation.set(value)}
+        onClose={props.onClose}
+      />
+    </NavPage>
   );
 }
 

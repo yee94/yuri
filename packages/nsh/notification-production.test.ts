@@ -66,7 +66,8 @@ it('keeps permission gating and native suppression in the actual production path
   expect(ui).toContain('(!status() && !props.enabled)'); expect(ui).toContain('!notificationAuthorized(status()!)');
   expect(ui).toContain('finally { if (alive && turn === actionTurn) { busy.set(false); props.onBusyChange?.(false); } }');
   expect(ui).toContain('<SettingsRow separated layout="stacked">');
-  expect(controls).toContain('border-foreground/12 bg-foreground/10');
+  expect(controls).toContain("const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';");
+  expect(controls).not.toContain('border-foreground/12 bg-foreground/10');
   expect(controls).toContain('export const settingsActionCompact');
   expect(swift).toContain('test || (enabled && !active)');
   expect(swift).toContain('if let configuration { onConfigure?(configuration) }');

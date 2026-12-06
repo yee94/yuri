@@ -343,6 +343,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
               url.scheme == connection.url.scheme, url.host == connection.url.host, url.port == connection.url.port else { throw NativeFailure.message("无效的 Host API 路径") }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        if method == "POST", decoded == "/api/quota/magpie/refresh" {
+            request.timeoutInterval = 40
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if connection.relay != nil, method == "GET", decoded.range(of: #"^/api/session/[^/]+/message$"#, options: .regularExpression) != nil {
             request.setValue("compact-tool-output-v1", forHTTPHeaderField: "X-Yuri-Message-Projection")

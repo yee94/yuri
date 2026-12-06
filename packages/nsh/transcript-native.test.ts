@@ -78,7 +78,7 @@ test('transcript fixture authorizes the exact historical TPS through the real ro
   const { host, sync, snapshot, error } = appearanceFixture();
   const history = messagesFrom(host.call('runtime.request', { path: '/api/session/ses_1/message?', method: 'GET' }).body, false).messages;
   const footer = nativeTurnPresentation(history).get('history-final-answer')!;
-  expect(footer).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s' });
+  expect(footer).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s', startedAt: 1000 });
   expect(nativeAssistantTps(footer.tps, snapshot()?.showAssistantTps)).toBeUndefined();
   await sync.refresh();
   expect(nativeAssistantTps(footer.tps, snapshot()?.showAssistantTps), error()).toBe('7.5 tok/s');
@@ -104,7 +104,7 @@ test.each([false, true])('transcript fixture keeps TPS=%s authority and historic
     expect(session).toMatchObject({ model: { id: 'current-other', providerID: 'fixture', variant: 'low' }, agent: 'plan' });
     expect(nativeTurnHeaderMessage(row, { active: true, composer: { providerId: 'fixture', modelId: 'current-other' }, agent: 'plan' }))
       .toMatchObject({ modelID: 'gpt-6.1-sol', providerID: 'fixture', variant: 'high', agent: 'build' });
-    expect(nativeTurnPresentation(history).get('history-final-answer')).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s' });
+    expect(nativeTurnPresentation(history).get('history-final-answer')).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s', startedAt: 1000 });
     expect(JSON.stringify(history)).toBe(original);
     expect(messagesFrom(h.host.call('runtime.request', { path: historyPath, method: 'GET' }).body, false).messages).toEqual(history);
   };
@@ -264,6 +264,13 @@ test('production turn identity and footer use historical model/agent/variant/tim
     'await app.waitFor("text:7.5 tok/s");',
     'expect(app.texts()).toContain("7.5 tok/s");',
     'expect(app.texts()).toContain("4.3s");',
+    'const start = new Date(1000);',
+    'const startTime = [start.getHours(), start.getMinutes()].map(value => String(value).padStart(2, "0")).join(":");',
+    'await app.press("id:history-time-history-final-answer");',
+    'await app.waitFor(`text:${startTime}`);',
+    'expect(app.texts()).not.toContain("4.3s");',
+    'await app.press("id:history-time-history-final-answer");',
+    'await app.waitFor("text:4.3s");',
     'expect(app.shows("id:appearance-feedback")).toBe(false);',
     'expect(app.texts()).not.toContain("Copy message");',
     'expect(app.texts()).not.toContain("Fork from here");',

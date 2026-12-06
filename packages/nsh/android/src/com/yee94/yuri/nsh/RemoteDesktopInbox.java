@@ -38,7 +38,10 @@ public final class RemoteDesktopInbox {
     public synchronized Object receive(long timeoutMillis) throws RemoteDesktopFailure, InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMillis;
         while (true) {
-            if (failure != null) throw RemoteDesktopFailure.of("connection_failed");
+            if (failure != null) {
+                if (failure instanceof RemoteDesktopFailure) throw (RemoteDesktopFailure) failure;
+                throw RemoteDesktopFailure.of("connection_failed");
+            }
             if (!queue.isEmpty()) {
                 Object value = queue.removeFirst();
                 bytes -= size(value);

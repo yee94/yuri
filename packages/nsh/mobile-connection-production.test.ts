@@ -26,10 +26,14 @@ function fixture(readScan: () => Promise<string>) {
   const welcomeError = cell<string | null>(null);
   const pendingPasswordTarget = cell<unknown>(null);
   const scanConnecting = cell<{ label: string | null } | null>(null);
+  let generation = 1;
+  const connection = cell<{ id: string } | null>(null);
+  const suspend = () => { generation++; };
   const scan = runInNewContext(production, {
     nav: { routes: () => routes, push: (route: { kind: string }) => routes.push(route), popToRoot: () => routes.splice(1) },
     canScanQr: () => true,
-    epoch: () => 1,
+    epoch: () => generation,
+    app: { connection },
     welcomeScanInFlight: false,
     welcomeBusy: cell(false),
     welcomeError,
@@ -48,8 +52,20 @@ function fixture(readScan: () => Promise<string>) {
     scanConnectingLabel,
     report,
   }) as (options?: { fromConnectedHome: boolean }) => Promise<void>;
-  return { scan, routes, connect, load, refresh, report, welcomeError, pendingPasswordTarget, scanConnecting };
+  return { scan, routes, connect, load, refresh, report, welcomeError, pendingPasswordTarget, scanConnecting, suspend, connection };
 }
+
+it('connects after the camera permission prompt suspended the runtime mid-scan', async () => {
+  const f = fixture(async () => { f.suspend(); return 'yuri://connect?v=2&p=fixture'; });
+  await f.scan();
+  expect(f.connect).toHaveBeenCalledTimes(1);
+});
+
+it('does not use a scan result after the selected connection changed', async () => {
+  const f = fixture(async () => { f.connection.set({ id: 'other' }); return 'yuri://connect?v=2&p=fixture'; });
+  await f.scan();
+  expect(f.connect).not.toHaveBeenCalled();
+});
 
 it.each([
   ['yuri://connect?v=2&p=fixture', { pairingLink: 'yuri://connect?v=2&p=fixture', url: '' }],

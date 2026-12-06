@@ -11,11 +11,11 @@ import { inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { createProjectsDeletes } from './projects-delete';
 import { createProjectsAttention } from './projects-attention';
 import { createNativeHistoryFooterController } from './history-footer-controller';
-import { createChatChromeState, createNativeChatChrome } from './chat-chrome';
+import { createChatChromeState, createComposerOutsideTap, createNativeChatChrome } from './chat-chrome';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createNativeHistoryScroll } from './history-scroll';
 import { createDeviceChatPreferences } from './settings-preferences-device-core';
-import { createSpeechController, retrySpeechSettingsRead } from './speech-core';
+import { createSpeechController, retrySpeechSettingsRead, speechSettings } from './speech-core';
 import { createAttachmentPick } from './attachment-pick';
 import { attachmentFrom } from './attachments';
 import { sameRuntimeScope } from './runtime-scope';
@@ -304,26 +304,70 @@ describe('application stable display and replaceable operation owners (no engine
   it('audio replaces its controller after confirmed foreground; a retained controller cannot start speech', async () => {
     const h = setup(), operations = h.createPageOperations(), calls: Array<{ name: string; body: Record<string, unknown> }> = [];
     const native = async (name: string, body: Record<string, unknown>) => { calls.push({ name, body }); if (name === 'speech.prepare') return { visible: true, provider: 'browser', mode: 'raw' }; return {}; };
-    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, sameRuntimeScope, native, owners: 0, knownSettings: undefined, host: { on: () => () => {} } });
-    const audio = make({ current: operations.displayCurrent, operation: operations.operation }); await flush();
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, native, owners: 0, host: { on: () => () => {} } });
+    const audio = make({ current: operations.displayCurrent, operation: operations.operation, settings: () => undefined }); await flush();
     const old = audio.capture(); expect(old).toBeDefined();
+    expect(calls).toHaveLength(0);
+    expect(await old.play('first', 'Read this.')).toBe('completed');
     h.background(); expect(audio.capture()).toBeUndefined(); h.foreground(); expect(audio.capture()).toBeUndefined();
     h.confirm(); await flush(); const fresh = audio.capture(); expect(fresh).not.toBe(old);
     const count = calls.length; expect(await old.play('old', 'Do not dispatch')).toBe('cancelled'); expect(calls).toHaveLength(count);
+    expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(1);
+    expect(await fresh.play('current', 'Read this.')).toBe('completed');
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(2);
   });
 
+  it('shares one settings read, keeps the confirmed voice options after a failed refresh, and fences the old Host', async () => {
+    vi.useFakeTimers();
+    const h = setup(), snapshot = h.signal(undefined), revision = h.signal(0);
+    const read = createReadSWR(() => h.app.runtimeScope()?.lease);
+    const ports = { ...h, snapshot, revision, read, sameRuntimeScope, record: model.record, retrySpeechSettingsRead, speechSettings };
+    const observe = production('voice-settings.ts', 'observeNativeVoiceSettings', ports);
+    const invalidate = production('voice-settings.ts', 'invalidateNativeVoiceSettings', ports);
+    h.respond(() => ({ dictationEnabled: true, sttProvider: 'local', showMessageTTSButtons: true, voiceProvider: 'browser', ttsInputMode: 'raw' }));
+    const first = observe(h.app.runtimeScope), second = observe(h.app.runtimeScope);
+    await flush();
+    expect(h.accepted).toHaveLength(1);
+    expect(first()).toMatchObject({ dictation: 'local', playback: { visible: true, provider: 'browser', mode: 'raw' } });
+    expect(second()).toBe(first());
+
+    const retained = first();
+    h.respond(() => { throw new Error('settings unavailable'); });
+    invalidate();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(first()).toBe(retained);
+    expect(h.accepted).toHaveLength(3);
+
+    const late = deferred<unknown>();
+    h.respond(() => late.promise);
+    invalidate();
+    h.respond(() => ({ dictationEnabled: false, sttProvider: 'local', showMessageTTSButtons: false, voiceProvider: 'browser', ttsInputMode: 'final' }));
+    h.switchHost('B');
+    expect(first()).toBeUndefined();
+    late.resolve({ dictationEnabled: true, sttProvider: 'volcengine' });
+    await flush();
+    expect(first()).toMatchObject({ dictation: null, playback: { visible: false, mode: 'final' }, scope: { hostID: 'B' } });
+    expect(h.accepted.map(call => call.lease)).toEqual(['lease-a', 'lease-a', 'lease-a', 'lease-a', 'lease-b']);
+  });
+
   it.each([
-    ['cancelled', false],
-    ['speech_unavailable', true],
-  ])('a prepare rejected with %s presents a voice failure only when the user can act on it', async (code, presented) => {
+    ['manual', 'speech_unavailable', 'failed', [['chat.messageBody.tts.failed']]],
+    ['auto-read', 'speech_unavailable', 'failed', []],
+    ['manual', 'cancelled', 'cancelled', []],
+  ])('handles a %s request when on-demand prepare rejects with %s', async (source, code, result, notices) => {
     const h = setup(), operations = h.createPageOperations(), onError = vi.fn();
-    const native = async (name: string) => { if (name === 'speech.prepare') throw new Error(code); return {}; };
-    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, sameRuntimeScope, native, owners: 0, knownSettings: undefined, host: { on: () => () => {} } });
-    make({ current: operations.displayCurrent, operation: operations.operation, onError });
-    // The settings read retries once 400ms after its first failure.
-    await new Promise(resolve => setTimeout(resolve, 700));
-    expect(onError.mock.calls).toEqual(presented ? [['voice.status.error']] : []);
+    const native = vi.fn(async (name: string) => {
+      if (name === 'speech.prepare') throw new Error(code);
+      return {};
+    });
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, native, owners: 0, host: { on: () => () => {} } });
+    const settings = { visible: true, provider: 'browser', mode: 'raw' };
+    const audio = make({ current: operations.displayCurrent, operation: operations.operation, settings: () => settings, onError });
+    await flush();
+    expect(audio.state()).toMatchObject({ status: 'unloaded', settings });
+    expect(native).not.toHaveBeenCalled();
+    expect(await audio.play('reply', 'Read this.', false, source)).toBe(result);
+    expect(onError.mock.calls).toEqual(notices);
   });
 
   it.each(['session', 'assistant'] as const)('actual %s Chat assembly retains Chat/window/List ref and UI choices while retiring an attachment and dictation continuation', async kind => {
@@ -371,16 +415,7 @@ describe('application stable display and replaceable operation owners (no engine
     const initialFacts = { authority: 'successful-history', scope: { hostID: 'A', generation: 1, owner: 1, historyGeneration: 0, targetKind: kind, targetID: route.target.id, directory: '/neutral' }, more: true, historyError: '', boundaryMissing: false, repairPending: false, hasGap: false, readError: '', resolved: true };
     const createChat = vi.fn((_target, options) => { beforeFlush = options.beforeHistoryPresentationFlush; beforeFlush!(initialFacts); return chat; });
     const nav = { routes: h.signal([route]), push: vi.fn(), setRoutes: vi.fn(), pop: vi.fn() };
-    const voiceSettingsRevision = h.signal(0);
-    let dictationSnapshot: unknown = { scope: h.app.runtimeScope(), provider: 'local' };
     let voiceOwnerSerial = 0;
-    const voiceSettingsBridge = {
-      revision: voiceSettingsRevision,
-      read: createReadSWR(() => 'test-voice'),
-      getDictationSnapshot: () => dictationSnapshot,
-      setDictationSnapshot: (next: unknown) => { dictationSnapshot = next; },
-      nextOwnerID: () => ++voiceOwnerSerial,
-    };
     const loadModule = (file: string, modules: Record<string, unknown>, extra = '') => {
       const code = readFileSync(path.join(root, file), 'utf8') + extra;
       const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
@@ -448,7 +483,7 @@ describe('application stable display and replaceable operation owners (no engine
     const voiceModule = loadModule('chat-voice-controller.ts', {
       nsh: nshMock,
       'nsh/mobile': { Haptics: { impact: () => {} } },
-      './app-navigation': { nav, displayedRoute: (next: unknown) => next, retainedChatRoute: () => route, voiceSettingsBridge },
+      './app-navigation': { nav, displayedRoute: (next: unknown) => next, retainedChatRoute: () => route },
       './attachment-pick': { createAttachmentPick },
       './chat-hold-to-talk': {
         createChatHoldToTalk: (options: { start: typeof holdStart }) => {
@@ -463,7 +498,7 @@ describe('application stable display and replaceable operation owners (no engine
       './runtime-scope': { sameRuntimeScope },
       './settings-voice-recognition': { createSettingsVoiceRecognitionAdapter: async () => ({ start: adapterStart, dispose: async () => {} }) },
       './speech': { createNativeSpeech: speechFactory, createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, visible: () => false, onScroll: () => {}, onTouchStart: () => {}, onTouchEnd: () => {} }) },
-      './speech-core': { retrySpeechSettingsRead },
+      './voice-settings': { observeNativeVoiceSettings: (scope: () => unknown) => () => scope() ? { dictation: 'local' } : undefined, nextVoiceRecognitionOwner: () => ++voiceOwnerSerial },
       './state': { ...h, reportOwnedError: vi.fn(), run: async (work: () => Promise<unknown>) => work() },
     });
     const make = production('chat-page.tsx', 'Chat', {
@@ -474,10 +509,10 @@ describe('application stable display and replaceable operation owners (no engine
       ...scrollModule,
       ...dispatchModule,
       ...voiceModule,
-      createChat, createSessionOwnershipIndex, getWorkspacePaths,
+      createChat, createComposerOutsideTap, createSessionOwnershipIndex, getWorkspacePaths,
       createContactCardBranches: () => ({}),
       EMPTY_COMPOSER_QUOTES: [],
-      createSessionReplyMotion: () => ({ active: () => false, holding: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
+      createSessionReplyMotion: () => ({ active: () => false, bindable: () => false, holding: () => false, distance: () => 0, claim: () => {}, hold: () => () => {}, scrolled: () => {}, dragStart: () => {}, dragEnd: () => {}, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeRetainedState: () => (_key: string, create: () => unknown) => create(),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),

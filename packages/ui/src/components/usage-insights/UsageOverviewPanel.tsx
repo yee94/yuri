@@ -86,24 +86,67 @@ function ActivityHeatmapCard({
 }): React.ReactElement {
   const { t, locale } = useI18n();
   const cardRef = React.useRef<HTMLElement | null>(null);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const scrubRef = React.useRef({ x: 0, y: 0, active: false, canScrub: false, lastDate: '' });
   const [hover, setHover] = React.useState<{ cell: UsageAnalyticsHeatmapCell; x: number; y: number } | null>(null);
 
   const weeks = React.useMemo(() => {
     const all = buildHeatmapWeeks(cells);
     return isIos ? all.slice(-IOS_HEATMAP_WEEKS) : all;
   }, [cells, isIos]);
+  const cellByDate = React.useMemo(() => {
+    const map = new Map<string, UsageAnalyticsHeatmapCell>();
+    for (const cell of cells) map.set(cell.date, cell);
+    return map;
+  }, [cells]);
   const monthFormatter = React.useMemo(
     () => new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' }),
     [locale],
   );
-  const showCell = (event: React.SyntheticEvent<HTMLElement>, cell: UsageAnalyticsHeatmapCell) => {
+  const showCellElement = (target: HTMLElement, cell: UsageAnalyticsHeatmapCell) => {
     const card = cardRef.current;
     if (!card) return;
     const cardRect = card.getBoundingClientRect();
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
     const half = 92;
     const x = Math.max(half, Math.min(cardRect.width - half, rect.left - cardRect.left + rect.width / 2));
     setHover({ cell, x, y: rect.top - cardRect.top - 8 });
+  };
+  const showCell = (event: React.SyntheticEvent<HTMLElement>, cell: UsageAnalyticsHeatmapCell) => {
+    showCellElement(event.currentTarget, cell);
+  };
+  const scrubAtPoint = (clientX: number, clientY: number) => {
+    const hit = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-hm-date]');
+    const date = hit?.dataset.hmDate;
+    if (!hit || !date || date === scrubRef.current.lastDate) return;
+    const cell = cellByDate.get(date);
+    if (!cell) return;
+    scrubRef.current.lastDate = date;
+    showCellElement(hit, cell);
+  };
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const scrollEl = scrollRef.current;
+    scrubRef.current.x = touch.clientX;
+    scrubRef.current.y = touch.clientY;
+    scrubRef.current.active = false;
+    scrubRef.current.canScrub = !scrollEl || scrollEl.scrollWidth <= scrollEl.clientWidth + 2;
+    scrubRef.current.lastDate = hover?.cell.date ?? '';
+  };
+  const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (!scrubRef.current.canScrub || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (!scrubRef.current.active) {
+      const dx = Math.abs(touch.clientX - scrubRef.current.x);
+      const dy = Math.abs(touch.clientY - scrubRef.current.y);
+      if (dx <= 6 || dx <= dy) return;
+      scrubRef.current.active = true;
+    }
+    scrubAtPoint(touch.clientX, touch.clientY);
+  };
+  const handleTouchEnd = () => {
+    scrubRef.current.active = false;
   };
   const peak = React.useMemo(() => {
     let best: UsageAnalyticsHeatmapCell | null = null;
@@ -142,11 +185,15 @@ function ActivityHeatmapCard({
         </div>
       </header>
 
-      <div className="us-hm-scroll" onScroll={() => setHover(null)}>
+      <div ref={scrollRef} className="us-hm-scroll" onScroll={() => setHover(null)}>
         <div
           className="us-hm-grid"
           style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
           onMouseLeave={() => setHover(null)}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
         >
           {weeks.map((week, weekIdx) => {
             const monthStart = weekIdx < weeks.length - 2 ? week.find((cell) => cell?.date.endsWith('-01')) : undefined;
@@ -156,6 +203,7 @@ function ActivityHeatmapCard({
                   <button
                     key={cell.date}
                     type="button"
+                    data-hm-date={cell.date}
                     className={`us-hm-cell us-hm-l${cell.level}${hover?.cell.date === cell.date ? ' is-active' : ''}`}
                     aria-label={`${cell.date}: ${formatCompactNumber(cell.totalTokens)} ${t('usageInsights.units.tokens')}`}
                     onMouseEnter={(event) => showCell(event, cell)}

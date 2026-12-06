@@ -8,16 +8,16 @@ export function createHost(player) {
   return { call(name, input) {
     if (name === 'runtime.request' && input.path === '/api/voice/settings') {
       if (++settingsReads === 1) return { status: 503, body: {} };
-      return { status: 200, body: { sttProvider: 'local', dictationEnabled: true } };
+      return { status: 200, body: { sttProvider: 'openai-compatible', dictationEnabled: true } };
     }
     if (name === 'speech.prepare') return { provider: 'browser', mode: 'final', visible: false };
     if (name === 'speech.stop' || name === 'speech.release') return true;
-    if (name === 'voiceRecognition.capabilities') return { providers: ['local'], maximumSeconds: 60, maximumBytes: 1920000 };
+    if (name === 'voiceRecognition.capabilities') return { providers: ['openai-compatible'], maximumSeconds: 60, maximumBytes: 1920000, streaming: true };
     if (name === 'voiceRecognition.start') {
-      if (capture || input.provider !== 'local' || input.expectedHost?.hostID !== 'fixture') throw new Error('invalid fixture capture');
+      if (capture || input.provider !== 'openai-compatible' || input.streaming !== true || input.expectedHost?.hostID !== 'fixture') throw new Error('invalid fixture capture');
       capture = { owner: input.owner, revision: input.revision };
       player.hostEvent('voiceRecognition.partial', { ...capture, text: '先总结' });
-      return { ...capture, provider: 'local' };
+      return { ...capture, provider: input.provider };
     }
     if (name === 'voiceRecognition.finish') {
       if (capture?.owner !== input.owner || capture.revision !== input.revision) throw new Error('invalid fixture finish');

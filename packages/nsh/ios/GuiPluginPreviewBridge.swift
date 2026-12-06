@@ -96,7 +96,11 @@ struct GuiPluginAppCatalog {
     let json: [String: Any]
 
     init(_ args: [String: Any], intent: GuiPluginPreviewIntent) throws {
-        guard intent.isCatalog, Set(args.keys) == ["name", "expectedHost", "apps", "enabledPluginCount"], args["name"] as? String == "catalog",
+        let keysSet = Set(args.keys)
+        guard intent.isCatalog,
+              keysSet == ["name", "expectedHost", "apps", "enabledPluginCount"]
+                || keysSet == ["name", "expectedHost", "apps", "enabledPluginCount", "fileExtensions"],
+              args["name"] as? String == "catalog",
               try RuntimeHostScope(args["expectedHost"]) == intent.expectedHost,
               let apps = args["apps"] as? [[String: Any]], !intent.inventoryOnly || apps.isEmpty,
               let count = args["enabledPluginCount"] as? NSNumber, CFGetTypeID(count) != CFBooleanGetTypeID(),
@@ -112,7 +116,20 @@ struct GuiPluginAppCatalog {
             plugins.insert(Data(plugin.utf8))
         }
         guard plugins.count <= enabled else { throw GuiPluginPreviewFailure.invalid }
-        json = ["apps": apps, "enabledPluginCount": enabled]
+        var result: [String: Any] = ["apps": apps, "enabledPluginCount": enabled]
+        if let rawExtensions = args["fileExtensions"] {
+            guard let extensions = rawExtensions as? [String], extensions.count <= 512,
+                  !intent.inventoryOnly || extensions.isEmpty,
+                  extensions.isEmpty || enabled > 0 else { throw GuiPluginPreviewFailure.invalid }
+            var seen = Set<String>()
+            for ext in extensions {
+                guard ext.utf16.count <= 128,
+                      ext.range(of: "^[a-z0-9][a-z0-9_+-]{0,63}(\\.[a-z0-9][a-z0-9_+-]{0,63})*$", options: .regularExpression) != nil,
+                      seen.insert(ext).inserted else { throw GuiPluginPreviewFailure.invalid }
+            }
+            result["fileExtensions"] = extensions
+        }
+        json = result
     }
 
     static func pluginID(for key: String) throws -> String {
@@ -1310,10 +1327,8 @@ import Network
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
         let web = WKWebView(frame: .zero, configuration: configuration); self.web = web
-        if intent.kind == .file {
-            edgesForExtendedLayout = [.bottom]
-            web.scrollView.contentInsetAdjustmentBehavior = .never
-        }
+        edgesForExtendedLayout = [.bottom]
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         web.navigationDelegate = self; web.uiDelegate = self; view = web
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(back))
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.onClose?() })

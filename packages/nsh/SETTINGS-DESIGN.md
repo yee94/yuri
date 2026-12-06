@@ -17,13 +17,13 @@
 
 | 场景 | 呈现 | 入口 |
 | --- | --- | --- |
-| 少量互斥选项（Auto／WebSocket／SSE、主题模式、Keymap） | 下沉轨道 + 选中凹起滑块，选中字重 600；占满行宽的版本等分选项宽度 | `settingsSegmentedTrack` / `settingsSegmentedOption` / `settingsSegmentedText`，`SettingsSwitch` 使用同一组 |
+| 少量互斥选项（Auto／WebSocket／SSE、主题模式、Keymap） | 下沉轨道（带 `0.5pt` 内敛细边）+ 选中凸起按钮滑块（带立体细边：iOS 叠加投影，Android 用深色顶高光／底阴影边与静态柔光替代模糊投影），选中字重 600；占满行宽的版本等分选项宽度 | `settingsSegmentedTrack` / `settingsSegmentedOption` / `settingsSegmentedText`，`SettingsSwitch` 使用同一组 |
 | 纯文字单选列表（Diff 布局） | 整行可点，右端强调色对勾，未选中留空位不挪动文字；行间用内缩细分隔线 | `SettingsCheckMark` |
 | 带示意图的选项（聊天渲染模式） | 选项是整行 `flush` 行：标题 + 右端选中圆标，下方示意图为无边框下沉填充；选中项的示意线条染强调色 | `SettingsSelectionMark`、`palette.inset` / `insetLine` / `accentLine` |
 
-搜索框、状态胶囊、分段控件和选中圆标沿用原有的浅色／深色配色。浅色分段选中滑块为白色，深色为原有中性灰。
+搜索框、状态胶囊、分段控件和选中圆标沿用固定的浅色／深色中性配色。浅色分段轨道为半透明灰、选中滑块为白色；深色分段轨道为下沉暗槽（`rgba(0, 0, 0, 0.34)`）、选中滑块为抬升中性亮层（`rgba(255, 255, 255, 0.18)`），在所有深色主题卡片上都保持「暗槽 < 卡片 < 亮按钮」的三层立体层次。
 
-按压、聚焦和选中状态都不额外加描边。设置页内所有操作按钮（`settingsAction` / 紧凑胶囊 `settingsActionCompact`、关于页操作、半浮层关闭钮及非液态玻璃圆形操作回退）统一使用在浅／深色设置卡片上均清晰可辨的中性胶囊填充与细轮廓（`bg-foreground/10 border border-foreground/12`，正文 `text-sm font-medium`）；多按钮行或整行操作区使用 `layout="stacked"` 避免在窄屏下被行内列裁切。
+按压、聚焦和选中状态都不额外加描边。设置页内所有操作按钮（`settingsAction` / 紧凑胶囊 `settingsActionCompact`、关于页操作、半浮层关闭钮及非液态玻璃圆形操作回退）统一使用与分段控件轨道相同的固定 iOS 灰填充（浅色 `rgb(120 120 128 / .14)`、深色 `rgb(118 118 128 / .28)`，按压降低不透明度，无描边，正文 `text-sm font-medium`），不跟随主题：主题卡片底色可能等于 `secondary`，用它会让按钮与卡片同色；多按钮行或整行操作区使用 `layout="stacked"` 避免在窄屏下被行内列裁切。
 
 iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 倍移动基线计算。行最小高度以 `52 × sqrt(padding / 100)` 计算，iOS 再乘 1.06。
 
@@ -58,7 +58,7 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 ## 用量与套餐页（`usage-insights.tsx`）
 
 - Android 用量页采用紧凑字号，继续响应系统字体缩放。用量 Tab 的画布和滚动层延伸至透明状态栏下方，顶栏负责安全区留白和滚动渐隐。
-- 「用量统计」收敛为三张卡：花费主卡（卡内 24时/7天/30天/90天 范围、渐变堆叠柱图与服务商比例色带，点柱查看单时段，Token 明细默认收起）、全年活跃热力图（服务端 371 天 `heatmap` 一屏画在单个 `Canvas` 上，可切换放大横滑，点按任意一天显示当天花费与会话）、消耗分布（服务商/模型/项目切换即 `groupBy`，行首为 `usage-brand-mark.tsx` 的品牌原色图标，点行筛选）。品牌图标放在中性底的 Squircle 上并保留原生配色（Claude 橙色星芒、OpenAI/Codex 黑白花结随主题、Gemini 蓝、DeepSeek 蓝鲸、Kimi 黑底），消耗分布、筛选面板与套餐卡共用；未收录的服务商回退到单色 `HeaderProviderLogo`。
+- 「用量统计」收敛为三张卡：花费主卡（卡内 24时/7天/30天/90天 范围、渐变堆叠柱图与服务商比例色带，点柱查看单时段，Token 明细默认收起）、全年活跃热力图（服务端 371 天 `heatmap` 在 `Canvas` 上绘制，全览只取窄屏放得下的最近若干周（约 11pt 点径，单张网格不拆段），可切换放大横滑看全年，点按任意一天显示当天花费与会话）、消耗分布（服务商/模型/项目切换即 `groupBy`，行首为 `usage-brand-mark.tsx` 的品牌原色图标，点行筛选）。品牌图标放在中性底的 Squircle 上并保留原生配色（Claude 橙色星芒、OpenAI/Codex 黑白花结随主题、Gemini 蓝、DeepSeek 蓝鲸、Kimi 黑底），消耗分布、筛选面板与套餐卡共用；未收录的服务商回退到单色 `HeaderProviderLogo`。
 - 币种与服务商/项目筛选收进右上角「币种与筛选」`NativeSheet`。币种由 `usage-currency.ts` 统一持有：默认随语言（中文为人民币），用户选择与语言默认不同时写入 `Storage`（`yuri.mobile.usageCurrency`）并同时作用于本页和底部 `UsageDockBar` 的金额。
 - 数据缓存优先：`usage-insights-cache.ts` 按 Host 身份在设备上保存最近几组统计结果（按请求参数区分）和套餐额度。进入页面、切换范围或筛选时，先显示保存的结果，再后台向 Host 重新请求；只有完全没有缓存时才显示加载圈。底部用量球启动时预读同一份缓存，没有新数据前先显示上次的今日花费。
 - 「套餐额度」保留原有计量条、节奏与模型额度明细，仅升级卡片材质，并改用上述品牌原色图标。额度窗口的时间进度画成刻度条上的一根竖线标记，不再在下方另画一条细线（会被误认成滚动条），脚注使用 NSH 专用的 `usageInsights.limits.footnoteMarker`，Web 原文案不变。

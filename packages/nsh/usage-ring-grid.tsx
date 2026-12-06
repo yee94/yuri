@@ -1,7 +1,9 @@
-import { colorScheme, Image, Text, token, View } from 'nsh';
+import { colorScheme, Image, reduceMotion, Text, token, View } from 'nsh';
+import { Button } from 'nsh/base';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import type { UsageWindow } from '../ui/src/types/quota';
+import { Icon } from './Icon';
 import {
   buildUsageRingSections,
   MOBILE_MAX_RINGS,
@@ -9,6 +11,7 @@ import {
   usageRingResetSummary,
   usageRingSvgDataUri,
   type UsageRingInput,
+  type UsageRingSection,
 } from './usage-ring-core';
 
 export function UsageRingGrid(props: {
@@ -21,6 +24,10 @@ export function UsageRingGrid(props: {
   now?: number;
   testIDPrefix?: string;
   layout?: 'chat-header';
+  canRefreshSection?: (section: UsageRingSection) => boolean;
+  isSectionRefreshing?: (section: UsageRingSection) => boolean;
+  sectionRefreshLabel?: (section: UsageRingSection) => string;
+  onRefreshSection?: (section: UsageRingSection) => void;
 }) {
   const sections = () => buildUsageRingSections(props.items, props.displayMode, props.maxRings ?? MOBILE_MAX_RINGS);
   const chatHeader = () => props.layout === 'chat-header';
@@ -44,9 +51,25 @@ export function UsageRingGrid(props: {
               style={{ display: chatHeader() && !section().heading && !resetLine() && !section().rings.length ? 'none' : 'flex' }}>
               <View class={chatHeader() ? 'flex-1 min-w-0 gap-1.5' : 'flex-1 min-w-0 gap-1'}>
                 <If when={!!section().heading}>
-                  <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>
-                    {section().heading}
-                  </Text>
+                  <View class="flex-row items-center gap-1" style={{ minWidth: 0 }}>
+                    <Text class="text-xs text-foreground" style={{ flexShrink: 1, numberOfLines: 1 }}>
+                      {section().heading}
+                    </Text>
+                    <If when={!!props.onRefreshSection && (props.canRefreshSection?.(section()) ?? false)}>
+                      <Button
+                        testID={props.testIDPrefix ? `${props.testIDPrefix}-refresh-${sectionIndex()}` : undefined}
+                        class="items-center justify-center rounded-full active:bg-accent disabled:opacity-45"
+                        style={{ width: 22, height: 22, flexShrink: 0 }}
+                        disabled={props.isSectionRefreshing?.(section()) ?? false}
+                        accessibilityLabel={props.sectionRefreshLabel?.(section()) ?? section().heading ?? ''}
+                        onPress={() => props.onRefreshSection?.(section())}
+                      >
+                        <View class={(props.isSectionRefreshing?.(section()) ?? false) && !reduceMotion() ? 'animate-spin' : undefined}>
+                          <Icon name={(props.isSectionRefreshing?.(section()) ?? false) ? 'loader-4' : 'refresh'} size={12.5} color={token('muted-foreground')} />
+                        </View>
+                      </Button>
+                    </If>
+                  </View>
                 </If>
                 <If when={!!resetLine()}>
                   <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2, ...(chatHeader() ? { fontSize: 11.2, lineHeight: 15.4 } : {}) }}>{resetLine()}</Text>

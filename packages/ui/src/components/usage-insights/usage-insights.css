@@ -396,6 +396,11 @@
 .yuri-usage .us-qc-account + .us-qc-account { border-top: 1px solid var(--sep); padding-top: 16px; }
 .yuri-usage .us-qc-account-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 11.5px; color: var(--l2); overflow-wrap: anywhere; }
 .yuri-usage .us-qc-account-heading h4 { margin: 0; color: var(--l1); font-size: 13px; font-weight: 650; }
+.yuri-usage .us-qc-refresh-btn { flex-shrink: 0; width: 28px; height: 28px; min-width: 28px; min-height: 28px; border-radius: 999px; border: 0; background: var(--fill); color: var(--l2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background 150ms ease, color 150ms ease, transform 140ms ease, opacity 150ms ease; }
+.yuri-usage .us-qc-refresh-btn:hover:not(:disabled) { background: var(--fill2); color: var(--l1); }
+.yuri-usage .us-qc-refresh-btn:active:not(:disabled) { transform: scale(0.94); }
+.yuri-usage .us-qc-refresh-btn:disabled { opacity: 0.45; cursor: default; }
+.yuri-usage .us-qc-refresh-btn.is-compact { margin-left: auto; width: 24px; height: 24px; min-width: 24px; min-height: 24px; }
 .yuri-usage .us-qc-error { min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--crit-bg); color: var(--crit); font-size: 12px; }
 .yuri-usage .us-qc-idle { min-width: 0; padding: 14px 12px; border-radius: 10px; border: 0.5px dashed var(--sep); color: var(--l3); font-size: 12px; text-align: center; }
 .yuri-usage .us-qw { min-width: 0; }

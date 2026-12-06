@@ -23,29 +23,44 @@ test('suffix keeps the compound extension', async () => {
   expect(guiFileSuffix('/w/Makefile')).toBeUndefined();
 });
 
-test('answers are tri-state per Host, flip when the registry changes its answer, and persist', async () => {
+test('whitelist defaults to false when unloaded, matches only whitelisted extensions per Host, and supports removal', async () => {
   const hints = await import('./gui-file-hints');
-  expect(hints.guiFileHint('host-a', '/w/kf.eficy')).toBeUndefined();
-  hints.recordGuiFile('host-a', '/w/kf.eficy', true);
-  hints.recordGuiFile('host-a', '/w/i18n.ts', false);
-  expect(hints.guiFileHint('host-a', '/w/other.eficy')).toBe('gui');
-  expect(hints.guiFileHint('host-a', '/w/app.ts')).toBe('source');
-  expect(hints.guiFileHint('host-b', '/w/other.eficy')).toBeUndefined();
-  // A newly installed plugin claiming .ts flips the remembered answer.
-  hints.recordGuiFile('host-a', '/w/app.ts', true);
-  expect(hints.guiFileHint('host-a', '/w/i18n.ts')).toBe('gui');
+  // Unloaded Host: every file goes directly to Yuri native preview.
+  expect(hints.guiFileWhitelisted('host-a', '/w/main.swift')).toBe(false);
+  expect(hints.guiFileWhitelisted('host-a', '/w/kf.eficy')).toBe(false);
+
+  hints.setGuiFileWhitelist('host-a', ['.Eficy', 'report.json', '../bad']);
+  expect(hints.guiFileWhitelisted('host-a', '/w/kf.eficy')).toBe(true);
+  expect(hints.guiFileWhitelisted('host-a', '/w/nested.card.EFICY')).toBe(true);
+  expect(hints.guiFileWhitelisted('host-a', '/w/a.report.json')).toBe(true);
+  expect(hints.guiFileWhitelisted('host-a', '/w/main.swift')).toBe(false);
+  expect(hints.guiFileWhitelisted('host-a', '/w/.eficy')).toBe(false);
+  expect(hints.guiFileWhitelisted('host-b', '/w/kf.eficy')).toBe(false);
   await flush();
-  expect(JSON.parse(stored.get('gui-file-hints-v2:host-a')!)).toEqual({ eficy: 'gui', ts: 'gui' });
+  expect(JSON.parse(stored.get('gui-file-whitelist-v1:host-a')!)).toEqual(['eficy', 'report.json']);
+
+  // An authoritative registry miss removes the stale extension from the Host whitelist.
+  hints.removeGuiFileFromWhitelist('host-a', '/w/kf.eficy');
+  expect(hints.guiFileWhitelisted('host-a', '/w/other.eficy')).toBe(false);
+  expect(hints.guiFileWhitelisted('host-a', '/w/a.report.json')).toBe(true);
+  await flush();
+  expect(JSON.parse(stored.get('gui-file-whitelist-v1:host-a')!)).toEqual(['report.json']);
 });
 
-test('a persisted answer loads for a cold start without overriding a newer in-run answer', async () => {
-  stored.set('gui-file-hints-v2:host-c', JSON.stringify({ 'report.json': 'gui', ts: 'source', bad: 'x' }));
+test('persisted whitelist loads on cold start without overriding a newer authoritative preload', async () => {
+  stored.set('gui-file-whitelist-v1:host-c', JSON.stringify(['eficy', 'bad/ext']));
+  stored.set('gui-file-whitelist-v1:host-d', JSON.stringify(['eficy']));
   const hints = await import('./gui-file-hints');
-  hints.recordGuiFile('host-c', '/w/a.ts', true);
-  hints.primeGuiFileHints('host-c'); await flush();
-  expect(hints.guiFileHint('host-c', '/w/x.report.json')).toBe('gui');
-  expect(hints.guiFileHint('host-c', '/w/a.ts')).toBe('gui');
-  expect(hints.guiFileHint('host-c', '/w/x.bad')).toBeUndefined();
+
+  hints.primeGuiFileWhitelist('host-c');
   await flush();
-  expect(JSON.parse(stored.get('gui-file-hints-v2:host-c')!)).toEqual({ 'report.json': 'gui', ts: 'gui' });
+  expect(hints.guiFileWhitelisted('host-c', '/w/a.eficy')).toBe(true);
+  expect(hints.guiFileWhitelisted('host-c', '/w/main.swift')).toBe(false);
+
+  // Authoritative preload during this run beats stale persisted storage and seed calls.
+  hints.setGuiFileWhitelist('host-d', []);
+  hints.seedGuiFileWhitelist('host-d', ['eficy']);
+  hints.primeGuiFileWhitelist('host-d');
+  await flush();
+  expect(hints.guiFileWhitelisted('host-d', '/w/a.eficy')).toBe(false);
 });

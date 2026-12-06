@@ -83,7 +83,7 @@ import Foundation
             let socket = FakeSocket(); socket.failFinal = self.failStreamOnce; self.failStreamOnce = false; self.sockets.append(socket); return socket.socket()
         }, isCurrent: { self.current })
     }
-    func start(_ revision: Int = 1) async throws { _ = try await core.start(owner: "fixture", revision: revision, provider: provider, expectedHost: expectedHost) }
+    func start(_ revision: Int = 1, streaming: Bool = false) async throws { _ = try await core.start(owner: "fixture", revision: revision, provider: provider, expectedHost: expectedHost, streaming: streaming) }
     func cancel(_ revision: Int = 1) { try! core.cancel(owner: "fixture", revision: revision) }
 }
 
@@ -126,7 +126,8 @@ import Foundation
         do { _ = try await replay.core.finish(owner: "fixture", revision: 1); preconditionFailure() } catch {}
         let replayed = try await replay.core.finish(owner: "fixture", revision: 1)
         precondition(replayed == "recognized" && replay.sockets.count == 2 && replay.sockets.allSatisfy { $0.chunks == [pcm] && $0.closed } && replay.audio.starts == 1); replay.cancel()
-        let silence = Fixture(); silence.provider = "local"; try await silence.start(); silence.sockets[0].text = ""
+        let silence = Fixture(); silence.provider = "local"; try await silence.start()
+        try await eventually { !silence.sockets.isEmpty }; silence.sockets[0].text = ""
         let silentText = try await silence.core.finish(owner: "fixture", revision: 1)
         precondition(silentText == "" && silence.audio.stops == 1); silence.cancel()
 
@@ -145,11 +146,41 @@ import Foundation
         precondition(permission.audio.starts == 0)
 
         let opening = Fixture(); opening.provider = "volcengine"; opening.delayOpen = true
-        let pendingOpen = Task { try await opening.start() }
-        while opening.openWait == nil { await Task.yield() }
+        try await opening.start(streaming: true)
+        try await eventually { opening.openWait != nil }
+        precondition(opening.audio.starts == 1, "The microphone must already be recording while the speech connection opens")
         opening.cancel(); let late = FakeSocket(); opening.openWait?.resume(returning: late.socket()); opening.openWait = nil
-        do { try await pendingOpen.value; preconditionFailure() } catch {}
-        precondition(late.closed && opening.audio.starts == 0)
+        try await eventually { late.closed }
+        precondition(late.closed && opening.audio.cancels == 1)
+
+        let stoppedDuringOpen = Fixture(); stoppedDuringOpen.provider = "local"; stoppedDuringOpen.delayOpen = true
+        try await stoppedDuringOpen.start(streaming: true)
+        try await eventually { stoppedDuringOpen.openWait != nil }
+        let stopped = Task { try await stoppedDuringOpen.core.finish(owner: "fixture", revision: 1) }
+        try await eventually { stoppedDuringOpen.audio.stops == 1 }
+        let stoppedSocket = FakeSocket()
+        stoppedDuringOpen.openWait?.resume(returning: stoppedSocket.socket()); stoppedDuringOpen.openWait = nil
+        let stoppedText = try await stopped.value
+        precondition(stoppedText == "recognized" && stoppedSocket.chunks == [pcm]); stoppedDuringOpen.cancel()
+
+        let failedOpen = Fixture(); failedOpen.provider = "local"; failedOpen.delayOpen = true
+        try await failedOpen.start(streaming: true)
+        try await eventually { failedOpen.openWait != nil }
+        failedOpen.openWait?.resume(throwing: VoiceRecognitionFailure.transport); failedOpen.openWait = nil
+        try await eventually { failedOpen.invalidations == 1 }
+        precondition(failedOpen.audio.starts == 1 && failedOpen.audio.cancels == 1 && failedOpen.uploads.isEmpty)
+
+        let compatible = Fixture(); compatible.delayOpen = true
+        _ = try await compatible.core.start(["owner": "fixture", "revision": 1, "provider": compatible.provider,
+            "expectedHost": compatible.expectedHost.publicValue, "streaming": true])
+        try await eventually { compatible.openWait != nil }
+        precondition(compatible.audio.starts == 1)
+        let compatibleSocket = FakeSocket()
+        compatible.openWait?.resume(returning: compatibleSocket.socket()); compatible.openWait = nil
+        try await eventually { compatible.partials == ["live partial"] }
+        let compatibleText = try await compatible.core.finish(owner: "fixture", revision: 1)
+        precondition(compatibleText == "recognized" && compatibleSocket.chunks == [pcm] && compatible.uploads.isEmpty)
+        compatible.cancel()
 
         let lateResult = Fixture(); lateResult.delayFile = true; try await lateResult.start()
         let finishing = Task { try await lateResult.core.finish(owner: "fixture", revision: 1) }

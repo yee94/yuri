@@ -1,4 +1,5 @@
-import { Image, lifecycle, platform, reduceMotion, Shader, token, View } from 'nsh';
+import { cleanup, computed, createMotion, effect, Image, lifecycle, platform, reduceMotion, Shader, signal, token, View } from 'nsh';
+import { androidMotionInFlight } from './glass-surface';
 import { t } from './i18n';
 
 // Match the two drifting radial masks and the 11pt grid in Web's image-loading.css.
@@ -44,21 +45,63 @@ fn shade(uv: vec2f) -> vec4f {
   return vec4f(color, alpha);
 }`;
 
-function androidDotPattern() {
+function androidDotPattern(width: number, height: number) {
   const dot = String(token('muted-foreground'));
   return 'data:image/svg+xml,' + encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 88 88"><defs><pattern id="d" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="5.5" cy="5.5" r="1.05" fill="${dot}" fill-opacity="0.28"/></pattern></defs><rect width="88" height="88" fill="url(#d)"/></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><pattern id="d" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="5.5" cy="5.5" r="1.05" fill="${dot}" fill-opacity="0.28"/></pattern></defs><rect width="${width}" height="${height}" fill="url(#d)"/></svg>`,
   );
 }
 
+// One highlight blob baked into a static bitmap; motion only cross-fades layers on the native thread.
+function androidLitDots(width: number, height: number, cx: number, cy: number) {
+  const lit = String(token('foreground'));
+  const radius = Math.hypot(width * .7, height * .6) * .3;
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><pattern id="d" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="5.5" cy="5.5" r="1.1" fill="${lit}"/></pattern><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${cx * width}" cy="${cy * height}" r="${radius}"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient><mask id="m"><rect width="${width}" height="${height}" fill="url(#g)"/></mask></defs><rect width="${width}" height="${height}" fill="url(#d)" mask="url(#m)"/></svg>`,
+  );
+}
+
+function AndroidLoadingDots() {
+  const size = signal({ width: 0, height: 0 });
+  const breath = createMotion({ initial: { opacity: 1 } });
+  const first = createMotion({ initial: { opacity: 1 } });
+  const second = createMotion({ initial: { opacity: 0 } });
+  effect(() => {
+    if (lifecycle() !== 'active' || reduceMotion() || androidMotionInFlight() || size().width <= 0) {
+      breath.stop(); first.stop(); second.stop();
+      breath.opacity.set(1); first.opacity.set(1); second.opacity.set(0);
+      return;
+    }
+    void breath.play({ keyframes: [{ offset: 0, opacity: .55 }, { offset: .5, opacity: 1 }, { offset: 1, opacity: .55 }], duration: 1900, iterations: 'infinite', easing: 'easeInOut' });
+    void first.play({ keyframes: [{ offset: 0, opacity: 1 }, { offset: .5, opacity: 0 }, { offset: 1, opacity: 1 }], duration: 4200, iterations: 'infinite', easing: 'easeInOut' });
+    void second.play({ keyframes: [{ offset: 0, opacity: 0 }, { offset: .5, opacity: 1 }, { offset: 1, opacity: 0 }], duration: 4200, iterations: 'infinite', easing: 'easeInOut' });
+    return () => { breath.stop(); first.stop(); second.stop(); };
+  });
+  cleanup(() => { breath.stop(); first.stop(); second.stop(); });
+  const dots = computed(() => {
+    const { width, height } = size();
+    return width > 0 && height > 0 ? { base: androidDotPattern(width, height), first: androidLitDots(width, height, .41, .4), second: androidLitDots(width, height, .6, .6) } : null;
+  });
+  const fill = { position: 'absolute' as const, left: 0, top: 0, width: '100%' as const, height: '100%' as const };
+  return <View testID="image-loading-placeholder" role="progressbar" accessible accessibilityLabel={t('chat.fileAttachment.image.loading')}
+    class="absolute inset-0 bg-muted overflow-hidden" style={{ pointerEvents: 'none' }}
+    onLayout={event => {
+      const width = Math.round(event.bounds.size.width), height = Math.round(event.bounds.size.height);
+      if (width !== size().width || height !== size().height) size.set({ width, height });
+    }}>
+    <If when={dots()}>{value => <>
+      <Image accessible={false} src={value().base} fadeDuration={0} style={fill} />
+      <View style={{ ...fill, opacity: breath.opacity }}>
+        <View style={{ ...fill, opacity: first.opacity }}><Image accessible={false} src={value().first} fadeDuration={0} style={fill} /></View>
+        <View style={{ ...fill, opacity: second.opacity }}><Image accessible={false} src={value().second} fadeDuration={0} style={fill} /></View>
+      </View>
+    </>}</If>
+  </View>;
+}
+
 export function NativeImageLoadingPlaceholder() {
-  if (platform.os === 'android') {
-    // Avoid per-frame wgpu shader CPU readback and Bitmap texture upload on Android.
-    return <View testID="image-loading-placeholder" role="progressbar" accessible accessibilityLabel={t('chat.fileAttachment.image.loading')}
-      class="absolute inset-0 bg-muted overflow-hidden" style={{ pointerEvents: 'none' }}>
-      <Image accessible={false} src={androidDotPattern()} fadeDuration={0} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-    </View>;
-  }
+  // Avoid per-frame wgpu shader CPU readback and Bitmap texture upload on Android.
+  if (platform.os === 'android') return <AndroidLoadingDots />;
   return <Shader testID="image-loading-placeholder" role="progressbar" accessible accessibilityLabel={t('chat.fileAttachment.image.loading')}
     source={dots} paused={lifecycle() !== 'active' || reduceMotion()}
     uniforms={{ foreground: token('foreground'), mutedForeground: token('muted-foreground'), reduced: reduceMotion() ? 1 : 0 }}

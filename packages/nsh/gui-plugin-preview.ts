@@ -5,7 +5,7 @@ export type GuiPluginPreviewIntent = { kind?: 'file'; sessionId?: string; direct
 type GuiAppsIntent = { kind: 'catalog'; inventoryOnly: boolean; directory?: string } | { kind: 'page'; key: string; directory?: string };
 export type GuiPluginDocumentIntent = GuiPluginPreviewIntent | GuiAppsIntent;
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
-type GuiAppCatalog = { apps: readonly GuiApp[]; enabledPluginCount: number };
+type GuiAppCatalog = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] };
 export type GuiAppsOwner = {
   list(signal: AbortSignal): Promise<GuiAppCatalog>;
   open(key: string): Promise<void>;
@@ -32,6 +32,7 @@ export type GuiPluginPreviewHost = {
   mountPanel(key: string, element: HTMLElement, actions?: HTMLElement): () => void;
   setPage?(key: string): void;
   mountPage?(key: string, element: HTMLElement): () => void;
+  fileExtensions?(): readonly string[];
   dispose(): void;
 };
 type InventoryEntry = { id: string; features: { gui: boolean }; state: { status: string } };
@@ -65,8 +66,12 @@ function pagePluginId(key: unknown): string | undefined {
     && JSON.stringify(identity) === key) return identity[0];
 }
 
+const fileExtensionPattern = /^[a-z0-9][a-z0-9_+-]{0,63}(?:\.[a-z0-9][a-z0-9_+-]{0,63})*$/;
+
 export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
-  if (!record(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'apps') || !Object.hasOwn(value, 'enabledPluginCount') || !Array.isArray(value.apps)
+  if (!record(value) || !Object.hasOwn(value, 'apps') || !Object.hasOwn(value, 'enabledPluginCount')
+    || Object.keys(value).some(key => !['apps', 'enabledPluginCount', 'fileExtensions'].includes(key))
+    || !Array.isArray(value.apps)
     || typeof value.enabledPluginCount !== 'number' || !Number.isSafeInteger(value.enabledPluginCount) || value.enabledPluginCount < 0) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
   const seen = new Set<string>(), plugins = new Set<string>();
   const apps = value.apps.map((app: unknown) => {
@@ -77,7 +82,19 @@ export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
     return Object.freeze({ key: app.key, pluginId: app.pluginId, title: app.title, ...(typeof app.icon === 'string' ? { icon: app.icon } : {}) });
   });
   if (plugins.size > value.enabledPluginCount) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
-  return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: value.enabledPluginCount });
+  let fileExtensions: readonly string[] | undefined;
+  if (Object.hasOwn(value, 'fileExtensions')) {
+    if (!Array.isArray(value.fileExtensions) || value.fileExtensions.length > 512) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
+    const seenExt = new Set<string>();
+    const list = value.fileExtensions.map((item: unknown) => {
+      if (typeof item !== 'string' || item.length > 128 || !fileExtensionPattern.test(item) || seenExt.has(item)) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
+      seenExt.add(item);
+      return item;
+    });
+    if (list.length > 0 && value.enabledPluginCount === 0) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
+    fileExtensions = Object.freeze(list);
+  }
+  return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: value.enabledPluginCount, ...(fileExtensions ? { fileExtensions } : {}) });
 }
 
 /** No suffix table: only the current Host's real LinkHandler/Panel registry decides. */
@@ -262,7 +279,8 @@ export function createGuiPluginPreview(input: {
     const snapshot = input.host.getSnapshot();
     if (failure || snapshot.plugins.some(plugin => plugin.status === 'failed') || !snapshot.pages) throw new Error('GUI_PLUGIN_UNAVAILABLE');
     const apps = snapshot.pages.map(({ key, pluginId, title, icon }) => ({ key, pluginId, title, ...(icon === undefined ? {} : { icon }) }));
-    return readGuiAppCatalog({ apps, enabledPluginCount });
+    const fileExtensions = input.host.fileExtensions?.();
+    return readGuiAppCatalog({ apps, enabledPluginCount, ...(fileExtensions && fileExtensions.length > 0 ? { fileExtensions } : {}) });
   }
   publish();
   return {
@@ -408,7 +426,7 @@ export function bindGuiAppsOwner(input: {
     const intent: GuiAppsIntent = { kind: 'catalog', inventoryOnly, ...workspace };
     readGuiPluginDocumentIntent(intent);
     const result = await run(intent, readGuiAppCatalog, signal);
-    if (!result || inventoryOnly && result.apps.length) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
+    if (!result || inventoryOnly && (result.apps.length || (result.fileExtensions?.length ?? 0) > 0)) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
     return result;
   };
   return {

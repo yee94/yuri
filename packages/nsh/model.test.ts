@@ -28,6 +28,18 @@ describe('native protocol projections', () => {
     expect(applySessionContent(ended, event('session.tool.called'))).toBe(ended);
     expect(applySessionContent(ended, event('session.tool.input.delta', { delta: 'late' }))).toBe(ended);
   });
+  it('matches existing tools by callID and backfills name if input.started arrives after a nameless tool event', () => {
+    const event = (type: string, body = {}, created = 100): RuntimeEvent => ({ key: 'chat', type, directory: '/repo', created, body: { assistantMessageID: 'm', sessionID: 's', id: 'call', ...body } });
+    const existing = messageFrom({ id: 'm', type: 'assistant', content: [{ type: 'tool', id: 'part-1', callID: 'call', name: 'read', state: { status: 'running', input: { filePath: 'a.ts' } } }] })!;
+    const completed = applySessionContent(existing, event('session.tool.success', { content: [{ type: 'text', text: 'BODY' }] }, 200))!;
+    expect(completed.tools).toHaveLength(1);
+    expect(completed.tools[0]).toMatchObject({ name: 'read', state: { status: 'completed', output: 'BODY' } });
+
+    const outOfOrder = applySessionContent(undefined, event('session.tool.called', { input: { command: 'ls' } }))!;
+    expect(outOfOrder.tools[0]).toMatchObject({ id: 'call', name: '', state: { status: 'running', input: { command: 'ls' } } });
+    const named = applySessionContent(outOfOrder, event('session.tool.input.started', { name: 'bash' }))!;
+    expect(named.tools[0]).toMatchObject({ id: 'call', name: 'bash', state: { status: 'running', input: { command: 'ls' } } });
+  });
   it('keeps structured step failures visible and shutdown interruption busy', () => {
     const event: RuntimeEvent = { key: 'chat', type: 'session.step.failed', directory: '', body: { assistantMessageID: 'm', error: { type: 'provider.auth', message: 'Rejected' } } };
     expect(applySessionContent(undefined, event)?.error).toBe('Rejected');

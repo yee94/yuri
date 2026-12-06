@@ -1,16 +1,15 @@
 import { signal, Storage } from 'nsh';
 
-/** Per-Host memory of how the actual GUI registry answered each compound file suffix.
- * Plugin LinkHandlers are code, so NSH cannot decide a match without running them:
- * - 'gui': a plugin opened this kind; show the GUI loading state, never the source.
- * - 'source': no plugin opened it; render the source at once (matching still runs in
- *   the background and flips the answer if a newly installed plugin claims it).
- * - unknown: wait for the authoritative answer, then remember it. */
-export type GuiFileHint = 'gui' | 'source';
-const prefix = 'gui-file-hints-v2:';
-const limit = 256;
-const hints = new Map<string, Map<string, GuiFileHint>>();
+/** Per-Host whitelist of file extensions claimed by preloaded GUI plugins.
+ * Files outside the loaded whitelist — or opened before GUI plugins finish
+ * preloading — go straight to Yuri's native file preview without launching a
+ * GUI WebView. */
+const prefix = 'gui-file-whitelist-v1:';
+const limit = 512;
+const extensionPattern = /^[a-z0-9][a-z0-9_+-]{0,63}(?:\.[a-z0-9][a-z0-9_+-]{0,63})*$/;
+const whitelists = new Map<string, Set<string>>();
 const primed = new Map<string, Promise<void>>();
+const authoritative = new Set<string>();
 const revision = signal(0);
 
 export function guiFileSuffix(name: string): string | undefined {
@@ -19,39 +18,83 @@ export function guiFileSuffix(name: string): string | undefined {
   return dot < 0 || dot === base.length - 1 ? undefined : base.slice(dot + 1).toLowerCase();
 }
 
-export function primeGuiFileHints(host: string): Promise<void> {
+function normalizeExtensions(values: readonly unknown[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const ext = value.trim().replace(/^\./, '').toLowerCase();
+    if (!ext || ext.length > 128 || !extensionPattern.test(ext) || seen.has(ext)) continue;
+    seen.add(ext);
+    result.push(ext);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+function matchesExtension(name: string, ext: string): boolean {
+  const base = (name.split(/[\\/]/).at(-1) ?? name).toLowerCase();
+  return base.length > ext.length + 1 && base.endsWith('.' + ext);
+}
+
+function applyWhitelist(host: string, next: string[]) {
+  const previous = whitelists.get(host);
+  const unchanged = previous !== undefined && previous.size === next.length && next.every(ext => previous.has(ext));
+  if (unchanged) return;
+  whitelists.set(host, new Set(next));
+  revision.set(revision() + 1);
+}
+
+export function primeGuiFileWhitelist(host: string): Promise<void> {
   const existing = primed.get(host);
   if (existing) return existing;
   const loading = Storage.getItem(prefix + host).then(raw => {
-    const value: unknown = raw ? JSON.parse(raw) : {};
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    const map = hints.get(host) ?? new Map<string, GuiFileHint>();
-    // An answer recorded during this run is newer than the persisted one.
-    for (const [suffix, hint] of Object.entries(value)) if (suffix.length <= 128 && (hint === 'gui' || hint === 'source') && !map.has(suffix)) map.set(suffix, hint);
-    hints.set(host, map);
-    revision.set(revision() + 1);
+    // An authoritative preload answer during this run supersedes persisted data.
+    if (authoritative.has(host) || !raw) return;
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) return;
+    applyWhitelist(host, normalizeExtensions(value));
   }).catch(() => {});
   primed.set(host, loading);
   return loading;
 }
 
-/** Reactive, so a hint loaded after the owner started still applies. */
-export function guiFileHint(host: string, name: string): GuiFileHint | undefined {
-  revision();
-  const suffix = guiFileSuffix(name);
-  return suffix ? hints.get(host)?.get(suffix) : undefined;
+/** Seed from durable startup cache without overriding an authoritative in-run preload. */
+export function seedGuiFileWhitelist(host: string, extensions: readonly string[]) {
+  if (authoritative.has(host)) return;
+  applyWhitelist(host, normalizeExtensions(extensions));
 }
 
-export function recordGuiFile(host: string, name: string, matched: boolean) {
-  const suffix = guiFileSuffix(name);
-  if (!suffix) return;
-  const map = hints.get(host) ?? new Map<string, GuiFileHint>();
-  const next: GuiFileHint = matched ? 'gui' : 'source';
-  if (map.get(suffix) === next) return;
-  map.delete(suffix); map.set(suffix, next);
-  while (map.size > limit) map.delete(map.keys().next().value!);
-  hints.set(host, map);
+/** Reactive whitelist check. Returns false when GUI plugins are not loaded or do not claim this file. */
+export function guiFileWhitelisted(host: string, name: string): boolean {
+  revision();
+  const list = whitelists.get(host);
+  if (!list || list.size === 0) return false;
+  for (const ext of list) if (matchesExtension(name, ext)) return true;
+  return false;
+}
+
+/** Replace the Host's authoritative whitelist after GUI plugins finish preloading. */
+export function setGuiFileWhitelist(host: string, extensions: readonly string[]) {
+  const next = normalizeExtensions(extensions);
+  authoritative.add(host);
+  applyWhitelist(host, next);
+  void Storage.setItem(prefix + host, JSON.stringify(next)).catch(() => {});
+}
+
+/** Remove an extension that the real GUI registry rejected (e.g. plugin uninstalled). */
+export function removeGuiFileFromWhitelist(host: string, name: string) {
+  const list = whitelists.get(host);
+  if (!list || list.size === 0) return;
+  let changed = false;
+  for (const ext of [...list]) {
+    if (matchesExtension(name, ext)) {
+      list.delete(ext);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  authoritative.add(host);
   revision.set(revision() + 1);
-  // Persist only after the stored answers merged, so an early write cannot erase them.
-  void primeGuiFileHints(host).then(() => Storage.setItem(prefix + host, JSON.stringify(Object.fromEntries(hints.get(host) ?? map)))).catch(() => {});
+  void Storage.setItem(prefix + host, JSON.stringify([...list])).catch(() => {});
 }

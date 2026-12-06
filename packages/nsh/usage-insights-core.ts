@@ -1,4 +1,4 @@
-import type { ProviderResult, QuotaProviderId } from '../ui/src/types/quota';
+import type { ProviderResult, QuotaProviderId, UsageWindows } from '../ui/src/types/quota';
 import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
 import type {
   UsageAnalyticsBucket,
@@ -9,7 +9,16 @@ import type {
   UsageAnalyticsSeriesItem,
 } from '../ui/src/types/usageAnalytics';
 import { createSettingsLaneOwner, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
-import { createSettingsUsage, usageAccountRows, type UsageState } from './settings-usage-core';
+import {
+  createSettingsUsage,
+  magpieRefreshKey,
+  resolveMagpieRefreshTarget,
+  usageAccountRows,
+  usageHeaderProviders,
+  usageModelSelection,
+  type MagpieRefreshTarget,
+  type UsageState,
+} from './settings-usage-core';
 
 const USD_TO_CNY_RATE = 7.25;
 const ANALYTICS_STALE_MS = 60_000;
@@ -21,6 +30,7 @@ interface QuotaCard {
   id: QuotaProviderId;
   result: ProviderResult;
   rows: ReturnType<typeof usageAccountRows>;
+  models: Array<[string, UsageWindows]>;
   hasLowQuota: boolean;
   isMagpie: boolean;
 }
@@ -116,6 +126,66 @@ export function formatInsightsShare(share: number): string {
   return `${Math.round(pct)}%`;
 }
 
+/** Resolves a local x coordinate across `count` equally spaced slots with `gap` into a clamped slot index. */
+export function resolveScrubSlotIndex(x: number, width: number, count: number, gap = 0): number | null {
+  if (!Number.isFinite(x) || !Number.isFinite(width) || width <= 0 || count <= 0) return null;
+  const safeGap = Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const step = (width + safeGap) / count;
+  if (step <= 0) return null;
+  return Math.max(0, Math.min(count - 1, Math.floor((x + safeGap / 2) / step)));
+}
+
+/** Resolves a local (x, y) coordinate inside a heatmap grid; snaps across gaps and optionally clamps to edges during scrubbing. */
+export function resolveHeatmapGridCell(
+  x: number,
+  y: number,
+  cell: number,
+  gap: number,
+  columns: number,
+  rows = 7,
+  clamp = false,
+): { column: number; row: number } | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(cell) || cell <= 0 || columns <= 0 || rows <= 0) return null;
+  const safeGap = Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const step = cell + safeGap;
+  if (step <= 0) return null;
+  const rawCol = Math.floor((x + safeGap / 2) / step);
+  const rawRow = Math.floor((y + safeGap / 2) / step);
+  if (clamp) {
+    return {
+      column: Math.max(0, Math.min(columns - 1, rawCol)),
+      row: Math.max(0, Math.min(rows - 1, rawRow)),
+    };
+  }
+  if (rawCol < 0 || rawCol >= columns || rawRow < 0 || rawRow >= rows) return null;
+  return { column: rawCol, row: rawRow };
+}
+
+/** Reads the heatmap cell at (column, row); when scrubbing across leading/trailing padding, snaps to the nearest non-null day in that week. */
+export function resolveHeatmapWeekDay<T>(
+  weeks: ReadonlyArray<ReadonlyArray<T | null>>,
+  column: number,
+  row: number,
+  fallbackToColumn: boolean,
+): T | null {
+  const week = weeks[column];
+  if (!week) return null;
+  const exact = week[row] ?? null;
+  if (exact !== null || !fallbackToColumn) return exact;
+  let best: T | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < week.length; i++) {
+    const candidate = week[i];
+    if (candidate === null || candidate === undefined) continue;
+    const dist = Math.abs(i - row);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export interface UsageSeriesShare {
   key: string;
   label: string;
@@ -141,21 +211,29 @@ export function summarizeSeriesShares(buckets: readonly UsageAnalyticsBucket[], 
   }));
 }
 
-export function orderQuotaCards(results: readonly ProviderResult[], savedOrder: unknown): QuotaCard[] {
+type UsageQuotaPreferences = Partial<Pick<NonNullable<UsageState['settings']>,
+  'usageProviderOrder' | 'usageDropdownProviders' | 'magpieHiddenProviders' | 'usageSelectedModels'>>;
+
+export function orderQuotaCards(results: ProviderResult[], preferences: UsageQuotaPreferences | null): QuotaCard[] {
+  if (!preferences) return [];
+  const visible = new Set(usageHeaderProviders(preferences, results));
+  const savedOrder = preferences.usageProviderOrder;
   const order = Array.isArray(savedOrder) ? savedOrder.filter((id): id is string => typeof id === 'string') : [];
   const cards: QuotaCard[] = [];
   for (const result of results) {
-    if (!result.configured) continue;
+    if (!result.configured || !visible.has(result.providerId)) continue;
     const rows = usageAccountRows(result);
     const windows = rows.flatMap((row) => row.windows.map(([, window]) => window));
     const unlimitedOnly = !result.usage?.accounts?.length && windows.length > 0
       && windows.every((window) => window.valueLabel === '∞' && window.remainingPercent == null && window.usedPercent == null);
     if (result.ok && unlimitedOnly) continue;
 
+    const selectedModels = new Set(usageModelSelection(preferences, result));
     cards.push({
       id: result.providerId,
       result,
       rows,
+      models: Object.entries(result.usage?.models ?? {}).filter(([id, model]) => selectedModels.has(id) && Object.keys(model.windows).length > 0),
       hasLowQuota: windows.some((window) => {
         const remaining = clampUsagePercent(window.remainingPercent);
         return remaining !== null && remaining <= 20;
@@ -218,8 +296,13 @@ export interface UsageInsightsDependencies {
 export interface UsageInsightsCache {
   readAnalytics(requestKey: string): UsageAnalyticsResponse | null;
   writeAnalytics(requestKey: string, analytics: UsageAnalyticsResponse): void;
-  readQuota(): ProviderResult[] | null;
-  writeQuota(results: ProviderResult[]): void;
+  readQuota(): UsageQuotaSnapshot | null;
+  writeQuota(snapshot: UsageQuotaSnapshot): void;
+}
+
+export interface UsageQuotaSnapshot {
+  results: ProviderResult[];
+  preferences: UsageQuotaPreferences | null;
 }
 
 let currentReadQuota: { identityKey: string; providers: Set<QuotaProviderId> } | undefined;
@@ -239,7 +322,9 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   }
   const readProviders = identityKey && currentReadQuota ? currentReadQuota.providers : new Set<QuotaProviderId>();
   const cache = dependencies.cache;
-  const initialQuota = cache?.readQuota() ?? undefined;
+  const initialQuota = cache?.readQuota();
+  let cachedQuotaPreferences = initialQuota?.preferences ?? null;
+  let displayedQuotaPreferences = cachedQuotaPreferences;
 
   const usageOwner = createSettingsUsage({
     send: dependencies.send,
@@ -247,23 +332,8 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     directory: dependencies.directory,
     defaultsEnabled: false,
     displayClock: true,
-    initialResults: initialQuota,
-    changed: (nextUsage) => {
-      if (nextUsage.results !== state.usage.results) cache?.writeQuota(nextUsage.results);
-      const nextMode = nextUsage.settings?.usageDisplayMode;
-      const order = nextUsage.settings?.usageProviderOrder;
-      const quotaCards = nextUsage.results !== state.usage.results || order !== state.usage.settings?.usageProviderOrder
-        ? orderQuotaCards(nextUsage.results, order)
-        : state.quotaCards;
-      const hasUnreadLowQuota = quotaCards !== state.quotaCards || nextUsage.errors !== state.usage.errors
-        ? updateQuotaAlerts(nextUsage, quotaCards, state.segment)
-        : state.hasUnreadLowQuota;
-      publish({
-        usage: nextUsage, quotaCards, hasUnreadLowQuota,
-        ...(nextMode !== state.usage.settings?.usageDisplayMode && (nextMode === 'usage' || nextMode === 'remaining')
-          ? { limitsDisplayMode: nextMode } : {}),
-      });
-    },
+    initialResults: initialQuota?.results,
+    changed: updateUsage,
   });
 
   let state: UsageInsightsState = {
@@ -281,10 +351,42 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     analyticsRefreshing: false,
     analyticsError: false,
     usage: usageOwner.state(),
-    quotaCards: initialQuota ? orderQuotaCards(initialQuota, undefined) : [],
+    quotaCards: initialQuota ? orderQuotaCards(initialQuota.results, displayedQuotaPreferences) : [],
     hasUnreadLowQuota: false,
   };
   state.analytics = cache?.readAnalytics(analyticsRequestKey()) ?? null;
+
+  function updateUsage(nextUsage: UsageState) {
+    const preferences = nextUsage.settings ?? cachedQuotaPreferences;
+    const cardsChanged = nextUsage.results !== state.usage.results || preferences !== displayedQuotaPreferences;
+    if (!cardsChanged && nextUsage === state.usage) return;
+
+    displayedQuotaPreferences = preferences;
+    if (cardsChanged && preferences && nextUsage.results.length > 0) {
+      const { usageProviderOrder, usageDropdownProviders, magpieHiddenProviders, usageSelectedModels } = preferences;
+      const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : undefined;
+      cache?.writeQuota({
+        results: nextUsage.results,
+        preferences: {
+          usageProviderOrder: ids(usageProviderOrder),
+          usageDropdownProviders: ids(usageDropdownProviders),
+          magpieHiddenProviders: ids(magpieHiddenProviders),
+          usageSelectedModels,
+        },
+      });
+    }
+
+    const quotaCards = cardsChanged ? orderQuotaCards(nextUsage.results, preferences) : state.quotaCards;
+    const hasUnreadLowQuota = cardsChanged || nextUsage.errors !== state.usage.errors
+      ? updateQuotaAlerts(nextUsage, quotaCards, state.segment)
+      : state.hasUnreadLowQuota;
+    const nextMode = nextUsage.settings?.usageDisplayMode;
+    publish({
+      usage: nextUsage, quotaCards, hasUnreadLowQuota,
+      ...(nextMode !== state.usage.settings?.usageDisplayMode && (nextMode === 'usage' || nextMode === 'remaining')
+        ? { limitsDisplayMode: nextMode } : {}),
+    });
+  }
 
   /** Identifies one analytics answer; the forced-refresh flag does not change what it answers. */
   function analyticsRequestKey(forceRefresh = false) {
@@ -414,7 +516,11 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   function seedFromCache() {
     if (disposed || !cache) return;
     const cachedQuota = cache.readQuota();
-    if (cachedQuota) usageOwner.seedResults(cachedQuota);
+    if (cachedQuota) {
+      cachedQuotaPreferences ??= cachedQuota.preferences;
+      usageOwner.seedResults(cachedQuota.results);
+      updateUsage(usageOwner.state());
+    }
     if (state.analytics) return;
     const cached = cache.readAnalytics(analyticsRequestKey());
     if (cached) publish({ analytics: cached, analyticsLoading: false, analyticsRefreshing: state.analyticsLoading || state.analyticsRefreshing });
@@ -443,8 +549,16 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     if (disposed) return;
     await Promise.allSettled([
       fetchAnalytics(true),
-      usageOwner.refresh(true),
+      refreshQuota(),
     ]);
+  }
+
+  function refreshQuota(): Promise<void> {
+    return usageOwner.refresh();
+  }
+
+  function refreshMagpieItem(target: MagpieRefreshTarget): Promise<boolean> {
+    return usageOwner.refreshMagpieItem(target);
   }
 
   function setSegment(segment: UsageInsightsSegment) {
@@ -519,6 +633,8 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     seedFromCache,
     replaceLane,
     refreshAll,
+    refreshQuota,
+    refreshMagpieItem,
     fetchAnalytics,
     setSegment,
     setRange,
@@ -545,6 +661,8 @@ export interface UsageHeroSummary {
 const USAGE_HERO_CACHE_TTL_MS = 60_000;
 const usageHeroCache = new Map<string, UsageHeroSummary>();
 const usageHeroListeners = new Set<(summary: UsageHeroSummary) => void>();
+
+export { magpieRefreshKey, resolveMagpieRefreshTarget, type MagpieRefreshTarget };
 
 export function isUsageAnalyticsResponse(value: unknown): value is UsageAnalyticsResponse {
   return isValidAnalyticsResponse(value);

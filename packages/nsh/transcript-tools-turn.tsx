@@ -1,4 +1,5 @@
 import { batch, cleanup, computed, createMotion, effect, locale, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
+import { Button } from 'nsh/base';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
@@ -12,6 +13,7 @@ import { language, t } from './i18n';
 import { androidMotionInFlight } from './glass-surface';
 import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_MS, STATUS_FADE_IN_MS, STATUS_FADE_OUT_MS } from '../ui/src/components/chat/lib/assistantStatusLabel';
 import { formatDuration } from '../ui/src/lib/formatDuration';
+import { formatNativeTimeForLocale } from './transcript-time-core';
 
 /**
  * One catalog read per page; it labels historical IDs, never supplies their identity.
@@ -61,11 +63,24 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   </View>;
 }
 
-export function NativeTurnMetrics(props: { tps?: string; duration?: string }) {
+export function NativeTurnMetrics(props: { messageID?: string; tps?: string; duration?: string; startedAt?: number }) {
   const color = () => token('muted-foreground');
+  const showStart = signal(false);
+  effect(() => { props.messageID; showStart.set(false); });
+  const startDate = computed(() => props.startedAt === undefined ? undefined : new Date(props.startedAt));
+  const startTime = computed(() => formatNativeTimeForLocale(startDate()!, '24h', language() === 'system' ? locale() : language(), { hour: '2-digit' }));
   return <View class="flex-row items-center gap-2">
     <If when={!!props.tps}><View class="flex-row items-center gap-1"><Icon name="pulse" size={12} color={color()} /><Text class="text-xs text-muted-foreground">{props.tps}</Text></View></If>
-    <If when={!!props.duration}><View class="flex-row items-center gap-1"><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground">{props.duration}</Text></View></If>
+    <If when={!!props.duration}>
+      <If when={!!props.messageID && Number.isFinite(startDate()?.getTime())} else={<View class="flex-row items-center gap-1"><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground">{props.duration}</Text></View>}>
+        <Button testID={`history-time-${props.messageID}`} class="h-6 flex-row items-center gap-1 rounded-lg active:bg-accent" hitSlop={{ top: 8, bottom: 8 }}
+          accessibilityLabel={showStart() ? `${t('sessions.scheduledTasks.history.meta.started')}, ${startTime()}` : t('chat.activity.completed', { duration: props.duration ?? '' })}
+          onPress={() => showStart.set(!showStart())}>
+          <Icon name={showStart() ? 'time' : 'hourglass'} size={12} color={color()} />
+          <Text class="text-xs text-muted-foreground">{showStart() ? startTime() : props.duration}</Text>
+        </Button>
+      </If>
+    </If>
   </View>;
 }
 

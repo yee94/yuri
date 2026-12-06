@@ -76,6 +76,7 @@ export function connectErrorKey(error: unknown): I18nKey {
     case 'invalid_url':
       return 'mobile.connect.error.invalidUrl';
     case 'camera_denied':
+    case 'camera_permission_denied':
       return 'mobile.connect.scan.permissionDenied';
     case 'camera_unavailable':
       return 'mobile.connect.scan.unsupported';

@@ -20,10 +20,12 @@ function loadNotice(options: { os?: string; version?: string; scheme?: 'light' |
   const scheme = options.scheme ?? 'light';
   const reduced = options.reduced ?? false;
   const animations: Array<{ to: number; duration: number }> = [];
+  const animatedValues: Array<{ current: () => number }> = [];
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
   const exports = {} as typeof import('./error-notice');
   const createAnimatedValue = (initial: number) => {
     let current = initial;
+    animatedValues.push({ current: () => current });
     return {
       set(next: number) { current = next; },
       timing(to: number, cfg: { duration: number }) { animations.push({ to, duration: cfg.duration }); current = to; return Promise.resolve(); },
@@ -41,6 +43,7 @@ function loadNotice(options: { os?: string; version?: string; scheme?: 'light' |
         effect: (fn: () => void | (() => void)) => { fn(); },
         Image: 'Image',
         Overlay: 'Overlay',
+        PanResponder: { create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }) },
         platform,
         reduceMotion: () => reduced,
         safeArea: () => ({ top: 59, bottom: 34, left: 0, right: 0 }),
@@ -65,7 +68,7 @@ function loadNotice(options: { os?: string; version?: string; scheme?: 'light' |
       throw new Error(`Unexpected import: ${id}`);
     },
   });
-  return { ...exports, animations };
+  return { ...exports, animations, animatedValues };
 }
 
 function nodes(value: unknown): Node[] {
@@ -185,5 +188,52 @@ describe('error-notice Liquid Glass redesign', () => {
     expect(androidMsg.props.role).toBe('summary');
     expect(androidIcon.props.name).toBe('error-warning');
     expect(androidTree.find(n => n.props.testID === 'appearance-feedback-retry')).toBeUndefined();
+  });
+
+  it('supports swipe-up to dismiss on compact, persistent, and error notices while snapping back below threshold', async () => {
+    type Pan = {
+      onMoveShouldSetPanResponderCapture: (e: null, g: { dx: number; dy: number; numberActiveTouches: number }) => boolean;
+      onPanResponderGrant: () => void;
+      onPanResponderMove: (e: null, g: { dx: number; dy: number; vy: number }) => void;
+      onPanResponderRelease: (e: null, g: { dx: number; dy: number; vy: number }) => void;
+    };
+
+    const mod = loadNotice({ os: 'ios', version: '26.0', scheme: 'dark' });
+    const toastRoot = mod.NativeToast({ testID: 'compact-swipe', message: { kind: 'info', title: 'Copied' } });
+    const tree = nodes(toastRoot);
+    const overlay = tree.find(n => n.type === 'Overlay')!;
+    expect(overlay.props.style).toMatchObject({ pointerEvents: 'box-none' });
+    const gestureView = tree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
+    const pan = gestureView.props as unknown as Pan;
+
+    // Horizontal or downward drags do not claim; upward vertical drag does.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: -4, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: 16, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 2, dy: -12, numberActiveTouches: 1 })).toBe(true);
+
+    // Small drag snaps back instead of dismissing.
+    pan.onPanResponderGrant();
+    pan.onPanResponderMove(null, { dx: 0, dy: -14, vy: -50 });
+    expect(mod.animatedValues[1].current()).toBe(-14);
+    pan.onPanResponderRelease(null, { dx: 0, dy: -14, vy: -50 });
+    expect(mod.animatedValues[1].current()).toBe(0);
+    expect(mod.animatedValues[0].current()).toBe(1);
+
+    // Past threshold animates out cleanly.
+    pan.onPanResponderGrant();
+    pan.onPanResponderMove(null, { dx: 0, dy: -42, vy: -200 });
+    pan.onPanResponderRelease(null, { dx: 0, dy: -42, vy: -200 });
+    await Promise.resolve();
+    expect(mod.animatedValues[0].current()).toBe(0);
+    expect(mod.animatedValues[1].current()).toBeLessThanOrEqual(-106);
+
+    // NativeErrorNotice invokes onClose on swipe-up (including fast upward flick with reduced motion).
+    const reduced = loadNotice({ os: 'ios', version: '26.0', reduced: true });
+    const onClose = vi.fn();
+    const errorTree = nodes(reduced.NativeErrorNotice({ testID: 'error-swipe', message: 'Failed', onClose }));
+    const errorPan = errorTree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!.props as unknown as Pan;
+    errorPan.onPanResponderGrant();
+    errorPan.onPanResponderRelease(null, { dx: 0, dy: -12, vy: -600 });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -265,13 +265,16 @@ export function applySessionContent(previous: Message | undefined, event: Runtim
   } else {
     const toolID = text(body.id);
     if (!toolID) return previous;
-    index = parts.findIndex(part => part.type === 'tool' && part.id === toolID);
-    const part = parts[index] ?? { type: 'tool', id: toolID, name: text(body.name), state: { status: 'pending', input: '' } };
+    index = parts.findIndex(part => part.type === 'tool' && (part.id === toolID || part.callID === toolID));
+    const incomingName = text(body.name);
+    const part = parts[index] ?? { type: 'tool', id: toolID, name: incomingName, state: { status: 'pending', input: '' } };
     const state = record(part.state), time = record(state.time);
     const clock = event.created;
     let patch: Row;
     switch (event.type) {
-      case 'session.tool.input.started': if (index >= 0) return message; patch = {}; break;
+      case 'session.tool.input.started':
+        if (index >= 0 && (text(part.name) || text(part.tool) || !incomingName)) return message;
+        patch = {}; break;
       case 'session.tool.input.delta':
         if (!['pending', 'streaming'].includes(text(state.status))) return message;
         patch = { input: text(state.input) + text(body.delta) }; break;
@@ -287,7 +290,7 @@ export function applySessionContent(previous: Message | undefined, event: Runtim
         patch = { status: event.type.endsWith('.success') ? 'completed' : 'error', output: list(body.content).filter(item => item.type === 'text').map(item => text(item.text)).join('\n'), metadata: body.metadata ?? state.metadata, ...(event.type.endsWith('.failed') ? { error: text(record(body.error).message) || text(body.error) } : {}), ...(clock === undefined ? {} : { time: { ...time, end: clock } }) }; break;
       default: return previous;
     }
-    next = { ...part, ...(text(body.name) ? { name: text(body.name) } : {}), state: { ...state, ...patch } };
+    next = { ...part, ...(incomingName ? { name: incomingName } : {}), state: { ...state, ...patch } };
     if (index >= 0 && JSON.stringify(next) === JSON.stringify(part)) return message;
   }
   const content = [...parts];

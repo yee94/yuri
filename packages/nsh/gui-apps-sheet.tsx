@@ -122,7 +122,7 @@ export function AndroidGuiPreviewSheet() {
         if (ticket() === id) { open.set(false); ticket.set(null); }
         void native('plugins.preview.sheetClosed', { ticket: id }).catch(() => {});
       }}>
-      <View class="flex-1" style={file() ? undefined : { paddingBottom: safeArea().bottom }}>
+      <View class="flex-1">
         <If when={!file()}><View class="flex-row justify-end px-3">
           <Button testID="gui-preview-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('guiPlugins.close')} onPress={close}>
             <Icon name="close" size={18} />

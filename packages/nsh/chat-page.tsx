@@ -563,6 +563,11 @@ export function Chat(props: ChatPageProps) {
     },
     speechFollow: () => voice?.speechFollow,
     clearQuoteSelection: () => selection.clearQuoteSelection(),
+    transcriptMotion: {
+      scrolled: frame => replyMotion?.scrolled(frame),
+      dragStart: () => replyMotion?.dragStart(),
+      dragEnd: () => replyMotion?.dragEnd(),
+    },
   });
   if (pendingPresentationFlush) {
     scroll.footer.beforeHistoryPresentationFlush(pendingPresentationFlush);
@@ -759,6 +764,13 @@ export function Chat(props: ChatPageProps) {
     const project = directory.startsWith('/') ? resourcePath(directory) : undefined;
     const root = project && resourceWithin(path, project) ? project : resourceParent(path, '/') ?? '/';
     openChatResource({ directory: root, path, targetLine });
+  }
+  function openChatToolFile(path: string, directory: string, targetLine?: number) {
+    if (session && path.startsWith('/')) {
+      openChatLinkedFile(resourcePath(path), directory, targetLine);
+      return;
+    }
+    openChatFile(path, directory, targetLine);
   }
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
     if (!session) {
@@ -1137,6 +1149,7 @@ export function Chat(props: ChatPageProps) {
                     speech={remote ? undefined : voice.messageSpeech}
                     tps={presentation()?.tps}
                     duration={presentation()?.duration}
+                    startedAt={presentation()?.startedAt}
                     provisional={provisionalActions()}
                     concealed={concealedActions()}
                     class={footer ? (footer.followsChanges ? 'pt-1.5 pb-2 justify-center' : 'pt-0.5 pb-2 justify-center') : undefined}
@@ -1212,9 +1225,10 @@ export function Chat(props: ChatPageProps) {
                         }}
                         childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
                         onOpenChat={target => openChat(scopedChatTarget(target))}
-                        onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatFile(path, target.directory, line); }); }}
+                        onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatToolFile(path, target.directory, line); }); }}
                         onOpenReadImageFile={(path, directory) => { void run(async () => { if (statusCurrent()) openChatLinkedFile(path, directory); }); }}
                         onOpenLink={openChatMarkdownLink}
+                        onError={showChatError}
                         onOpenDiff={(path, target, messageID, files) => {
                           if (!current() || !chat.active() || target.kind !== 'session') return;
                           overlays.modelPicker.set(null);
@@ -1604,6 +1618,7 @@ export function Chat(props: ChatPageProps) {
         return (
           <SessionResourceSheet
             {...file}
+            resumableHost
             remote={props.target.remote}
             sessionId={session ? props.target.id : undefined}
             speech={voice.messageSpeech}
@@ -1612,7 +1627,8 @@ export function Chat(props: ChatPageProps) {
             onClose={() => { if (overlays.sessionResource() === file) overlays.sessionResource.set(null); }}
             onError={() => showChatError('mobile.files.error.readUnavailable')}
             onOpen={path => {
-              if (sameRuntimeScope(file.expectedHost, app.runtimeScope()) && resourceWithin(path, file.directory)) {
+              const lane = operations.operation();
+              if (lane?.current() && lane.scope?.hostID === file.expectedHost.hostID && resourceWithin(path, file.directory)) {
                 openChatResource({ directory: file.directory, path });
               }
             }}

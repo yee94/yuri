@@ -1,5 +1,25 @@
 export type RemoteDesktopPoint = { x: number; y: number };
 export type RemoteDesktopBounds = { x: number; y: number; width: number; height: number };
+export type RemoteDesktopOrientation = 'portrait' | 'landscape';
+
+/** Android NSH applies NavPage supportedOrientations natively; iOS requires the host controller override. */
+export function remoteDesktopUsesNativeOrientation(
+  os: string,
+  params: Record<string, unknown>,
+  hasOrientationHost: boolean,
+): boolean {
+  return hasOrientationHost && (os === 'android' || (os === 'ios' && params.nativeOrientation === true));
+}
+
+/** Toggle against the locked orientation when set, else the unshrunk window aspect so a tall IME cannot invert it. */
+export function nextRemoteDesktopOrientation(
+  locked: RemoteDesktopOrientation | undefined,
+  size: { width: number; height: number },
+  keyboardHeight = 0,
+): RemoteDesktopOrientation {
+  if (locked) return locked === 'landscape' ? 'portrait' : 'landscape';
+  return size.width > size.height + Math.max(0, keyboardHeight) ? 'portrait' : 'landscape';
+}
 
 /** Surface points are not transformed by NSH's measure(); invert only this page's rotation. */
 export function remoteDesktopLocalPoint(point: RemoteDesktopPoint, bounds: RemoteDesktopBounds, rotation: number): RemoteDesktopPoint {

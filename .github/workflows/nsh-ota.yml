@@ -22,10 +22,6 @@ on:
         description: Publish links to already released native installers
         type: boolean
         default: false
-      previous_epoch:
-        description: Also publish an installer-only manifest for this previous shell epoch
-        type: string
-        required: false
   workflow_call:
     inputs:
       channel:
@@ -50,8 +46,6 @@ on:
         description: Build from an NSH beta OTA tag for the currently installed shell
         type: boolean
         default: false
-      previous_epoch:
-        type: string
 
 permissions:
   contents: write
@@ -71,7 +65,6 @@ jobs:
       YURI_NSH_OTA_NATIVE_ONLY: ${{ inputs.native_only && '1' || '0' }}
       OTA_ONLY: ${{ inputs.ota_only && '1' || '0' }}
       OTA_EPOCH: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH }}
-      PREVIOUS_EPOCH: ${{ inputs.previous_epoch }}
       OTA_ORIGIN: ${{ vars.YURI_OTA_MIRROR_URL }}
       YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
@@ -104,7 +97,7 @@ jobs:
             exit 1
           fi
           if [[ "$OTA_ONLY" == 1 ]]; then
-            [[ "$CHANNEL" == beta && "$GITHUB_REF" == refs/tags/nsh-beta/v* && -z "$RELEASE_TAG" && -z "$PREVIOUS_EPOCH" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]
+            [[ "$CHANNEL" == beta && "$GITHUB_REF" == refs/tags/nsh-beta/v* && -z "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]
             export YURI_NSH_RELEASE_VERSION=${GITHUB_REF#refs/tags/nsh-beta/v}
             [[ "$YURI_NSH_RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$ ]]
             if [[ "$(node packages/nsh/scripts/ota-shell-fingerprint.mjs)" != "$YURI_NSH_OTA_SHELL_FINGERPRINT" ]]; then
@@ -143,26 +136,28 @@ jobs:
           [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
           [[ "$YURI_NSH_RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]]
           git fetch origin main
-          if [[ -n "$PREVIOUS_EPOCH" ]]; then
-            [[ "$PREVIOUS_EPOCH" =~ ^[1-9][0-9]*$ && "$PREVIOUS_EPOCH" -lt "$OTA_EPOCH" ]]
-            [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 || -n "$RELEASE_TAG" ]]
-          fi
           previous=$(git show FETCH_HEAD:deploy/update-service/nsh-ota/last-build 2>/dev/null || printf '0')
           [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
           if [[ "$OTA_ONLY" == 1 ]]; then
             manifest="$RUNNER_TEMP/current-nsh-beta.json"
             git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/beta/latest.json" > "$manifest"
-            node --input-type=module - "$manifest" <<'NODE'
+            YURI_NSH_OTA_INSTALLER_VERSION=$(node --input-type=module - "$manifest" <<'NODE'
           import { readFileSync } from 'node:fs';
-          import { compareReleaseVersions } from './deploy/update-service/lib/semver.js';
+          import { compareReleaseVersions, parseReleaseVersion } from './deploy/update-service/lib/semver.js';
           const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-          const versionOrder = compareReleaseVersions(process.env.YURI_NSH_RELEASE_VERSION, manifest.version);
+          const versionOrder = compareReleaseVersions(process.env.YURI_NSH_RELEASE_VERSION, manifest.package?.version ?? manifest.version);
           const sameBuild = manifest.package?.build === Number(process.env.YURI_NSH_RELEASE_BUILD);
           if (!(versionOrder > 0 || (versionOrder === 0 && sameBuild))) throw new Error('NSH beta OTA must advance the active version or resume its own build');
+          // Recover the installer version from the release asset in older OTA-only manifests.
+          const installerVersion = manifest.platforms?.android?.url
+            ?.match(/\/releases\/download\/v([^/]+)\/YuriNative-\1-android\.apk$/)?.[1] ?? manifest.version;
+          if (!parseReleaseVersion(installerVersion)) throw new Error('Invalid NSH installer version');
+          console.log(installerVersion);
           NODE
+            )
             YURI_NSH_ANDROID_INSTALL_URL=$(jq -r '.platforms.android.url // empty' "$manifest")
             YURI_NSH_IOS_INSTALL_URL=$(jq -r '.platforms.ios.url // empty' "$manifest")
-            export YURI_NSH_ANDROID_INSTALL_URL YURI_NSH_IOS_INSTALL_URL
+            export YURI_NSH_OTA_INSTALLER_VERSION YURI_NSH_ANDROID_INSTALL_URL YURI_NSH_IOS_INSTALL_URL
           fi
           if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
             existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
@@ -194,11 +189,9 @@ jobs:
             [[ "$YURI_NSH_RELEASE_BUILD" -gt "$previous" ]]
           fi
           node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
-          if [[ -n "$PREVIOUS_EPOCH" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+          if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
             YURI_NSH_OTA_NATIVE_ONLY=1 \
-              YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$PREVIOUS_EPOCH" \
-              YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/$PREVIOUS_EPOCH/bundles" \
-              node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-previous"
+              node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-installers"
           fi
       - name: Publish immutable NSH asset
         if: ${{ !inputs.native_only }}
@@ -225,27 +218,33 @@ jobs:
           set -euo pipefail
           git fetch origin main
           git checkout --detach FETCH_HEAD
-          folder="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL"
+          feeds="deploy/update-service/nsh-ota"
+          folder="$feeds/$OTA_EPOCH/$CHANNEL"
+          published=("$folder")
           mkdir -p "$folder"
           cp "$RUNNER_TEMP/nsh-release/manifest/latest.json" "$RUNNER_TEMP/nsh-release/manifest/latest.json.sig" "$folder/"
-          if [[ -n "$PREVIOUS_EPOCH" ]]; then
-            previous="deploy/update-service/nsh-ota/$PREVIOUS_EPOCH/$CHANNEL"
-            mkdir -p "$previous"
-            previous_manifest="$folder"
+          if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 || -n "$RELEASE_TAG" ]]; then
+            installer_manifest="$folder"
             if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
-              previous_manifest="$RUNNER_TEMP/nsh-previous/manifest"
+              installer_manifest="$RUNNER_TEMP/nsh-installers/manifest"
             fi
-            cp "$previous_manifest/latest.json" "$previous_manifest/latest.json.sig" "$previous/"
-            git add "$previous"
+            for manifest in "$feeds"/*/"$CHANNEL/latest.json"; do
+              [[ -f "$manifest" ]] || continue
+              previous=${manifest%/latest.json}
+              epoch=${previous%/*}
+              epoch=${epoch##*/}
+              [[ "$epoch" =~ ^[1-9][0-9]*$ && "$epoch" -lt "$OTA_EPOCH" ]] || continue
+              cp "$installer_manifest/latest.json" "$installer_manifest/latest.json.sig" "$previous/"
+              published+=("$previous")
+            done
           fi
-          printf '%s\n' "$YURI_NSH_RELEASE_BUILD" > deploy/update-service/nsh-ota/last-build
-          git add "$folder" deploy/update-service/nsh-ota/last-build
+          printf '%s\n' "$YURI_NSH_RELEASE_BUILD" > "$feeds/last-build"
+          git add "${published[@]}" "$feeds/last-build"
           if ! git diff --cached --quiet; then
             git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Publish NSH $CHANNEL OTA $YURI_NSH_RELEASE_VERSION [skip ci]"
             git push origin HEAD:main
           fi
           node scripts/mobile-ota/trigger-edgeone-deploy.mjs
-          node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH/$CHANNEL" "$folder"
-          if [[ -n "$PREVIOUS_EPOCH" ]]; then
-            node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/$PREVIOUS_EPOCH/$CHANNEL" "$previous"
-          fi
+          for target in "${published[@]}"; do
+            node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target"
+          done

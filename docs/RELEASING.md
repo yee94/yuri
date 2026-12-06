@@ -110,7 +110,7 @@ VERSION=1.15.8
 
 使用 `nsh-beta/vX.Y.Z-beta.N`，先在 `main` 提交匹配的根版本和 CHANGELOG，再推送该标签。此入口和完整发布共用 `Release` 工作流的构建号序列及生产 OTA 锁，只调用 `Yuri NSH OTA` 构建签名包、归档并发布 EdgeOne Beta 清单。清单携带本版更新说明，并沿用当前代际的原生安装入口。现有 `mobile-beta/v*` 仍用于桌面与 Capacitor WebView OTA。
 
-标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。原生桥、能力或 SDK 变更用完整 `v*`，先为新壳提高 Beta 代际，再由正常流程发布签名包和旧壳安装入口。已有发布的重试沿用原标签及构建号。
+标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。仅 OTA 发布只更新当前壳代际。原生桥、能力或 SDK 变更用完整 `v*`，先为新壳提高 Beta 代际。完整发布为新壳发布签名包，并同步同渠道所有已发布旧壳的安装入口，让旧客户端直接升级到这次的原生版本。已有发布的重试沿用原标签及构建号。
 
 ### 明确不发布 OTA
 
@@ -121,11 +121,11 @@ gh workflow run release.yml --repo yee94/yuri --ref <release-branch> \
   -f version="$VERSION" -f dry_run=false -f skip_ota=true
 ```
 
-此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过整个 `mobile-native-targets` job（包括 OTA bundle、nativeTargets 与部署）。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
+此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过 `build-shared-ota` 和 `mobile-native-targets`。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
 
 ### OTA 源站不可用时自动跳过
 
-EdgeOne 从 GitHub 取共享 OTA ZIP。共享 OTA 仍需通过 EdgeOne 与 Vercel 的客户端可检测性验证。`release.yml` 在 `mobile-native-targets` 之前运行 `ota-origin-check`，探测本通道的 `/ota/channels/<channel>.json`。非 2xx（例如 Vercel 返回 402）时跳过共享 OTA，安装包、npm、Relay 和使用独立签名清单的 NSH OTA 照常发布。源站恢复后，在原 run 中重跑 `Check OTA origin availability` job 及其下游任务，沿用原版本和 tag。
+EdgeOne（`YURI_OTA_MIRROR_URL`）是共享 OTA 的主发布与验证源，从 GitHub 取共享 OTA ZIP。`release.yml` 在 `mobile-native-targets` 之前运行 `ota-origin-check`，探测 EdgeOne 本通道的 `/ota/channels/<channel>.json`。非 2xx 时跳过共享 OTA，安装包、npm、Relay 和使用独立签名清单的 NSH OTA 照常发布；恢复后在原 run 中重跑 `Check OTA origin availability` job 及其下游任务，沿用原版本和 tag。可选的 Vercel 镜像发布与可检测性校验仅在 `YURI_OTA_WRITE_VERCEL == 'true'` 时以 `continue-on-error` 运行，不再阻塞 EdgeOne 共享 OTA。
 
 ### 明确不发布 TestFlight
 
@@ -147,7 +147,7 @@ git push origin main
 git push origin "v$VERSION"
 ```
 
-`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。同版本 web bundle 由 `mobile-native-targets` 写入 OTA。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
+`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。`build-shared-ota` 与安装包并行构建同版本的桌面及移动 OTA ZIP。Release 公开且 EdgeOne 探活通过后，`mobile-native-targets` 取回 ZIP，在生产发布锁内读取线上清单、上传 ZIP 并切换更新清单。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
 
 npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。Linux 的 `scripts/install.sh` 和新建 SSH 连接默认使用自包含 CLI 发行包；显式保存的 npm/bun 安装选择保持原行为。完整 `v*` 仍会同时发布 `@yuriai/web` 与 `@yuriai/relay-server` 以及 Relay Docker；只发 Relay 时改用 `relay/v*`（见下文）。
 

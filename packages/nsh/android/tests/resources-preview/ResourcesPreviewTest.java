@@ -72,6 +72,18 @@ public final class ResourcesPreviewTest {
         Map<String, Object> result = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
                 "enabledPluginCount", 1, "apps", List.of(app)));
         check("Apps catalog retains native metadata", GuiPluginPreviewBridge.readCatalog(result, fullIntent).get("apps").equals(List.of(app)));
+        Map<String, Object> withExts = new LinkedHashMap<>(result);
+        withExts.put("fileExtensions", List.of("eficy", "report.json"));
+        check("Apps catalog retains valid fileExtensions", GuiPluginPreviewBridge.readCatalog(withExts, fullIntent).get("fileExtensions").equals(List.of("eficy", "report.json")));
+        Map<String, Object> invExts = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
+                "enabledPluginCount", 1, "apps", List.of(), "fileExtensions", List.of("eficy")));
+        expectInvalid("inventory-only does not accept fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(invExts, GuiPluginPreviewBridge.Intent.parse(catalog)));
+        Map<String, Object> dupExts = new LinkedHashMap<>(result);
+        dupExts.put("fileExtensions", List.of("eficy", "eficy"));
+        expectInvalid("Apps catalog rejects duplicate fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(dupExts, fullIntent));
+        Map<String, Object> badExt = new LinkedHashMap<>(result);
+        badExt.put("fileExtensions", List.of(".eficy"));
+        expectInvalid("Apps catalog rejects malformed fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(badExt, fullIntent));
         expectInvalid("inventory-only does not accept pages", () -> GuiPluginPreviewBridge.readCatalog(result, GuiPluginPreviewBridge.Intent.parse(catalog)));
         result.put("apps", List.of(app, app));
         expectInvalid("Apps catalog rejects duplicate keys", () -> GuiPluginPreviewBridge.readCatalog(result, fullIntent));
@@ -83,14 +95,34 @@ public final class ResourcesPreviewTest {
         check("Apps allows external HTTPS", GuiPluginPreviewScope.externalHttps("https://example.com/dashboard"));
         check("Apps refuses HTTP and local or credential URLs", List.of("http://example.com/", "https://127.0.0.2/", "https://test.localhost/",
                 "https://owner.yuri-plugin.invalid/", "https://user@example.com/").stream().noneMatch(GuiPluginPreviewScope::externalHttps));
+        check("Proxied GUI allows HTTP intranet and loopback URLs", List.of(
+                "http://devcloud.example.internal:3456/?embedOrigin=https%3A%2F%2Fowner.yuri-plugin.invalid#/summary",
+                "http://localhost:3000/app",
+                "http://127.0.0.1:8080/api",
+                "http://[::1]:5173/",
+                "https://example.com/dashboard").stream().allMatch(GuiPluginPreviewScope::proxiedHttpOrHttps));
+        check("Proxied GUI refuses non-HTTP, .invalid and credential URLs", List.of(
+                "file:///etc/passwd", "ftp://example.com/", "javascript:alert(1)",
+                "https://owner.yuri-plugin.invalid/", "http://user@example.com/").stream().noneMatch(GuiPluginPreviewScope::proxiedHttpOrHttps));
 
         GuiPluginPreviewBridge.Response htmlDoc = new GuiPluginPreviewBridge.Response(200, "text/html", new byte[0], null);
         Map<String, String> directHeaders = GuiPluginPreviewScope.responseHeaders(htmlDoc, true, true, "https://owner.yuri-plugin.invalid");
         check("GUI direct CSP permits external https scripts", directHeaders.get("Content-Security-Policy").contains("script-src 'self' https: blob:"));
+        Map<String, String> proxiedHeaders = GuiPluginPreviewScope.responseHeaders(htmlDoc, true, GuiPluginPreviewScope.NetworkMode.PROXIED, "https://owner.yuri-plugin.invalid");
+        String proxiedCsp = proxiedHeaders.get("Content-Security-Policy");
+        check("GUI proxied CSP permits http/https frames and ws/wss connect",
+                proxiedCsp.contains("frame-src 'self' http: https: blob:") && proxiedCsp.contains("connect-src 'self' http: https: ws: wss:"));
         Map<String, String> resourceHeaders = GuiPluginPreviewScope.responseHeaders(htmlDoc, false, true, "https://owner.yuri-plugin.invalid");
         check("GUI direct resource CSP permits external https scripts", resourceHeaders.get("Content-Security-Policy").contains("script-src https://owner.yuri-plugin.invalid https: blob:"));
+        Map<String, String> proxiedResourceHeaders = GuiPluginPreviewScope.responseHeaders(htmlDoc, false, GuiPluginPreviewScope.NetworkMode.PROXIED, "https://owner.yuri-plugin.invalid");
+        check("GUI proxied resource CSP permits http/https frames",
+                proxiedResourceHeaders.get("Content-Security-Policy").contains("frame-src https://owner.yuri-plugin.invalid http: https: blob:"));
         Map<String, String> previewExtHeaders = new ResourceWebPreviewScope.ResourceWebPreviewResponse(200, "text/html", new byte[0]).webHeaders(true);
         check("HTML preview external CSP permits external https scripts", previewExtHeaders.get("Content-Security-Policy").contains("script-src 'self' https: blob:"));
+        Map<String, String> previewProxiedHeaders = new ResourceWebPreviewScope.ResourceWebPreviewResponse(200, "text/html", new byte[0]).webHeaders(true, true);
+        check("HTML preview proxied CSP permits http/https frames and ws/wss",
+                previewProxiedHeaders.get("Content-Security-Policy").contains("frame-src 'self' blob: http: https:")
+                        && previewProxiedHeaders.get("Content-Security-Policy").contains("connect-src 'self' http: https: ws: wss:"));
 
         java.io.File cacheDir = java.nio.file.Files.createTempDirectory("yuri-bundle-cache-").toFile();
         try {

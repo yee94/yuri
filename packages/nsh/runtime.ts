@@ -30,7 +30,12 @@ export function bindRawRequest(scope: RuntimeScope | null) {
     const verb = method.toUpperCase();
     if (!/^[A-Z]+$/.test(verb)) throw new Error('invalid_http_method');
     if (verb !== 'GET' && !expectedHost) throw new Error('scope_required');
-    return assertRawResponse(await native<RawNativeResponse>('runtime.request', { path, method: verb, ...(body === undefined ? {} : { body }), ...(expectedHost ? { expectedHost } : {}) }));
+    const timeout = verb === 'POST' && (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) ? 45_000 : undefined;
+    return assertRawResponse(await native<RawNativeResponse>(
+      'runtime.request',
+      { path, method: verb, ...(body === undefined ? {} : { body }), ...(expectedHost ? { expectedHost } : {}) },
+      timeout === undefined ? undefined : { timeout },
+    ));
   };
 }
 export function bindRequest(scope: RuntimeScope | null) {

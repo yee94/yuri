@@ -109,7 +109,7 @@ function SessionResourceSheetModal(props: SessionResourceSheetProps) {
     popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50"
     onOpenChange={event => { if (!event.open) back(); }} onClose={() => { dismissed = true; open.set(false); back(); finish(); }}>
     <If when={!retryOnly()}>{props.media
-      ? <LinkedMediaPreview media={props.media} expectedHost={props.expectedHost} active={props.active} sheetClose={back} retirementOwner={exit.attach} />
+      ? <LinkedMediaPreview media={props.media} expectedHost={props.expectedHost} resumableHost={props.resumableHost} active={props.active} sheetClose={back} retirementOwner={exit.attach} />
       : props.path
       ? <ResourcePreview {...props} path={props.path} sheetClose={back} retirementOwner={exit.attach} onClose={undefined}
         onOpen={path => { if (!state().pending && path !== props.path) { nextPath = path; back(); } }} />

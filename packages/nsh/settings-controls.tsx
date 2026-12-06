@@ -11,8 +11,10 @@ import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import type { Theme } from '../ui/src/types/theme';
 
-export const settingsAction = 'min-h-10 px-4 py-2 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
-export const settingsActionCompact = 'min-h-9 px-3.5 py-1.5 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
+// Fixed iOS gray fill shared with the segmented track; the themed card color can equal `secondary`.
+const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';
+export const settingsAction = `min-h-10 px-4 py-2 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
+export const settingsActionCompact = `min-h-9 px-3.5 py-1.5 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
   // In-page saves match the navigation bar's round Liquid Glass button on iOS 26; the bar supplies its own glass.
@@ -31,7 +33,7 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
 export function SettingsEditorSheetHeader(props: { title: string; onClose: () => void; closeDisabled?: boolean; closeTestID?: string; actions?: JSX.Element }) {
   return <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: 48 }}>
     <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
-      class="size-10 shrink-0 items-center justify-center rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40"><Icon name="close" size={20} /></Button>
+      class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
     <Text class="flex-1 min-w-0 text-center text-foreground font-semibold" style={{ numberOfLines: 1 }}>{props.title}</Text>
     <View class="min-w-10 flex-row justify-end items-center gap-1">{props.actions}</View>
   </View>;
@@ -245,8 +247,8 @@ export function resolveSettingsPalette(input: {
     offlineDot: dark ? '#FF9F0A' : '#FF9500',
     accent: dark ? '#0A84FF' : '#007AFF',
     badgeDot: dark ? '#FF453A' : '#FF3B30',
-    switchTrack: dark ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)',
-    switchThumb: dark ? '#3A3A3C' : '#FFFFFF',
+    switchTrack: dark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(120, 120, 128, 0.14)',
+    switchThumb: dark ? 'rgba(255, 255, 255, 0.18)' : '#FFFFFF',
     searchFill: dark ? 'rgba(44, 44, 46, 0.80)' : 'rgba(255, 255, 255, 0.78)',
     androidSearchFill: dark ? '#1C1C1E' : '#FFFFFF',
     searchBorder: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(60, 60, 67, 0.10)',
@@ -619,9 +621,12 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
 /** One segmented material for every Settings choice: recessed track plus a raised thumb on the selected option.
  * `fill` stretches the track across its row and shares the width equally between options. */
 export function settingsSegmentedTrack(options: { fill?: boolean; disabled?: boolean } = {}): ViewStyle {
+  const dark = readDarkScheme();
   return {
     ...nativeDensity().settings.switchTrack,
-    backgroundColor: settingsPalette().switchTrack,
+    backgroundColor: settingsPalette(dark).switchTrack,
+    borderWidth: 0.5,
+    borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
     opacity: options.disabled ? .5 : 1,
     ...(options.fill ? { alignSelf: 'stretch' as const } : {}),
   };
@@ -632,10 +637,21 @@ export function settingsSegmentedOption(selected: boolean, options: { fill?: boo
   const os = platform?.os;
   return {
     ...nativeDensity().settings.switchOption,
+    borderWidth: 0.5,
+    borderColor: 'transparent',
     ...(options.fill ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
     ...(selected ? {
       backgroundColor: settingsPalette(dark).switchThumb,
-      ...(os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000073' : '#00000018' }] }),
+      borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.06)',
+      ...(dark ? { borderTopColor: 'rgba(255, 255, 255, 0.24)' } : {}),
+      ...(os === 'android'
+        ? (dark
+          ? {
+            borderBottomColor: 'rgba(0, 0, 0, 0.38)',
+            backgroundImage: 'linear-gradient(to bottom, rgba(255, 255, 255, 0.06), transparent)',
+          }
+          : { borderBottomColor: 'rgba(0, 0, 0, 0.14)' })
+        : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000080' : '#00000018' }] }),
     } : {}),
   };
 }

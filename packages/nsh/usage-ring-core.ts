@@ -14,6 +14,7 @@ export type UsageRingInput = {
   subtitle?: string;
   window: UsageWindow;
   accountHeading?: string;
+  refreshKey?: string;
   stale?: boolean;
   accountError?: string;
 };
@@ -33,6 +34,7 @@ export type UsageRingOverflowRow = {
 
 export type UsageRingSection = {
   heading?: string;
+  refreshKey?: string;
   stale: boolean;
   accountError?: string;
   rings: UsageRingEntry[];
@@ -136,6 +138,7 @@ export function buildUsageRingSections(
     ];
     return {
       heading: group.heading,
+      refreshKey: group.items.find(item => !!item.refreshKey)?.refreshKey,
       stale: group.items.some(item => item.stale === true),
       accountError: group.items.find(item => !!item.accountError)?.accountError,
       rings,

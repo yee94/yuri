@@ -1,6 +1,7 @@
 import { Storage } from 'nsh';
 import type { UsageAnalyticsResponse } from '../ui/src/types/usageAnalytics';
 import type { ProviderResult } from '../ui/src/types/quota';
+import type { UsageQuotaSnapshot } from './usage-insights-core';
 
 /**
  * Device-local last-success snapshot for the Usage page, one record per Host identity.
@@ -8,7 +9,7 @@ import type { ProviderResult } from '../ui/src/types/quota';
  */
 interface UsageInsightsSnapshot {
   analytics: Array<[string, UsageAnalyticsResponse]>;
-  quota: ProviderResult[] | null;
+  quota: UsageQuotaSnapshot | null;
 }
 
 const STORAGE_PREFIX = 'yuri.mobile.usageInsights.v1.';
@@ -41,12 +42,14 @@ function snapshotFor(identityKey: string) {
 function parse(raw: string | null): UsageInsightsSnapshot | null {
   if (!raw) return null;
   try {
-    const value = JSON.parse(raw) as Partial<UsageInsightsSnapshot>;
+    const value = JSON.parse(raw) as Partial<Omit<UsageInsightsSnapshot, 'quota'>> & { quota?: UsageQuotaSnapshot | ProviderResult[] | null };
     const analytics = Array.isArray(value.analytics)
       ? value.analytics.filter((entry): entry is [string, UsageAnalyticsResponse] =>
         Array.isArray(entry) && typeof entry[0] === 'string' && !!entry[1] && typeof entry[1] === 'object')
       : [];
-    const quota = Array.isArray(value.quota) ? value.quota : null;
+    const quota = Array.isArray(value.quota)
+      ? { results: value.quota, preferences: null }
+      : Array.isArray(value.quota?.results) ? value.quota : null;
     return { analytics: analytics.slice(0, MAX_ANALYTICS_ENTRIES), quota };
   } catch {
     return null;
@@ -94,13 +97,13 @@ export function writeCachedUsageAnalytics(identityKey: string | null | undefined
   scheduleWrite(identityKey);
 }
 
-export function readCachedUsageQuota(identityKey: string | null | undefined): ProviderResult[] | null {
+export function readCachedUsageQuota(identityKey: string | null | undefined): UsageQuotaSnapshot | null {
   if (!identityKey) return null;
   return snapshots.get(identityKey)?.quota ?? null;
 }
 
-export function writeCachedUsageQuota(identityKey: string | null | undefined, results: ProviderResult[]) {
-  if (!identityKey || results.length === 0) return;
-  snapshotFor(identityKey).quota = results;
+export function writeCachedUsageQuota(identityKey: string | null | undefined, snapshot: UsageQuotaSnapshot) {
+  if (!identityKey) return;
+  snapshotFor(identityKey).quota = snapshot;
   scheduleWrite(identityKey);
 }

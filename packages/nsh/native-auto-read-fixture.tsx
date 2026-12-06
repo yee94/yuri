@@ -8,11 +8,12 @@ import { nativeBodyPlan, nativeBodyRows } from './transcript-body-model';
 
 /** Synthetic only: in-memory preference and a test Host, never real Storage or TTS. */
 function AutoReadFixture() {
-  const active = signal(true), stream = signal(false), metrics = signal(''), failure = signal(''), warning = signal('');
+  const active = signal(true), stream = signal(false), metrics = signal(''), failure = signal('');
   const messages = signal<Message[]>([messageFrom({ id: 'history', type: 'assistant', content: [{ type: 'text', text: 'Historical reply.' }], finish: 'stop', time: { created: 10, completed: 20 } })!]);
   const preference = createNativeAutoReadPreference({ getItem: async () => null, setItem: async () => {} });
-  const speech = createNativeSpeech({ current: () => active() });
-  const autoRead = createNativeAutoRead({ speech, preference, snapshot: () => ({ scope: 'fixture/host/session/0', sessionID: 'session', active: active(), resolved: true, recognizing: false, messages: messages() }), onError: key => failure.set(key), onWarning: key => warning.set(key) });
+  const settings = { visible: true, provider: 'browser', mode: 'final' };
+  const speech = createNativeSpeech({ current: () => active(), settings: () => settings, onError: key => failure.set(key) });
+  const autoRead = createNativeAutoRead({ speech, preference, snapshot: () => ({ scope: 'fixture/host/session/0', sessionID: 'session', active: active(), resolved: true, recognizing: false, messages: messages() }), onError: key => failure.set(key) });
   const row = computed(() => nativeBodyRows(messages()).at(-1)!);
   const plan = computed(() => nativeBodyPlan(row()));
   let next = 0;
@@ -27,7 +28,7 @@ function AutoReadFixture() {
   }
   return <View>
     <Text testID="auto-state">{`${autoRead.state().preferred ? 'on' : 'off'}:${autoRead.state().running ? 'armed' : 'halted'}:${autoRead.state().playingMessageID ?? 'none'}`}</Text>
-    <Text testID="auto-failure">{failure()}</Text><Text testID="auto-warning">{warning()}</Text><Text>{metrics()}</Text>
+    <Text testID="auto-failure">{failure()}</Text><Text>{metrics()}</Text>
     <If when={active()}><View>
       <TextView testID="committed-reply-body" markdown={row().tail.text} />
       <NativeAutoReadBody autoRead={autoRead} scope="fixture/host/session/0" sessionID="session" row={row()} plan={plan()} streaming={stream()} />

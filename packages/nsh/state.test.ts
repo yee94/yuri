@@ -1242,6 +1242,56 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.messages().find(message => message.id === 'new')?.text).toBe('final');
     expect(chat.busy()).toBe(false);
   });
+  it('heals nameless mid-lifecycle tool events from in-flight GET and schedules recovery when no GET is in flight', async () => {
+    const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();
+    emit('server.connected', {}); await vi.advanceTimersByTimeAsync(120);
+    // Case 1: mid-turn tool.success (no name in OpenCode v2 schema) arrives while GET /message is in flight.
+    const late = deferred<unknown>(), normal = handle;
+    handle = (path, method, body) => path.includes('/message?') ? late.promise : normal(path, method, body);
+    const read = chat.load();
+    emit('session.tool.success', { sessionID: 's', assistantMessageID: 'step-a', id: 'call-16', content: [{ type: 'text', text: 'LIVE OUTPUT' }] });
+    emit('session.tool.input.started', { sessionID: 's', assistantMessageID: 'step-a', id: 'call-17', name: 'bash' });
+    emit('session.tool.called', { sessionID: 's', assistantMessageID: 'step-a', id: 'call-17', input: { command: 'sleep 10' } });
+    late.resolve({
+      data: [{
+        id: 'step-a', type: 'assistant', modelID: 'claude', providerID: 'anthropic',
+        content: [
+          { type: 'text', text: 'Inspecting.' },
+          { type: 'tool', id: 'call-15', name: 'grep', state: { status: 'completed', input: { pattern: 'foo' }, output: 'hit' } },
+          { type: 'tool', id: 'call-16', name: 'read', time: { ran: 50 }, state: { status: 'running', input: { filePath: 'src/a.ts' } } },
+        ],
+      }],
+    });
+    await read;
+    const healed = chat.messages().find(message => message.id === 'step-a')!;
+    expect(healed.modelID).toBe('claude');
+    expect(healed.content?.map(part => part.type === 'tool' ? `${part.id}:${part.name}:${(part.state as { status?: string }).status}` : part.type))
+      .toEqual(['text', 'call-15:grep:completed', 'call-16:read:completed', 'call-17:bash:running']);
+    expect(healed.tools.find(tool => tool.id === 'call-16')?.state).toMatchObject({
+      status: 'completed',
+      input: { filePath: 'src/a.ts' },
+      output: 'LIVE OUTPUT',
+      time: { start: 50 },
+    });
+
+    // Case 2: mid-lifecycle nameless tool event arrives with no GET in flight -> recovers real name via targeted messages read.
+    harness.call.mockClear();
+    handle = (path, method, body) => path.includes('/message?')
+      ? {
+          data: [
+            { id: 'step-a', type: 'assistant', content: healed.content },
+            { id: 'step-b', type: 'assistant', content: [{ type: 'tool', id: 'call-18', name: 'grep', state: { status: 'running', input: { pattern: 'bar' } } }] },
+          ],
+        }
+      : normal(path, method, body);
+    emit('session.tool.called', { sessionID: 's', assistantMessageID: 'step-b', id: 'call-18', input: { pattern: 'bar' } });
+    emit('session.tool.progress', { sessionID: 's', assistantMessageID: 'step-b', id: 'call-18', metadata: { count: 2 } });
+    await vi.advanceTimersByTimeAsync(120);
+    const messageReads = requests().filter(request => request.path.includes('/message?'));
+    expect(messageReads).toHaveLength(1);
+    const recovered = chat.messages().find(message => message.id === 'step-b')!;
+    expect(recovered.tools[0]).toMatchObject({ id: 'call-18', name: 'grep', state: { status: 'running', input: { pattern: 'bar' }, metadata: { count: 2 } } });
+  });
   it('keeps global disconnect offline through old HTTP completions and only recovers after a successful reconnect snapshot', async () => {
     const state = await import('./state'); await state.loadConnections();
     const normal = handle;

@@ -51,6 +51,7 @@ export function createSpeechController(input: {
   current: () => boolean;
   call: (name: string, data: Record<string, unknown>) => Promise<unknown>;
   changed: (state: SpeechState) => void;
+  playbackFailed?: (source: SpeechOperationSource) => void;
   passage?: (value: SpeechPassage | null) => void;
   summarize?: (text: string) => Promise<string | null>;
 }) {
@@ -81,15 +82,24 @@ export function createSpeechController(input: {
     })();
     return preparing;
   }
-  async function halt() {
+  async function halt(onFailure?: () => void) {
     generation++;
     clearPassage();
     const next = ++revision;
     set({ ...state, status: state.settings ? 'idle' : 'unloaded', failed: false });
     try { await call('stop', { revision: next }); }
-    catch (failure) { if (current() && next === revision) set({ ...state, status: 'error', failed: true }); throw failure; }
+    catch (failure) {
+      if (current() && next === revision && !isSpeechCancellation(failure)) {
+        set({ ...state, status: 'error', failed: true });
+        onFailure?.();
+      }
+      throw failure;
+    }
   }
-  async function stop(source: SpeechOperationSource = 'manual') { notify('stop', source); await halt(); }
+  async function stop(source: SpeechOperationSource = 'manual') {
+    notify('stop', source);
+    await halt(() => input.playbackFailed?.(source));
+  }
   /** Same page owner, independent of audio revisions; false means no screen assertion was acquired. */
   async function awake(enabled: boolean): Promise<boolean> {
     if (disposed) return false;
@@ -112,13 +122,20 @@ export function createSpeechController(input: {
     if (!current() || !targetCurrent()) return 'cancelled';
     notify('play', source);
     const request = generation + 1;
-    try { await halt(); } catch { if (current() && request === generation) { set({ ...state, status: 'error', messageID: id, failed: true }); return 'failed'; } return 'cancelled'; }
     const valid = () => current() && request === generation && targetCurrent();
+    const fail = () => {
+      set({ settings: state.settings, status: 'error', messageID: id, failed: true });
+      input.playbackFailed?.(source);
+      return 'failed' as const;
+    };
+    try { await halt(); }
+    catch (failure) { return valid() && !isSpeechCancellation(failure) ? fail() : 'cancelled'; }
     if (!valid()) return 'cancelled';
     await prepare();
     const settings = state.settings;
     if (!valid()) return 'cancelled';
-    if (!settings || (!settings.visible && source !== 'auto-read')) return state.failed ? 'failed' : 'unavailable';
+    if (!settings) return state.cancelled ? 'cancelled' : state.failed ? fail() : 'unavailable';
+    if (!settings.visible && source !== 'auto-read') return 'unavailable';
     set({ settings, status: 'loading', messageID: id });
     try {
       if (restart || checkpoint?.id !== id || checkpoint.text !== text) {
@@ -151,8 +168,11 @@ export function createSpeechController(input: {
       }
       if (valid()) { checkpoint = undefined; set({ settings, status: 'idle' }); return 'completed'; }
       return 'cancelled';
-    } catch {
-      if (valid()) { clearPassage(); set({ settings, status: 'error', messageID: id, failed: true }); return 'failed'; }
+    } catch (failure) {
+      if (!valid()) return 'cancelled';
+      clearPassage();
+      if (!isSpeechCancellation(failure)) return fail();
+      set({ settings, status: 'idle' });
       return 'cancelled';
     }
   }

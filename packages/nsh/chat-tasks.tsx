@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, Image, lifecycle, List, Overlay, reduceMotion, signal, Text, token, View, windowSize, type ListRef, type ViewRef } from 'nsh';
+import { cleanup, computed, createMotion, effect, Image, lifecycle, List, Overlay, reduceMotion, signal, Text, token, View, windowSize, type ListRef, type TextStyle, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { type TodoStatus } from '../ui/src/components/chat/todo/todoStatus';
 import { Icon } from './Icon';
@@ -14,16 +14,17 @@ export function createNativeChatStatusPopovers() {
   return { ...controller, opened: computed(() => { revision(); return controller.opened(); }) };
 }
 
-function NativeTaskGlyph(props: { status: TodoStatus }) {
-  const motion = createMotion({ enter: { keyframes: [{ scale: .55, opacity: 0 }, { scale: 1, opacity: 1 }], duration: 260, easing: [0.22, 1, 0.36, 1] } });
+export function NativeTaskGlyph(props: { status: TodoStatus; size?: number; animate?: boolean }) {
+  const motion = createMotion(props.animate === false ? undefined : { enter: { keyframes: [{ scale: .55, opacity: 0 }, { scale: 1, opacity: 1 }], duration: 260, easing: [0.22, 1, 0.36, 1] } });
   cleanup(motion.stop);
+  const size = () => props.size ?? 14;
   const source = () => {
     const color = String(token(props.status === 'in_progress' ? 'foreground' : 'muted-foreground'));
     const dash = props.status === 'pending' ? ' stroke-width="1.2" pathLength="24" stroke-dasharray="1 1"' : '';
     const path = props.status === 'in_progress' ? 'M4.8 8h6.4M8.6 5.4 11.2 8l-2.6 2.6' : props.status === 'completed' ? 'M5 8 7.5 11 11 5.5' : props.status === 'cancelled' ? 'M3.5 12.5 12.5 3.5' : '';
     return svg(`<circle cx="8" cy="8" r="6.5"${dash}/>${path ? `<path d="${path}"/>` : ''}`, color);
   };
-  return <View style={motion.style}><Image src={source()} accessibilityLabel={t(labels[props.status])} style={{ width: 14, height: 14, opacity: props.status === 'pending' || props.status === 'cancelled' ? .6 : 1 }} /></View>;
+  return <View style={props.animate === false ? undefined : motion.style}><Image src={source()} accessibilityLabel={t(labels[props.status])} style={{ width: size(), height: size(), opacity: props.status === 'pending' || props.status === 'cancelled' ? .6 : 1 }} /></View>;
 }
 
 function NativeTaskCount(props: { completed: number; total: number }) {
@@ -38,17 +39,43 @@ function NativeTaskCount(props: { completed: number; total: number }) {
 }
 
 /** Dashed ring + completed-share pie match TodoProgressMark, not a guessed percentage. */
-function NativeTaskProgress(props: { summary: TasksSummary; active: boolean }) {
-  const ring = () => svg('<circle cx="8" cy="8" r="6.5" stroke-width="1.2" pathLength="24" stroke-dasharray="1 1"/>', String(token('foreground')));
+export function NativeTaskProgress(props: { completed: number; total: number; spinning?: boolean; active: boolean; size?: number; color?: string }) {
+  const size = () => props.size ?? 16;
+  const stroke = () => props.color ?? String(token('foreground'));
+  const ring = () => svg('<circle cx="8" cy="8" r="6.5" stroke-width="1.2" pathLength="24" stroke-dasharray="1 1"/>', stroke());
   const pie = () => {
-    const fraction = props.summary.total ? Math.min(1, props.summary.completed / props.summary.total) : 0;
-    if (fraction >= 1) return svg('<circle cx="8" cy="8" r="3.2" fill="currentColor"/>'.replace('currentColor', String(token('foreground'))), String(token('foreground')));
+    const fraction = props.total ? Math.min(1, props.completed / props.total) : 0;
+    if (fraction >= 1) return svg(`<circle cx="8" cy="8" r="3.2" fill="${stroke()}" stroke="none"/>`, stroke());
     const angle = 2 * Math.PI * fraction;
-    return svg(`<path d="M8 8 L8 4.8 A3.2 3.2 0 ${fraction > .5 ? 1 : 0} 1 ${(8 + 3.2 * Math.sin(angle)).toFixed(3)} ${(8 - 3.2 * Math.cos(angle)).toFixed(3)} Z" fill="${token('foreground')}" stroke="none"/>`, String(token('foreground')));
+    return svg(`<path d="M8 8 L8 4.8 A3.2 3.2 0 ${fraction > .5 ? 1 : 0} 1 ${(8 + 3.2 * Math.sin(angle)).toFixed(3)} ${(8 - 3.2 * Math.cos(angle)).toFixed(3)} Z" fill="${stroke()}" stroke="none"/>`, stroke());
   };
-  return <View style={{ width: 16, height: 16 }}>
-    <Image src={ring()} style={{ width: 16, height: 16, animationName: props.active && lifecycle() === 'active' && props.summary.spinning && !reduceMotion() ? 'spin' : 'none', animationDuration: 2400, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }} />
-    <If when={props.summary.completed > 0}><Image src={pie()} style={{ width: 16, height: 16, position: 'absolute', top: 0, left: 0 }} /></If>
+  return <View style={{ width: size(), height: size() }}>
+    <Image src={ring()} style={{ width: size(), height: size(), animationName: props.active && lifecycle() === 'active' && props.spinning && !reduceMotion() ? 'spin' : 'none', animationDuration: 2400, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }} />
+    <If when={props.completed > 0}><Image src={pie()} style={{ width: size(), height: size(), position: 'absolute', top: 0, left: 0 }} /></If>
+  </View>;
+}
+
+/** Single todo row matching Web TodoList glyph, hanging indent, muted pending, and strikethrough done/cancelled. */
+export function NativeTodoItemRow(props: {
+  content: string;
+  status: TodoStatus;
+  divider?: boolean;
+  testID?: string;
+  textStyle?: TextStyle;
+}) {
+  const done = () => props.status === 'completed' || props.status === 'cancelled';
+  const textClass = () => props.status === 'in_progress'
+    ? 'flex-1 text-foreground'
+    : done()
+      ? 'flex-1 text-muted-foreground line-through'
+      : 'flex-1 text-muted-foreground';
+  return <View
+    testID={props.testID}
+    class={props.divider ? 'px-2 py-1.5 flex-row items-start gap-2 border-t border-border/20' : 'px-2 py-1.5 flex-row items-start gap-2'}
+    accessibilityLabel={`${t(labels[props.status])}: ${props.content}`}
+  >
+    <View style={{ paddingTop: 2 }}><NativeTaskGlyph status={props.status} size={13} animate={false} /></View>
+    <Text class={textClass()} style={{ ...props.textStyle, numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.content}</Text>
   </View>;
 }
 
@@ -59,10 +86,10 @@ export function NativeComposerTasks(props: { todos: readonly NativeTask[]; liveW
   const anchor = signal<ViewRef | null>(null);
   return <If when={summary().show}>
     <View ref={ref => anchor.set(ref)} style={{ flexShrink: 0 }} accessibilityState={{ expanded: props.expanded }}><Button testID="composer-tasks" class="min-h-7 flex-row items-center gap-1" hitSlop={4} accessibilityLabel={t('chat.statusRow.summary.activeLeft', { active: summary().active, left: summary().left })} onPress={() => { if (props.active) props.onExpandedChange(!props.expanded); }}>
-      <NativeTaskProgress summary={summary()} active={props.active} /><Text class="text-xs text-muted-foreground">{t('chat.statusRow.tasksTitle')}</Text><Text class="text-xs text-muted-foreground">{summary().completed}/{summary().total}</Text><Icon name={props.expanded ? 'arrow-up-s' : 'arrow-down-s'} size={12} />
+      <NativeTaskProgress completed={summary().completed} total={summary().total} spinning={summary().spinning} active={props.active} /><Text class="text-xs text-muted-foreground">{t('chat.statusRow.tasksTitle')}</Text><Text class="text-xs text-muted-foreground">{summary().completed}/{summary().total}</Text><Icon name={props.expanded ? 'arrow-up-s' : 'arrow-down-s'} size={12} />
     </Button></View>
     <If when={props.expanded && props.active && !!anchor()}><Overlay anchor={anchor()} placement="top" align="end" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={() => props.onExpandedChange(false)} onCancel={() => props.onExpandedChange(false)} testID="composer-tasks-popover" class="bg-card rounded-2xl border border-border/30 p-2 gap-2">
-      <View class="px-1 flex-row items-center gap-2"><NativeTaskProgress summary={summary()} active={props.active} /><Text class="flex-1 text-xs text-foreground">{t('chat.workStatus.todos.title')}</Text><NativeTaskCount completed={summary().completed} total={summary().total} /></View>
+      <View class="px-1 flex-row items-center gap-2"><NativeTaskProgress completed={summary().completed} total={summary().total} spinning={summary().spinning} active={props.active} /><Text class="flex-1 text-xs text-foreground">{t('chat.workStatus.todos.title')}</Text><NativeTaskCount completed={summary().completed} total={summary().total} /></View>
       <NativeTaskList summary={summary()} maximumHeight={maximumHeight()} />
     </Overlay></If>
   </If>;

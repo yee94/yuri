@@ -111,7 +111,7 @@ import NativeShell
             invalidated: { [weak app] owner, revision in app?.send("voiceRecognition.invalidated", ["owner": owner, "revision": revision]) })
         app.handle("voiceRecognition.capabilities") { input async throws -> Any? in
             guard let object = input as? [String: Any], object.isEmpty else { throw VoiceRecognitionFailure.invalid }
-            return ["providers": ["local", "openai-compatible", "volcengine"], "maximumSeconds": 60, "maximumBytes": VoiceRecognitionPCM.maximumBytes]
+            return ["providers": ["local", "openai-compatible", "volcengine"], "maximumSeconds": 60, "maximumBytes": VoiceRecognitionPCM.maximumBytes, "streaming": true]
         }
         app.handle("voiceRecognition.start") { [weak self] input async throws -> Any? in
             guard let self else { throw CancellationError() }

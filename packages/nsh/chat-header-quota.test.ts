@@ -210,4 +210,92 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     expect(changed).toHaveBeenCalledTimes(1);
     expect(changed.mock.calls[0][0].groups).toEqual([]);
   });
+  test('refreshMagpieItem refreshes one account in place, preserves sibling accounts, and keeps prior data on failure', async () => {
+    const writes: Array<{ path: string; method: string; body: unknown }> = [];
+    let failRefresh = false;
+    let latest: HeaderQuotaSnapshot | undefined;
+    const makeWindow = (usedPercent: number) => ({
+      usedPercent, remainingPercent: 100 - usedPercent, windowSeconds: 18000,
+      resetAfterSeconds: 3600, resetAt: 10_000, resetAtFormatted: null, resetAfterFormatted: null,
+      label: '5 hours',
+    });
+    const initialAgy = {
+      providerId: 'magpie:gw:agy-tui',
+      providerName: 'Antigravity (agy TUI) · Magpie',
+      source: 'magpie',
+      sourceId: 'gw',
+      upstreamProviderId: 'agy-tui',
+      ok: true,
+      configured: true,
+      fetchedAt: 1000,
+      usage: {
+        windows: { 'Alice · 5 hours': makeWindow(60), 'Bob · 5 hours': makeWindow(30) },
+        accounts: [
+          { id: 'acc-alice', name: 'Alice', user: 'alice@example.com', plan: '', kind: 'subscription', from: '', balance: '', readAt: 1000, stale: true, manualRefresh: true, windows: { '0:5 hours': makeWindow(60) } },
+          { id: 'acc-bob', name: 'Bob', user: 'bob@example.com', plan: '', kind: 'subscription', from: '', balance: '', readAt: 1000, stale: false, windows: { '0:5 hours': makeWindow(30) } },
+        ],
+      },
+    };
+    const controller = createHeaderQuotas({
+      directory: '/workspace/demo',
+      current: () => true,
+      now: () => 2000,
+      changed: value => { latest = value; },
+      read: async path => {
+        if (path === '/api/config/settings') return {};
+        if (path === '/api/quota/providers') return { providers: [] };
+        return { sources: [{ id: 'gw', name: 'Magpie', results: [initialAgy] }] };
+      },
+      write: async (path, method, body) => {
+        writes.push({ path, method, body });
+        if (failRefresh) throw new Error('gateway offline');
+        return {
+          sourceId: 'gw',
+          provider: 'agy-tui',
+          user: 'alice@example.com',
+          result: {
+            ...initialAgy,
+            fetchedAt: 2000,
+            usage: {
+              windows: { 'Alice · 5 hours': makeWindow(15) },
+              accounts: [
+                { id: 'acc-alice', name: 'Alice', user: 'alice@example.com', plan: '', kind: 'subscription', from: '', balance: '', readAt: 2000, stale: false, windows: { '0:5 hours': makeWindow(15) } },
+              ],
+            },
+          },
+        };
+      },
+    });
+    await controller.refresh();
+    expect(latest?.groups[0]).toMatchObject({
+      id: 'magpie:gw:agy-tui',
+      refreshKey: 'magpie:gw:agy-tui',
+      rows: [
+        { accountHeading: 'Alice', refreshKey: 'magpie:gw:agy-tui#0', window: { usedPercent: 60 }, stale: true },
+        { accountHeading: 'Bob', window: { usedPercent: 30 }, stale: false },
+      ],
+    });
+    expect(latest?.groups[0].rows[1].refreshKey).toBeUndefined();
+    expect(JSON.stringify(latest?.groups[0])).not.toContain('alice@example.com');
+
+    const ok = await controller.refreshMagpieItem('magpie:gw:agy-tui#0');
+    expect(ok).toBe(true);
+    expect(writes).toEqual([{
+      path: '/api/quota/magpie/refresh?directory=%2Fworkspace%2Fdemo',
+      method: 'POST',
+      body: { sourceId: 'gw', provider: 'agy-tui', user: 'alice@example.com' },
+    }]);
+    expect(latest?.groups[0].rows).toMatchObject([
+      { accountHeading: 'Alice', refreshKey: 'magpie:gw:agy-tui#0', window: { usedPercent: 15 }, stale: false },
+      { accountHeading: 'Bob', window: { usedPercent: 30 }, stale: false },
+    ]);
+    expect(latest?.groups[0].rows[1].refreshKey).toBeUndefined();
+    expect(latest?.refreshingKeys).toEqual([]);
+
+    failRefresh = true;
+    const failed = await controller.refreshMagpieItem('magpie:gw:agy-tui#0');
+    expect(failed).toBe(false);
+    expect(latest?.itemError).toBe('gateway offline');
+    expect(latest?.groups[0].rows[0].window.usedPercent).toBe(15);
+  });
 });

@@ -4,7 +4,7 @@ import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
 
 export type GuiAppsOwner = {
-  list(signal: AbortSignal): Promise<{ apps: readonly GuiApp[]; enabledPluginCount: number }>;
+  list(signal: AbortSignal): Promise<{ apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] }>;
   open(key: string): Promise<void>;
   close(): Promise<void>;
 };
@@ -16,12 +16,13 @@ export type GuiAppsSource = {
   catalogVariant?(): string;
   /** Device-durable catalog for the Host. Opening a page stays the authority that can disprove it. */
   cachedApps?(scope: RuntimeScope, variant: string): readonly GuiApp[] | undefined;
-  remember?(scope: RuntimeScope, variant: string, catalog: { apps: readonly GuiApp[]; enabledPluginCount: number }): void;
+  remember?(scope: RuntimeScope, variant: string, catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] }): void;
   forget?(scope: RuntimeScope): void;
 };
 
 type Catalog = {
   scope: RuntimeScope;
+  hostKey?: string | null;
   owner?: GuiAppsOwner;
   selected?: string;
   presenting?: boolean;
@@ -38,6 +39,8 @@ export function createGuiAppsController(input: {
   source: GuiAppsSource;
   scope: () => RuntimeScope | null;
   active: () => boolean;
+  /** Stable same-Host display identity (id/url/auth while on the Apps home surface) to reopen a suspended page on foreground resume. */
+  hostKey?: () => string | null;
 }) {
   const catalog = signal<Catalog | null>(null);
   const sheetOpen = signal(false);
@@ -52,6 +55,11 @@ export function createGuiAppsController(input: {
     return input.source.cachedApps?.(scope, current);
   };
   let disposed = false;
+  let resumablePage: { hostKey: string; key: string; suspendedScope?: RuntimeScope } | null = null;
+  const isStaleError = (cause: unknown) => {
+    const message = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
+    return message === 'stale' || message === 'runtime_host_scope_stale' || message === 'runtime_background';
+  };
 
   const current = (target: Catalog) => !disposed && !target.cancelled && catalog() === target
     && input.active() && sameRuntimeScope(input.scope(), target.scope);
@@ -115,22 +123,21 @@ export function createGuiAppsController(input: {
   function show() {
     const scope = input.scope();
     if (!scope || !input.active() || !entryVisible()) return;
+    resumablePage = null;
     const previous = catalog();
     if (previous?.closeFailed && !sheetOpen() && !previous.closing) {
       void retire(previous).then(() => { if (!catalog()) show(); });
       return;
     }
     if (previous) return;
-    const target = { scope };
+    const target: Catalog = { scope, hostKey: untracked(() => input.hostKey?.() ?? null) };
     const apps = cached(scope);
     state.set(apps ? { phase: 'ready', apps } : { phase: 'loading' });
     catalog.set(target);
     sheetOpen.set(true);
   }
 
-  async function onSheetClosed(target: Catalog) {
-    if (catalog() !== target) return;
-    target.sheetDismissed = true;
+  async function presentPage(target: Catalog) {
     if (!target.selected || !current(target)) {
       if (!target.closeFailed) void retire(target);
       return;
@@ -142,8 +149,14 @@ export function createGuiAppsController(input: {
       // The native page owner resolves open after its presented controller closes.
       await target.owner.open(target.selected);
       if (target.presenting) void retire(target);
-    } catch {
+    } catch (cause) {
       if (target.presenting) {
+        if (isStaleError(cause) && target.selected && target.hostKey && untracked(() => input.hostKey?.() ?? null) === target.hostKey) {
+          resumablePage = { hostKey: target.hostKey, key: target.selected, ...(current(target) ? { suspendedScope: target.scope } : {}) };
+          target.cancelled = true;
+          void retire(target);
+          return;
+        }
         // A failed page disproves the reused catalog; the retry reads the Host again.
         if (current(target)) {
           if (sameRuntimeScope(untracked(known)?.scope ?? null, target.scope)) known.set(null);
@@ -154,7 +167,16 @@ export function createGuiAppsController(input: {
     }
   }
 
+  async function onSheetClosed(target: Catalog) {
+    if (catalog() !== target) return;
+    target.sheetDismissed = true;
+    await presentPage(target);
+  }
+
   function abandon(target: Catalog) {
+    if (target.presenting && target.selected && target.hostKey && untracked(() => input.hostKey?.() ?? null) === target.hostKey) {
+      resumablePage = { hostKey: target.hostKey, key: target.selected };
+    }
     target.cancelled = true;
     dismiss(target);
     if (target.presenting) void retire(target);
@@ -164,8 +186,32 @@ export function createGuiAppsController(input: {
     const target = catalog();
     if (target && !current(target)) untracked(() => abandon(target));
   });
+  effect(() => {
+    const hostKey = input.hostKey?.() ?? null;
+    const active = input.active();
+    const nextScope = input.scope();
+    const currentCatalog = catalog();
+    untracked(() => {
+      if (!resumablePage) return;
+      if (!hostKey || hostKey !== resumablePage.hostKey) { resumablePage = null; return; }
+      if (resumablePage.suspendedScope) {
+        if (!active || !nextScope || !sameRuntimeScope(nextScope, resumablePage.suspendedScope)) {
+          resumablePage.suspendedScope = undefined;
+        } else {
+          return;
+        }
+      }
+      if (!active || !nextScope || currentCatalog) return;
+      const { key } = resumablePage;
+      resumablePage = null;
+      const target: Catalog = { scope: nextScope, hostKey, selected: key, sheetDismissed: true };
+      catalog.set(target);
+      void presentPage(target);
+    });
+  });
   cleanup(() => {
     disposed = true;
+    resumablePage = null;
     const target = catalog();
     if (target) void retire(target);
   });

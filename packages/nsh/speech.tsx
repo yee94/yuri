@@ -2,31 +2,27 @@ import { cleanup, computed, effect, host, lifecycle, platform, reduceMotion, sig
 import { Button, Menu, MenuButton, MenuItem } from 'nsh/base';
 import { native } from './runtime';
 import { app, captureHostRequest } from './state';
-import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { PageOperation } from './page-operations';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createSpeechController, retrySpeechSettingsRead, type SpeechSettings, type SpeechState, type SpeechIntent, type SpeechPassage } from './speech-core';
+import { observeNativeVoiceSettings } from './voice-settings';
 
 let owners = 0;
-// The last settings a native prepare confirmed for a Host lease. A newly opened Chat presents its speech
-// entries from them on the first frame; its own prepare still binds the native owner and revalidates.
-let knownSettings: { scope: RuntimeScope; settings: SpeechSettings } | undefined;
-/** The Host reported changed voice settings: the next owner waits for its own prepare again. */
-export const invalidateNativeSpeechSettings = () => { knownSettings = undefined; };
 export type NativeSpeech = ReturnType<typeof createNativeSpeech>;
 /** Create inside Chat's lifecycle scope; pass the same owner to every action row. */
-export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null; onError?: (key: 'voice.status.error' | 'chat.messageBody.tts.failed') => void }) {
-  const initialRequest = captureHostRequest(), initialScope = untracked(() => app.runtimeScope());
+export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null; settings?: () => SpeechSettings | undefined; onError?: (key: 'chat.messageBody.tts.failed') => void }) {
+  const initialRequest = captureHostRequest();
+  const scope = () => input.current() ? (input.operation ? input.operation()?.scope : app.runtimeScope()) : null;
+  const publicSettings = input.settings ?? (() => {
+    const settings = observeNativeVoiceSettings(scope);
+    return () => settings()?.playback;
+  })();
   const raw = signal<SpeechState>({ status: 'unloaded' });
-  let scope: RuntimeScope | null = null;
-  // Only an owner that may prepare presents known settings, so a remote or stale page keeps none.
-  // Unchanged states keep their identity for menu snapshots.
   const state = computed<SpeechState>(() => {
-    const value = raw(), known = knownSettings;
-    if (value.settings || !known || !scope || !sameRuntimeScope(known.scope, scope) || !input.current()) return value;
-    return { ...value, settings: known.settings };
+    const value = raw(), settings = input.current() ? value.settings ?? publicSettings() : undefined;
+    return settings === value.settings ? value : { ...value, settings };
   });
   const passage = signal<SpeechPassage | null>(null), following = signal(true);
   const target = computed(() => ['loading', 'playing'].includes(state().status) ? state().messageID : undefined);
@@ -37,8 +33,6 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     if (previous) void previous.dispose().catch(() => {});
     passage.set(null);
     const admitted = !disposed && (!input.operation || operation?.current() === true);
-    scope = admitted ? (input.operation ? operation?.scope ?? null : initialScope) : null;
-    const ownerScope = scope;
     raw.set({ status: 'unloaded' });
     if (!admitted) return;
     const current = () => !disposed && controller === next && input.current() && (!input.operation || assigned === operation && operation?.current() === true);
@@ -50,12 +44,9 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
       if (name === 'speech.segment') return native(name, body, { timeout: 0 });
       return native(name, body);
     }, changed: value => {
-      if (controller !== next || disposed) return;
-      if (value.settings && ownerScope) knownSettings = { scope: ownerScope, settings: value.settings };
-      raw.set(value);
-      if (current() && lifecycle() === 'active' && value.status === 'error' && !value.cancelled) {
-        input.onError?.(value.settings ? 'chat.messageBody.tts.failed' : 'voice.status.error');
-      }
+      if (controller === next && !disposed) raw.set(value);
+    }, playbackFailed: source => {
+      if (source === 'manual' && current() && lifecycle() === 'active') input.onError?.('chat.messageBody.tts.failed');
     },
     passage: value => { if (controller === next && !disposed) passage.set(value); },
     summarize: async text => {
@@ -78,18 +69,15 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
   if (!input.operation) replace();
   effect(() => { if (input.operation) { const operation = input.operation(); untracked(() => { if (assigned !== operation) replace(operation); }); } });
   const subscriptions = ['speech.playing', 'speech.subtitle', 'speech.position', 'speech.invalidated'].map(name => host.on(name, payload => controller?.event(name, payload)));
-  let wasActive = false;
   effect(() => {
-    const active = lifecycle() === 'active' && input.current(), status = state().status;
-    const entered = active && !wasActive; wasActive = active;
+    const active = lifecycle() === 'active' && input.current(), status = raw().status;
     untracked(() => {
-      if (active && (entered || status === 'unloaded')) void controller?.prepare();
-      else if (!active && ['loading-settings', 'loading', 'playing'].includes(status)) void controller?.stop('lifecycle').catch(() => {});
+      if (!active && ['loading-settings', 'loading', 'playing'].includes(status)) void controller?.stop('lifecycle').catch(() => {});
     });
   });
   const dispose = async () => { disposed = true; subscriptions.forEach(off => off()); const previous = controller; controller = undefined; await previous?.dispose(); listeners.clear(); };
   cleanup(() => { void dispose().catch(() => {}); });
-  return { state, passage, following, target, dispose, capture: () => controller, prepare: () => controller?.prepare() ?? Promise.resolve(),
+  return { state, passage, following, target, dispose, prepared: () => !!raw().settings, capture: () => controller,
     play: (...args: Parameters<ReturnType<typeof createSpeechController>['play']>) => controller?.play(...args) ?? Promise.resolve('cancelled' as const),
     stop: (...args: Parameters<ReturnType<typeof createSpeechController>['stop']>) => controller?.stop(...args) ?? Promise.resolve(),
     awake: (enabled: boolean) => controller?.awake(enabled) ?? Promise.resolve(false),

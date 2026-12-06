@@ -49,9 +49,16 @@ import { McpIcon } from '@/components/icons/McpIcon';
 import { formatQuotaValueLabel, formatWindowLabel, quotaProviders, calculatePace, calculateExpectedUsagePercent, isUnlimitedOnly } from '@/lib/quota';
 import { UsageProgressBar } from '@/components/sections/usage/UsageProgressBar';
 import { UsageRingGrid } from '@/components/sections/usage/UsageRingGrid';
+import { MagpieQuotaRefreshButton, useMagpieQuotaRefreshAction } from '@/components/sections/usage/MagpieQuotaRefreshButton';
 import { SortableUsageItem, SortableUsageList, UsageProviderLogo } from '@/components/sections/usage/SortableUsageCards';
 import { PaceIndicator } from '@/components/sections/usage/PaceIndicator';
 import { tagWindowsWithAccount } from '@/lib/quota/accountGroups';
+import {
+  hasMultipleAccountSections,
+  isMagpieTargetRefreshing,
+  resolveMagpieAccountTargetForWindows,
+  resolveMagpieRefreshTarget,
+} from '@/lib/quota/magpieRefresh';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { formatTimeForPreference } from '@/lib/timeFormat';
 import { eventMatchesShortcut, formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
@@ -68,7 +75,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
-import type { UsageWindow } from '@/types';
+import type { ProviderResult, UsageWindow } from '@/types';
 import type { GitHubAuthStatus } from '@/lib/api/types';
 import type { SessionContextUsage } from '@/stores/types/sessionTypes';
 import { DesktopHostSwitcherDialog } from '@/components/desktop/DesktopHostSwitcher';
@@ -324,6 +331,7 @@ const DesktopServicesMenu = React.memo(function DesktopServicesMenu({
   anchorRef,
 }: DesktopServicesMenuProps) {
   const { t } = useI18n();
+  const { refreshingMagpieKeys, refreshItem } = useMagpieQuotaRefreshAction();
   const hostActionBusyRef = React.useRef(false);
   const handleHostActionBusyChange = useEvent((busy: boolean) => {
     hostActionBusyRef.current = busy;
@@ -455,11 +463,23 @@ const DesktopServicesMenu = React.memo(function DesktopServicesMenu({
               <SortableUsageList ids={rateLimitGroups.map((group) => group.providerId)}>
               {rateLimitGroups.map((group) => {
                 const providerExpandedFamilies = expandedFamilies[group.providerId] ?? [];
+                const multiAccount = hasMultipleAccountSections(group.entries.map(([, window]) => window));
+                const cardRefreshTarget = !multiAccount && group.result ? resolveMagpieRefreshTarget(group.result) : null;
                 return (
                   <SortableUsageItem key={group.providerId} id={group.providerId} className="min-w-0 rounded-xl bg-[var(--surface-muted)] p-3">
                     <div className="flex items-center gap-2 pb-2">
                       <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="h-4 w-4" />
-                      <span className="typography-ui-label font-medium text-foreground">{group.providerName}</span>
+                      <span className="min-w-0 flex-1 truncate typography-ui-label font-medium text-foreground">{group.providerName}</span>
+                      {cardRefreshTarget ? (
+                        <MagpieQuotaRefreshButton
+                          size="card"
+                          label={t('usageInsights.actions.refreshProvider', { provider: group.providerName })}
+                          refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, cardRefreshTarget)}
+                          onRefresh={() => {
+                            void refreshItem(cardRefreshTarget);
+                          }}
+                        />
+                      ) : null}
                     </div>
                     {group.entries.length === 0 && (!group.modelFamilies || group.modelFamilies.length === 0) ? (
                       <div>
@@ -477,6 +497,23 @@ const DesktopServicesMenu = React.memo(function DesktopServicesMenu({
                           displayMode={quotaDisplayMode}
                           timeFormatPreference={timeFormatPreference}
                           showPace={showPredValues}
+                          renderSectionAction={multiAccount && group.result ? (section) => {
+                            const resolved = resolveMagpieAccountTargetForWindows(
+                              group.result,
+                              section.items.map((item) => item.window),
+                            );
+                            if (!resolved) return null;
+                            return (
+                              <MagpieQuotaRefreshButton
+                                size="account"
+                                label={t('usageInsights.actions.refreshAccount', { account: resolved.label })}
+                                refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, resolved.target)}
+                                onRefresh={() => {
+                                  void refreshItem(resolved.target);
+                                }}
+                              />
+                            );
+                          } : undefined}
                         />
                         {group.modelFamilies && group.modelFamilies.length > 0 ? (
                           <div className="space-y-0.5">
@@ -615,6 +652,7 @@ interface TabConfig {
 interface RateLimitGroup {
   providerId: string;
   providerName: string;
+  result?: ProviderResult;
   entries: Array<[string, UsageWindow]>;
   error?: string;
   modelFamilies?: Array<{
@@ -930,6 +968,7 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
   }, [isDesktopApp]);
 
   useQuotaAutoRefresh();
+  const { refreshingMagpieKeys, refreshItem: refreshMagpieItem } = useMagpieQuotaRefreshAction();
   const selectedModels = useQuotaStore((state) => state.selectedModels);
   const expandedFamilies = useQuotaStore((state) => state.expandedFamilies);
   const toggleFamilyExpanded = useQuotaStore((state) => state.toggleFamilyExpanded);
@@ -949,6 +988,7 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
       const group: RateLimitGroup = {
         providerId: provider.id,
         providerName: provider.name,
+        result,
         entries,
         error: (result && !result.ok && result.configured) ? result.error : undefined,
       };
@@ -2126,7 +2166,10 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
                       {/* Mobile provider groups */}
                       <div className="py-1">
                         <SortableUsageList ids={rateLimitGroups.map((group) => group.providerId)}>
-                        {rateLimitGroups.map((group, index) => (
+                        {rateLimitGroups.map((group, index) => {
+                          const multiAccount = hasMultipleAccountSections(group.entries.map(([, window]) => window));
+                          const cardRefreshTarget = !multiAccount && group.result ? resolveMagpieRefreshTarget(group.result) : null;
+                          return (
                           <SortableUsageItem key={group.providerId} id={group.providerId}>
                             {index > 0 ? (
                               <div className="mx-4 my-1 border-t border-[var(--interactive-border)]" />
@@ -2135,7 +2178,17 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
                             {/* Provider header */}
                             <div className="flex items-center gap-2 px-4 py-2">
                               <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="h-4 w-4" />
-                              <span className="typography-ui-label font-medium text-foreground">{group.providerName}</span>
+                              <span className="min-w-0 flex-1 truncate typography-ui-label font-medium text-foreground">{group.providerName}</span>
+                              {cardRefreshTarget ? (
+                                <MagpieQuotaRefreshButton
+                                  size="card"
+                                  label={t('usageInsights.actions.refreshProvider', { provider: group.providerName })}
+                                  refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, cardRefreshTarget)}
+                                  onRefresh={() => {
+                                    void refreshMagpieItem(cardRefreshTarget);
+                                  }}
+                                />
+                              ) : null}
                             </div>
 
                             {group.entries.length === 0 && (!group.modelFamilies || group.modelFamilies.length === 0) ? (
@@ -2158,6 +2211,23 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
                                   displayMode={quotaDisplayMode}
                                   timeFormatPreference={timeFormatPreference}
                                   showPace={showPredValues}
+                                  renderSectionAction={multiAccount && group.result ? (section) => {
+                                    const resolved = resolveMagpieAccountTargetForWindows(
+                                      group.result,
+                                      section.items.map((item) => item.window),
+                                    );
+                                    if (!resolved) return null;
+                                    return (
+                                      <MagpieQuotaRefreshButton
+                                        size="account"
+                                        label={t('usageInsights.actions.refreshAccount', { account: resolved.label })}
+                                        refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, resolved.target)}
+                                        onRefresh={() => {
+                                          void refreshMagpieItem(resolved.target);
+                                        }}
+                                      />
+                                    );
+                                  } : undefined}
                                 />
 
                                 {/* Model family collapsibles */}
@@ -2226,7 +2296,8 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
                               </div>
                             )}
                           </SortableUsageItem>
-                        ))}
+                          );
+                        })}
                         </SortableUsageList>
                       </div>
                     </div>

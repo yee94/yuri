@@ -1,18 +1,19 @@
 import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type Signal } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
-import { feedbackErrorKey } from './error-feedback';
-import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
-import { query } from './runtime';
-import { app, captureHostRequest } from './state';
-import { nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeToolDescription, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
+import { app, sessionWork } from './state';
+import { isWebMarkdownToolName, nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeSearchFileMatches, nativeToolDescription, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { getSkillNameFromToolPart } from '../ui/src/components/chat/message/parts/skillToolGrouping';
 import { isMultiLineOrLongCommand, parseShellOutput } from '../ui/src/components/chat/message/parts/shellOutputModel';
 import { formatToolInput, resolveToolDisplayName } from '../ui/src/lib/toolHelpers';
+import { toTodoStatus } from '../ui/src/components/chat/todo/todoStatus';
+import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { NativeAgentAvatar } from './chat-identity';
+import { NativeTaskProgress, NativeTodoItemRow } from './chat-tasks';
+import { NativeVirtualRows } from './virtual-rows';
 import { NativeAnimatedNumber, NativeCharacterFadeText, NativeFadeInText, NativeShimmerText } from './text-motion';
 import { androidMotionInFlight } from './glass-surface';
 import { Icon } from './Icon';
@@ -42,6 +43,8 @@ export type NativeToolRowProps = {
   onOpenLink?: (href: string) => void;
   /** Patch is historical tool data, never substituted with the current working-tree diff. */
   onOpenDiff?: (path: string | undefined, target: ChatTarget, files: NativeToolFile[]) => void;
+  /** Reports transient navigation failures via the host toast rather than inline row text. */
+  onError?: (key: I18nKey) => void;
 };
 const action = 'min-h-9 px-2 py-1 rounded-lg active:bg-accent disabled:opacity-40 items-center justify-center';
 const toolDisplayName = (name: string) => resolveToolDisplayName(name, t);
@@ -76,12 +79,11 @@ export function nativeToolLabelStyle() {
 }
 
 export function NativeToolRow(props: NativeToolRowProps) {
-  const request = props.target.remote ? undefined : captureHostRequest();
   const localExpanded = signal(false);
   const disclosure = computed(() => props.disclosure ?? localExpanded);
   const expanded = () => disclosure()();
   const setExpanded = (value: boolean) => disclosure().set(value);
-  const failure = signal<ToastMessage | null>(null), pendingOpen = signal(false);
+  const pendingOpen = signal(false);
   const skillPreview = signal<{ title: string; markdown: string } | null>(null), skillOpen = signal(false);
   const shellInspectorOpen = signal(false), shellInspectorMounted = signal(false);
   const readPreview = signal<{ src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null>(null);
@@ -92,6 +94,9 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const details = computed(() => nativeToolDetails(props.tool));
   const multi = computed(() => nativeMultiFileEntries(details()));
   const question = computed(() => nativeQuestionBody(details()));
+  const searchMatches = computed(() => expanded() ? nativeSearchFileMatches(details(), props.target.directory) : []);
+  const isTodo = () => ['todowrite', 'todoread'].includes(details().name);
+  const todoDone = () => details().todos.filter(todo => todo.status === 'completed').length;
   const now = signal(Date.now());
   const active = () => details().active;
   const shell = () => ['bash', 'shell', 'cmd', 'terminal'].includes(details().name);
@@ -105,7 +110,6 @@ export function NativeToolRow(props: NativeToolRowProps) {
     previousToolID = id;
     untracked(() => {
       localExpanded.set(false);
-      failure.set(null);
       pendingOpen.set(false);
       skillPreview.set(null);
       skillOpen.set(false);
@@ -168,7 +172,11 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const icon = () => toolIconSpec(details().name);
   const skillName = computed(() => details().name === 'skill' ? getSkillNameFromToolPart(props.tool) : null);
   const hasSkillOutput = () => details().name === 'skill' && details().status === 'completed' && !!details().output.trim();
-  const filePath = () => details().path || (details().files.length === 1 ? details().files[0].path : '');
+  const filePath = () => {
+    const row = details();
+    if (row.name === 'lsp' || row.name === 'skill' || isTodo()) return '';
+    return row.path || (row.files.length === 1 ? row.files[0].path : '');
+  };
   const totals = computed(() => {
     const files = details().files;
     if (!files.some(file => file.additions !== undefined || file.deletions !== undefined)) return undefined;
@@ -177,7 +185,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const directFile = () => {
     if (props.target.remote || !props.onOpenFile || props.target.kind !== 'session') return undefined;
     const row = details();
-    if (row.name === 'read') return row.path && !row.path.endsWith('/') ? row.path : undefined;
+    if (['read', 'view', 'file_read', 'cat', 'lsp'].includes(row.name)) return row.path && !row.path.endsWith('/') ? row.path : undefined;
     if (row.name !== 'skill') return undefined;
     const directory = text(record(record(props.tool.state).metadata ?? props.tool.metadata).dir).trim();
     const path = row.path || directory;
@@ -186,8 +194,9 @@ export function NativeToolRow(props: NativeToolRowProps) {
   };
   const readImagePath = computed(() => details().name === 'read' && details().status === 'completed'
     ? nativeReadImagePath(details().path, props.target.directory) : undefined);
+  const diffTool = () => ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write'].includes(details().name);
   const navigation = () => hasSkillOutput() || !!readImagePath() && !expanded() && !!app.runtimeScope()
-    || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || !!(details().files[0] && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(details().name)));
+    || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || (diffTool() && (!!details().files[0] || details().name === 'apply_patch' && !!props.onOpenDiff)));
   effect(() => { if (!current()) { skillOpen.set(false); shellInspectorOpen.set(false); } });
   effect(() => {
     if (!current() || !shell() || !active() || lifecycle() !== 'active' || details().start === undefined || details().end !== undefined) return;
@@ -197,24 +206,23 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const title = () => details().agent ? details().agent!.charAt(0).toUpperCase() + details().agent!.slice(1) : (details().task && !details().sessionID && !['completed', 'error'].includes(details().status) ? t('chat.assistantStatus.delegatingTask') : toolDisplayName(details().name));
   function navigate(work: () => void) {
     if (props.target.remote || !current()) return;
-    failure.set(null);
-    try { work(); } catch (error) { if (current()) failure.set({ kind: 'error', title: t(feedbackErrorKey(error)) }); }
+    try { work(); } catch { if (current()) props.onError?.('common.unavailable'); }
   }
-  async function openChild() {
-    if (props.target.remote || !request || !current()) return;
+  function openChild() {
+    if (props.target.remote || !current()) return;
     const sessionID = details().sessionID;
     if (!sessionID) return;
-    try {
-      const response = record(await request(`/api/session/${encodeURIComponent(sessionID)}?${query(props.target.directory)}`));
-      if (props.target.remote || !current() || details().sessionID !== sessionID) return;
-      const session = record(response.data ?? response);
-      if (session.id !== sessionID) throw new Error(t('common.unavailable'));
-      props.onOpenChat?.({ kind: 'session', id: sessionID, title: text(session.title) || details().title || sessionID, directory: text(session.directory) || props.target.directory });
-    } catch (error) { if (current()) failure.set({ kind: 'error', title: t(feedbackErrorKey(error)) }); }
+    const known = sessionWork().identities.get(sessionID);
+    navigate(() => props.onOpenChat?.({
+      kind: 'session',
+      id: sessionID,
+      title: known?.title || details().title || details().description || sessionID,
+      directory: known?.directory || props.target.directory,
+    }));
   }
   effect(() => {
     if (!pendingOpen() || !details().sessionID || !current()) return;
-    pendingOpen.set(false); void openChild();
+    pendingOpen.set(false); openChild();
   });
   const readCurrent = (scope: RuntimeScope, toolID: Row['id'], path: string) => current() && lifecycle() === 'active'
     && props.tool.id === toolID && readImagePath() === path && sameRuntimeScope(scope, app.runtimeScope());
@@ -231,7 +239,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
         navigate(() => props.onOpenReadImageFile?.(path, props.target.directory));
         return;
       }
-      if (directFile()) navigate(() => props.onOpenFile?.(path, props.target));
+      if (directFile()) navigate(() => props.onOpenFile?.(path, props.target, details().line));
       else setExpanded(!expanded());
     } finally { openingReadImage = false; }
   }
@@ -247,24 +255,37 @@ export function NativeToolRow(props: NativeToolRowProps) {
       skillOpen.set(true);
       return;
     }
-    if (!props.target.remote && d.task && props.onOpenChat) { if (d.sessionID) void openChild(); else pendingOpen.set(true); return; }
+    if (!props.target.remote && d.task && props.onOpenChat) { if (d.sessionID) openChild(); else pendingOpen.set(true); return; }
     const imagePath = readImagePath();
     if (imagePath && app.runtimeScope()) { void openReadImage(imagePath); return; }
     const path = directFile();
-    if (path) { navigate(() => props.onOpenFile?.(path, props.target)); return; }
-    if (!props.target.remote && first && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(d.name)) {
-      const multipleFiles = d.files.some(file => file.path !== first.path);
-      if (props.onOpenDiff && (multipleFiles || first.patch || first.before !== undefined || first.after !== undefined)) {
-        navigate(() => props.onOpenDiff?.(multipleFiles ? undefined : first.path, props.target, d.files));
-      } else if (props.onOpenFile) navigate(() => props.onOpenFile?.(first.path, props.target));
-      return;
+    if (path) { navigate(() => props.onOpenFile?.(path, props.target, d.line)); return; }
+    if (!props.target.remote && diffTool()) {
+      if (first) {
+        const multipleFiles = d.files.some(file => file.path !== first.path);
+        if (props.onOpenDiff && (multipleFiles || first.patch || first.before !== undefined || first.after !== undefined)) {
+          navigate(() => props.onOpenDiff?.(multipleFiles ? undefined : first.path, props.target, d.files));
+          return;
+        }
+        if (d.name === 'apply_patch' && props.onOpenDiff) {
+          navigate(() => props.onOpenDiff?.(undefined, props.target, d.files));
+          return;
+        }
+        if (props.onOpenFile) {
+          navigate(() => props.onOpenFile?.(first.path, props.target, d.line));
+          return;
+        }
+      } else if (d.name === 'apply_patch' && props.onOpenDiff) {
+        navigate(() => props.onOpenDiff?.(undefined, props.target, []));
+        return;
+      }
     }
     setExpanded(!expanded());
   }
   return <View class="gap-1">
     <View class="flex-row items-center gap-1">
       <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${String(props.tool.id || details().name)}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
-        <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
+        <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<If when={isTodo() && details().todos.length > 0} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeTaskProgress completed={todoDone()} total={details().todos.length} active={current()} size={14} color={palette()?.icon} /></If>}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
         <If when={taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : titleColor(), flexShrink: 0 }} text={title()} current={current} />}>
           <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: titleColor(), flexShrink: 0 }} current={current} />
         </If>
@@ -277,7 +298,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
           </View>}</Each>
         </If>
         <If when={multi().length === 0 && !!totals()}><View class="flex-row"><Text class="text-success" style={rowStyle()}>+{totals()!.added}</Text><Text class="text-muted-foreground" style={rowStyle()}>/</Text><Text class="text-destructive" style={rowStyle()}>-{totals()!.removed}</Text></View></If>
-        <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={rowStyle()}>{details().todos.filter(todo => todo.status === 'completed' || todo.status === 'cancelled').length}/{details().todos.length}</Text></If>
+        <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={{ ...rowStyle(), fontVariant: ['tabular-nums'], flexShrink: 0 }}>{todoDone()}/{details().todos.length}</Text></If>
         <If when={!navigation()}><NativeToolChevron expanded={expanded()} /></If>
       </Button>
       <If when={navigation() && details().task}><Button testID={`tool-details-${String(props.tool.id || details().name)}`} class="min-h-0 h-6 w-6 items-end justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => setExpanded(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>
@@ -368,11 +389,22 @@ export function NativeToolRow(props: NativeToolRowProps) {
           </View>
         </If>
       </View></If>
-      <If when={!shell()}>
+      <If when={!shell() && isTodo() && details().todos.length > 0}>
+        <Scroll style={{ maxHeight: Math.max(0, windowSize().height - safeArea().top - safeArea().bottom) * .46 }} contentClass="ml-0.5 pl-1.5 border-l py-0.5" contentStyle={nativeToolRailStyle()}>
+          <Each of={details().todos}>{(todo, index) => <NativeTodoItemRow
+            testID={`tool-todo-${toolID()}-${index()}`}
+            content={String(todo().content || '')}
+            status={toTodoStatus(text(todo().status))}
+            divider={index() > 0}
+            textStyle={rowStyle()}
+          />}</Each>
+        </Scroll>
+      </If>
+      <If when={!shell() && !(isTodo() && details().todos.length > 0)}>
     <Each of={details().files} key={file => file.path}>{file => <View class="gap-1">
       <View class="flex-row items-center gap-2"><NativeFileTypeIcon path={file().path} size={14} /><Text class="flex-1 min-w-0 text-sm text-foreground">{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text></View>
       <View class="flex-row flex-wrap gap-2">
-         <If when={!props.target.remote && !!props.onOpenFile}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target))}><Text class="text-foreground">{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
+         <If when={!props.target.remote && !!props.onOpenFile}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target, details().line))}><Text class="text-foreground">{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
          <If when={!props.target.remote && !!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file().path, props.target, details().files))}><Text class="text-foreground">{t('chat.toolPart.openFileDiff')}</Text></Button></If>
       </View>
     </View>}</Each>
@@ -386,19 +418,33 @@ export function NativeToolRow(props: NativeToolRowProps) {
         <If when={question()?.kind === 'awaiting'}><Text class="text-muted-foreground" style={rowStyle()}>{t('chat.toolPart.awaitingResponse')}</Text></If>
         <If when={!navigation() && !question() && !details().todos.length && !details().task && Object.keys(details().input).length > 0}><Text class="text-muted-foreground italic" style={{ ...rowStyle(), opacity: .7 }}>{typeof details().input.content === 'string' ? text(details().input.content) : formatToolInput(details().input, details().name)}</Text></If>
         <If when={!!details().streamingInput}><RawToolText value={details().streamingInput} /></If>
-        <Each of={details().todos}>{todo => <Text class="text-sm text-foreground">{todo().status === 'completed' ? '✓ ' : todo().status === 'in_progress' ? '◉ ' : '○ '}{String(todo().content || '')}</Text>}</Each>
         <Each of={details().summary}>{entry => <View class="flex-row items-center gap-1.5"><Icon name={toolIconSpec(entry().tool || 'tool').name} size={14} color={palette()?.icon} /><Text class="text-muted-foreground" style={rowStyle()}>{toolDisplayName(entry().tool || 'tool')}</Text><Text class="text-muted-foreground flex-1" style={{ ...rowStyle(), numberOfLines: 1 }}>{entry().state?.title}</Text></View>}</Each>
-         <If when={!!details().output && !question() && !details().todos.length}><If when={details().task} else={<RawToolText value={details().output} />}>
-           <TextView markdown={details().output} selectable links={props.target.remote || props.onOpenLink ? 'report' : 'open'}
-             options={props.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!props.onOpenLink } : undefined}
-             onLinkPress={event => { if (current()) props.onOpenLink?.(event.url); }} style={rowStyle()} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')}
-             renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} />
-         </If></If>
+        <If when={searchMatches().length > 0} else={<If when={!!details().output && !question() && !details().todos.length}><If when={details().task || isWebMarkdownToolName(details().name)} else={<RawToolText value={details().output} />}>
+            <TextView markdown={details().output} selectable links={props.target.remote || props.onOpenLink ? 'report' : 'open'}
+              options={props.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!props.onOpenLink } : undefined}
+              onLinkPress={event => { if (current()) props.onOpenLink?.(event.url); }} style={rowStyle()} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')}
+              renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} />
+          </If></If>}>
+          <NativeVirtualRows each={searchMatches()} rowKey={item => item.key} estimatedHeight={28} gap={2}>{match => {
+            const canOpen = () => !props.target.remote && !!props.onOpenFile && props.target.kind === 'session';
+            return <Button
+              testID={`tool-search-match-${toolID()}-${match().key}`}
+              class="min-h-7 px-1.5 py-1 rounded-lg flex-row items-start gap-1.5 active:bg-foreground/6"
+              disabled={!current() || !canOpen()}
+              onPress={() => { if (canOpen()) { chatPressFeedback(); navigate(() => props.onOpenFile?.(match().path, props.target, match().line)); } }}
+            >
+              <View style={{ paddingTop: 2 }}><NativeFileTypeIcon path={match().path} size={13} /></View>
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-foreground" style={{ ...rowStyle(), numberOfLines: 1 }}>{match().displayPath}{match().line !== undefined ? `:${match().line}` : ''}</Text>
+                <If when={!!match().preview}><Text class="text-muted-foreground font-mono" style={{ ...nativeChatTextStyle('meta'), fontSize: 11, lineHeight: 16, numberOfLines: 2 }}>{match().preview}</Text></If>
+              </View>
+            </Button>;
+          }}</NativeVirtualRows>
+        </If>
         <If when={!details().slim && !details().output && details().status === 'completed'}><Text class="text-xs text-muted-foreground">{t('chat.toolPart.noOutputProduced')}</Text></If>
       </Scroll>
       </If>
     </If>
-    <NativeToast testID="tool-action-toast" active={current()} message={failure()} />
     <If when={readPreview()}>{preview => {
       const value = preview();
       const active = () => readCurrent(value.scope, value.toolID, value.path);

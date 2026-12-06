@@ -605,6 +605,27 @@ describe('GUI plugin host with the actual official Solid SDK', () => {
         expect(value.fileIcons.get('a.eficy')).toBeUndefined();
     });
 
+    it('reports whitelisted file extensions only when an active LinkHandler matches a registered file icon', () => {
+        const value = host();
+        value.install('eficy', bundle(`
+            ctx.add(G.Registry.define('yuri.file-icon'),{id:'eficy',extensions:['.Eficy','ydsl'],svg:'<svg xmlns="http://www.w3.org/2000/svg"/>'});
+            ctx.add(G.LinkHandler,{match:link=>link.href.endsWith('.eficy'),open:()=>{}});
+        `));
+        value.install('icon-only', bundle(`
+            ctx.add(G.Registry.define('yuri.file-icon'),{id:'swift',extensions:['swift'],svg:'<svg xmlns="http://www.w3.org/2000/svg"/>'});
+        `));
+        value.install('throwing-handler', bundle(`
+            ctx.add(G.LinkHandler,{match:()=>{throw new Error('probe');},open:()=>{}});
+        `));
+        expect(value.fileIcons.extensions()).toEqual(['eficy', 'swift', 'ydsl']);
+        expect(value.fileExtensions()).toEqual(['eficy']);
+        expect(value.getSnapshot().plugins.find((plugin) => plugin.id === 'throwing-handler')?.status).toBe('active');
+        value.uninstall('eficy');
+        expect(value.fileExtensions()).toEqual([]);
+        value.dispose();
+        expect(value.fileExtensions()).toEqual([]);
+    });
+
     it('navigates official local links before dispatching a file handler, without recursive navigation', async () => {
         const focusFile = vi.fn(async () => {});
         const value = host(focusFile);

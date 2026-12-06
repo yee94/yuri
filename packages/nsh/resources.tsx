@@ -28,7 +28,7 @@ import { t, language } from './i18n';
 import { nativeChatTextStyle, nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
 import { GuiAppsLoading, GuiPreviewContent } from './gui-apps-sheet';
-import { guiFileHint, primeGuiFileHints, recordGuiFile } from './gui-file-hints';
+import { guiFileWhitelisted, primeGuiFileWhitelist, removeGuiFileFromWhitelist } from './gui-file-hints';
 import { createResourceGuiFile, type ResourceGuiState } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import type { ResourceRetirementOwner } from './resource-retirement';
@@ -39,7 +39,7 @@ import { directResourcePreviewKind, resourceCanPreview, resourceEntries, resourc
 const browserIconAction = 'size-10 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
 const browserTitleStyle = () => ({ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1, textOverflow: 'ellipsis' as const });
 const browserIconColor = () => token('muted-foreground');
-export type ResourcesBrowserProps = { directory: string; workspaceDirectories?: readonly string[]; path?: string; sessionId?: string; remote?: RemoteRuntimeTarget; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
+export type ResourcesBrowserProps = { directory: string; workspaceDirectories?: readonly string[]; path?: string; sessionId?: string; remote?: RemoteRuntimeTarget; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; resumableHost?: boolean; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
 
 function createResourceNavigation(root: string, initialPath?: string) {
   const path = initialPath ? resourcePath(initialPath) : '';
@@ -59,7 +59,15 @@ export function ResourcesBrowser(props: ResourcesBrowserProps) {
   const expectedHost = props.expectedHost === undefined ? undefined : runtimeScopeFrom(props.expectedHost);
   const roots = expectedHost ? workspaceResourceRoots(root, props.workspaceDirectories) : [];
   const navigation = createResourceNavigation(root, props.path);
-  return <ResourceScopeBoundary expectedHost={expectedHost} retirementOwner={props.retirementOwner} unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}>
+  return <ResourceScopeBoundary expectedHost={expectedHost} resumableHost={props.resumableHost} retirementOwner={props.retirementOwner}
+    unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}
+    suspended={props.sheetClose ? () => {
+      const previewPath = navigation.preview();
+      const title = previewPath ? resourceName(previewPath) : resourceName(navigation.directory());
+      const host = expectedHost?.hostID ?? app.runtimeScope()?.hostID ?? app.connection()?.id;
+      const gui = !!previewPath && !!host && guiFileWhitelisted(host, title);
+      return <SuspendedResourceSheet close={props.sheetClose!} name={title} gui={gui} />;
+    } : undefined}>
     {(scope, attach) => roots.length
       ? <WorkspaceResourcesBrowser {...props} expectedHost={scope} retirementOwner={attach} initial={navigation} roots={roots} />
       : <ResourcesBrowserOwner {...props} retirementOwner={attach} navigation={navigation} expectedHost={scope} />}
@@ -95,50 +103,96 @@ function UnavailableResourceSheet(props: { close: () => void }) {
   </View>;
 }
 
+function SuspendedResourceSheet(props: { close: () => void; name?: string; gui?: boolean }) {
+  return <View class="flex-1">
+    <View class="min-h-14 px-3 flex-row items-center border-b border-border/50">
+      <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{props.name ?? ''}</Text>
+      <Button testID="session-resource-close" class="size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={20} color={browserIconColor()} /></Button>
+    </View>
+    <If when={props.gui}><GuiAppsLoading testID="resource-gui-loading" label={t('guiPlugins.preview.loadingTitle')} /></If>
+  </View>;
+}
+
 /** Receipt changes revoke reads immediately but keep the display until retirement.
  * Only then may an unscoped boundary mount a replacement. An inherited receipt
  * remains fixed, so late child previews cannot upgrade an old parent's authority. */
-function ResourceScopeBoundary(props: { expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; unavailable?: () => ReturnType<typeof View>; children: (scope: RuntimeScope, attach: (owner: ResourceRetirementOwner) => void) => ReturnType<typeof View> }) {
+function ResourceScopeBoundary(props: { expectedHost?: RuntimeScope | null; resumableHost?: boolean; retirementOwner?: (owner: ResourceRetirementOwner) => void; unavailable?: () => ReturnType<typeof View>; suspended?: () => ReturnType<typeof View>; children: (scope: RuntimeScope, attach: (owner: ResourceRetirementOwner) => void) => ReturnType<typeof View> }) {
   const hostID = props.expectedHost?.hostID ?? app.runtimeScope()?.hostID ?? app.connection()?.id;
+  const initialConnection = app.connection();
+  const pinnedIdentity = initialConnection && (!hostID || initialConnection.id === hostID)
+    ? { id: initialConnection.id, url: initialConnection.url, authorizationID: initialConnection.authorizationID } : undefined;
   const inherited = props.expectedHost === undefined ? undefined : runtimeScopeFrom(props.expectedHost);
-  const available = () => {
-    const current = runtimeScopeFrom(app.runtimeScope());
-    if (!current || hostID && current.hostID !== hostID || inherited !== undefined && !sameRuntimeScope(inherited, current)) return [];
-    return [inherited ?? current];
+  const strictInherited = inherited !== undefined && !props.resumableHost;
+  let hostRetired = false;
+  const sameConnection = () => {
+    if (hostRetired) return false;
+    if (!pinnedIdentity) return true;
+    const next = app.connection();
+    if (next?.id !== pinnedIdentity.id || next?.url !== pinnedIdentity.url || next?.authorizationID !== pinnedIdentity.authorizationID) {
+      hostRetired = true;
+      return false;
+    }
+    return true;
   };
-  const initial = available()[0];
+  const initialCurrent = runtimeScopeFrom(app.runtimeScope());
+  const initial = initialCurrent && (!hostID || initialCurrent.hostID === hostID)
+    && (inherited === undefined || sameRuntimeScope(inherited, initialCurrent))
+    ? (inherited ?? initialCurrent) : undefined;
   if (!initial && inherited !== undefined) {
     props.retirementOwner?.({ retire: async () => {} });
     if (props.unavailable) return <View class="flex-1"><If when>{() => props.unavailable?.()}</If></View>;
     return <Each of={[] as RuntimeScope[]}>{scope => props.children(scope(), () => {})}</Each>;
   }
-  const shown = signal<RuntimeScope | undefined>(initial), error = signal('');
+  const available = () => {
+    const current = runtimeScopeFrom(app.runtimeScope());
+    if (!current || (hostID && current.hostID !== hostID) || (strictInherited ? !sameRuntimeScope(inherited!, current) : !sameConnection())) return [];
+    return [strictInherited ? inherited! : current];
+  };
+  const isSuspending = () => !strictInherited && !!hostID && sameConnection()
+    && (!app.runtimeScope() || app.runtimeScope()?.hostID === hostID);
+  let mountId = 0;
+  const shown = signal<{ id: number; scope: RuntimeScope; generation: number } | undefined>(
+    initial ? { id: ++mountId, scope: initial, generation: epoch() } : undefined,
+  ), error = signal('');
   let child: ResourceRetirementOwner | undefined, live = true, exiting = false, failed = false;
-  let requested = available()[0], replacing: Promise<void> | undefined;
-  const retire = async () => { exiting = true; await child?.retire(); };
+  let requested: RuntimeScope | undefined = initial, requestedGeneration = epoch(), replacing: Promise<void> | undefined;
+  const retire = async () => {
+    exiting = true;
+    if (replacing) await replacing;
+    await child?.retire();
+  };
   props.retirementOwner?.({ retire });
   cleanup(() => { live = false; exiting = true; void child?.retire().catch(() => {}); });
+  function needsReplace(next: RuntimeScope | undefined, nextGeneration: number, current: { scope: RuntimeScope; generation: number } | undefined) {
+    if (!next && !current) return false;
+    return !sameRuntimeScope(next ?? null, current?.scope ?? null) || (!!next && !!current && current.generation !== nextGeneration);
+  }
   function replace() {
     if (!live || exiting || failed || replacing) return;
     replacing = Promise.resolve().then(() => child?.retire()).then(() => {
       if (!live || exiting) return;
-      child = undefined; shown.set(requested);
-    }).catch(cause => { failed = true; if (live) error.set(String(cause)); }).finally(() => { replacing = undefined; });
+      child = undefined;
+      shown.set(requested ? { id: ++mountId, scope: requested, generation: requestedGeneration } : undefined);
+    }).catch(cause => { failed = true; if (live) error.set(String(cause)); }).finally(() => {
+      replacing = undefined;
+      if (live && !exiting && !failed && needsReplace(requested, requestedGeneration, shown())) replace();
+    });
   }
   effect(() => {
     if (!live || exiting) return;
-    const next = available()[0], previous = shown();
-    if (sameRuntimeScope(next ?? null, previous ?? null) || !next && !previous) return;
-    untracked(() => { requested = next; replace(); });
+    const next = available()[0], nextGeneration = epoch(), previous = shown();
+    const pendingChange = !!replacing && (!sameRuntimeScope(next ?? null, requested ?? null) || (!!next && requestedGeneration !== nextGeneration));
+    if (!pendingChange && !needsReplace(next, nextGeneration, previous)) return;
+    untracked(() => { requested = next; requestedGeneration = nextGeneration; replace(); });
   });
-  const content = () => <Each of={shown() ? [shown()!] : []} key={scope => JSON.stringify([scope.hostID, scope.lease])}>{scope => {
-    const body = props.children(scope(), value => { child = value; });
+  const content = () => <Each of={shown() ? [shown()!] : []} key={entry => entry.id}>{entry => {
+    const body = props.children(entry().scope, value => { child = value; });
     return <View class="flex-1">
     {body}
     <If when={!!error()}><Text class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-scope-retire-retry" class={browserIconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => { failed = false; error.set(''); replace(); }}><Icon name="refresh" size={18} /></Button></If>
   </View>;
   }}</Each>;
-  if (props.unavailable) return <View class="flex-1"><If when={!shown()}>{() => props.unavailable?.()}</If>{content()}</View>;
+  if (props.unavailable || props.suspended) return <View class="flex-1"><If when={!shown() && isSuspending()}>{() => props.suspended?.()}</If><If when={!shown() && !isSuspending()}>{() => props.unavailable?.()}</If>{content()}</View>;
   return content();
 }
 
@@ -284,7 +338,12 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
 type ResourcePreviewProps = ResourcesBrowserProps & { path: string; targetLine?: number; guiPreview?: boolean };
 
 export function ResourcePreview(props: ResourcePreviewProps) {
-  return <ResourceScopeBoundary {...props} unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}>
+  const name = resourceName(props.path);
+  const hostID = props.expectedHost?.hostID ?? app.runtimeScope()?.hostID ?? app.connection()?.id;
+  const guiLikely = () => props.guiPreview !== false && !!hostID && guiFileWhitelisted(hostID, name);
+  return <ResourceScopeBoundary {...props}
+    unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}
+    suspended={props.sheetClose ? () => <SuspendedResourceSheet close={props.sheetClose!} name={name} gui={guiLikely()} /> : undefined}>
     {(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="file" expectedHost={scope} />}
   </ResourceScopeBoundary>;
 }
@@ -295,10 +354,10 @@ export function ContactAttachmentPreview(props: ContactAttachmentPreviewProps) {
   return <ResourceScopeBoundary expectedHost={runtimeScopeFrom(props.expectedHost)} retirementOwner={props.retirementOwner} unavailable={() => <View class="flex-1 gap-3"><Text class="text-sm text-muted-foreground">{t('mobile.files.error.previewExpired')}</Text><If when={!!props.onClose}><Button class={browserIconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onClose?.()}><Icon name="close" /></Button></If></View>}>{(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="contact" expectedHost={scope} />}</ResourceScopeBoundary>;
 }
 
-type LinkedMediaPreviewProps = { media: NativeMediaSource; expectedHost: RuntimeScope; active?: boolean; sheetClose: () => void; retirementOwner: (owner: ResourceRetirementOwner) => void; onClose?: never };
+type LinkedMediaPreviewProps = { media: NativeMediaSource; expectedHost: RuntimeScope; resumableHost?: boolean; active?: boolean; sheetClose: () => void; retirementOwner: (owner: ResourceRetirementOwner) => void; onClose?: never };
 
 export function LinkedMediaPreview(props: LinkedMediaPreviewProps) {
-  return <ResourceScopeBoundary {...props} unavailable={() => <UnavailableResourceSheet close={props.sheetClose} />}>
+  return <ResourceScopeBoundary {...props} unavailable={() => <UnavailableResourceSheet close={props.sheetClose} />} suspended={() => <SuspendedResourceSheet close={props.sheetClose} />}>
     {(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="media" expectedHost={scope} />}
   </ResourceScopeBoundary>;
 }
@@ -355,26 +414,39 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   });
   const connection = app.connection();
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
+  const appearanceMatches = (value: ReturnType<typeof nativeAppearance.current>) => {
+    const source = value?.sourceHost;
+    return !!appearanceScope && !!source
+      && source.hostID === appearanceScope.hostID
+      && source.url === appearanceScope.url
+      && source.generation === appearanceScope.generation;
+  };
+  const appearanceRebinding = (value: ReturnType<typeof nativeAppearance.current>) => {
+    const source = value?.sourceHost;
+    return !!appearanceScope && !!source
+      && source.hostID === appearanceScope.hostID
+      && source.url === appearanceScope.url
+      && source.generation < appearanceScope.generation;
+  };
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
+  const whitelistHost = fs() && expectedHost ? expectedHost.hostID : undefined;
+  if (whitelistHost) void primeGuiFileWhitelist(whitelistHost);
+  const guiWhitelisted = () => !!whitelistHost && guiFileWhitelisted(whitelistHost, name());
+  // Whitelist-only: only files explicitly claimed by preloaded GUI plugins enter the GUI preview lane.
+  // Unloaded or unmatched files go directly to Yuri's native file preview without launching a WebView.
   const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown()
     && (!remote || !/\.html?$/i.test(name()))
-    && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
+    && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()))
+    && guiWhitelisted();
   const inlineOwner = fs() && sheetClose ? viewerOwner : undefined;
   const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
   const inlineTicket = signal<string | null>(null);
-  const hintHost = fs() && expectedHost
-    ? remote ? [expectedHost.hostID, remote.hubId, remote.hostId, remote.instanceId].join(':') : expectedHost.hostID : undefined;
-  if (hintHost) void primeGuiFileHints(hintHost);
-  const guiHint = () => hintHost ? guiFileHint(hintHost, name()) : undefined;
-  // A plugin-owned kind (or one not yet answered) never flashes its source; a known
-  // non-plugin kind renders exactly like an ordinary file preview.
-  const guiLoading = () => !!inlineOwner && waitingForGui() && !inlineTicket() && !!hintHost && guiHint() !== 'source';
+  const guiLoading = () => !!inlineOwner && waitingForGui() && !inlineTicket() && usesGuiPreview();
   if (inlineOwner) cleanup(host.on('plugins.preview.sheet', value => {
     const event = record(value);
     if (event.inlineOwner !== inlineOwner || typeof event.ticket !== 'string') return;
     if (event.open === true && active() && waitingForGui()) {
       inlineTicket.set(event.ticket);
-      if (hintHost) recordGuiFile(hintHost, name(), true);
     }
     else if (event.open === false && inlineTicket() === event.ticket) inlineTicket.set(null);
   }));
@@ -382,12 +454,12 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (disposed) return;
     guiState.set(value);
     if (value.failed) guiResolution.set('failed');
-    else if (value.matched) { guiResolution.set('matched'); if (hintHost) recordGuiFile(hintHost, name(), true); }
+    else if (value.matched) guiResolution.set('matched');
     else if (value.preparing) guiResolution.set('preparing');
   }, unmatched: () => {
     if (disposed) return;
     guiResolution.set('unmatched');
-    if (hintHost) recordGuiFile(hintHost, name(), false);
+    if (whitelistHost && !remote) removeGuiFileFromWhitelist(whitelistHost, name());
   }, capture: scope => {
     if (!appearanceScope) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
     return bindNativeGuiPluginPreview({ expectedHost: scope, appearanceScope, appearance: nativeAppearance.current(), systemMode: colorScheme(),
@@ -397,6 +469,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   } }) : undefined;
   const guiIntent = () => { const file = fs(); if (!file) throw new Error('resource_path_required'); return { directory: file.directory, path: file.path, ...(file.sessionId === undefined ? {} : { sessionId: file.sessionId }) }; };
   let readID: string | undefined, loadedScope = '', guiCycle = 0, lastVisible = false;
+  let guiAwaitingAppearance: 'rebind' | 'initial' | null = null;
   type MarkdownMediaRead = { requestId: string; lease?: string; closing?: Promise<unknown> };
   let markdownMedia: MarkdownMediaRead | undefined;
   function cancelRead() {
@@ -420,7 +493,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   function retire(): Promise<void> {
     if (retired) return Promise.resolve();
     if (retirement) return retirement;
-    readAuthority = false; if (!disposed) mediaActive.set(false); watcher?.dispose(); fence.cancel(); cancelRead();
+    readAuthority = false; guiAwaitingAppearance = null; if (!disposed) mediaActive.set(false); watcher?.dispose(); fence.cancel(); cancelRead();
     if (!disposed) busy.set(false);
     const lease = cleanupLease;
     retirement = Promise.resolve().then(async () => {
@@ -498,16 +571,42 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         const previous = content(); cleanupLease = undefined; content.set(null); source.set(false);
         if (previous) closeLease(previous.lease, true);
       }
-      if (!visible) { void gui?.close(true).catch(cause => { if (!disposed) error.set(String(cause)); }); void webPreview?.close().catch(cause => { if (!disposed) error.set(String(cause)); }); void closeMarkdownMedia()?.catch(() => {}); const lease = content()?.lease; if (lease) closeLease(lease); return; }
+      if (!visible) { guiAwaitingAppearance = null; void gui?.close(true).catch(cause => { if (!disposed) error.set(String(cause)); }); void webPreview?.close().catch(cause => { if (!disposed) error.set(String(cause)); }); void closeMarkdownMedia()?.catch(() => {}); const lease = content()?.lease; if (lease) closeLease(lease); return; }
       if (props.kind === 'file' && resourceWatchable(props.path)) watcher?.start();
       if (usesGuiPreview() && gui) {
-        void openGUI();
+        const currentAppearance = nativeAppearance.current();
+        if (appearanceRebinding(currentAppearance) && !nativeAppearance.error?.()) {
+          guiAwaitingAppearance = 'rebind';
+          if (inlineOwner) waitingForGui.set(true);
+        } else {
+          guiAwaitingAppearance = appearanceMatches(currentAppearance) ? null : 'initial';
+          void openGUI();
+        }
       } else {
+        guiAwaitingAppearance = null;
         waitingForGui.set(false);
         if (guiState().preparing || guiState().matched || guiState().failed) void gui?.close(true).catch(() => {});
       }
       // Source reads alongside GUI matching, as on Web; only a GUI match replaces it.
       if (!content()) void load();
+    });
+  });
+  effect(() => {
+    if (disposed || !readAuthority || !gui) return;
+    const value = nativeAppearance.current();
+    const appearanceError = nativeAppearance.error?.() ?? '';
+    untracked(() => {
+      if (!guiAwaitingAppearance || !active() || !usesGuiPreview()) return;
+      if (appearanceMatches(value)) {
+        const mode = guiAwaitingAppearance;
+        guiAwaitingAppearance = null;
+        if (mode === 'rebind' || guiState().failed) void openGUI(mode !== 'rebind');
+        return;
+      }
+      if (guiAwaitingAppearance === 'rebind' && appearanceError) {
+        guiAwaitingAppearance = null;
+        void openGUI();
+      }
     });
   });
   async function perform(action: string, owner?: ResourceHtmlDialog) {
@@ -591,7 +690,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const mediaActionsDisabled = () => busy() || (playback() && !!sheetPresenter && !sheetPresenterReady());
   // Like Web, only a file a plugin actually owns gets the preview/source toggle; ordinary files never do.
   const showGuiAction = () => usesGuiPreview() && (guiState().matched
-    || guiHint() === 'gui' && (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
+    || (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
     <Button testID="resource-html-share" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>

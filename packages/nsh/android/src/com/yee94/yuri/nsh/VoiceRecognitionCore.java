@@ -45,18 +45,23 @@ public final class VoiceRecognitionCore {
         final int revision;
         final String provider;
         final HostLease.Scope expectedHost;
+        final boolean streaming;
 
-        private Request(String owner, int revision, String provider, HostLease.Scope expectedHost) {
+        private Request(String owner, int revision, String provider, HostLease.Scope expectedHost, boolean streaming) {
             this.owner = owner;
             this.revision = revision;
             this.provider = provider;
             this.expectedHost = expectedHost;
+            this.streaming = streaming;
         }
 
         static Request parse(Object input, boolean start) throws VoiceRecognitionFailure {
             if (!(input instanceof Map)) throw VoiceRecognitionFailure.of("invalid");
             Map<?, ?> object = (Map<?, ?>) input;
-            Set<String> expected = start ? Set.of("owner", "revision", "provider", "expectedHost") : Set.of("owner", "revision");
+            Object provider = object.get("provider");
+            boolean streaming = start && Boolean.TRUE.equals(object.get("streaming"));
+            Set<String> expected = streaming ? Set.of("owner", "revision", "provider", "expectedHost", "streaming")
+                    : start ? Set.of("owner", "revision", "provider", "expectedHost") : Set.of("owner", "revision");
             if (!object.keySet().equals(expected)) throw VoiceRecognitionFailure.of("invalid");
             Object owner = object.get("owner");
             if (!(owner instanceof String) || ((String) owner).isEmpty() || TerminalCatalogStore.utf8((String) owner) > 128) {
@@ -64,10 +69,9 @@ public final class VoiceRecognitionCore {
             }
             Long revision = TerminalProtocol.integer(object.get("revision"));
             if (revision == null || revision <= 0) throw VoiceRecognitionFailure.of("invalid");
-            Object provider = object.get("provider");
-            if (start && !PROVIDERS.contains(provider)) throw VoiceRecognitionFailure.of("invalid");
+            if (start && (!(provider instanceof String) || !PROVIDERS.contains(provider))) throw VoiceRecognitionFailure.of("invalid");
             HostLease.Scope scope = start ? scopeOf(object.get("expectedHost")) : null;
-            return new Request((String) owner, revision.intValue(), (String) provider, scope);
+            return new Request((String) owner, revision.intValue(), (String) provider, scope, streaming);
         }
 
         private static HostLease.Scope scopeOf(Object value) throws VoiceRecognitionFailure {
@@ -452,6 +456,8 @@ public final class VoiceRecognitionCore {
         final String provider;
         final VoiceRecognitionTransport transport;
         final VoiceRecognitionAudio audio;
+        final boolean streaming;
+        final boolean usesFileUpload;
         final ByteArrayOutputStream pcm = new ByteArrayOutputStream();
         volatile Settings settings;
         volatile RecognitionStream stream;
@@ -465,12 +471,15 @@ public final class VoiceRecognitionCore {
         Long recordingDeadline;
         CompletableFuture<String> processing;
 
-        Lease(String owner, int revision, String provider, VoiceRecognitionTransport transport, VoiceRecognitionAudio audio) {
+        Lease(String owner, int revision, String provider, VoiceRecognitionTransport transport, VoiceRecognitionAudio audio,
+                boolean streaming) {
             this.owner = owner;
             this.revision = revision;
             this.provider = provider;
             this.transport = transport;
             this.audio = audio;
+            this.streaming = streaming;
+            this.usesFileUpload = provider.equals("openai-compatible") && !streaming;
         }
     }
 
@@ -499,10 +508,10 @@ public final class VoiceRecognitionCore {
 
     public Map<String, Object> start(Object input) throws VoiceRecognitionFailure {
         Request request = Request.parse(input, true);
-        return start(request.owner, request.revision, request.provider, request.expectedHost);
+        return start(request.owner, request.revision, request.provider, request.expectedHost, request.streaming);
     }
 
-    public Map<String, Object> start(String owner, int revision, String provider, HostLease.Scope expectedHost)
+    private Map<String, Object> start(String owner, int revision, String provider, HostLease.Scope expectedHost, boolean streaming)
             throws VoiceRecognitionFailure {
         if (owner.isEmpty() || TerminalCatalogStore.utf8(owner) > 128 || revision <= 0
                 || !PROVIDERS.contains(provider) || !foreground) {
@@ -523,7 +532,7 @@ public final class VoiceRecognitionCore {
         // factory, settings GET, OS permission and audio start.
         if (beforeCapture != null) beforeCapture.run();
         if (!captured.isCurrent()) throw VoiceRecognitionFailure.of("cancelled");
-        Lease value = new Lease(owner, revision, provider, VoiceRecognitionTransport.of(captured), audio.create());
+        Lease value = new Lease(owner, revision, provider, VoiceRecognitionTransport.of(captured), audio.create(), streaming);
         synchronized (lock) {
             value.starting = true;
             lease = value;
@@ -562,22 +571,37 @@ public final class VoiceRecognitionCore {
         check(value);
         value.settings = settings;
         if (!value.audio.permission()) throw VoiceRecognitionFailure.of("permissionDenied");
-        check(value);
-        if (!settings.provider.equals("openai-compatible")) value.stream = openStream(value);
-        check(value);
-        value.audio.start();
-        value.recording = true;
-        long deadline = now() + MAXIMUM_SECONDS * 1000L;
-        value.recordingDeadline = deadline;
+        if (!value.streaming && !value.usesFileUpload) openStream(value);
+        long deadline;
+        synchronized (lock) {
+            check(value);
+            value.audio.start();
+            value.recording = true;
+            deadline = now() + MAXIMUM_SECONDS * 1000L;
+            value.recordingDeadline = deadline;
+        }
         Thread pump = new Thread(() -> pump(value, deadline), "yuri-dictation-pump");
         pump.setDaemon(true);
         synchronized (lock) {
+            check(value);
             value.pump = pump;
+            pump.start();
         }
-        pump.start();
     }
 
     private void pump(Lease value, long deadline) {
+        try {
+            // The recorder retains the first samples while the recognizer connects.
+            if (value.streaming) openStream(value);
+        } catch (VoiceRecognitionFailure failure) {
+            synchronized (lock) {
+                if (!current(value)) return;
+                value.failure = failure;
+                if (!value.recording) return;
+            }
+            invalidate(value);
+            return;
+        }
         try {
             while (true) {
                 synchronized (lock) {
@@ -707,7 +731,7 @@ public final class VoiceRecognitionCore {
         }
         if (recording) {
             // Stop the microphone before waiting for a slow socket, then join the sole
-            // incremental reader before reading the flushed tail.
+            // connection and incremental reader before reading the flushed tail.
             value.audio.stop();
             Thread pump;
             synchronized (lock) {
@@ -716,7 +740,7 @@ public final class VoiceRecognitionCore {
             }
             if (pump != null) {
                 try {
-                    pump.join(2_000);
+                    pump.join();
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                     throw VoiceRecognitionFailure.of("cancelled");
@@ -756,7 +780,7 @@ public final class VoiceRecognitionCore {
             }
         }
         String text;
-        if (value.provider.equals("openai-compatible")) {
+        if (value.usesFileUpload) {
             byte[] captured;
             synchronized (lock) {
                 captured = value.pcm.toByteArray();
@@ -805,22 +829,18 @@ public final class VoiceRecognitionCore {
     }
 
     private RecognitionStream openStream(Lease value) throws VoiceRecognitionFailure {
+        check(value);
         Map<String, Object> ticket = value.provider.equals("volcengine") ? value.transport.speechTicket() : null;
         if (ticket == null && value.usedDirectSpeech) throw VoiceRecognitionFailure.of("transport");
         RecognitionStream stream = ticket != null
                 ? new VolcengineASRStream(ticket, () -> current(value), text -> listener.partial(value.owner, value.revision, text))
                 : new Stream(value.transport.open(), () -> current(value), text -> listener.partial(value.owner, value.revision, text));
-        try {
-            check(value);
-        } catch (VoiceRecognitionFailure failure) {
-            stream.cancel();
-            throw failure;
-        }
         // Install before suspending so cancellation closes an in-flight start too.
-        synchronized (lock) {
-            value.stream = stream;
-        }
         try {
+            synchronized (lock) {
+                check(value);
+                value.stream = stream;
+            }
             stream.start();
             check(value);
             if (ticket != null) value.usedDirectSpeech = true;

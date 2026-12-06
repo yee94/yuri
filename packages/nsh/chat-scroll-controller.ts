@@ -65,6 +65,12 @@ export type ChatScrollControllerDeps = {
   footerContentKey: () => string;
   speechFollow?: () => SpeechFollowHooks | undefined;
   clearQuoteSelection?: () => void;
+  /** Reports transcript scrolling to the reply footprint owner; it may be absent while that owner is still being created. */
+  transcriptMotion?: {
+    scrolled: (frame: { offset: number; contentHeight: number; viewportHeight: number } | null) => void;
+    dragStart: () => void;
+    dragEnd: () => void;
+  };
   /** Override chrome factory for testing (defaults to createNativeChatChrome). */
   createChrome?: typeof createNativeChatChrome;
 };
@@ -266,6 +272,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
 
   function resetOnHostChange() {
     scrollMetrics = null;
+    deps.transcriptMotion?.scrolled(null);
     untracked(chrome.reset);
   }
 
@@ -299,6 +306,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
         deps.clearQuoteSelection?.();
         deps.speechFollow?.()?.pause();
         following.set(false);
+        deps.transcriptMotion?.dragStart();
         if (deps.sendFlightPending()) deps.cancelSendFlight?.();
         events.onScrollDragStart(event);
         historyScroll.onScrollDragStart(event);
@@ -309,6 +317,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
         if (event.size.height > 0) {
           viewportHeight = event.size.height;
           scrollMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height };
+          deps.transcriptMotion?.scrolled({ offset: event.offset.y, ...scrollMetrics });
         }
         deps.speechFollow?.()?.onScroll(event);
         if (deps.mode.isAssistant) {
@@ -323,6 +332,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
         if (deps.mode.isAssistant) {
           following.set(contactEndOffset - event.offset.y <= 8);
         }
+        deps.transcriptMotion?.dragEnd();
         events.onScrollEnd(event);
         historyScroll.onScrollEnd();
         chrome.end(event);

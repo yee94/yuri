@@ -14,11 +14,11 @@ import {
 } from 'nsh';
 import { Haptics } from 'nsh/mobile';
 import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
-import { displayedRoute, nav, retainedChatRoute, voiceSettingsBridge, type Route } from './app-navigation';
+import { displayedRoute, nav, retainedChatRoute, type Route } from './app-navigation';
 import { createAttachmentPick } from './attachment-pick';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { t } from './i18n';
-import { record, type ChatTarget } from './model';
+import type { ChatTarget } from './model';
 import { createNativeAutoRead } from './native-auto-read';
 import type { NewSessionAdmissionState } from './new-session-admission';
 import type { createPageOperations, PageOperation } from './page-operations';
@@ -26,9 +26,9 @@ import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
 import { createNativeSpeech, createNativeSpeechFollow } from './speech';
-import { retrySpeechSettingsRead } from './speech-core';
-import { app, captureHostOperation, epoch, reportOwnedError, run, type createChat } from './state';
+import { app, epoch, reportOwnedError, run, type createChat } from './state';
 import type { NativeBodyRow } from './transcript-body-model';
+import { nextVoiceRecognitionOwner, observeNativeVoiceSettings } from './voice-settings';
 
 type ChatSession = ReturnType<typeof createChat>;
 type ChatOperations = ReturnType<typeof createPageOperations>;
@@ -76,10 +76,12 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const remote = target.remote;
   const isSession = target.kind === 'session';
   const current = operations.displayCurrent;
+  const voiceSettings = observeNativeVoiceSettings(() => operations.operation()?.scope);
 
   const messageSpeech = createNativeSpeech({
     current: () => !remote && current() && chat.active(),
     operation: operations.operation,
+    settings: () => voiceSettings()?.playback,
     onError: deps.showChatError,
   });
 
@@ -95,7 +97,6 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       messages: chat.visibleMessages(),
     }),
     onError: deps.showChatError,
-    onWarning: deps.showChatError,
   });
   const autoReadHeader = () => !remote && isSession
     ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } }
@@ -153,12 +154,13 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
         current: currentCapture,
         invalidated: capture.invalidated,
         level: capture.level,
+        streaming: true,
       });
       let disposal: Promise<void> | undefined;
       const dispose = () => disposal ??= adapter.dispose().catch(async () => adapter.dispose());
       if (!currentCapture()) { await dispose(); throw new Error('voice_capture_stale'); }
       capture.onCancel(dispose);
-      const voiceOwnerID = voiceSettingsBridge.nextOwnerID();
+      const voiceOwnerID = nextVoiceRecognitionOwner();
       const owner = `chat-voice:${voiceOwnerID}`;
       return adapter.start({ owner, revision: 1, provider, partial: capture.partial });
     },
@@ -176,31 +178,11 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   });
 
   effect(() => {
-    const lane = operations.operation(), revision = voiceSettingsBridge.revision();
-    if (!lane?.scope || (platform.os !== 'ios' && platform.os !== 'android')) return;
-    const scope = lane.scope;
-    let currentRead = true;
-    const publish = () => {
-      const snapshot = voiceSettingsBridge.getDictationSnapshot();
-      if (!currentRead || !lane.current() || !snapshot || !sameRuntimeScope(snapshot.scope, scope)) return;
-      const next = snapshot.provider;
-      if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); }
-    };
+    if (platform.os !== 'ios' && platform.os !== 'android') return;
+    const next = voiceSettings()?.dictation ?? null;
     untracked(() => {
-      publish();
-      const operation = captureHostOperation();
-      void voiceSettingsBridge.read.load(async isCurrent => {
-        const valid = () => isCurrent() && operation.current() && sameRuntimeScope(operation.scope, scope) && voiceSettingsBridge.revision() === revision;
-        if (!valid()) return false;
-        const settings = record(await retrySpeechSettingsRead(() => operation.request('/api/voice/settings'), valid));
-        if (!valid() || typeof settings.dictationEnabled !== 'boolean') return false;
-        const provider = settings.sttProvider;
-        if (provider !== 'local' && provider !== 'volcengine' && provider !== 'openai-compatible') return false;
-        voiceSettingsBridge.setDictationSnapshot({ scope, provider: settings.dictationEnabled ? provider : null });
-        return true;
-      }, false).then(publish, () => {});
+      if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); }
     });
-    return () => { currentRead = false; };
   });
 
   const voiceTouchVisible = () => holdToTalk.held() || (!deps.recording() && voiceCanStart(true));

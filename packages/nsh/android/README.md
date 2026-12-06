@@ -93,7 +93,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `NativeTerminalPreview`（不另建）。听写前先停止朗读
 （`VoiceRecognitionBridge.setBeforeCapture(speech::invalidate)`），退出时
 `SpeechPlaybackBridge.release()`。
-Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。
+Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。远程桌面与终端桥遵循同一生命周期：`invalidate()` 仅结束当前会话并允许重新建立，`shutdown()` 才在 Activity 销毁时标记不可用、注销网络监听并关闭线程池；`RelayTunnel` 为 `/api/remote-desktop/ws` 提供有界 32 条 / 1 MiB 队列，以承接真实 Host 在 `fallback` 抵达前的 `ready`/`offer`/ICE 突发消息。
 
 `onRequestPermissionsResult` 合并转发给 `VoiceRecognitionPermissions.dispatch`
 与 `NotificationBridge`；`onNewIntent` 的通知回执转交 `NotificationBridge.receiveTap`。
@@ -113,7 +113,7 @@ Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈
 
 每次预览使用随机 `.localhost` origin 和原生设置的 HttpOnly 会话 cookie。监听校验精确 Host、Origin 和 cookie。预览 cookie、Yuri 凭据和浏览器转发头均不递交给目标应用。页面受限于该 origin，DOM storage、第三方 cookie、worker 和 HTTP 缓存关闭，IndexedDB 按每次预览的 origin 隔离。关闭、切 Host、退后台或五分钟到期时终止监听、通道和 WebView，并请求清除该 origin 的 cookie 与 Web Storage。WebView 的磁盘回收由平台负责。
 
-普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。通用 GUI 插件网络、SOCKS 或 HTTPS 动态转发需要单独的传输与 WebView 能力。
+普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。GUI 插件与非回环 HTML 预览通过离线固定 SHA-256 的 `libs/androidx-webkit-1.12.1-classes.jar`（`ProxyController`）与 `GuiNetworkGateway` / `GuiNetworkLeases` 装配回环 SOCKS5 代理，经本地或远程目标的 `/api/gui-network/ws`（直连或独立 E2EE Relay）访问 Host 视角网络（含 `http://` iframe、内网与 localhost 及 WebSocket）；最后一份租约释放、切 Host 或退后台时关闭监听并清除代理覆盖，不支持 `PROXY_OVERRIDE` 时回退直连 HTTPS。
 
 Passkey 的 RP 校验读取 manifest meta-data
 `com.yee94.yuri.nsh.associatedDomains`（逗号分隔 `webcredentials:<host>`）。

@@ -41,7 +41,7 @@ test('NSH production assistant action stops, dismisses the menu, resumes and res
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 }, 60000);
 
-test('a reopened speech owner shows the read-aloud action from known Host settings while its own prepare revalidates', () => {
+test('a reopened speech owner shows read-aloud before preparing native playback', () => {
   const cwd = path.dirname(fileURLToPath(import.meta.url));
   const fixture = mkdtempSync(path.join(cwd, '.nsh/speech-reopen-'));
   try {
@@ -53,10 +53,11 @@ test('a reopened speech owner shows the read-aloud action from known Host settin
       'await app.waitFor("id:speech-neutral-message");',
       'await app.press("id:speech-close");',
       'await app.waitUntil(() => !app.shows("id:speech-neutral-message"));',
-      // The action is present on the first frame of the new owner, before its prepare returns.
       'await app.press("id:speech-open");',
-      'await app.waitFor("text:status:loading-settings");',
+      'await app.wait(300);',
+      'expect(app.shows("text:status:unloaded")).toBe(true);',
       'expect(app.shows("id:speech-neutral-message")).toBe(true);',
+      'await app.press("id:speech-neutral-message");',
       'await app.waitFor("text:status:idle");',
       'expect(app.shows("id:speech-neutral-message")).toBe(true);',
       // An owner that may not prepare (a remote session) presents no known settings.
@@ -65,13 +66,12 @@ test('a reopened speech owner shows the read-aloud action from known Host settin
       'await app.waitFor("text:status:unloaded");',
       'await app.wait(300);',
       'expect(app.shows("id:speech-neutral-message")).toBe(false);',
-      // Changed Host voice settings: the next owner waits for its own prepare.
+      // An owner without a confirmed public setting does not expose the action or prepare early.
       'await app.press("id:speech-close");',
       'await app.press("id:speech-settings-changed");',
       'await app.press("id:speech-open");',
-      'await app.waitFor("text:status:loading-settings");',
+      'await app.waitFor("text:status:unloaded");',
       'expect(app.shows("id:speech-neutral-message")).toBe(false);',
-      'await app.waitFor("id:speech-neutral-message");',
       '});',
     ].join('\n'));
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, '--web-host', 'speech-reopen-host.js'], { cwd, encoding: 'utf8', timeout: 45000 });

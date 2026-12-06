@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, lifecycle, locale, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, lifecycle, locale, reduceMotion, Scroll, signal, token, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button, Progress } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeAppearance, nativeTimeFormat } from './appearance';
@@ -7,6 +7,11 @@ import { HeaderProviderLogo } from './chat-header-provider-logo';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { quotaProviders } from '../ui/src/lib/quota/providers';
+import {
+  isMagpieTargetRefreshing,
+  resolveMagpieRefreshTarget,
+  type MagpieRefreshTarget,
+} from '../ui/src/lib/quota/magpieRefresh';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh } from './settings-controls';
 import { SettingsTarget } from './settings-target';
@@ -104,6 +109,27 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
             <Text class="text-base text-foreground">{t('settings.usage.page.header.providerUsage', { provider: selected()!.providerName })}</Text>
             <Text class="text-xs text-muted-foreground">{updated(selected()!.fetchedAt)}</Text>
           </View>
+          <If when={selected()!.source === 'magpie' && (selected()!.usage?.accounts?.length ?? 0) <= 1 && !!resolveMagpieRefreshTarget(selected()!)}>
+            {(() => {
+              const target = () => (selected() ? resolveMagpieRefreshTarget(selected()!) : null);
+              const busy = () => isMagpieTargetRefreshing(state().refreshingItems, target());
+              return <Button
+                testID={`usage-provider-refresh-${selected()!.providerId}`}
+                class="items-center justify-center rounded-full active:bg-accent disabled:opacity-45"
+                style={{ width: 32, height: 32, flexShrink: 0 }}
+                disabled={disabled() || !target() || busy()}
+                accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: selected()!.providerName })}
+                onPress={() => {
+                  const nextTarget = target();
+                  if (nextTarget) void owner.refreshMagpieItem(nextTarget);
+                }}
+              >
+                <View class={busy() && !reduceMotion() ? 'animate-spin' : undefined}>
+                  <Icon name={busy() ? 'loader-4' : 'refresh'} size={16} color={token('muted-foreground')} />
+                </View>
+              </Button>;
+            })()}
+          </If>
         </If>
       </View>
     </If>
@@ -140,7 +166,32 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       </SettingsGroup></SettingsTarget>
       <If when={!selected()!.configured}><SettingsField label={t('settings.usage.page.state.providerNotConfiguredTitle')} description={t('settings.usage.page.state.providerNotConfiguredDescription')} descriptionPlacement="outside" /></If>
       <If when={selected()!.configured && !selected()!.ok && !!selected()!.error}><SettingsField label={t('settings.usage.page.state.refreshFailedTitle')} description={selected()!.error} descriptionPlacement="outside" /></If>
-      <Each of={accounts()} key={account => account.id}>{account => <SettingsGroup testID={`usage-account-${account().id}`} label={account().name}>
+      <Each of={accounts()} key={account => account.id}>{account => {
+        const accountTarget = (): MagpieRefreshTarget | null => {
+          const current = selected();
+          if (!current || current.source !== 'magpie' || (current.usage?.accounts?.length ?? 0) <= 1 || !account().account) return null;
+          return resolveMagpieRefreshTarget(current, account());
+        };
+        const accountBusy = () => isMagpieTargetRefreshing(state().refreshingItems, accountTarget());
+        return <SettingsGroup testID={`usage-account-${account().id}`} label={account().name} actions={
+          <If when={!!accountTarget()}>
+            <Button
+              testID={`usage-account-refresh-${account().id}`}
+              class="items-center justify-center rounded-full active:bg-accent disabled:opacity-45"
+              style={{ width: 28, height: 28, flexShrink: 0 }}
+              disabled={disabled() || accountBusy()}
+              accessibilityLabel={t('usageInsights.actions.refreshAccount', { account: account().name || account().user })}
+              onPress={() => {
+                const nextTarget = accountTarget();
+                if (nextTarget) void owner.refreshMagpieItem(nextTarget);
+              }}
+            >
+              <View class={accountBusy() && !reduceMotion() ? 'animate-spin' : undefined}>
+                <Icon name={accountBusy() ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} />
+              </View>
+            </Button>
+          </If>
+        }>
         <If when={account().account}><SettingsRow layout="stacked" description={[account().user, account().plan, account().from].filter(Boolean).join(' · ')}>
           <If when={!!account().readAt}><Text class="text-xs text-muted-foreground">{updated(account().readAt)}</Text></If>
           <If when={account().stale}><Text testID={`usage-stale-${account().id}`} class="text-xs text-muted-foreground">{t('settings.usage.magpie.cached')}</Text></If>
@@ -148,7 +199,8 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
         </SettingsRow></If>
         <If when={account().windows.length > 0}><SettingsRow layout="stacked" separated={account().account}><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></SettingsRow></If>
         <Each of={account().windows} key={entry => entry[0]}>{entry => <UsageWindowRow separated id={`${account().id}:${entry()[0]}`} title={account().account ? entry()[1].label ?? entry()[0] : entry()[0]} window={entry()[1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} />}</Each>
-      </SettingsGroup>}</Each>
+      </SettingsGroup>;
+      }}</Each>
       <If when={groups().length > 0}><SettingsTarget id="usage.model-quotas" target={props.target} onReveal={navigation.reveal}><SettingsGroup label={t('settings.usage.page.section.modelQuotas')}><Each of={groups()} key={group => group.id}>{(group, index) => <>
         <SettingsRow separated={index() > 0}>
           <Button testID={`usage-family-${group().id}`} class="min-h-9 flex-1 flex-row items-center gap-2" onPress={() => collapsed.set({ ...collapsed(), [group().id]: !collapsed()[group().id] })}><Text class="flex-1 text-sm text-foreground">{group().label ?? t('settings.usage.page.section.otherModels')}</Text><Text class="text-xs text-muted-foreground">({group().models.length})</Text><Icon name={collapsed()[group().id] ? 'arrow-right-s' : 'arrow-down-s'} size={16} /></Button>

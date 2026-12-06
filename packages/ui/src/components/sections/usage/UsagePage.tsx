@@ -2,7 +2,9 @@ import React from 'react';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { SettingsSwitch } from '@/components/sections/shared/SettingsSwitch';
 import { UsageCard } from './UsageCard';
+import { MagpieQuotaRefreshButton, useMagpieQuotaRefreshAction } from './MagpieQuotaRefreshButton';
 import { QUOTA_PROVIDERS } from '@/lib/quota';
+import { isMagpieTargetRefreshing, resolveMagpieRefreshTarget } from '@/lib/quota/magpieRefresh';
 import { useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
@@ -50,6 +52,7 @@ export const UsagePage: React.FC = () => {
   const selectedModels = useQuotaStore((state) => state.selectedModels);
   const toggleModelSelected = useQuotaStore((state) => state.toggleModelSelected);
   const applyDefaultSelections = useQuotaStore((state) => state.applyDefaultSelections);
+  const { refreshingMagpieKeys, refreshItem: refreshMagpieItem } = useMagpieQuotaRefreshAction();
 
   useQuotaAutoRefresh();
 
@@ -151,6 +154,10 @@ export const UsagePage: React.FC = () => {
   }, [selectedProviderId, selectedModels, toggleModelSelected]);
 
   const providerSelectedModels = selectedProviderId ? (selectedModels[selectedProviderId] ?? []) : [];
+  const hasMultipleMagpieAccounts = selectedResult?.source === 'magpie' && (usage?.accounts?.length ?? 0) > 1;
+  const providerRefreshTarget = !hasMultipleMagpieAccounts && selectedResult
+    ? resolveMagpieRefreshTarget(selectedResult)
+    : null;
 
   if (!selectedProviderId) {
     return (
@@ -167,7 +174,7 @@ export const UsagePage: React.FC = () => {
         {/* Header */}
         <div className="flex items-center gap-3">
           <ProviderLogo providerId={selectedProviderId} className="h-5 w-5 shrink-0" />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h2 className="typography-ui-header font-semibold text-foreground truncate">
               {t('settings.usage.page.header.providerUsage', { provider: providerName })}
             </h2>
@@ -179,6 +186,16 @@ export const UsagePage: React.FC = () => {
               )}
             </p>
           </div>
+          {providerRefreshTarget ? (
+            <MagpieQuotaRefreshButton
+              size="card"
+              label={t('usageInsights.actions.refreshProvider', { provider: providerName })}
+              refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, providerRefreshTarget)}
+              onRefresh={() => {
+                void refreshMagpieItem(providerRefreshTarget);
+              }}
+            />
+          ) : null}
         </div>
 
         {/* Options */}
@@ -251,19 +268,38 @@ export const UsagePage: React.FC = () => {
         )}
 
         {/* Overall Usage Windows */}
-        {usage?.accounts?.map((account, index) => (
+        {usage?.accounts?.map((account, index) => {
+          const accountRefreshTarget = hasMultipleMagpieAccounts && selectedResult
+            ? resolveMagpieRefreshTarget(selectedResult, account)
+            : null;
+          return (
           <SettingsGroup key={`${account.id}:${index}`} label={account.name}>
             <div className="yuri-settings-group-row">
-              <p className="typography-meta text-muted-foreground break-words">{[account.user, account.plan, account.from].filter(Boolean).join(' · ')}</p>
-              {account.readAt && <p className="typography-meta text-muted-foreground">{t('settings.usage.page.header.lastUpdated', { time: formatTime(account.readAt, timeFormatPreference) })}</p>}
-              {account.stale && <p className="typography-meta text-muted-foreground">{t('settings.usage.magpie.cached')}</p>}
-              {account.error && <p className="typography-meta text-[var(--status-error)]">{t('settings.usage.page.state.refreshFailedTitle')}</p>}
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="typography-meta text-muted-foreground break-words">{[account.user, account.plan, account.from].filter(Boolean).join(' · ')}</p>
+                  {account.readAt && <p className="typography-meta text-muted-foreground">{t('settings.usage.page.header.lastUpdated', { time: formatTime(account.readAt, timeFormatPreference) })}</p>}
+                  {account.stale && <p className="typography-meta text-muted-foreground">{t('settings.usage.magpie.cached')}</p>}
+                  {account.error && <p className="typography-meta text-[var(--status-error)]">{t('settings.usage.page.state.refreshFailedTitle')}</p>}
+                </div>
+                {accountRefreshTarget ? (
+                  <MagpieQuotaRefreshButton
+                    size="card"
+                    label={t('usageInsights.actions.refreshAccount', { account: account.name || account.user })}
+                    refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, accountRefreshTarget)}
+                    onRefresh={() => {
+                      void refreshMagpieItem(accountRefreshTarget);
+                    }}
+                  />
+                ) : null}
+              </div>
               <div className="divide-y divide-[var(--surface-subtle)]">
                 {Object.entries(account.windows).map(([key, window]) => <UsageCard key={key} title={window.label ?? key} window={window} />)}
               </div>
             </div>
           </SettingsGroup>
-        ))}
+          );
+        })}
         {!usage?.accounts && usage?.windows && Object.keys(usage.windows).length > 0 && (
           <SettingsGroup>
             <div data-settings-item="usage.model-quotas" className="yuri-settings-group-row">

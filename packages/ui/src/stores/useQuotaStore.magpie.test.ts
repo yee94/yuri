@@ -118,4 +118,75 @@ describe('dynamic Magpie quota lifecycle', () => {
     finish(Response.json({ sources: [source('wrong-directory')] })); await next;
     expect(useQuotaStore.getState().results).toEqual([]);
   });
+
+  it('refreshes a single Magpie account via POST and preserves sibling accounts and unrelated providers', async () => {
+    const aliceWindow = {
+      usedPercent: 80, remainingPercent: 20, windowSeconds: null, resetAfterSeconds: null,
+      resetAt: null, resetAtFormatted: null, resetAfterFormatted: null, label: '5h',
+    };
+    const bobWindow = { ...aliceWindow, usedPercent: 30, remainingPercent: 70 };
+    const agy: ProviderResult = {
+      providerId: 'magpie:a:agy-tui',
+      providerName: 'Antigravity (agy TUI) · Magpie',
+      source: 'magpie',
+      sourceId: 'a',
+      upstreamProviderId: 'agy-tui',
+      ok: true,
+      configured: true,
+      fetchedAt: 10,
+      usage: {
+        windows: { 'Alice · 5h': aliceWindow, 'Bob · 5h': bobWindow },
+        accounts: [
+          { id: 'acc-alice', name: 'Alice', user: 'alice@example.com', plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: 10, stale: true, windows: { '0:5h': aliceWindow } },
+          { id: 'acc-bob', name: 'Bob', user: 'bob@example.com', plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: 10, stale: false, windows: { '0:5h': bobWindow } },
+        ],
+      },
+    };
+    const other = quota('a', 'codex');
+    useQuotaStore.setState({ results: [agy, other], dropdownProviderIds: ['claude', agy.providerId, other.providerId] });
+
+    const freshAlice = { ...aliceWindow, usedPercent: 15, remainingPercent: 85 };
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      expect(String(input)).toContain('/api/quota/magpie/refresh');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        sourceId: 'a',
+        provider: 'agy-tui',
+        user: 'alice@example.com',
+        directory: '/project-a',
+      });
+      return Response.json({
+        sourceId: 'a',
+        provider: 'agy-tui',
+        user: 'alice@example.com',
+        result: {
+          ...agy,
+          fetchedAt: 20,
+          usage: {
+            windows: { 'Alice · 5h': freshAlice },
+            accounts: [
+              { id: 'acc-alice', name: 'Alice', user: 'alice@example.com', plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: 20, stale: false, windows: { '0:5h': freshAlice } },
+            ],
+          },
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ok = await useQuotaStore.getState().refreshMagpieItem({ sourceId: 'a', provider: 'agy-tui', user: 'alice@example.com' });
+    expect(ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const updatedAgy = useQuotaStore.getState().results.find((item) => item.providerId === 'magpie:a:agy-tui');
+    expect(updatedAgy?.usage?.accounts).toHaveLength(2);
+    expect(updatedAgy?.usage?.accounts?.[0].stale).toBe(false);
+    expect(updatedAgy?.usage?.accounts?.[0].windows['0:5h'].remainingPercent).toBe(85);
+    expect(updatedAgy?.usage?.accounts?.[1].windows['0:5h'].remainingPercent).toBe(70);
+    expect(useQuotaStore.getState().results.find((item) => item.providerId === 'magpie:a:codex')).toEqual(other);
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'gateway offline' }, { status: 502 })));
+    const failed = await useQuotaStore.getState().refreshMagpieItem({ sourceId: 'a', provider: 'agy-tui', user: 'alice@example.com' });
+    expect(failed).toBe(false);
+    expect(useQuotaStore.getState().magpieError).toBe('gateway offline');
+    expect(useQuotaStore.getState().results.find((item) => item.providerId === 'magpie:a:agy-tui')?.usage?.accounts?.[0].windows['0:5h'].remainingPercent).toBe(85);
+  });
 });

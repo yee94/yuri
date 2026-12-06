@@ -193,4 +193,20 @@ describe('native original-order turn body', () => {
     expect(file.kind).toBe('part');
     if (file.kind === 'part') expect(file.part.source).toMatchObject({ type: 'file', name: 'legacy.txt' });
   });
+  it('folds nameless or punctuation-only tool parts into the process group instead of splitting into a blank standalone tool row', () => {
+    const nameless = (id: string, name?: string): Row => ({ id, type: 'tool', ...(name !== undefined ? { name } : {}), state: { status: 'completed', output: 'done' } });
+    const row = nativeBodyRows([
+      msg('step-1', [tool('search-1', 'completed', 'grep'), tool('read-1', 'completed', 'read')], { finish: 'tool-calls' }),
+      msg('step-2', [nameless('mid-empty', ''), nameless('mid-missing'), nameless('mid-index', ':0')], { finish: 'tool-calls' }),
+      msg('step-3', [tool('cmd-1', 'running', 'bash')], { finish: undefined }),
+    ])[0]!;
+    const plan = nativeBodyPlan(row, { live: true });
+    expect(plan.activity.map(node => node.kind)).toEqual(['process']);
+    const group = plan.activity[0]!;
+    expect(group.kind).toBe('process');
+    if (group.kind === 'process') {
+      expect(group.counts).toMatchObject({ search: 1, read: 1, command: 1, other: 3 });
+      expect(group.active).toBe(true);
+    }
+  });
 });

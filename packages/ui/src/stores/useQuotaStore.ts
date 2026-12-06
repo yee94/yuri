@@ -10,7 +10,14 @@ import { defaultUsageSelectedModels } from '@/lib/quota/model-selection-core';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { fetchQuotaProvider, isProviderResult, queryClient, queryKeys } from '@/lib/queryRuntime';
-import { magpieQuotaOptions, type MagpieSource } from '@/lib/quota/magpieQueries';
+import { magpieQuotaOptions, MagpieRefreshRequestError, requestMagpieQuotaRefresh, type MagpieSource } from '@/lib/quota/magpieQueries';
+import {
+  isMagpieRefreshConflict,
+  magpieRefreshKey,
+  mergeMagpieRefreshResult,
+  resolveMagpieRefreshTarget,
+  type MagpieRefreshTarget,
+} from '@/lib/quota/magpieRefresh';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 
 const DEFAULT_REFRESH_INTERVAL_MS = 60000;
@@ -21,6 +28,7 @@ let magpieGeneration = 0;
 let magpieRequestSequence = 0;
 let magpieAppliedSequence = 0;
 const providerFetchCounts = new Map<QuotaProviderId, number>();
+const magpieItemRefreshFlights = new Map<string, Promise<boolean>>();
 
 interface QuotaSettingsState {
   magpieUsageUrl: string;
@@ -39,10 +47,12 @@ interface QuotaStore extends QuotaSettingsState {
   magpieSources: MagpieSource[];
   magpieError: string | null;
   fetchMagpieQuotas: (refresh?: boolean) => Promise<void>;
+  refreshMagpieItem: (target: MagpieRefreshTarget) => Promise<boolean>;
   results: ProviderResult[];
   selectedProviderId: QuotaProviderId | null;
   isLoading: boolean;
   isFetchingProvider: Record<string, boolean>;
+  isRefreshingMagpieItem: Record<string, boolean>;
   lastUpdated: number | null;
   error: string | null;
   readLowQuotaProviders: ReadonlySet<QuotaProviderId>;
@@ -267,6 +277,7 @@ export const resetQuotaStoreForRuntimeSwitch = (): void => {
   quotaRuntimeGeneration += 1;
   refreshGeneration += 1;
   providerFetchCounts.clear();
+  magpieItemRefreshFlights.clear();
   useQuotaStore.setState({
     magpieUsageUrl: '',
     magpieHiddenProviders: [],
@@ -277,6 +288,7 @@ export const resetQuotaStoreForRuntimeSwitch = (): void => {
     readLowQuotaProviders: new Set(),
     isLoading: false,
     isFetchingProvider: {},
+    isRefreshingMagpieItem: {},
     lastUpdated: null,
     error: null,
   });
@@ -294,6 +306,7 @@ export const useQuotaStore = create<QuotaStore>()(
       selectedProviderId: null,
       isLoading: false,
       isFetchingProvider: {},
+      isRefreshingMagpieItem: {},
       lastUpdated: null,
       error: null,
       autoRefresh: false,
@@ -345,11 +358,97 @@ export const useQuotaStore = create<QuotaStore>()(
       },
 
       fetchProviderQuota: async (providerId) => {
-        if (providerId.startsWith('magpie:')) return get().fetchMagpieQuotas(true);
+        if (providerId.startsWith('magpie:')) {
+          const existing = get().results.find((item) => item.providerId === providerId);
+          const target = existing ? resolveMagpieRefreshTarget(existing) : null;
+          if (target) {
+            await get().refreshMagpieItem(target);
+            return;
+          }
+          return get().fetchMagpieQuotas(true);
+        }
         const outcome = await refreshProviderQuota(providerId, set);
         if (!('stale' in outcome)) {
           set({ error: 'error' in outcome ? outcome.error : null });
         }
+      },
+
+      refreshMagpieItem: async (target) => {
+        const key = magpieRefreshKey(target);
+        const existingFlight = magpieItemRefreshFlights.get(key);
+        if (existingFlight) return existingFlight;
+        if (isMagpieRefreshConflict(magpieItemRefreshFlights.keys(), target)) return true;
+
+        const generation = quotaRuntimeGeneration;
+        const directory = useDirectoryStore.getState().currentDirectory;
+        const manualURL = get().magpieUsageUrl;
+        if (magpieScope?.directory !== directory || magpieScope.manualURL !== manualURL) {
+          magpieScope = { directory, manualURL };
+          magpieGeneration += 1;
+        }
+        const requestGeneration = magpieGeneration;
+        const sequence = ++magpieRequestSequence;
+
+        let flight!: Promise<boolean>;
+        flight = (async (): Promise<boolean> => {
+          set((state) => ({
+            isRefreshingMagpieItem: { ...state.isRefreshingMagpieItem, [key]: true },
+            error: null,
+          }));
+          try {
+            const response = await requestMagpieQuotaRefresh(target, { directory });
+            if (generation !== quotaRuntimeGeneration || requestGeneration !== magpieGeneration || sequence < magpieAppliedSequence || directory !== useDirectoryStore.getState().currentDirectory || manualURL !== get().magpieUsageUrl) {
+              return false;
+            }
+            magpieAppliedSequence = sequence;
+            if (!response.result) return true;
+            set((state) => {
+              const results = mergeMagpieRefreshResult(state.results, response.result!, target);
+              const updated = results.find((item) => item.providerId === response.result!.providerId);
+              const dynamic = results.filter((item) => item.source === 'magpie').map((item) => item.providerId);
+              return {
+                results,
+                readLowQuotaProviders: updated ? clearRecoveredLowQuotas(state, [updated]) : state.readLowQuotaProviders,
+                magpieError: null,
+                dropdownProviderIds: [
+                  ...state.dropdownProviderIds.filter((id) => !id.startsWith('magpie:')),
+                  ...dynamic.filter((id) => !state.magpieHiddenProviders.includes(id)),
+                ],
+              };
+            });
+            return true;
+          } catch (error) {
+            if (generation !== quotaRuntimeGeneration || requestGeneration !== magpieGeneration || sequence < magpieAppliedSequence || directory !== useDirectoryStore.getState().currentDirectory || manualURL !== get().magpieUsageUrl) {
+              return false;
+            }
+            magpieAppliedSequence = sequence;
+            const message = error instanceof Error ? error.message : 'Unable to refresh Magpie quota';
+            if (error instanceof MagpieRefreshRequestError && error.clearPrevious) {
+              set((state) => ({
+                results: state.results.filter((item) => item.sourceId !== target.sourceId),
+                magpieError: message,
+              }));
+            } else {
+              set({ magpieError: message });
+            }
+            return false;
+          } finally {
+            if (magpieItemRefreshFlights.get(key) === flight) {
+              magpieItemRefreshFlights.delete(key);
+            }
+            if (generation === quotaRuntimeGeneration) {
+              set((state) => {
+                if (!state.isRefreshingMagpieItem[key]) return state;
+                const next = { ...state.isRefreshingMagpieItem };
+                delete next[key];
+                return { isRefreshingMagpieItem: next };
+              });
+            }
+          }
+        })();
+
+        magpieItemRefreshFlights.set(key, flight);
+        return flight;
       },
 
       fetchMagpieQuotas: async (refresh = false) => {

@@ -30,7 +30,7 @@ const pending = () => {
 /** Actual ResourcePreviewOwner -> viewer -> controller -> native display ports.
  * This small JSX evaluator replaces only NSH rendering/signals and native I/O;
  * it never executes the engine or treats a mock promise as native WK evidence. */
-function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean } = {}) {
+function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean; guiWhitelist?: readonly string[] } = {}) {
   const scope = { hostID: 'fixture', lease: '00000000-0000-4000-8000-000000000001' };
   let observing: (() => void) | undefined, serial = 0, reads = 0, controller!: ResourceHtmlViewerController;
   let rootLive = true, pops = 0, deadWrites = 0;
@@ -106,7 +106,11 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
     './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
-    './gui-file-hints': { primeGuiFileHints: () => {}, guiFileHint: () => 'source', recordGuiFile: () => {} },
+    './gui-file-hints': {
+      primeGuiFileWhitelist: () => {},
+      guiFileWhitelisted: (_host: string, name: string) => (options.guiWhitelist ?? ['html']).some(ext => name.toLowerCase().endsWith('.' + ext)),
+      removeGuiFileFromWhitelist: () => {},
+    },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}) },
   };
@@ -284,6 +288,12 @@ test('late prior-generation ready/opened/closed callbacks cannot settle a curren
   expect(f.find('HTMLNative')).toBe(html);
   (current.props.onReady as (event: { owner: string }) => void)({ owner: currentOwner });
   expect(f.nodes().find(node => node.props.testID === 'resource-html-share')?.props.disabled).toBe(false);
+});
+
+test('non-whitelisted HTML renders natively without consulting GUI preview', async () => {
+  const f = production({ guiWhitelist: [] }); await flush();
+  expect(f.guiPresent).not.toHaveBeenCalled();
+  expect(f.find('HTMLNative')).toBeDefined();
 });
 
 test('failed read completion preserves the real failure instead of creating a ready viewer', async () => {
