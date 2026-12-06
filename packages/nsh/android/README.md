@@ -92,7 +92,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `NativeTerminalPreview`（不另建）。听写前先停止朗读
 （`VoiceRecognitionBridge.setBeforeCapture(speech::invalidate)`），退出时
 `SpeechPlaybackBridge.release()`。
-Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。
+Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。远程桌面与终端桥遵循同一生命周期：`invalidate()` 仅结束当前会话并允许重新建立，`shutdown()` 才在 Activity 销毁时标记不可用、注销网络监听并关闭线程池；`RelayTunnel` 为 `/api/remote-desktop/ws` 提供有界 32 条 / 1 MiB 队列，以承接真实 Host 在 `fallback` 抵达前的 `ready`/`offer`/ICE 突发消息。
 
 `onRequestPermissionsResult` 合并转发给 `VoiceRecognitionPermissions.dispatch`
 与 `NotificationBridge`；`onNewIntent` 的通知回执转交 `NotificationBridge.receiveTap`。

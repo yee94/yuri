@@ -14,7 +14,10 @@ import {
   orderQuotaCards,
   publishUsageHeroSummary,
   readCachedUsageHeroSummary,
+  resolveHeatmapGridCell,
+  resolveHeatmapWeekDay,
   resolveMagpieRefreshTarget,
+  resolveScrubSlotIndex,
   resolveUsageDisplayCurrency,
   resolveUsageOrbTone,
   summarizeSeriesShares,
@@ -531,5 +534,48 @@ describe('NSH usage-insights core & Settings entry', () => {
     releaseRefresh();
     expect(await fencedFlight).toBe(false);
     controller.dispose();
+  });
+
+  it('resolves horizontal bar and heatmap scrub coordinates across gaps, edges, and week padding', () => {
+    // 4 bars across 106pt with 2pt gaps -> each slot is 25pt wide, step is 27pt
+    expect(resolveScrubSlotIndex(-20, 106, 4, 2)).toBe(0);
+    expect(resolveScrubSlotIndex(0, 106, 4, 2)).toBe(0);
+    expect(resolveScrubSlotIndex(25.5, 106, 4, 2)).toBe(0);
+    expect(resolveScrubSlotIndex(26.5, 106, 4, 2)).toBe(1);
+    expect(resolveScrubSlotIndex(53.5, 106, 4, 2)).toBe(2);
+    expect(resolveScrubSlotIndex(106, 106, 4, 2)).toBe(3);
+    expect(resolveScrubSlotIndex(150, 106, 4, 2)).toBe(3);
+    expect(resolveScrubSlotIndex(10, 0, 4, 2)).toBeNull();
+    expect(resolveScrubSlotIndex(10, 100, 0, 2)).toBeNull();
+
+    // Heatmap cell resolution: 10pt cells + 2pt gaps -> 12pt step
+    expect(resolveHeatmapGridCell(10.5, 22.5, 10, 2, 5, 7, false)).toEqual({ column: 0, row: 1 });
+    expect(resolveHeatmapGridCell(11.5, 23.5, 10, 2, 5, 7, false)).toEqual({ column: 1, row: 2 });
+    expect(resolveHeatmapGridCell(-10, 100, 10, 2, 5, 7, false)).toBeNull();
+    expect(resolveHeatmapGridCell(-10, 100, 10, 2, 5, 7, true)).toEqual({ column: 0, row: 6 });
+    expect(resolveHeatmapGridCell(999, -5, 10, 2, 5, 7, true)).toEqual({ column: 4, row: 0 });
+
+    // Week padding fallback during scrubbing vs strict tap
+    const weeks = [
+      [null, null, '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05'],
+      ['2026-01-06', '2026-01-07', null, null, null, null, null],
+    ];
+    expect(resolveHeatmapWeekDay(weeks, 0, 0, false)).toBeNull();
+    expect(resolveHeatmapWeekDay(weeks, 0, 0, true)).toBe('2026-01-01');
+    expect(resolveHeatmapWeekDay(weeks, 1, 6, false)).toBeNull();
+    expect(resolveHeatmapWeekDay(weeks, 1, 6, true)).toBe('2026-01-07');
+    expect(resolveHeatmapWeekDay(weeks, 0, 4, false)).toBe('2026-01-03');
+  });
+
+  it('keeps hero spend untruncated and wires drag-to-scrub on NSH spend bar and heatmap charts', () => {
+    const source = readFileSync(path.join(root, 'usage-insights.tsx'), 'utf8');
+    const heroSpendBlock = source.match(/testID="usage-insights-hero-spend"[\s\S]*?>/)?.[0] ?? '';
+    expect(heroSpendBlock).toContain('flex: 1');
+    expect(heroSpendBlock).toContain('minWidth: 0');
+    expect(heroSpendBlock).not.toContain('numberOfLines: 1');
+    expect(heroSpendBlock).toContain('letterSpacing: androidUsage ? 0 : -1.2');
+    expect(source).toContain('testID="usage-insights-spend-plot"');
+    expect(source).toContain('...pan.panHandlers');
+    expect(source).toContain('...yearPan.panHandlers');
   });
 });

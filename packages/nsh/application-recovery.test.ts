@@ -512,7 +512,7 @@ describe('application stable display and replaceable operation owners (no engine
       createChat, createComposerOutsideTap, createSessionOwnershipIndex, getWorkspacePaths,
       createContactCardBranches: () => ({}),
       EMPTY_COMPOSER_QUOTES: [],
-      createSessionReplyMotion: () => ({ active: () => false, holding: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
+      createSessionReplyMotion: () => ({ active: () => false, bindable: () => false, holding: () => false, distance: () => 0, claim: () => {}, hold: () => () => {}, scrolled: () => {}, dragStart: () => {}, dragEnd: () => {}, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeRetainedState: () => (_key: string, create: () => unknown) => create(),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),

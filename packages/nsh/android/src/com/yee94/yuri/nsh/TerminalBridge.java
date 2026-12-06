@@ -131,11 +131,17 @@ public final class TerminalBridge {
         preview.invalidate();
         List<Session> values;
         synchronized (lock) {
-            destroyed = true;
             values = new ArrayList<>(sessions.values());
             sessions.clear();
         }
         for (Session value : values) stop(value);
+    }
+
+    public void shutdown() {
+        synchronized (lock) {
+            destroyed = true;
+        }
+        invalidate();
         io.shutdownNow();
         scheduler.shutdownNow();
     }

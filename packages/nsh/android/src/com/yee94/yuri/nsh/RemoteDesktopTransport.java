@@ -102,7 +102,9 @@ public final class RemoteDesktopTransport {
             }
 
             @Override public void onClosed(Throwable failure) {
-                inbox.fail(RemoteDesktopFailure.of("connection_failed"));
+                String code = failure != null && "authentication_required".equals(failure.getMessage())
+                        ? "authentication_required" : "connection_failed";
+                inbox.fail(RemoteDesktopFailure.of(code));
             }
         }), 60);
         return new Socket(socket, inbox);
@@ -125,10 +127,27 @@ public final class RemoteDesktopTransport {
             Throwable cause = error.getCause();
             if (cause instanceof RemoteDesktopFailure) throw (RemoteDesktopFailure) cause;
             if (cause instanceof CancellationException) throw RemoteDesktopFailure.of("connection_failed");
+            if (cause instanceof RelayTunnelFailure) throw mapRelayFailure((RelayTunnelFailure) cause);
             String message = cause == null ? null : cause.getMessage();
             // Only codes this bridge already understands; a transport description never leaks.
             if (message == null || !KNOWN.contains(message)) throw RemoteDesktopFailure.of("connection_failed");
             throw RemoteDesktopFailure.of(message);
         }
+    }
+
+    private static RemoteDesktopFailure mapRelayFailure(RelayTunnelFailure failure) {
+        if (failure.kind == RelayTunnelFailure.Kind.AUTHENTICATION) {
+            return RemoteDesktopFailure.of("authentication_required");
+        }
+        if (failure.kind == RelayTunnelFailure.Kind.WEB_SOCKET_CLOSED && failure.status == 4001) {
+            return RemoteDesktopFailure.of("authentication_required");
+        }
+        if (failure.kind == RelayTunnelFailure.Kind.WEB_SOCKET_REJECTED) {
+            if (failure.status == 401) return RemoteDesktopFailure.of("authentication_required");
+            if (failure.status == 403) return RemoteDesktopFailure.of("disabled");
+            if (failure.status == 409) return RemoteDesktopFailure.of("occupied");
+            if (failure.status == 501) return RemoteDesktopFailure.of("unsupported");
+        }
+        return RemoteDesktopFailure.of("connection_failed");
     }
 }

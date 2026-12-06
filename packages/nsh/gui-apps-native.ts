@@ -1,4 +1,4 @@
-import { colorScheme, locale, resource, signal, Storage, untracked } from 'nsh';
+import { cleanup, colorScheme, effect, lifecycle, locale, resource, signal, Storage, untracked } from 'nsh';
 import { nativeAppearance } from './appearance';
 import { createGuiAppsOwner } from './gui-plugin-native-context-factory';
 import { readGuiAppCatalog } from './gui-plugin-preview';
@@ -45,16 +45,63 @@ function readDurableApps(raw: string | null, host: string, url: string): Durable
 }
 
 export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, active: () => boolean): GuiAppsSource {
-  function rawCreateOwner(expectedHost: RuntimeScope) {
-    const operation = captureHostOperation();
-    const connection = app.connection();
-    if (!connection) throw new Error('runtime_host_scope_stale');
+  const appearanceWaiters = new Set<() => void>();
+  effect(() => {
+    nativeAppearance.current();
+    nativeAppearance.error();
+    app.runtimeScope();
+    lifecycle();
+    untracked(() => { appearanceWaiters.forEach(notify => notify()); });
+  });
+  cleanup(() => { appearanceWaiters.clear(); });
+
+  function appearanceRebindingFor(connection: { id: string; url: string }, generation: number) {
+    const source = nativeAppearance.current()?.sourceHost;
+    return !!source && source.hostID === connection.id && source.url === connection.url
+      && source.generation < generation && !nativeAppearance.error();
+  }
+
+  function waitForAppearanceRebind(
+    expectedHost: RuntimeScope,
+    operation: ReturnType<typeof captureHostOperation>,
+    connection: { id: string; url: string },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!appearanceRebindingFor(connection, operation.generation)) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const done = () => {
+        appearanceWaiters.delete(check);
+        signal?.removeEventListener('abort', onAbort);
+        clearTimeout(timer);
+      };
+      const onAbort = () => { done(); reject(new Error('aborted')); };
+      const check = () => {
+        if (signal?.aborted) { onAbort(); return; }
+        if (!operation.current() || !sameRuntimeScope(expectedHost, operation.scope) || !appearanceRebindingFor(connection, operation.generation)) {
+          done(); resolve();
+        }
+      };
+      const timer = setTimeout(() => { done(); resolve(); }, 3000);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      appearanceWaiters.add(check);
+      check();
+    });
+  }
+
+  function rawCreateOwnerFrom(expectedHost: RuntimeScope, operation: ReturnType<typeof captureHostOperation>, connection: { id: string; url: string }) {
     return createGuiAppsOwner({ expectedHost, appearance: nativeAppearance.current(),
       appearanceScope: { hostID: connection.id, generation: operation.generation, url: connection.url },
       systemMode: colorScheme(), locale: catalogLocale(), t,
       call: (method, args) => native(method, args, method === 'plugins.preview.present' && args.kind === 'page' ? { timeout: 0 } : undefined),
       identify: id, isCurrent: expected => operation.current() && sameRuntimeScope(expected, operation.scope),
     });
+  }
+
+  function rawCreateOwner(expectedHost: RuntimeScope) {
+    const operation = captureHostOperation();
+    const connection = app.connection();
+    if (!connection) throw new Error('runtime_host_scope_stale');
+    return rawCreateOwnerFrom(expectedHost, operation, connection);
   }
 
   type InflightCatalog = {
@@ -72,15 +119,21 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
     let entry = inflightCatalog;
     if (!entry || !sameRuntimeScope(entry.scope, expectedHost) || entry.variant !== variant) {
       const controller = new AbortController();
-      const owner = rawCreateOwner(expectedHost);
+      const operation = captureHostOperation();
+      const connection = app.connection();
+      if (!connection || !operation.current() || !sameRuntimeScope(expectedHost, operation.scope)) {
+        return Promise.reject(new Error('runtime_host_scope_stale'));
+      }
       const next: InflightCatalog = {
         scope: expectedHost,
         variant,
         controller,
         waiters: 0,
-        promise: owner.list(controller.signal).finally(() => {
-          if (inflightCatalog === next) inflightCatalog = null;
-        }),
+        promise: waitForAppearanceRebind(expectedHost, operation, connection, controller.signal)
+          .then(() => rawCreateOwnerFrom(expectedHost, operation, connection).list(controller.signal))
+          .finally(() => {
+            if (inflightCatalog === next) inflightCatalog = null;
+          }),
       };
       inflightCatalog = next;
       entry = next;
@@ -105,10 +158,29 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
   }
 
   function createOwner(expectedHost: RuntimeScope) {
-    const owner = rawCreateOwner(expectedHost);
+    const operation = captureHostOperation();
+    const connection = app.connection();
+    if (!connection || !operation.current() || !sameRuntimeScope(expectedHost, operation.scope)) {
+      throw new Error('runtime_host_scope_stale');
+    }
+    let realOwner: ReturnType<typeof rawCreateOwnerFrom> | undefined;
+    let closed = false;
+    const closeController = new AbortController();
     return {
-      ...owner,
       list: (signal: AbortSignal) => listCatalog(expectedHost, untracked(catalogLocale), signal),
+      async open(key: string) {
+        await waitForAppearanceRebind(expectedHost, operation, connection, closeController.signal);
+        if (closed || !operation.current() || !sameRuntimeScope(expectedHost, operation.scope)) {
+          throw new Error('runtime_host_scope_stale');
+        }
+        realOwner ??= rawCreateOwnerFrom(expectedHost, operation, connection);
+        return realOwner.open(key);
+      },
+      async close() {
+        closed = true;
+        closeController.abort();
+        await realOwner?.close();
+      },
     };
   }
 

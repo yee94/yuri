@@ -284,12 +284,18 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     const operation = captureHostOperation();
     return operation.current() ? operation.scope : null;
   };
+  const appsHostKey = () => {
+    const connection = app.connection();
+    return connection && homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1
+      ? JSON.stringify([connection.id, connection.url, connection.authorizationID]) : null;
+  };
   const appsActive = () => homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1 && lifecycle() === 'active';
   const appsSource = props.guiApps ?? (platform.os === 'ios' || platform.os === 'android' ? createNativeGuiAppsSource(appsScope, appsActive) : undefined);
   const guiApps = appsSource && createGuiAppsController({
     source: appsSource,
     scope: appsScope,
     active: appsActive,
+    hostKey: appsHostKey,
   });
 
   cleanup(keymap.bind('mod+p', () => untracked(() => {

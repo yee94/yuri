@@ -562,6 +562,11 @@ export function Chat(props: ChatPageProps) {
     },
     speechFollow: () => voice?.speechFollow,
     clearQuoteSelection: () => selection.clearQuoteSelection(),
+    transcriptMotion: {
+      scrolled: frame => replyMotion?.scrolled(frame),
+      dragStart: () => replyMotion?.dragStart(),
+      dragEnd: () => replyMotion?.dragEnd(),
+    },
   });
   if (pendingPresentationFlush) {
     scroll.footer.beforeHistoryPresentationFlush(pendingPresentationFlush);
@@ -1610,6 +1615,7 @@ export function Chat(props: ChatPageProps) {
         return (
           <SessionResourceSheet
             {...file}
+            resumableHost
             remote={props.target.remote}
             sessionId={session ? props.target.id : undefined}
             speech={voice.messageSpeech}
@@ -1618,7 +1624,8 @@ export function Chat(props: ChatPageProps) {
             onClose={() => { if (overlays.sessionResource() === file) overlays.sessionResource.set(null); }}
             onError={() => showChatError('mobile.files.error.readUnavailable')}
             onOpen={path => {
-              if (sameRuntimeScope(file.expectedHost, app.runtimeScope()) && resourceWithin(path, file.directory)) {
+              const lane = operations.operation();
+              if (lane?.current() && lane.scope?.hostID === file.expectedHost.hostID && resourceWithin(path, file.directory)) {
                 openChatResource({ directory: file.directory, path });
               }
             }}

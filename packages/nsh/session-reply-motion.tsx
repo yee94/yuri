@@ -8,6 +8,9 @@ const tailKey = '\u0000session-reply-tail';
 
 type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number; translationPaused?: () => boolean };
 type LayoutChange = { netDelta: number; scrollDelta: number };
+export type TranscriptScrollFrame = { offset: number; contentHeight: number; viewportHeight: number };
+/** A tracked box that keeps a footprint for a reader away from the latest end. */
+type Holder = { relax: () => void; release: (animated: boolean) => void };
 
 /**
  * The List applies the final footprint in reading order. Native translation bridges its visual displacement.
@@ -20,8 +23,13 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
   // A tail that shrinks under a released reader (a reasoning block or Activity folding, the streaming floor or reply
   // status going away) would let the List clamp them to the end. Its footprint stays until they follow again.
   const holding = () => !enabled() && hold?.() === true;
+  // A held reader's rows stay bound to their translation so a release can compensate the List's clamp without a late rebind.
+  const bindable = () => active() || holding() && !reduceMotion();
   const position = (key: string) => key === tailKey ? Infinity : indexOf(key);
   const rows = new Map<string, Row>();
+  const holders = new Set<Holder>();
+  let scrollFrame: TranscriptScrollFrame | undefined;
+  let dragging = false, dragMoved = false, releasing = false;
   let frame: number | undefined, launch: number | undefined;
   let measuredViewport: TranscriptViewport | undefined;
   let estimatedViewport: TranscriptViewport | undefined;
@@ -49,7 +57,8 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     pending.clear();
     const changes: { position: number; delta: number }[] = [];
     let netDelta = 0;
-    if (active()) {
+    // A release compensates the List's clamp like a following reader's shrink, though the reader is not following.
+    if (active() || releasing) {
       for (const [key, { delta }] of updates) {
         const source = position(key);
         if (source === undefined || delta === 0) continue;
@@ -86,6 +95,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
       for (const { key, listener } of observers) if (position(key) !== undefined) listener(upward(key), change);
       if (launching.size) launch ??= requestAnimationFrame(start);
     });
+    releasing = false;
   }
   // Changes committed in neighbouring frames (rows and the List footer lay out separately) start moving together,
   // so opposite changes cancel on every box instead of nudging it.
@@ -104,10 +114,53 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     launching.add(target);
   }
 
+  /** Drops every footprint kept for the reader, springing the rows from where they are shown. */
+  function release() {
+    const animated = !reduceMotion();
+    releasing = animated;
+    for (const holder of holders) holder.release(animated);
+    if (!pending.size) releasing = false;
+  }
+
   return {
     active,
-    /** Tracked boxes grow at once and never shrink: the reader is away from the latest end. */
+    bindable,
+    /** Tracked boxes grow at once and shrink only by what lies below the reader: they are away from the latest end. */
     holding,
+    /** Distance the reader still has below the viewport, from the last scroll frame; zero until one arrives. */
+    distance() {
+      return scrollFrame ? Math.max(0, scrollFrame.contentHeight - scrollFrame.viewportHeight - scrollFrame.offset) : 0;
+    },
+    /** A box that dropped `amount` of footprint spends it from the room below the reader, so boxes never spend it twice. */
+    claim(amount: number) {
+      if (scrollFrame) scrollFrame = { ...scrollFrame, contentHeight: scrollFrame.contentHeight - amount };
+    },
+    hold(holder: Holder) {
+      holders.add(holder);
+      return () => { holders.delete(holder); };
+    },
+    /**
+     * The transcript scrolled. A held reader moving away from the end gives back the footprint that is now below
+     * the viewport, unseen. Pushing toward the end (overscroll past the held end or a later offset) releases it.
+     */
+    scrolled(frame: TranscriptScrollFrame | null) {
+      const previous = scrollFrame;
+      scrollFrame = frame ?? undefined;
+      if (!frame) return;
+      if (dragging && previous && frame.offset !== previous.offset) dragMoved = true;
+      if (!holding() || !holders.size) return;
+      const towardEnd = previous !== undefined && frame.offset - previous.offset > 1;
+      const overscroll = frame.offset - (frame.contentHeight - frame.viewportHeight) > 1;
+      if (towardEnd || overscroll) release();
+      else for (const holder of holders) holder.relax();
+    },
+    /** A drag that never moves the transcript is a push against the end: where no overscroll is reported, it releases on lift. */
+    dragStart() { dragging = true; dragMoved = false; },
+    dragEnd() {
+      const pushed = dragging && !dragMoved;
+      dragging = false;
+      if (pushed && holding()) release();
+    },
     /** The native translation compensating the row's latest screen displacement. */
     offset(key: string) {
       return active() ? rows.get(key)?.value : undefined;
@@ -176,9 +229,30 @@ function MotionBox(props: MotionBoxProps) {
   const registered = signal(false);
   let previousKey: string | undefined;
   let held = false;
+  const keptAbove = () => {
+    const shown = height();
+    return natural && shown !== undefined && shown > natural.height ? { shown, natural: natural.height } : undefined;
+  };
+  const unhold = props.motion.hold({
+    relax() {
+      const kept = held ? keptAbove() : undefined;
+      if (!kept) return;
+      const next = Math.max(kept.natural, kept.shown - props.motion.distance());
+      if (next >= kept.shown) return;
+      props.motion.claim(kept.shown - next);
+      height.set(next);
+    },
+    release(animated) {
+      const kept = held ? keptAbove() : undefined;
+      if (!kept) return;
+      if (animated) props.motion.schedule(props.rowKey, kept.natural - kept.shown, () => height.set(kept.natural));
+      else { props.motion.remove(props.rowKey); height.set(kept.natural); }
+    },
+  });
   effect(() => {
     const active = props.motion.active();
     const holding = props.motion.holding();
+    const bindable = props.motion.bindable();
     const key = props.rowKey;
     if (previousKey !== undefined && previousKey !== key) {
       untracked(() => {
@@ -189,7 +263,7 @@ function MotionBox(props: MotionBoxProps) {
       });
     }
     previousKey = key;
-    if (active) {
+    if (bindable) {
       untracked(() => {
         ensureBound(key);
         registered.set(true);
@@ -220,9 +294,9 @@ function MotionBox(props: MotionBoxProps) {
       });
     } else { props.motion.remove(key); height.set(undefined); }
   });
-  cleanup(() => { props.motion.remove(boundKey ?? props.rowKey); detachBound(); });
+  cleanup(() => { unhold(); props.motion.remove(boundKey ?? props.rowKey); detachBound(); });
   // Translations sit on views whose style never follows the height lock: restyling a view rebinds its translation a frame late.
-  const activeTransform = () => registered() && props.motion.active() && !props.translationPaused && bound
+  const activeTransform = () => registered() && props.motion.bindable() && !props.translationPaused && bound
     ? [{ translateY: bound.translateY }]
     : undefined;
   const needsLayout = () => props.motion.active() || props.track || props.entering;
@@ -235,8 +309,16 @@ function MotionBox(props: MotionBoxProps) {
         const resized = natural !== undefined && natural.width !== nextWidth;
         natural = { width: nextWidth, height: next };
         if (props.track && props.motion.holding()) {
-          // Growth lands below the released reader at once; a shrink keeps its footprint.
+          // Growth lands below the released reader at once. A shrink gives back only what lies below the viewport,
+          // so the reader's position holds; the rest stays until they push toward the end or follow again.
           if (resized || shown === undefined || next > shown) height.set(next);
+          else if (next < shown) {
+            const kept = Math.max(next, shown - props.motion.distance());
+            if (kept < shown) {
+              props.motion.claim(shown - kept);
+              height.set(kept);
+            }
+          }
           return;
         }
         // An untracked row still records its size, so tracking resumes from its current height.

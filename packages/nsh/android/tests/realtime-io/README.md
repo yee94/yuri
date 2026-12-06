@@ -18,6 +18,7 @@ sh packages/nsh/android/tests/realtime-io/run.sh
 | `VoiceRecognitionPayloadTest` | WAV container, RIFF chunk traversal, transcript limits, saved-settings authority, request admission |
 | `SpeechPayloadTest` | speech settings allowlist/ranges, `x-speech-pitch`/`x-speech-volume` narrowing and range rejection, segment admission and source rules, unsupported `speech.awake` reply |
 | `RemoteDesktopInputTest` | pointer/scroll clamping, text and key allowlists, rejection of unknown input |
+| `RemoteDesktopTransportTest` | Relay/WS error-code projection (`authentication_required`/`disabled`/`occupied`/`unsupported`), `RemoteDesktopInbox` known-failure preservation, 4001 close projection |
 
 `stub/com/longbridge/nsh` holds compile-only signatures of the `nsh.aar` API used when the
 distribution is not built locally; it is never packaged.

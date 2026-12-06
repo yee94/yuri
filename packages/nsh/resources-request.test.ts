@@ -120,7 +120,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
     presentUntil: (pending: Promise<unknown>) => { presentation = pending; },
   };
 }
-const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
+const flush = async () => { for (let index = 0; index < 24; index++) await Promise.resolve(); };
 test.each([['android', true], ['android', false], ['ios', true], ['ios', false]] as const)('%s resource sheet reads source alongside the embedded GUI request, registry match=%s', async (os, matched) => {
   const f = fixture(undefined, os), sheetClose = vi.fn();
   let finish!: (result: { closed: true; matched: boolean }) => void;
@@ -544,4 +544,338 @@ test.each(['save', 'share', 'preview'])('pending stat cannot interrupt productio
   expect(f.call.mock.calls).toContainEqual(['resources.close', { lease: 'original' }]);
   expect(f.call.mock.calls).toContainEqual(['resources.release', { lease: 'original' }]);
   f.cleanups.forEach(fn => fn());
+});
+
+function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
+  let observing: (() => void) | undefined;
+  const makeSignal = <T>(initial: T) => {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    const read = () => { if (observing) listeners.add(observing); return value; };
+    return Object.assign(read, {
+      set(next: T) {
+        if (Object.is(value, next)) return;
+        value = next;
+        for (const run of [...listeners]) run();
+      },
+    });
+  };
+  const activeCleanups: Array<Array<() => void>> = [];
+  const rootCleanups: Array<() => void> = [];
+  const effect = (fn: () => void) => {
+    let alive = true, stops: Array<() => void> = [];
+    const run = () => {
+      if (!alive) return;
+      for (const stop of stops.splice(0).reverse()) stop();
+      const previous = observing;
+      observing = run;
+      activeCleanups.push(stops);
+      try { fn(); } finally { activeCleanups.pop(); observing = previous; }
+    };
+    run();
+    const dispose = () => { alive = false; for (const stop of stops.splice(0).reverse()) stop(); };
+    (activeCleanups.at(-1) ?? rootCleanups).push(dispose);
+  };
+  const cleanup = (fn: () => void) => { (activeCleanups.at(-1) ?? rootCleanups).push(fn); };
+  const untracked = <T>(fn: () => T): T => { const previous = observing; observing = undefined; try { return fn(); } finally { observing = previous; } };
+
+  const receipt = makeSignal<scopeModule.RuntimeScope | null>(scope('A', '1'));
+  const connection = makeSignal<{ id: string; url: string; authorizationID?: string } | null>({ id: 'A', url: 'https://fixture.invalid', authorizationID: 'auth-1' });
+  const generation = makeSignal(1);
+  const appLifecycle = makeSignal<'active' | 'inactive' | 'background'>('active');
+  const appearanceCurrent = makeSignal<{ sourceHost: { hostID: string; url: string; generation: number } } | null>({
+    sourceHost: { hostID: 'A', url: 'https://fixture.invalid', generation: 1 },
+  });
+  const appearanceError = makeSignal('');
+  const eventListeners = new Map<string, Set<(value: unknown) => void>>();
+  let serial = 0;
+
+  const guiCaptures: Array<{ expectedHost: scopeModule.RuntimeScope; appearanceScope: { hostID: string; generation: number; url: string }; close: ReturnType<typeof vi.fn>; finish: (result: { closed: true; matched: boolean }) => void; reject: (error: Error) => void }> = [];
+  const call = vi.fn(async (name: string) => {
+    if (name === 'resources.read') return { kind: 'text', lease: `read-${++serial}`, text: 'source body', size: 11 };
+    return true;
+  });
+  const guiFactory = vi.fn<typeof bindNativeGuiPluginPreview>(input => {
+    if (!input.appearance?.sourceHost
+      || input.appearance.sourceHost.hostID !== input.appearanceScope.hostID
+      || input.appearance.sourceHost.url !== input.appearanceScope.url
+      || input.appearance.sourceHost.generation !== input.appearanceScope.generation) {
+      throw new Error('GUI_APPEARANCE_UNAVAILABLE');
+    }
+    let finish!: (result: { closed: true; matched: boolean }) => void;
+    let reject!: (error: Error) => void;
+    const waiting = new Promise<{ closed: true; matched: boolean }>((yes, no) => { finish = yes; reject = no; });
+    const close = vi.fn(async () => {});
+    guiCaptures.push({ expectedHost: input.expectedHost, appearanceScope: input.appearanceScope, close, finish, reject });
+    return { present: () => waiting, close };
+  });
+
+  const model = {
+    ...resourcesModel,
+    resourcePath: (value: string) => value, resourceName: (value: string) => value.split('/').pop()!, resourceWithin: () => true,
+    resourceFence: (getEpoch: () => number) => { let turn = 0; return { cancel: () => { turn++; }, begin: () => { const token = ++turn, at = getEpoch(); return () => token === turn && at === getEpoch(); } }; },
+  };
+  const sourceCode = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'resources.tsx'), 'utf8');
+  const lazy: ts.TransformerFactory<ts.SourceFile> = ctx => file => {
+    const f = ctx.factory;
+    const visit = (node: ts.Node): ts.Node => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'h') {
+        const [type, props, ...children] = node.arguments.map(arg => ts.visitNode(arg, visit) as ts.Expression);
+        const tag = ts.isIdentifier(type) ? type.text : '';
+        const nextProps = props && ts.isObjectLiteralExpression(props) ? f.createObjectLiteralExpression(props.properties.map(prop =>
+          ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && (tag === 'If' && prop.name.text === 'when' || tag === 'Each' && prop.name.text === 'of')
+            ? f.createGetAccessorDeclaration(undefined, prop.name, [], undefined, f.createBlock([f.createReturnStatement(prop.initializer)])) : prop)) : props;
+        const nextChildren = tag === 'If' ? children.map(child => ts.isArrowFunction(child) || ts.isFunctionExpression(child) ? child : f.createArrowFunction(undefined, undefined, [], undefined, undefined, child)) : children;
+        return f.createCallExpression(node.expression, undefined, [type, ...(nextProps ? [nextProps] : []), ...nextChildren]);
+      }
+      return ts.visitEachChild(node, visit, ctx);
+    };
+    return ts.visitNode(file, visit) as ts.SourceFile;
+  };
+  const compiled = ts.transpileModule(sourceCode, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' },
+    transformers: { after: [lazy] },
+  }).outputText;
+
+  const exports: Record<string, (props: Record<string, unknown>) => Node> = {};
+  const modules: Record<string, unknown> = {
+    nsh: {
+      signal: makeSignal, computed: (fn: () => unknown) => fn, cleanup, effect, untracked,
+      lifecycle: appLifecycle, colorScheme: () => 'dark', locale: () => 'zh-CN', token: () => '#888888',
+      host: { on: (name: string, fn: (value: unknown) => void) => {
+        const set = eventListeners.get(name) ?? new Set();
+        set.add(fn); eventListeners.set(name, set);
+        return () => { set.delete(fn); };
+      } },
+      platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
+      View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() },
+    },
+    'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView' },
+    '../ui/src/lib/formatFileSize': { formatFileSize: (size: number) => `${size} B` },
+    '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter: (value: string) => value },
+    './message-text': { NativeMessageText: 'TextView' },
+    './transcript-body-markdown': { nativeMarkdownTableStyles: () => ({}) },
+    './speech': { createNativeSpeech: () => null, createNativeSpeechFollow: () => null, NativeSpeechAction: 'NativeSpeechAction', NativeSpeechFollowButton: 'NativeSpeechFollowButton' },
+    './error-notice': { NativeToast: 'NativeToast' },
+    './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
+    './attachment-presentation': { nativeMarkdownLink: () => null },
+    './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
+    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
+    './subview-navigation': { hasUIKitNavigation: () => false, SubviewNavigation: 'SubviewNavigation' },
+    './runtime': { native: call, bindRequest: () => vi.fn(async () => ({ isFile: true, size: 11, mtimeMs: 1, isBinary: false })) },
+    './state': { app: { runtimeScope: receipt, connection }, epoch: generation },
+    './runtime-scope': scopeModule, './resources-request': { bindResourceRead, bindContactAttachmentRead, bindResourceStat }, './resources-model': model,
+    './resources-watcher': { createResourceWatcher },
+    './resource-svg': { ResourceSVGImage: 'NativeSVGImage' },
+    './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRasterImage' },
+    './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' },
+    './native-image-preview': { NativeContentImage: 'NativeContentImage' },
+    './Icon': { Icon: 'Icon' },
+    './resource-html-viewer': { ResourceHtmlViewer: 'HTMLViewer' },
+    './resource-html-native': { ResourceHTMLView: 'HTMLNative', ResourceHTMLPresentationAnchor: 'HTMLPresentationAnchor' },
+    './i18n': { t: (key: string) => key, language: () => 'system' },
+    './appearance': { nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}), nativeAppearance: { current: appearanceCurrent, error: appearanceError } },
+    './resources-gui': { createResourceGuiFile }, './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: guiFactory },
+    './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
+    './gui-file-hints': {
+      primeGuiFileWhitelist: () => {},
+      guiFileWhitelisted: (_host: string, name: string) => whitelist.some(ext => name.toLowerCase().endsWith('.' + ext)),
+      removeGuiFileFromWhitelist: () => {},
+    },
+    './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent },
+    './model': { id: () => `id-${++serial}`, record: (value: unknown) => value },
+  };
+  const render = (type: string | ((props: Record<string, unknown>) => Node), props: Record<string, unknown> | null, ...children: unknown[]): Node =>
+    ({ type: type as string, props: props ?? {}, children });
+  runInNewContext(compiled, { exports, require: (name: string) => { if (!(name in modules)) throw new Error(`Unexpected import ${name}`); return modules[name]; },
+    h: render, If: 'If', Each: 'Each', Fragment: 'Fragment', setTimeout, clearTimeout });
+
+  const eachCache = new WeakMap<object, Map<unknown, { node: unknown; stops: Array<() => void> }>>();
+  const components = new WeakMap<object, unknown>();
+  function renderTree(root: unknown): Node[] {
+    const out: Node[] = [];
+    const walk = (value: unknown): void => {
+      if (typeof value === 'function') { walk(value()); return; }
+      if (Array.isArray(value)) { value.forEach(walk); return; }
+      if (!value || typeof value !== 'object' || !('type' in value)) return;
+      const node = value as Node;
+      if (typeof node.type === 'function') {
+        if (!components.has(node)) {
+          const props = Object.defineProperties({}, Object.getOwnPropertyDescriptors(node.props)) as Record<string, unknown>;
+          if (node.children.length) props.children = node.children.length === 1 ? node.children[0] : node.children;
+          components.set(node, (node.type as (props: Record<string, unknown>) => unknown)(props));
+        }
+        walk(components.get(node));
+        return;
+      }
+      if (node.type === 'If') {
+        if (node.props.when) node.children.forEach(walk);
+        else walk(node.props.else);
+        return;
+      }
+      if (node.type === 'Each') {
+        const items = node.props.of as unknown[];
+        const keyFn = node.props.key as ((item: unknown) => unknown) | undefined;
+        let cache = eachCache.get(node);
+        if (!cache) { cache = new Map(); eachCache.set(node, cache); }
+        const keep = new Set<unknown>();
+        for (const item of items) {
+          const key = keyFn ? keyFn(item) : item;
+          keep.add(key);
+          if (!cache.has(key)) {
+            const stops: Array<() => void> = [];
+            activeCleanups.push(stops);
+            let childNode: unknown;
+            try { childNode = (node.children[0] as (accessor: () => unknown) => unknown)(() => item); }
+            finally { activeCleanups.pop(); }
+            cache.set(key, { node: childNode, stops });
+          }
+          walk(cache.get(key)!.node);
+        }
+        for (const [key, entry] of [...cache.entries()]) {
+          if (!keep.has(key)) {
+            cache.delete(key);
+            for (const stop of entry.stops.splice(0).reverse()) stop();
+          }
+        }
+        return;
+      }
+      out.push(node);
+      node.children.forEach(walk);
+    };
+    walk(root);
+    return out;
+  }
+
+  return {
+    exports, renderTree, receipt, connection, generation, appLifecycle, appearanceCurrent, appearanceError, guiFactory, guiCaptures, call,
+    dispose() { for (const stop of rootCleanups.splice(0).reverse()) stop(); },
+  };
+}
+
+test('resumableHost GUI resource sheet survives background suspension and waits for appearance rebind before reopening preview', async () => {
+  const f = reactiveResourceFixture(['eficy']);
+  const sheetClose = vi.fn();
+  const root = f.exports.ResourcePreview({
+    directory: '/fixture', path: '/fixture/report.eficy', expectedHost: scope('A', '1'), resumableHost: true, sheetClose,
+  });
+  try {
+    let tree = f.renderTree(root);
+    await flush();
+    expect(f.guiFactory).toHaveBeenCalledTimes(1);
+    expect(f.guiCaptures[0].expectedHost).toEqual(scope('A', '1'));
+    expect(f.guiCaptures[0].appearanceScope.generation).toBe(1);
+
+    // Enter background: native retires lease and JS bumps epoch.
+    f.appLifecycle.set('background');
+    f.generation.set(2);
+    f.receipt.set(null);
+    await flush();
+    tree = f.renderTree(root);
+    expect(f.guiCaptures[0].close).toHaveBeenCalled();
+    expect(sheetClose).not.toHaveBeenCalled();
+    // Shows suspended loading sheet, never "File preview is unavailable in this runtime."
+    expect(JSON.stringify(tree)).not.toContain('mobile.files.error.readUnavailable');
+    expect(tree.some(node => node.type === 'GuiAppsLoading')).toBe(true);
+
+    // Return to foreground on the same Host with a fresh lease while NativeAppearanceSync is still rebinding generation 1 -> 2.
+    f.receipt.set(scope('A', '2'));
+    f.appLifecycle.set('active');
+    // Even before the microtask mounts the new owner, no unavailable flash appears.
+    expect(JSON.stringify(f.renderTree(root))).not.toContain('mobile.files.error.readUnavailable');
+    await flush();
+    tree = f.renderTree(root);
+    expect(JSON.stringify(tree)).not.toContain('mobile.files.error.readUnavailable');
+    expect(tree.some(node => node.type === 'GuiAppsLoading')).toBe(true);
+    // Waits for appearance rebind instead of throwing GUI_APPEARANCE_UNAVAILABLE.
+    expect(f.guiFactory).toHaveBeenCalledTimes(1);
+
+    // NativeAppearanceSync finishes rebind for generation 2 -> GUI preview reopens automatically with lease 2.
+    f.appearanceCurrent.set({ sourceHost: { hostID: 'A', url: 'https://fixture.invalid', generation: 2 } });
+    await flush();
+    expect(f.guiFactory).toHaveBeenCalledTimes(2);
+    expect(f.guiCaptures[1].expectedHost).toEqual(scope('A', '2'));
+    expect(f.guiCaptures[1].appearanceScope.generation).toBe(2);
+
+    // Same-lease inactive -> active (e.g., iOS Control Center without didEnterBackground) bumps epoch and still reopens cleanly.
+    f.appLifecycle.set('inactive');
+    f.generation.set(3);
+    f.receipt.set(null);
+    await flush();
+    f.renderTree(root);
+    f.receipt.set(scope('A', '2'));
+    f.appLifecycle.set('active');
+    await flush();
+    f.renderTree(root);
+    f.appearanceCurrent.set({ sourceHost: { hostID: 'A', url: 'https://fixture.invalid', generation: 3 } });
+    await flush();
+    expect(f.guiFactory).toHaveBeenCalledTimes(3);
+    expect(f.guiCaptures[2].expectedHost).toEqual(scope('A', '2'));
+    expect(f.guiCaptures[2].appearanceScope.generation).toBe(3);
+
+    // Switching to another Host or changing authorizationID must NOT resume on the new Host.
+    f.connection.set({ id: 'B', url: 'https://b.invalid', authorizationID: 'auth-2' });
+    f.generation.set(4);
+    f.receipt.set(scope('B', '4'));
+    f.appearanceCurrent.set({ sourceHost: { hostID: 'B', url: 'https://b.invalid', generation: 4 } });
+    await flush();
+    tree = f.renderTree(root);
+    expect(f.guiFactory).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(tree)).toContain('mobile.files.error.readUnavailable');
+  } finally {
+    f.dispose();
+  }
+});
+
+test('non-resumable inherited receipt still fails closed on lease rotation while appearance rebind failure falls back cleanly', async () => {
+  const strict = reactiveResourceFixture(['eficy']);
+  const strictRoot = strict.exports.ResourcePreview({
+    directory: '/fixture', path: '/fixture/report.eficy', expectedHost: scope('A', '1'), sheetClose: vi.fn(),
+  });
+  try {
+    strict.renderTree(strictRoot);
+    await flush();
+    strict.appLifecycle.set('background');
+    strict.generation.set(2);
+    strict.receipt.set(null);
+    await flush();
+    strict.receipt.set(scope('A', '2'));
+    strict.appLifecycle.set('active');
+    strict.appearanceCurrent.set({ sourceHost: { hostID: 'A', url: 'https://fixture.invalid', generation: 2 } });
+    await flush();
+    const strictTree = strict.renderTree(strictRoot);
+    expect(strict.guiFactory).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(strictTree)).toContain('mobile.files.error.readUnavailable');
+  } finally {
+    strict.dispose();
+  }
+
+  const failedRebind = reactiveResourceFixture(['eficy']);
+  const root = failedRebind.exports.ResourcePreview({
+    directory: '/fixture', path: '/fixture/report.eficy', expectedHost: scope('A', '1'), resumableHost: true, sheetClose: vi.fn(),
+  });
+  try {
+    failedRebind.renderTree(root);
+    await flush();
+    failedRebind.appLifecycle.set('background');
+    failedRebind.generation.set(2);
+    failedRebind.receipt.set(null);
+    await flush();
+    failedRebind.renderTree(root);
+    failedRebind.receipt.set(scope('A', '2'));
+    failedRebind.appLifecycle.set('active');
+    await flush();
+    failedRebind.renderTree(root);
+    expect(failedRebind.guiFactory).toHaveBeenCalledTimes(1);
+    // If appearance restore fails, do not stay stuck in loading forever: attempt GUI open and fall back to source.
+    failedRebind.appearanceError.set('Native appearance restore failed');
+    await flush();
+    expect(failedRebind.guiFactory).toHaveBeenCalledTimes(2);
+    const tree = failedRebind.renderTree(root);
+    expect(tree.some(node => node.type === 'GuiAppsLoading')).toBe(false);
+    expect(tree.some(node => node.type === 'Editor')).toBe(true);
+  } finally {
+    failedRebind.dispose();
+  }
 });

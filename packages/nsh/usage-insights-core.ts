@@ -126,6 +126,66 @@ export function formatInsightsShare(share: number): string {
   return `${Math.round(pct)}%`;
 }
 
+/** Resolves a local x coordinate across `count` equally spaced slots with `gap` into a clamped slot index. */
+export function resolveScrubSlotIndex(x: number, width: number, count: number, gap = 0): number | null {
+  if (!Number.isFinite(x) || !Number.isFinite(width) || width <= 0 || count <= 0) return null;
+  const safeGap = Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const step = (width + safeGap) / count;
+  if (step <= 0) return null;
+  return Math.max(0, Math.min(count - 1, Math.floor((x + safeGap / 2) / step)));
+}
+
+/** Resolves a local (x, y) coordinate inside a heatmap grid; snaps across gaps and optionally clamps to edges during scrubbing. */
+export function resolveHeatmapGridCell(
+  x: number,
+  y: number,
+  cell: number,
+  gap: number,
+  columns: number,
+  rows = 7,
+  clamp = false,
+): { column: number; row: number } | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(cell) || cell <= 0 || columns <= 0 || rows <= 0) return null;
+  const safeGap = Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const step = cell + safeGap;
+  if (step <= 0) return null;
+  const rawCol = Math.floor((x + safeGap / 2) / step);
+  const rawRow = Math.floor((y + safeGap / 2) / step);
+  if (clamp) {
+    return {
+      column: Math.max(0, Math.min(columns - 1, rawCol)),
+      row: Math.max(0, Math.min(rows - 1, rawRow)),
+    };
+  }
+  if (rawCol < 0 || rawCol >= columns || rawRow < 0 || rawRow >= rows) return null;
+  return { column: rawCol, row: rawRow };
+}
+
+/** Reads the heatmap cell at (column, row); when scrubbing across leading/trailing padding, snaps to the nearest non-null day in that week. */
+export function resolveHeatmapWeekDay<T>(
+  weeks: ReadonlyArray<ReadonlyArray<T | null>>,
+  column: number,
+  row: number,
+  fallbackToColumn: boolean,
+): T | null {
+  const week = weeks[column];
+  if (!week) return null;
+  const exact = week[row] ?? null;
+  if (exact !== null || !fallbackToColumn) return exact;
+  let best: T | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < week.length; i++) {
+    const candidate = week[i];
+    if (candidate === null || candidate === undefined) continue;
+    const dist = Math.abs(i - row);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export interface UsageSeriesShare {
   key: string;
   label: string;

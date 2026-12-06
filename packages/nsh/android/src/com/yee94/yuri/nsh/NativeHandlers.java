@@ -60,6 +60,10 @@ public final class NativeHandlers {
     private ResourceBridge resources;
     private ResourceWebPreviewBridge webPreview;
     private GuiPluginPreviewBridge guiPreview;
+    private TerminalBridge terminal;
+    private RemoteDesktopBridge remoteDesktop;
+    private PasskeyBridge passkeys;
+    private AuthorizationCacheCleanupBridge cacheCleanup;
     private boolean installed;
     private AttachmentBridge attachments;
     private boolean invalidated;
@@ -103,15 +107,17 @@ public final class NativeHandlers {
         SendRowSnapshotBridge.install(view);
         attachments = new AttachmentBridge(activity, leases, view);
         add(attachments);
-        add(reflective(new TerminalBridge(activity, leases, view)));
-        add(reflective(new RemoteDesktopBridge(activity, leases, view)));
-        add(new PasskeyBridge(activity, leases, view));
+        terminal = new TerminalBridge(activity, leases, view);
+        add(reflective(terminal));
+        remoteDesktop = new RemoteDesktopBridge(activity, leases, view);
+        add(reflective(remoteDesktop));
+        passkeys = new PasskeyBridge(activity, leases, view);
+        passkeys.install();
         notifications = new NotificationBridge(activity, leases, view);
         add(notifications);
-        AuthorizationCacheCleanupBridge cacheCleanup = null;
         if (runtime instanceof RuntimeBridge) {
             cacheCleanup = new AuthorizationCacheCleanupBridge(activity, (RuntimeBridge) runtime, view);
-            add(reflective(cacheCleanup));
+            cacheCleanup.install();
         }
         speech = new SpeechPlaybackBridge(activity, leases, view);
         add(reflective(speech));
@@ -235,9 +241,15 @@ public final class NativeHandlers {
 
     /** Shutdown: retire every bridge, then release the speech owner's audio resources. */
     public void shutdown() {
+        if (invalidated) return;
         shuttingDown = true;
         if (voice != null) voice.shutdown();
         invalidate();
+        invalidated = true;
+        if (terminal != null) terminal.shutdown();
+        if (remoteDesktop != null) remoteDesktop.shutdown();
+        if (passkeys != null) passkeys.invalidate();
+        if (cacheCleanup != null) cacheCleanup.invalidate();
         if (resources != null) resources.shutdown();
         if (webPreview != null) webPreview.shutdown();
         if (guiPreview != null) guiPreview.shutdown();
@@ -256,17 +268,15 @@ public final class NativeHandlers {
     }
 
     private void invalidate(boolean preserveAppearance) {
+        if (invalidated) return;
         if (appearance != null) {
             if (preserveAppearance) appearance.retireRevision();
             else appearance.invalidate();
         }
         if (voice != null) voice.retireStaleCapture();
-        if (attachments != null) attachments.invalidate();
         if (resources != null) resources.invalidate();
         if (webPreview != null) webPreview.invalidate();
         if (guiPreview != null) guiPreview.invalidate();
-        if (invalidated) return;
-        invalidated = true;
         for (Bridge bridge : bridges) {
             try {
                 bridge.invalidate();
@@ -285,6 +295,7 @@ public final class NativeHandlers {
         if (voice != null) voice.setForeground(value);
         if (webPreview != null) webPreview.setForeground(value);
         if (guiPreview != null) guiPreview.setForeground(value);
+        if (passkeys != null) passkeys.setForeground(value);
         for (Bridge bridge : bridges) {
             if (bridge instanceof Foreground) {
                 try {
