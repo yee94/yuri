@@ -90,6 +90,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private final Map<String, HostLease.Scope> streamScopes = new LinkedHashMap<>();
     private final Map<String, String> streamTokens = new LinkedHashMap<>();
     private final ChatStreamRegistry<StreamJob> chatStreams = new ChatStreamRegistry<>();
+    private final GuiNetworkLeases guiNetworkLeases = new GuiNetworkLeases(GuiNetworkProxy.INSTANCE);
     private QrScannerBridge qrScanner;
 
     private int generation;
@@ -699,6 +700,95 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         return capture;
     }
 
+    /**
+     * Acquires a loopback SOCKS5 gateway lease backed by `/api/gui-network/ws`
+     * (local Host or a confirmed remote target). Mirrors iOS `acquireGuiNetwork`.
+     * Must be called off the UI thread.
+     */
+    public GuiNetworkLeases.Lease acquireGuiNetwork(RuntimeHostScope expectedHost, Object remote) throws Exception {
+        HostAdmission admission = admit(expectedHost, true);
+        ConnectionEditorConnection connection = admission.connection;
+        int leaseGeneration = admission.generation;
+        RuntimeHostScope expected = admission.expectedHost;
+        RemoteTarget target = remote == null ? null : new RemoteTarget(remote);
+        String key;
+        Set<String> direct;
+        if (target != null) {
+            if (target.scopeGeneration == null || connection.token.isEmpty()) throw ResourceFailure.invalid();
+            Request discovery = makeRequest("/api/hosts", connection, "GET", null, false);
+            HostLease.JsonResponse catalog = executeScopedJSON(discovery, admission);
+            if (catalog.status != 200) throw RuntimeHostScopeFailure.stale();
+            target.confirm(catalog.body);
+            checkHost(connection, leaseGeneration, expected);
+            key = "remote:" + target.hubId + "\0" + target.hostId + "\0" + target.instanceId + "\0" + target.scopeGeneration;
+            direct = java.util.Collections.emptySet();
+        } else {
+            key = "local:" + connection.id + ":" + leaseGeneration;
+            direct = guiNetworkDirectTargets(connection);
+        }
+        java.util.function.BooleanSupplier current = () -> {
+            try { checkHost(connection, leaseGeneration, expected); return true; }
+            catch (RuntimeBridgeFailure stale) { return false; }
+        };
+        GuiNetworkGateway.Opener opener = (listener, cancel) -> {
+            AtomicListener bridge = new AtomicListener() {
+                @Override public void check() throws RuntimeBridgeFailure {
+                    checkHost(connection, leaseGeneration, expected);
+                }
+            };
+            bridge.listener = listener;
+            bridge.check();
+            if (connection.relay != null) {
+                ConnectionEditorRelay relay = connection.relay;
+                RelayTunnel tunnel = new RelayTunnel(relay.relayUrl, relay.serverId, relay.hostEncPubJwk);
+                cancel.accept(tunnel::close);
+                try {
+                    SessionMessageStream.UrlToken token = mintUrlToken(connection, tunnel, 10000);
+                    String tokenValue = token.value(System.nanoTime() / 1_000_000L);
+                    RelayTunnel.WebSocket opened;
+                    if (target != null) {
+                        Request wire = remoteWire(target, GuiNetworkGateway.PATH, "GET", connection, null);
+                        opened = tunnel.openRemotePreviewNetwork(route(wire), tokenValue, target.instanceId, target.scopeGeneration);
+                    } else {
+                        opened = tunnel.openWebSocket(GuiNetworkGateway.PATH, tokenValue, 20);
+                    }
+                    bridge.check();
+                    return new RelaySocket(opened, bridge, leaseGeneration, tunnel::close);
+                } catch (Exception failure) {
+                    tunnel.close();
+                    throw failure;
+                }
+            }
+            if (target != null) {
+                Request wire = remoteWire(target, GuiNetworkGateway.PATH, "GET", connection, null);
+                wire.headers.put("Origin", connection.url.replaceAll("/+$", ""));
+                return openDirectSocket(wire.url.replaceFirst("^http", "ws"), wire.headers, bridge,
+                        16 * 1024 + 4, true, cancel);
+            }
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Origin", connection.url.replaceAll("/+$", ""));
+            if (!connection.token.isEmpty()) headers.put("Authorization", "Bearer " + connection.token);
+            String wsUrl = connection.url.replaceFirst("^http", "ws").replaceAll("/+$", "") + GuiNetworkGateway.PATH;
+            return openDirectSocket(wsUrl, headers, bridge, 16 * 1024 + 4, true, cancel);
+        };
+        return guiNetworkLeases.acquire(key, direct, current, opener);
+    }
+
+    private static Set<String> guiNetworkDirectTargets(ConnectionEditorConnection connection) {
+        Set<String> targets = new LinkedHashSet<>();
+        if (connection.relay == null) addGuiNetworkDirectTarget(targets, connection.url);
+        else addGuiNetworkDirectTarget(targets, connection.relay.relayUrl);
+        return targets;
+    }
+
+    private static void addGuiNetworkDirectTarget(Set<String> targets, String url) {
+        RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
+        if (parts == null || !parts.authority || parts.host == null) return;
+        if (!"http".equals(parts.scheme) && !"https".equals(parts.scheme)
+                && !"ws".equals(parts.scheme) && !"wss".equals(parts.scheme)) return;
+        targets.add(GuiNetworkGateway.targetKey(parts.host, parts.effectivePort()));
+    }
+
     private GuiPluginPreviewBridge.Response guiPluginRead(GuiPluginPreviewBridge.Request input,
             ConnectionEditorConnection connection, int leaseGeneration, RuntimeHostScope expected, int limit, RemoteTarget target, String directory,
             java.util.function.Consumer<java.net.Socket> onSocket)
@@ -1218,35 +1308,35 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 : "ws" + connection.url.substring(4);
             return openDirectSocket(url + path, headers, bridge, 1024 * 1024, false, null);
         }
+    }
 
-        private Socket openDirectSocket(String url, Map<String, String> headers, AtomicListener bridge,
-                int maxMessageBytes, boolean verifyEndpoint, java.util.function.Consumer<Runnable> cancel) throws Exception {
-            java.util.concurrent.atomic.AtomicReference<java.net.Socket> opened = new java.util.concurrent.atomic.AtomicReference<>();
-            try {
-                RuntimeBridgeWebSocket client = RuntimeBridgeWebSocket.connect(url, headers, CONNECT_TIMEOUT,
-                    maxMessageBytes, new RuntimeBridgeWebSocket.Listener() {
-                        @Override public void onOpen() { /* listener sees text/binary frames */ }
+    private HostLease.Socket openDirectSocket(String url, Map<String, String> headers, AtomicListener bridge,
+            int maxMessageBytes, boolean verifyEndpoint, java.util.function.Consumer<Runnable> cancel) throws Exception {
+        java.util.concurrent.atomic.AtomicReference<java.net.Socket> opened = new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            RuntimeBridgeWebSocket client = RuntimeBridgeWebSocket.connect(url, headers, CONNECT_TIMEOUT,
+                maxMessageBytes, new RuntimeBridgeWebSocket.Listener() {
+                    @Override public void onOpen() { /* listener sees text/binary frames */ }
 
-                        @Override public void onText(String text) { bridge.onText(text); }
+                    @Override public void onText(String text) { bridge.onText(text); }
 
-                        @Override public void onBinary(byte[] data) { bridge.onBinary(data); }
+                    @Override public void onBinary(byte[] data) { bridge.onBinary(data); }
 
-                        @Override public void onClosed(int code, String reason, Throwable failure) {
-                            untrackDirectSocket(opened.get());
-                            bridge.onClosed(failure == null && code == 4001
-                                ? new RuntimeBridgeFailure("authentication_required")
-                                : failure);
-                        }
-                    }, verifyEndpoint, socket -> {
-                        opened.set(socket);
-                        trackDirectSocket(socket);
-                        if (cancel != null) cancel.accept(() -> closeSocket(socket));
-                    });
-                return new DirectSocket(client);
-            } catch (Exception failure) {
-                untrackDirectSocket(opened.get());
-                throw failure;
-            }
+                    @Override public void onClosed(int code, String reason, Throwable failure) {
+                        untrackDirectSocket(opened.get());
+                        bridge.onClosed(failure == null && code == 4001
+                            ? new RuntimeBridgeFailure("authentication_required")
+                            : failure);
+                    }
+                }, verifyEndpoint, socket -> {
+                    opened.set(socket);
+                    trackDirectSocket(socket);
+                    if (cancel != null) cancel.accept(() -> closeSocket(socket));
+                });
+            return new DirectSocket(client);
+        } catch (Exception failure) {
+            untrackDirectSocket(opened.get());
+            throw failure;
         }
     }
 
@@ -1310,12 +1400,18 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private static final class RelaySocket implements HostLease.Socket {
         private final RelayTunnel.WebSocket socket;
         private final AtomicListener listener;
+        private final Runnable onClose;
         private final Thread pump;
         private volatile boolean closed;
 
         RelaySocket(RelayTunnel.WebSocket socket, AtomicListener listener, int generation) {
+            this(socket, listener, generation, null);
+        }
+
+        RelaySocket(RelayTunnel.WebSocket socket, AtomicListener listener, int generation, Runnable onClose) {
             this.socket = socket;
             this.listener = listener;
+            this.onClose = onClose;
             this.pump = new Thread(() -> {
                 try {
                     while (!closed) {
@@ -1362,6 +1458,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             if (closed) return;
             closed = true;
             socket.close();
+            if (onClose != null) onClose.run();
             listener.onClosed(null);
         }
     }
@@ -2881,13 +2978,15 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         List<PasskeyManagementSession> management = new ArrayList<>(passkeySessions.values());
         passkeySessions.clear();
         var listener = onInvalidate;
-        return new RetiredResources(jobs, retired, tunnelsToClose, management,
+        return new RetiredResources(jobs, retired, tunnelsToClose, management, guiNetworkLeases,
                 listener == null ? null : () -> listener.accept(preserveAppearance));
     }
 
     private record RetiredResources(List<StreamJob> jobs, List<Lease> leases, List<RelayTunnel> tunnels,
-                                    List<PasskeyManagementSession> management, Runnable invalidation) {
+                                    List<PasskeyManagementSession> management, GuiNetworkLeases guiNetworkLeases,
+                                    Runnable invalidation) {
         void close() {
+            guiNetworkLeases.revoke();
             for (RelayTunnel tunnel : tunnels) tunnel.close();
             for (PasskeyManagementSession session : management) session.retire();
             for (StreamJob job : jobs) job.cancel();

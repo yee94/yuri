@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { mergeHistoryMessages, stableHistoryMessages } from './history-messages';
-import { messageFrom, type Message, type Row } from './model';
+import { mergeHistoryMessages, reconcileStreamOverlay, stableHistoryMessages } from './history-messages';
+import { applySessionContent, messageFrom, type Message, type Row } from './model';
 import { hasSlimActivity } from './transcript-materialization';
 const message = (id: string, text = id): Message => ({ id, role: 'user', text, reasoning: '', tools: [], cards: [], files: [], error: '' });
 
@@ -48,4 +48,23 @@ it('successful complete empty snapshots clear and repeated complete snapshots re
   const previous = [message('one')];
   expect(stableHistoryMessages(previous, [message('one')])).toBe(previous);
   expect(stableHistoryMessages(previous, [])).toEqual([]);
+});
+it('reconcileStreamOverlay backfills authoritative tool name, earlier parts, and identity without regressing newer live state', () => {
+  const incoming = messageFrom({
+    id: 'step', type: 'assistant', modelID: 'claude', providerID: 'anthropic',
+    content: [
+      { type: 'text', text: 'old' },
+      { type: 'tool', id: 'call-1', name: 'read', time: { ran: 10 }, state: { status: 'running', input: { filePath: 'a.ts' } } },
+    ],
+  })!;
+  const liveText = applySessionContent(undefined, { key: 'chat', type: 'session.text.delta', directory: '', body: { assistantMessageID: 'step', ordinal: 0, delta: 'live' } })!;
+  const liveDone = applySessionContent(liveText, { key: 'chat', type: 'session.tool.success', directory: '', created: 90, body: { assistantMessageID: 'step', id: 'call-1', content: [{ type: 'text', text: 'OK' }] } })!;
+  const merged = reconcileStreamOverlay(incoming, liveDone);
+  expect(merged.modelID).toBe('claude');
+  expect(merged.text).toBe('live');
+  expect(merged.tools).toEqual([expect.objectContaining({
+    id: 'call-1', name: 'read',
+    state: expect.objectContaining({ status: 'completed', input: { filePath: 'a.ts' }, output: 'OK', time: { start: 10, end: 90 } }),
+  })]);
+  expect(reconcileStreamOverlay(incoming, merged)).toBe(merged);
 });

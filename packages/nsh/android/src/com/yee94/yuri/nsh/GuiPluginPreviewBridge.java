@@ -927,6 +927,7 @@ public final class GuiPluginPreviewBridge {
         BundleCodeCache bundleCache;
         ResponseCache responseCache;
         GuiReader readGui;
+        GuiNetworkLeases.Acquirer acquireNetwork;
         String partition;
         Predicate<String> isHostResourceURL;
         Runnable retire = () -> {};
@@ -947,6 +948,7 @@ public final class GuiPluginPreviewBridge {
             if (storage == null || !storage.matches(context.runtimeKey, context.preferenceKey)) throw ResourceFailure.unavailable();
             Capture next = new Capture(expectedHost, isCurrent, resource, readAsset);
             next.readGui = readGui;
+            next.acquireNetwork = acquireNetwork;
             next.isHostResourceURL = isHostResourceURL;
             next.retire = retire;
             next.storage = storage;
@@ -1274,11 +1276,35 @@ public final class GuiPluginPreviewBridge {
         deadline = () -> terminate(ticket, null, ResourceFailure.response());
         main.postDelayed(deadline, ticket.intent.kind == Intent.Kind.FILE ? 120_000L : 30_000L);
         executor.execute(() -> {
+            GuiNetworkLeases.Lease acquired = null;
             try {
                 Response entry = ticket.captured.readAsset.read(ENTRY, GuiPluginPreviewScope.LIMIT);
                 ResourceWebPreviewScope.validate(new ResourceWebPreviewScope.ResourceWebPreviewResponse(entry.status, entry.mime, entry.data), true);
-                main.post(() -> prepare(ticket, entry));
+                GuiPluginPreviewScope.NetworkMode mode = GuiPluginPreviewScope.NetworkMode.NONE;
+                if (!ticket.intent.inventoryOnly) {
+                    if (ticket.captured.acquireNetwork == null) {
+                        mode = GuiPluginPreviewScope.NetworkMode.DIRECT;
+                    } else {
+                        try {
+                            acquired = ticket.captured.acquireNetwork.acquire();
+                            mode = GuiPluginPreviewScope.NetworkMode.PROXIED;
+                        } catch (GuiNetworkLeases.UnsupportedException unsupported) {
+                            mode = GuiPluginPreviewScope.NetworkMode.DIRECT;
+                        } catch (ResourceFailure failure) {
+                            if (RuntimeHostScopeFailure.STALE.equals(failure.code)) throw failure;
+                            if (ticket.intent.kind == Intent.Kind.CATALOG) throw ResourceFailure.unavailable();
+                            mode = GuiPluginPreviewScope.NetworkMode.NONE;
+                        } catch (Exception failure) {
+                            if (ticket.intent.kind == Intent.Kind.CATALOG) throw ResourceFailure.unavailable();
+                            mode = GuiPluginPreviewScope.NetworkMode.NONE;
+                        }
+                    }
+                }
+                final GuiNetworkLeases.Lease readyLease = acquired;
+                final GuiPluginPreviewScope.NetworkMode readyMode = mode;
+                main.post(() -> prepare(ticket, entry, readyLease, readyMode));
             } catch (Exception failure) {
+                if (acquired != null) acquired.release();
                 main.post(() -> terminate(ticket, null, failure));
             }
         });
@@ -1286,18 +1312,23 @@ public final class GuiPluginPreviewBridge {
         if (ticket.intent.kind == Intent.Kind.PAGE) show(ticket);
     }
 
-    private void prepare(Ownership.Ticket ticket, Response entry) {
-        if (!ownership.matches(ticket)) return;
+    private void prepare(Ownership.Ticket ticket, Response entry, GuiNetworkLeases.Lease networkLease,
+            GuiPluginPreviewScope.NetworkMode networkMode) {
+        if (!ownership.matches(ticket)) {
+            if (networkLease != null) networkLease.release();
+            return;
+        }
         Capture captured = ticket.captured;
         Current current = expected -> ownership.matches(ticket) && captured.isCurrent.isCurrent(expected)
                 && captured.resource.isCurrent();
         try {
             if (!current.isCurrent(ticket.intent.expectedHost)) throw ResourceFailure.stale();
             if (captured.readGui == null) throw ResourceFailure.unsupported();
-            surface = new Surface(ticket, entry, current);
+            surface = new Surface(ticket, entry, current, networkLease, networkMode);
             surface.load();
             if (content != null) content.attachContent();
         } catch (Exception failure) {
+            if (surface == null && networkLease != null) networkLease.release();
             terminate(ticket, null, failure);
         }
     }
@@ -1515,13 +1546,18 @@ public final class GuiPluginPreviewBridge {
         private String entryURL;
         private GuiPluginResourceResolver resolver;
         private GuiPluginDeviceBridge device;
+        private volatile GuiNetworkLeases.Lease networkLease;
+        private volatile GuiPluginPreviewScope.NetworkMode networkMode;
+        private boolean retryingNetwork;
+        private volatile boolean stopped;
         private int bytes = 0;
         private int requests = 0;
         private final Map<String, CompletableFuture<Response>> reads = new HashMap<>();
         private final List<CompletableFuture<Response>> revalidations = new ArrayList<>();
         private final Set<String> revalidating = new HashSet<>();
 
-        Surface(Ownership.Ticket ticket, Response initial, Current current) throws ResourceFailure {
+        Surface(Ownership.Ticket ticket, Response initial, Current current,
+                GuiNetworkLeases.Lease networkLease, GuiPluginPreviewScope.NetworkMode networkMode) throws ResourceFailure {
             super(activity);
             this.ticket = ticket;
             intent = ticket.intent;
@@ -1532,6 +1568,8 @@ public final class GuiPluginPreviewBridge {
             lease = new Lease(captured.resource, intent.expectedHost, captured.isCurrent, captured.readGui);
             this.initial = initial;
             this.current = current;
+            this.networkMode = networkMode;
+            attachNetworkLease(networkLease);
             ContextThemeWrapper statusTheme = new ContextThemeWrapper(activity, "dark".equals(captured.bootstrap.mode)
                     ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light);
             status = new LinearLayout(statusTheme);
@@ -1548,10 +1586,84 @@ public final class GuiPluginPreviewBridge {
             LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             params.gravity = Gravity.CENTER;
             addView(status, params);
-            retry.setOnClickListener(ignored -> load());
+            retry.setOnClickListener(ignored -> retryLoad());
         }
 
-        private boolean directNetwork() { return !intent.inventoryOnly; }
+        private void attachNetworkLease(GuiNetworkLeases.Lease lease) {
+            networkLease = lease;
+            if (lease != null) {
+                lease.onLost(() -> main.post(() -> {
+                    if (stopped || networkLease != lease) return;
+                    networkLease = null;
+                    networkMode = GuiPluginPreviewScope.NetworkMode.NONE;
+                    if (current.isCurrent(intent.expectedHost)
+                            && (intent.kind == Intent.Kind.PAGE || intent.kind == Intent.Kind.CATALOG)) {
+                        failed();
+                    }
+                }));
+            }
+        }
+
+        private GuiPluginPreviewScope.NetworkMode activeNetworkMode() {
+            if (intent.inventoryOnly) return GuiPluginPreviewScope.NetworkMode.NONE;
+            GuiPluginPreviewScope.NetworkMode mode = networkMode;
+            if (mode == GuiPluginPreviewScope.NetworkMode.PROXIED) {
+                GuiNetworkLeases.Lease active = networkLease;
+                return active != null && active.isActive()
+                        ? GuiPluginPreviewScope.NetworkMode.PROXIED : GuiPluginPreviewScope.NetworkMode.NONE;
+            }
+            return mode;
+        }
+
+        private boolean proxiedNetwork() { return activeNetworkMode() == GuiPluginPreviewScope.NetworkMode.PROXIED; }
+
+        private boolean directNetwork() { return activeNetworkMode() == GuiPluginPreviewScope.NetworkMode.DIRECT; }
+
+        private void retryLoad() {
+            if (!current.isCurrent(intent.expectedHost)) {
+                terminate(ticket, null, ResourceFailure.stale());
+                return;
+            }
+            if (intent.inventoryOnly || captured.acquireNetwork == null || proxiedNetwork() || directNetwork()) {
+                load();
+                return;
+            }
+            if (retryingNetwork) return;
+            retryingNetwork = true;
+            retry.setEnabled(false);
+            status.setVisibility(View.VISIBLE);
+            loading.setVisibility(View.VISIBLE);
+            failureLabel.setVisibility(View.GONE);
+            retry.setVisibility(View.GONE);
+            executor.execute(() -> {
+                GuiNetworkLeases.Lease nextLease = null;
+                GuiPluginPreviewScope.NetworkMode nextMode;
+                try {
+                    nextLease = captured.acquireNetwork.acquire();
+                    nextMode = GuiPluginPreviewScope.NetworkMode.PROXIED;
+                } catch (GuiNetworkLeases.UnsupportedException unsupported) {
+                    nextMode = GuiPluginPreviewScope.NetworkMode.DIRECT;
+                } catch (Exception failure) {
+                    nextMode = GuiPluginPreviewScope.NetworkMode.NONE;
+                }
+                final GuiNetworkLeases.Lease readyLease = nextLease;
+                final GuiPluginPreviewScope.NetworkMode readyMode = nextMode;
+                main.post(() -> {
+                    retryingNetwork = false;
+                    retry.setEnabled(true);
+                    if (stopped || !current.isCurrent(intent.expectedHost)) {
+                        if (readyLease != null) readyLease.release();
+                        return;
+                    }
+                    GuiNetworkLeases.Lease previous = networkLease;
+                    networkLease = null;
+                    if (previous != null) previous.release();
+                    networkMode = readyMode;
+                    attachNetworkLease(readyLease);
+                    load();
+                });
+            });
+        }
 
         void load() {
             if (!current.isCurrent(intent.expectedHost)) {
@@ -1588,7 +1700,8 @@ public final class GuiPluginPreviewBridge {
             settings.setSupportMultipleWindows(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(true);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            settings.setMixedContentMode(proxiedNetwork()
+                    ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             created.setWebChromeClient(new WebChromeClient() {
                 @Override public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
                     result.confirm(prompt(view, url, message, defaultValue));
@@ -1642,6 +1755,7 @@ public final class GuiPluginPreviewBridge {
             if (!current.isCurrent(intent.expectedHost) || intent.inventoryOnly) return false;
             if (url.equals("about:blank") || url.equals("about:srcdoc") || url.startsWith("blob:")) return true;
             if (url.startsWith(origin + "/")) return scopedResource(url.substring(origin.length()));
+            if (proxiedNetwork()) return GuiPluginPreviewScope.proxiedHttpOrHttps(url);
             return directNetwork() && GuiPluginPreviewScope.externalHttps(url);
         }
 
@@ -1653,7 +1767,9 @@ public final class GuiPluginPreviewBridge {
             if (target != web || !current.isCurrent(intent.expectedHost)) return refused("invalid");
             String url = request.getUrl().toString();
             if (!url.startsWith(origin + "/")) {
-                return directNetwork() && !request.isForMainFrame() && GuiPluginPreviewScope.externalHttps(url) ? null : refused("invalid");
+                if (request.isForMainFrame()) return refused("invalid");
+                if (proxiedNetwork() && GuiPluginPreviewScope.proxiedHttpOrHttps(url)) return null;
+                return directNetwork() && GuiPluginPreviewScope.externalHttps(url) ? null : refused("invalid");
             }
             if (!"GET".equals(request.getMethod())) return refused("invalid");
             synchronized (this) {
@@ -1691,7 +1807,7 @@ public final class GuiPluginPreviewBridge {
                     if (target != web || response.data.length > GuiPluginPreviewScope.TOTAL_LIMIT - bytes) return refused("limit");
                     bytes += response.data.length;
                 }
-                Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document, directNetwork(), origin);
+                Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document, activeNetworkMode(), origin);
                 if (!document && route.startsWith("/assets/")) {
                     headers.put("Cache-Control", "private, max-age=31536000, immutable");
                 }
@@ -1851,7 +1967,10 @@ public final class GuiPluginPreviewBridge {
             value.put("intent", intent.json());
             value.put("labels", Map.of("loading", labels.loading, "failed", labels.failed, "retry", labels.retry,
                     "source", labels.source, "preview", labels.preview, "close", labels.close));
-            if (directNetwork()) value.put("network", Map.of("ready", true, "mode", "direct"));
+            GuiPluginPreviewScope.NetworkMode mode = activeNetworkMode();
+            if (mode == GuiPluginPreviewScope.NetworkMode.PROXIED) value.put("network", Map.of("ready", true));
+            else if (mode == GuiPluginPreviewScope.NetworkMode.DIRECT) value.put("network", Map.of("ready", true, "mode", "direct"));
+            else value.put("network", Map.of("ready", false));
             return value;
         }
 
@@ -1859,6 +1978,10 @@ public final class GuiPluginPreviewBridge {
             switch (phase) {
                 case "mounted":
                     if (intent.kind == Intent.Kind.CATALOG) break;
+                    if (intent.kind == Intent.Kind.PAGE && activeNetworkMode() == GuiPluginPreviewScope.NetworkMode.NONE) {
+                        failed();
+                        break;
+                    }
                     status.setVisibility(View.GONE);
                     show(ticket);
                     break;
@@ -2074,8 +2197,13 @@ public final class GuiPluginPreviewBridge {
         }
 
         void stop() {
+            stopped = true;
             lease.close();
             stopDocument();
+            GuiNetworkLeases.Lease active = networkLease;
+            networkLease = null;
+            networkMode = GuiPluginPreviewScope.NetworkMode.NONE;
+            if (active != null) active.release();
         }
     }
 

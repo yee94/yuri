@@ -96,6 +96,7 @@ public final class ResourceWebPreviewBridge {
             final Request request;
             final ResourceWebPreviewScope.ResourceWebPreviewTransport transport;
             ResourceLoopbackPreview loopback;
+            GuiNetworkLeases.Lease networkLease;
             boolean closing = false;
             final List<CompletableFuture<Void>> closed = new ArrayList<>();
 
@@ -133,6 +134,12 @@ public final class ResourceWebPreviewBridge {
         synchronized boolean adoptLoopback(Ticket ticket, ResourceLoopbackPreview loopback) {
             if (!matches(ticket)) return false;
             ticket.loopback = loopback;
+            return true;
+        }
+
+        synchronized boolean adoptNetwork(Ticket ticket, GuiNetworkLeases.Lease lease) {
+            if (!matches(ticket)) return false;
+            ticket.networkLease = lease;
             return true;
         }
 
@@ -207,6 +214,10 @@ public final class ResourceWebPreviewBridge {
         ResourceWebPreviewScope.ResourceWebPreviewResponse read(String lease, String path, RuntimeHostScope expectedHost) throws Exception;
     }
 
+    interface NetworkAcquirer {
+        GuiNetworkLeases.Lease acquire(RuntimeHostScope expectedHost, Object remote) throws Exception;
+    }
+
     interface Diagnostic {
         void report(String stage, String domain, Integer code);
     }
@@ -223,6 +234,7 @@ public final class ResourceWebPreviewBridge {
     private final Ownership ownership = new Ownership();
     private final Ownership.Capture capture = this::captureTransport;
     private InitialFile initialFile;
+    private NetworkAcquirer networkAcquirer;
     private Diagnostic diagnostic;
     private CompletableFuture<Object> completion;
     private Dialog dialog;
@@ -240,6 +252,8 @@ public final class ResourceWebPreviewBridge {
 
     /** The captured Runtime owner may add a raw sender for loopback previews. */
     public void setInitialFile(InitialFile initialFile) { this.initialFile = initialFile; }
+
+    public void setNetworkAcquirer(NetworkAcquirer networkAcquirer) { this.networkAcquirer = networkAcquirer; }
 
     public void setDiagnostic(Diagnostic diagnostic) { this.diagnostic = diagnostic; }
 
@@ -396,6 +410,7 @@ public final class ResourceWebPreviewBridge {
     private void terminate(Ownership.Ticket ticket, Throwable failure) {
         if (!ownership.startClosing(ticket)) return;
         if (ticket.loopback != null) ticket.loopback.close();
+        if (ticket.networkLease != null) ticket.networkLease.release();
         ResourceWebPreviewView closingSurface = surface;
         surface = null;
         ResourceWebPreviewView.Mount closingEmbedded = embedded;
@@ -547,6 +562,22 @@ public final class ResourceWebPreviewBridge {
         enter("entry.validate");
         ResourceWebPreviewScope.validate(initial, true);
         if (!current.current()) throw ResourceFailure.stale();
+        boolean proxied = false;
+        NetworkAcquirer acquirer = networkAcquirer;
+        if (acquirer != null) {
+            try {
+                GuiNetworkLeases.Lease networkLease = acquirer.acquire(request.expectedHost, request.remote);
+                if (!ownership.adoptNetwork(ticket, networkLease)) {
+                    networkLease.release();
+                    throw ResourceFailure.stale();
+                }
+                proxied = true;
+            } catch (ResourceFailure failure) {
+                if (RuntimeHostScopeFailure.STALE.equals(failure.code)) throw failure;
+            } catch (Exception ignored) {
+                // Unsupported ProxyController or transient bind failure falls back to direct HTTPS policy.
+            }
+        }
         return new ResourceWebPreviewView.Prepared(capturedScope, owner, entryPath, initial, current,
                 (route, limit) -> {
                     try {
@@ -557,7 +588,7 @@ public final class ResourceWebPreviewBridge {
                 },
                 (reportedStage, domain, code) -> {
                     if (ownership.matches(ticket)) report(reportedStage, domain, code);
-                });
+                }, proxied);
     }
 
     private ResourceWebPreviewScope.ResourceWebPreviewTransport captureTransport(RuntimeHostScope expectedHost) throws Exception {

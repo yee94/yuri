@@ -661,14 +661,14 @@ jobs:
     steps:
       - id: probe
         env:
-          OTA_BASE_URL: ${{ vars.YURI_OTA_BASE_URL }}
+          OTA_BASE_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
           CHANNEL: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
         run: |
           if status=$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "${OTA_BASE_URL%/}/ota/channels/$CHANNEL.json") && [[ "$status" == 2?? ]]; then
             echo 'available=true' >> "$GITHUB_OUTPUT"
           else
             echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Vercel OTA origin is unavailable. Shared OTA publication is deferred.'
+            echo '::warning::EdgeOne OTA origin is unavailable. Shared OTA publication is deferred.'
           fi
 
   # After a native mobile release, publish the matching web bundle as active OTA
@@ -1014,6 +1014,8 @@ jobs:
           node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$VERCEL_MIRROR_URL"
 
       - name: Verify Vercel client update detectability
+        if: ${{ vars.YURI_OTA_WRITE_VERCEL == 'true' }}
+        continue-on-error: true
         env:
           VERCEL_MIRROR_URL: ${{ vars.YURI_OTA_BASE_URL }}
           VERSION: ${{ needs.create-release.outputs.version }}

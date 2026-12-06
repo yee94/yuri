@@ -17,11 +17,11 @@
 
 | 场景 | 呈现 | 入口 |
 | --- | --- | --- |
-| 少量互斥选项（Auto／WebSocket／SSE、主题模式、Keymap） | 下沉轨道 + 选中凹起滑块，选中字重 600；占满行宽的版本等分选项宽度 | `settingsSegmentedTrack` / `settingsSegmentedOption` / `settingsSegmentedText`，`SettingsSwitch` 使用同一组 |
+| 少量互斥选项（Auto／WebSocket／SSE、主题模式、Keymap） | 下沉轨道（带 `0.5pt` 内敛细边）+ 选中凸起按钮滑块（带立体细边：iOS 叠加投影，Android 用深色顶高光／底阴影边与静态柔光替代模糊投影），选中字重 600；占满行宽的版本等分选项宽度 | `settingsSegmentedTrack` / `settingsSegmentedOption` / `settingsSegmentedText`，`SettingsSwitch` 使用同一组 |
 | 纯文字单选列表（Diff 布局） | 整行可点，右端强调色对勾，未选中留空位不挪动文字；行间用内缩细分隔线 | `SettingsCheckMark` |
 | 带示意图的选项（聊天渲染模式） | 选项是整行 `flush` 行：标题 + 右端选中圆标，下方示意图为无边框下沉填充；选中项的示意线条染强调色 | `SettingsSelectionMark`、`palette.inset` / `insetLine` / `accentLine` |
 
-搜索框、状态胶囊、分段控件和选中圆标沿用原有的浅色／深色配色。浅色分段选中滑块为白色，深色为原有中性灰。
+搜索框、状态胶囊、分段控件和选中圆标沿用固定的浅色／深色中性配色。浅色分段轨道为半透明灰、选中滑块为白色；深色分段轨道为下沉暗槽（`rgba(0, 0, 0, 0.34)`）、选中滑块为抬升中性亮层（`rgba(255, 255, 255, 0.18)`），在所有深色主题卡片上都保持「暗槽 < 卡片 < 亮按钮」的三层立体层次。
 
 按压、聚焦和选中状态都不额外加描边。设置页内所有操作按钮（`settingsAction` / 紧凑胶囊 `settingsActionCompact`、关于页操作、半浮层关闭钮及非液态玻璃圆形操作回退）统一使用与分段控件轨道相同的固定 iOS 灰填充（浅色 `rgb(120 120 128 / .14)`、深色 `rgb(118 118 128 / .28)`，按压降低不透明度，无描边，正文 `text-sm font-medium`），不跟随主题：主题卡片底色可能等于 `secondary`，用它会让按钮与卡片同色；多按钮行或整行操作区使用 `layout="stacked"` 避免在窄屏下被行内列裁切。
 

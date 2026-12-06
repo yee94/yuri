@@ -94,7 +94,7 @@ export function nativeReadImageResult(tool: Row, target: ChatTarget): string | u
 export function nativeToolDetails(tool: Row) {
   const state = record(tool.state), metadata = record(state.metadata ?? tool.metadata);
   const normalized = normalizeTaskToolName(tool.name || tool.tool);
-  const name = normalized === 'patch' ? 'apply_patch' : normalized;
+  const name = (normalized === 'patch' ? 'apply_patch' : normalized) || 'tool';
   const input = inputFrom(state.input), output = projectionToolOutput(state) ?? '';
   const clock = tool.time === undefined ? record(state.time) : projectionToolTime(tool.time);
   const task = isTaskToolName(name);

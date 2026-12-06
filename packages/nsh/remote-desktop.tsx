@@ -6,8 +6,10 @@ import { native } from './runtime';
 import { createDesktopGestures, type DesktopTransform, type DesktopViewport } from '../ui/src/lib/remote-desktop/gestures';
 import { createRemoteDesktopFrameBuffer, createRemoteDesktopSession, remoteDesktopMessageKey, type RemoteDesktopFrameSlot, type RemoteDesktopState } from './remote-desktop-core';
 import {
-  decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, remoteDesktopBarCenter, remoteDesktopBarNearest, remoteDesktopBarVertical,
-  remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea, type RemoteDesktopBarPlace, type RemoteDesktopPoint,
+  decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, nextRemoteDesktopOrientation, remoteDesktopBarCenter,
+  remoteDesktopBarNearest, remoteDesktopBarVertical, remoteDesktopLocalPoint, remoteDesktopPageSize,
+  remoteDesktopSafeArea, remoteDesktopUsesNativeOrientation, type RemoteDesktopBarPlace,
+  type RemoteDesktopOrientation, type RemoteDesktopPoint,
 } from './remote-desktop-geometry';
 
 // The row over the keyboard carries the keys a phone keyboard lacks; Backspace and Return come from the keyboard itself.
@@ -28,7 +30,14 @@ function remember(key: string, value: string) {
 }
 
 /** Mount in a full-screen native route, above the retained source tab/chat. No WebView. */
-export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; onClose: () => void }) {
+export function NativeRemoteDesktopPage(props: {
+  scopeKey: string;
+  active?: boolean;
+  onOrientationChange?: (orientation: RemoteDesktopOrientation | undefined) => void;
+  onClose: () => void;
+}) {
+  const nativeOrientation = remoteDesktopUsesNativeOrientation(platform.os, host.params, Boolean(props.onOrientationChange));
+  const lockedOrientation = signal<RemoteDesktopOrientation | undefined>(undefined);
   const state = signal<RemoteDesktopState>({ phase: 'connecting' });
   const frameBuffer = createRemoteDesktopFrameBuffer();
   const slotSources = [signal<string | undefined>(undefined), signal<string | undefined>(undefined)] as const;
@@ -104,14 +113,14 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
       else { input?.blur(); composing = false; draft.set(''); }
     });
   });
-  cleanup(() => { disposed = true; measurement++; pointers.clear(); gestures.cancel(); session.dispose(); });
+  cleanup(() => { disposed = true; measurement++; pointers.clear(); gestures.cancel(); props.onOrientationChange?.(undefined); session.dispose(); });
 
   const live = () => state().phase === 'live' && !measurementFailed();
   const logical = () => remoteDesktopPageSize(size().width, size().height, rotation());
   const inset = () => remoteDesktopSafeArea(safeArea(), rotation());
   // The system keyboard inset is physical-bottom; a rotated page keeps its row at the logical bottom instead.
   const softKeyboard = () => keyboard() && !rotation() && keyboardFrame().height > 0;
-  const wide = () => logical().width > logical().height;
+  const wide = () => lockedOrientation() ? lockedOrientation() === 'landscape' : logical().width > logical().height + (!rotation() && keyboard() ? keyboardFrame().height : 0);
   const place = () => (wide() ? places().wide : places().upright) ?? decodeRemoteDesktopBarPlace(null, wide());
   const vertical = () => remoteDesktopBarVertical(place());
   const barArea = () => {
@@ -151,8 +160,19 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
   }
   function setFolded(value: boolean) { folded.set(value); remember(storageKeys.folded, value ? '1' : '0'); }
   function fit() { pointers.clear(); gestures.reset(); }
-  function rotate() { pointers.clear(); gestures.reset(); keyboard.set(false); dragged.set(null); barDrag = undefined; rotation.set(rotation() ? 0 : initialPortrait === false ? -90 : 90); }
-  function close() { pointers.clear(); gestures.cancel(); keyboard.set(false); session.dispose(); props.onClose(); }
+  function rotate() {
+    const next = nativeOrientation
+      ? nextRemoteDesktopOrientation(lockedOrientation(), size(), keyboard() ? keyboardFrame().height : 0)
+      : undefined;
+    pointers.clear(); gestures.reset(); keyboard.set(false); dragged.set(null); barDrag = undefined;
+    if (next) {
+      lockedOrientation.set(next);
+      props.onOrientationChange?.(next);
+      return;
+    }
+    rotation.set(rotation() ? 0 : initialPortrait === false ? -90 : 90);
+  }
+  function close() { pointers.clear(); gestures.cancel(); keyboard.set(false); props.onOrientationChange?.(undefined); session.dispose(); props.onClose(); }
 
   function barGrant(event: GestureResponderEvent) {
     if (!measured) return false;

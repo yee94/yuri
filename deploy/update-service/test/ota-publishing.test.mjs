@@ -138,6 +138,14 @@ test('every OTA publication requires complete local EdgeOne downloads, including
     const verify = steps[verifyIndex].run;
     assert.doesNotMatch(verify, /VERCEL/);
     assert.match(verify, /--base "\$OTA_MIRROR_URL" --require-local/);
+    if (name === 'release.yml') {
+      const originProbe = workflow.jobs['ota-origin-check']?.steps?.find((step) => step.id === 'probe');
+      assert.match(originProbe?.env?.OTA_BASE_URL ?? '', /vars\.YURI_OTA_MIRROR_URL/);
+      const vercelDetect = steps.find((step) => step.name === 'Verify Vercel client update detectability');
+      assert.ok(vercelDetect, 'release.yml must keep optional Vercel detectability verification');
+      assert.match(vercelDetect.if ?? '', /vars\.YURI_OTA_WRITE_VERCEL == 'true'/);
+      assert.equal(vercelDetect['continue-on-error'], true);
+    }
     if (name === 'mobile-beta-rollout.yml') {
       assert.ok(workflow.on.workflow_dispatch.inputs.action.options.includes('refresh-distribution'));
       assert.match(steps[triggerIndex].env.EDGEONE_FORCE_DEPLOY, /refresh-distribution/);

@@ -152,4 +152,9 @@ describe('production native tool projection', () => {
     const literal = nativeToolDetails({ name: 'grep', state: { status: 'completed', input: { pattern: 'word', path: '/fixture' }, output: 'fixture literal **result**' } });
     expect(nativeSearchFileMatches(literal, '/fixture')).toEqual([]);
   });
+  it('falls back to a non-empty tool name when a tool part arrives without a name', () => {
+    expect(nativeToolDetails({ type: 'tool', id: 'call-1', name: '', state: { status: 'completed' } }).name).toBe('tool');
+    expect(nativeToolDetails({ type: 'tool', id: 'call-2', state: { status: 'completed' } }).name).toBe('tool');
+    expect(nativeToolDetails({ type: 'tool', id: 'call-3', name: '   ', state: { status: 'completed' } }).name).toBe('tool');
+  });
 });

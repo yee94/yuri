@@ -107,10 +107,16 @@ function associatedDomains() {
   return domains;
 }
 
-// The only third-party library: zxing core decodes QR frames. Pinned by hash, not fetched at build time.
+// Third-party libraries: zxing core decodes QR frames (below, androidx.webkit routes plugin WebViews). Pinned by hash, not fetched at build time.
 const zxing = path.join(packageRoot, 'android/libs/zxing-core-3.5.3.jar');
 const zxingSha256 = '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82';
 if (createHash('sha256').update(await readFile(zxing)).digest('hex') !== zxingSha256) throw new Error('zxing-core-3.5.3.jar does not match its pinned sha256');
+
+// androidx.webkit 1.12.1 classes.jar (Apache-2.0, extracted from the official AAR). Only ProxyController is used,
+// to route GUI plugin WebViews through the loopback gui-network gateway. Pinned by hash, not fetched at build time.
+const webkit = path.join(packageRoot, 'android/libs/androidx-webkit-1.12.1-classes.jar');
+const webkitSha256 = 'b03291b19348fdb4e7c5a97b316a19d71a583f45e68fd2b9ea2ea0a867e25cad';
+if (createHash('sha256').update(await readFile(webkit)).digest('hex') !== webkitSha256) throw new Error('androidx-webkit-1.12.1-classes.jar does not match its pinned sha256');
 
 const out = process.env.NSH_ANDROID_BUILD_OUTPUT ? path.resolve(process.env.NSH_ANDROID_BUILD_OUTPUT) : path.join(packageRoot, '.nsh/out');
 const work = path.join(out, `android-${randomUUID()}`);
@@ -187,14 +193,14 @@ try {
   const runtimeClasses = path.join(aarDir, 'classes.jar');
   await access(runtimeClasses);
   run(javac, ['--release', '17', '-Xlint:-options', '-encoding', 'UTF-8',
-    '-cp', [androidJar, runtimeClasses, zxing].join(path.delimiter), '-d', classes, ...sources]);
+    '-cp', [androidJar, runtimeClasses, zxing, webkit].join(path.delimiter), '-d', classes, ...sources]);
 
   // 5. Dex our classes together with the AAR's runtime classes.
   const ourJar = path.join(work, 'app-classes.jar');
   run(jar, ['cf', ourJar, '-C', classes, '.']);
   const dex = path.join(work, 'dex');
   await mkdir(dex, { recursive: true });
-  run(tool('d8'), ['--release', '--min-api', '28', '--lib', androidJar, '--output', dex, runtimeClasses, zxing, ourJar]);
+  run(tool('d8'), ['--release', '--min-api', '28', '--lib', androidJar, '--output', dex, runtimeClasses, zxing, webkit, ourJar]);
   const dexFiles = (await readdir(dex)).filter(name => /^classes\d*\.dex$/.test(name)).sort();
   if (!dexFiles.length) throw new Error('d8 produced no dex files');
 

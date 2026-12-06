@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, remoteDesktopBarCenter, remoteDesktopBarNearest, remoteDesktopBarStandard,
+  decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, nextRemoteDesktopOrientation,
+  remoteDesktopBarCenter, remoteDesktopBarNearest, remoteDesktopBarStandard, remoteDesktopUsesNativeOrientation,
 } from './remote-desktop-geometry';
 
 const area = { x: 10, y: 50, width: 400, height: 800 };
@@ -36,5 +37,26 @@ describe('remote desktop control bar placement', () => {
     for (const bad of [null, '', 'middle:0.5', 'top:', 'top:abc']) {
       expect(decodeRemoteDesktopBarPlace(bad, true)).toEqual(remoteDesktopBarStandard(true));
     }
+  });
+});
+
+describe('remote desktop native orientation', () => {
+  it('enables native orientation on Android and upgraded iOS shells only when the route hosts it', () => {
+    expect(remoteDesktopUsesNativeOrientation('android', {}, true)).toBe(true);
+    expect(remoteDesktopUsesNativeOrientation('android', {}, false)).toBe(false);
+    expect(remoteDesktopUsesNativeOrientation('ios', { nativeOrientation: true }, true)).toBe(true);
+    expect(remoteDesktopUsesNativeOrientation('ios', {}, true)).toBe(false);
+    expect(remoteDesktopUsesNativeOrientation('ios', { nativeOrientation: true }, false)).toBe(false);
+    expect(remoteDesktopUsesNativeOrientation('web', { nativeOrientation: true }, true)).toBe(false);
+  });
+
+  it('toggles against the locked orientation or unshrunk window aspect', () => {
+    expect(nextRemoteDesktopOrientation(undefined, { width: 412, height: 915 }, 0)).toBe('landscape');
+    expect(nextRemoteDesktopOrientation(undefined, { width: 915, height: 412 }, 0)).toBe('portrait');
+    // Portrait window shrunk by a tall soft keyboard must still toggle to landscape.
+    expect(nextRemoteDesktopOrientation(undefined, { width: 412, height: 390 }, 460)).toBe('landscape');
+    expect(nextRemoteDesktopOrientation(undefined, { width: 915, height: 200 }, 212)).toBe('portrait');
+    expect(nextRemoteDesktopOrientation('landscape', { width: 412, height: 915 }, 0)).toBe('portrait');
+    expect(nextRemoteDesktopOrientation('portrait', { width: 915, height: 412 }, 0)).toBe('landscape');
   });
 });

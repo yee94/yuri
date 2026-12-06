@@ -89,6 +89,8 @@ import CryptoKit
     private var authorizationCacheCleanup: AuthorizationCacheCleanupBridge?
     private var pendingLink: URL?
     private var visible = false
+    private var lastPageOrientations: UIInterfaceOrientationMask?
+    private var orientationBeforeLock: UIInterfaceOrientation?
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -354,6 +356,7 @@ import CryptoKit
                 }
             }
             surface.params["runtimeReload"] = true
+            surface.params["nativeOrientation"] = true
             surface.handle("runtime.reload") { [weak self] _, reply in
                 guard let self, self.shutdownTask == nil, self.failureView == nil, self.hostWindow != nil else {
                     reply.reject("reload_unavailable")
@@ -512,6 +515,54 @@ import CryptoKit
     override var preferredStatusBarStyle: UIStatusBarStyle { NshAppView.preferredStatusBarStyle }
     override var prefersStatusBarHidden: Bool { NshAppView.prefersStatusBarHidden }
     override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { NshAppView.preferredStatusBarUpdateAnimation }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        NshAppView.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+    }
+    @available(iOS 16.0, *)
+    override func setNeedsUpdateOfSupportedInterfaceOrientations() {
+        let previous = lastPageOrientations
+        let next = NshAppView.supportedInterfaceOrientations
+        let scene = view.window?.windowScene
+        if previous == nil, next != nil, let scene {
+            orientationBeforeLock = scene.effectiveGeometry.interfaceOrientation
+        }
+        lastPageOrientations = next
+        super.setNeedsUpdateOfSupportedInterfaceOrientations()
+        guard let scene else { return }
+        if let next {
+            let current = Self.orientationMask(for: scene.effectiveGeometry.interfaceOrientation)
+            if current.isEmpty || !next.contains(current) {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: next)) { _ in }
+            }
+            return
+        }
+        guard previous != nil else { return }
+        let wanted = Self.interfaceOrientation(for: UIDevice.current.orientation, fallback: orientationBeforeLock)
+        orientationBeforeLock = nil
+        guard let wanted, scene.effectiveGeometry.interfaceOrientation != wanted else { return }
+        let wantedMask = Self.orientationMask(for: wanted)
+        if !wantedMask.isEmpty && supportedInterfaceOrientations.contains(wantedMask) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: wantedMask)) { _ in }
+        }
+    }
+    private static func orientationMask(for orientation: UIInterfaceOrientation) -> UIInterfaceOrientationMask {
+        switch orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return []
+        }
+    }
+    private static func interfaceOrientation(for device: UIDeviceOrientation, fallback: UIInterfaceOrientation?) -> UIInterfaceOrientation? {
+        switch device {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
+        default: return fallback
+        }
+    }
 }
 
 UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))

@@ -247,8 +247,8 @@ export function resolveSettingsPalette(input: {
     offlineDot: dark ? '#FF9F0A' : '#FF9500',
     accent: dark ? '#0A84FF' : '#007AFF',
     badgeDot: dark ? '#FF453A' : '#FF3B30',
-    switchTrack: dark ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)',
-    switchThumb: dark ? '#3A3A3C' : '#FFFFFF',
+    switchTrack: dark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(120, 120, 128, 0.14)',
+    switchThumb: dark ? 'rgba(255, 255, 255, 0.18)' : '#FFFFFF',
     searchFill: dark ? 'rgba(44, 44, 46, 0.80)' : 'rgba(255, 255, 255, 0.78)',
     androidSearchFill: dark ? '#1C1C1E' : '#FFFFFF',
     searchBorder: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(60, 60, 67, 0.10)',
@@ -621,9 +621,12 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
 /** One segmented material for every Settings choice: recessed track plus a raised thumb on the selected option.
  * `fill` stretches the track across its row and shares the width equally between options. */
 export function settingsSegmentedTrack(options: { fill?: boolean; disabled?: boolean } = {}): ViewStyle {
+  const dark = readDarkScheme();
   return {
     ...nativeDensity().settings.switchTrack,
-    backgroundColor: settingsPalette().switchTrack,
+    backgroundColor: settingsPalette(dark).switchTrack,
+    borderWidth: 0.5,
+    borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
     opacity: options.disabled ? .5 : 1,
     ...(options.fill ? { alignSelf: 'stretch' as const } : {}),
   };
@@ -634,10 +637,21 @@ export function settingsSegmentedOption(selected: boolean, options: { fill?: boo
   const os = platform?.os;
   return {
     ...nativeDensity().settings.switchOption,
+    borderWidth: 0.5,
+    borderColor: 'transparent',
     ...(options.fill ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
     ...(selected ? {
       backgroundColor: settingsPalette(dark).switchThumb,
-      ...(os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000073' : '#00000018' }] }),
+      borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.06)',
+      ...(dark ? { borderTopColor: 'rgba(255, 255, 255, 0.24)' } : {}),
+      ...(os === 'android'
+        ? (dark
+          ? {
+            borderBottomColor: 'rgba(0, 0, 0, 0.38)',
+            backgroundImage: 'linear-gradient(to bottom, rgba(255, 255, 255, 0.06), transparent)',
+          }
+          : { borderBottomColor: 'rgba(0, 0, 0, 0.14)' })
+        : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000080' : '#00000018' }] }),
     } : {}),
   };
 }

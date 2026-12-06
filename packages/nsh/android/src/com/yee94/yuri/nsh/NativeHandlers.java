@@ -150,6 +150,9 @@ public final class NativeHandlers {
     private void wireResources() {
         resources = new ResourceBridge(activity, leases, view);
         webPreview = new ResourceWebPreviewBridge(activity, leases, view);
+        if (runtime instanceof RuntimeBridge bridge) {
+            webPreview.setNetworkAcquirer(bridge::acquireGuiNetwork);
+        }
         webPreview.setInitialFile((lease, path, expectedHost) -> {
             Map<String, Object> original = resources.htmlInitial(lease, path, expectedHost);
             return new ResourceWebPreviewScope.ResourceWebPreviewResponse(200,
@@ -173,6 +176,7 @@ public final class NativeHandlers {
                 try {
                     GuiPluginPreviewBridge.Capture captured = guiResources.capture(expectedHost, io.isCurrent, io.resource, io.readGui, io.partition);
                     captured.isHostResourceURL = io.isHostResourceURL;
+                    captured.acquireNetwork = () -> ((RuntimeBridge) runtime).acquireGuiNetwork(expectedHost, target);
                     captured.retire = io.retire;
                     return captured;
                 } catch (Exception failure) {

@@ -1327,10 +1327,8 @@ import Network
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
         let web = WKWebView(frame: .zero, configuration: configuration); self.web = web
-        if intent.kind == .file {
-            edgesForExtendedLayout = [.bottom]
-            web.scrollView.contentInsetAdjustmentBehavior = .never
-        }
+        edgesForExtendedLayout = [.bottom]
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         web.navigationDelegate = self; web.uiDelegate = self; view = web
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(back))
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.onClose?() })

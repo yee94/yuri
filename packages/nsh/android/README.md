@@ -112,7 +112,7 @@ Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈
 
 每次预览使用随机 `.localhost` origin 和原生设置的 HttpOnly 会话 cookie。监听校验精确 Host、Origin 和 cookie。预览 cookie、Yuri 凭据和浏览器转发头均不递交给目标应用。页面受限于该 origin，DOM storage、第三方 cookie、worker 和 HTTP 缓存关闭，IndexedDB 按每次预览的 origin 隔离。关闭、切 Host、退后台或五分钟到期时终止监听、通道和 WebView，并请求清除该 origin 的 cookie 与 Web Storage。WebView 的磁盘回收由平台负责。
 
-普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。通用 GUI 插件网络、SOCKS 或 HTTPS 动态转发需要单独的传输与 WebView 能力。
+普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。GUI 插件与非回环 HTML 预览通过离线固定 SHA-256 的 `libs/androidx-webkit-1.12.1-classes.jar`（`ProxyController`）与 `GuiNetworkGateway` / `GuiNetworkLeases` 装配回环 SOCKS5 代理，经本地或远程目标的 `/api/gui-network/ws`（直连或独立 E2EE Relay）访问 Host 视角网络（含 `http://` iframe、内网与 localhost 及 WebSocket）；最后一份租约释放、切 Host 或退后台时关闭监听并清除代理覆盖，不支持 `PROXY_OVERRIDE` 时回退直连 HTTPS。
 
 Passkey 的 RP 校验读取 manifest meta-data
 `com.yee94.yuri.nsh.associatedDomains`（逗号分隔 `webcredentials:<host>`）。

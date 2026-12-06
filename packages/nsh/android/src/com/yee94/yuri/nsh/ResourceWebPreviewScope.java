@@ -26,6 +26,10 @@ final class ResourceWebPreviewScope {
             + "style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' https: data:; "
             + "media-src 'self' https: blob:; connect-src 'self' https: wss:; frame-src 'self' https: blob:; "
             + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    static final String PROXIED_POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: http: https:; "
+            + "style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; "
+            + "media-src 'self' blob: http: https:; connect-src 'self' http: https: ws: wss:; frame-src 'self' blob: http: https:; "
+            + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
     private static final String ALLOWED_PATH = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()";
     private static final Set<String> LOOPBACK_HOSTS = new HashSet<>(Arrays.asList("localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"));
@@ -356,9 +360,13 @@ final class ResourceWebPreviewScope {
         }
 
         java.util.Map<String, String> webHeaders(boolean externalHttps) {
+            return webHeaders(externalHttps, false);
+        }
+
+        java.util.Map<String, String> webHeaders(boolean externalHttps, boolean proxied) {
             java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
             headers.put("Content-Type", mime);
-            String basePolicy = externalHttps ? EXTERNAL_POLICY : POLICY;
+            String basePolicy = proxied ? PROXIED_POLICY : externalHttps ? EXTERNAL_POLICY : POLICY;
             headers.put("Content-Security-Policy", basePolicy + (contentSecurityPolicy == null ? "" : ", " + contentSecurityPolicy));
             headers.put("Cache-Control", "no-store");
             headers.put("Referrer-Policy", "no-referrer");

@@ -30,12 +30,31 @@ function loadResolveSettingsPalette(): (input: {
 
 const resolveSettingsPalette = loadResolveSettingsPalette();
 
+function parseColorRgba(color: string): readonly [number, number, number, number] {
+  const rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(color.trim());
+  if (rgba) return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] == null ? 1 : Number(rgba[4])];
+  const hex = color.trim().replace(/^#/, '');
+  expect(hex).toMatch(/^(?:[\da-f]{6}|[\da-f]{8})$/i);
+  return [
+    parseInt(hex.slice(0, 2), 16),
+    parseInt(hex.slice(2, 4), 16),
+    parseInt(hex.slice(4, 6), 16),
+    hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+  ];
+}
+
+function compositeRgb(fg: readonly [number, number, number, number], bg: readonly [number, number, number, number]): readonly [number, number, number, number] {
+  const a = fg[3];
+  return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+}
+
+function rgbLuma([r, g, b]: readonly [number, number, number, number]): number {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 function parseHexLuma(hex: string): number {
   expect(hex).toMatch(/^#[\da-f]{8}$/i);
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return rgbLuma(parseColorRgba(hex));
 }
 
 describe('resolveSettingsPalette', () => {
@@ -58,7 +77,7 @@ describe('resolveSettingsPalette', () => {
   test('preserves compact control colors across different themes of the same mode', () => {
     for (const [dark, ids, switchThumb, accent] of [
       [false, ['carbonfox-light', 'yuri-light'], '#FFFFFF', '#007AFF'],
-      [true, ['tokyonight-dark', 'catppuccin-dark'], '#3A3A3C', '#0A84FF'],
+      [true, ['tokyonight-dark', 'catppuccin-dark'], 'rgba(255, 255, 255, 0.18)', '#0A84FF'],
     ] as const) {
       const [first, second] = ids.map(id => resolveSettingsPalette({ dark, theme: getThemeById(id) }));
       expect(first.canvas).not.toBe(second.canvas);
@@ -89,6 +108,13 @@ describe('resolveSettingsPalette', () => {
       expect(Math.abs(mutedLuma - cardLuma), `${theme.metadata.id} secondary label contrast`).toBeGreaterThanOrEqual(45);
       expect(palette.canvas).toMatch(/^#[\da-f]{8}$/i);
       expect(palette.card).toMatch(/^#[\da-f]{8}$/i);
+
+      const cardRgb = parseColorRgba(palette.card);
+      const trackRgb = compositeRgb(parseColorRgba(palette.switchTrack), cardRgb);
+      const thumbRgb = compositeRgb(parseColorRgba(palette.switchThumb), trackRgb);
+      expect(rgbLuma(trackRgb), `${theme.metadata.id} recessed switch track`).toBeLessThanOrEqual(cardLuma - 5);
+      expect(rgbLuma(thumbRgb) - rgbLuma(trackRgb), `${theme.metadata.id} raised switch thumb vs track`).toBeGreaterThanOrEqual(20);
+      expect(rgbLuma(thumbRgb), `${theme.metadata.id} raised switch thumb vs card`).toBeGreaterThanOrEqual(cardLuma);
     }
   });
 

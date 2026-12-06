@@ -11,7 +11,7 @@ import { nativeRevertFrom, type NativeRevert, type NativeSessionHistorySnapshot 
 import { createNativeCompactAction, type NativeCompactReceipt } from './transcript-actions-compaction';
 import { nativeSessionActionStorageKey, inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { compileNativePrompt, magicCommand } from './composer';
-import { mergeHistoryMessages, retainStreamedBody, stableHistoryMessages } from './history-messages';
+import { mergeHistoryMessages, reconcileStreamOverlay, retainStreamedBody, stableHistoryMessages } from './history-messages';
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
@@ -821,6 +821,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   let warmOpening = false;
   let startRelayOpening: (() => void) | undefined;
   const seenEvents = new Set<string>();
+  const namelessToolRecoveries = new Set<string>();
   let latestStatusClock = -1;
   const inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
   let queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
@@ -1281,7 +1282,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const dropped = new Map<string, Message>();
     for (const message of next) {
       const overlay = streaming.get(message.id);
-      if (!overlay || overlay.revision > streamAtStart && overlay.message.role !== 'user') continue;
+      if (!overlay) continue;
+      if (overlay.revision > streamAtStart && overlay.message.role !== 'user') {
+        if (target.kind === 'session') {
+          const merged = reconcileStreamOverlay(message, overlay.message);
+          if (merged !== overlay.message) streaming.set(message.id, { message: merged, revision: overlay.revision });
+        }
+        continue;
+      }
       const incoming = checkpointPart(message);
       const live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
       // A running history snapshot may not contain the already streamed summary or terminal event.
@@ -2416,6 +2424,21 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         }
       });
       if (next && next !== previous && nativeStreamReady && !streamDisconnected && active()) dependencies.onLiveContent?.(event, previous);
+      // Mid-lifecycle tool events in OpenCode v2 omit tool names; if input.started was missed, backfill once per phase.
+      if (next && event.type.startsWith('session.tool.')) {
+        const toolID = text(event.body.id);
+        const toolPart = toolID ? next.tools.find(part => part.id === toolID || part.callID === toolID) : undefined;
+        if (toolPart && !text(toolPart.name).trim() && !text(toolPart.tool).trim()) {
+          const phase = event.type === 'session.tool.success' || event.type === 'session.tool.failed' ? 'terminal'
+            : event.type === 'session.tool.called' ? 'called' : 'early';
+          const key = `${messageID}:${toolID}:${phase}`;
+          if (!namelessToolRecoveries.has(key)) {
+            namelessToolRecoveries.add(key);
+            if (namelessToolRecoveries.size > 256) namelessToolRecoveries.delete(namelessToolRecoveries.values().next().value!);
+            schedule(['messages']);
+          }
+        }
+      }
       // Full-value end events settle parts locally; only execution boundaries reconcile history.
       return;
     }
