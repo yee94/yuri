@@ -4,7 +4,7 @@
 
 | 移动 Web / iOS 26 对照 | NSH 调用基线（100% density） |
 | --- | --- |
-| `MobileSettingsTab` → `SettingsView`：跟随当前活动 Yuri 主题语义令牌（`surface.background` 画布 + 基于主题色系派生的分组卡片与文字/边框/状态/强调色），滚动层横向 gutter 16、正文顶部 12、尾部 dock 高度 + 24 | `settingsPalette()` / `settingsCanvasStyle()` + `contentStyle={settingsPageContent()}`；顶栏渐隐使用 `fadeColor={settingsPalette().canvas}` 避免接缝；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
+| `MobileSettingsTab` → `SettingsView`：画布使用当前 Yuri 主题的 `surface.background`，分组卡片、正文和细边沿用同一主题的语义色。滚动层横向 gutter 16、正文顶部 12、尾部 dock 高度 + 24 | `settingsPalette()` / `settingsCanvasStyle()` + `contentStyle={settingsPageContent()}`；顶栏渐隐使用 `fadeColor={settingsPalette().canvas}` 避免接缝；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
 | `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区；Android 统一隐藏原生 `Toolbar` 并叠放透明渐变遮罩 + 悬浮圆按钮（`overlayContent` 让滚动内容穿过顶部遮罩，`settingsPageContent()` 与 `createSettingsTargetNavigation` 自动加上顶栏高度）。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
 | iOS 26 inset-grouped 卡片：组间 20、标题与卡片 7、标题及外部说明横向 inset 16；卡片半径 26（iOS `continuous` 连续圆角）、`0.5pt` 细边，卡片底色由 `resolveSettingsPalette` 从当前主题 `surface.elevated` / `subtle` / `muted` 派生并在所有明暗主题下保证与画布的清晰层级 | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions`。所有「保存」统一用圆形 `SettingsConfirmButton`：整页保存经 `SettingsPageActions` 放进导航栏右上角（iOS 26 系统液态玻璃），分组内保存在 iOS 26 上用 `glassEffect: 'regular'` 的同尺寸圆钮，其他平台回退为 `bg-secondary` 圆钮；不再使用文字胶囊。Android 跳过 `borderCurve: 'continuous'` 与模糊 `boxShadow`，使用 `0.5pt` 静态细边 |
 | 行最小 52、横向 15、纵向 11；内缩 `0.5pt` 细分隔线（普通行 `left: 16`，带图标导航行 `left: 58` 不切断图标列）；紧凑列间距 12 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`），可选 `dividerInset`。移动基线下，行最小高度按 Host 间距调整，并保留 36pt 下限 |
@@ -20,6 +20,8 @@
 | 少量互斥选项（Auto／WebSocket／SSE、主题模式、Keymap） | 下沉轨道 + 选中凹起滑块，选中字重 600；占满行宽的版本等分选项宽度 | `settingsSegmentedTrack` / `settingsSegmentedOption` / `settingsSegmentedText`，`SettingsSwitch` 使用同一组 |
 | 纯文字单选列表（Diff 布局） | 整行可点，右端强调色对勾，未选中留空位不挪动文字；行间用内缩细分隔线 | `SettingsCheckMark` |
 | 带示意图的选项（聊天渲染模式） | 选项是整行 `flush` 行：标题 + 右端选中圆标，下方示意图为无边框下沉填充；选中项的示意线条染强调色 | `SettingsSelectionMark`、`palette.inset` / `insetLine` / `accentLine` |
+
+搜索框、状态胶囊、分段控件和选中圆标沿用原有的浅色／深色配色。浅色分段选中滑块为白色，深色为原有中性灰。
 
 按压、聚焦和选中状态都不额外加描边。设置页内所有操作按钮（`settingsAction` / 紧凑胶囊 `settingsActionCompact`、关于页操作、半浮层关闭钮及非液态玻璃圆形操作回退）统一使用在浅／深色设置卡片上均清晰可辨的中性胶囊填充与细轮廓（`bg-foreground/10 border border-foreground/12`，正文 `text-sm font-medium`）；多按钮行或整行操作区使用 `layout="stacked"` 避免在窄屏下被行内列裁切。
 
@@ -51,7 +53,7 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 - 设置首页搜索在 iOS 使用 `UISearchTextField`，iOS 26 使用交互式 `UIGlassEffect`，旧版 iOS 使用系统模糊材质。UIKit 在聚焦和失焦时收放搜索框和取消按钮，并遵循「减少动态效果」。NSH 继续负责设置索引、结果导航和返回时保留查询。未注册 UIKit 控件的宿主继续使用 NSH 搜索输入。
 - 独立字段用 `SettingsField`，字段名只显示一次；短辅助信息留在行内，长说明用 `descriptionPlacement="outside"`。复杂编辑器用 `layout="stacked"`；无行内标签、需要贴卡边的独立编辑器用 `layout="flush"`。`footer` 跨列，邻接操作放同一控件列。
 - `SettingsTarget`、本地／Host 权限、ready/busy、原请求、提交、回读和重试沿用页面 owner。初始未知值等待回读。保持控制自身的 AX 名称及测试 ID。
-- 计划、Bot 编辑、已保存连接编辑及重新授权也使用同一画布和分组。计划的日期、分段时间输入和提示词补全沿用各自的交互组件，运行历史使用设置浮层标题栏。写入已确认但回读待完成时，导航栏确认按钮接手回读。
+- 计划、Bot 编辑、已保存连接编辑及重新授权也使用同一画布和分组。计划的日期、分段时间输入和提示词补全沿用各自的交互组件，运行历史使用设置浮层标题栏。写入已确认但回读待完成时，导航栏确认按钮接手回读。编辑页不再在底部重复放「取消」大胶囊按钮，统一通过导航栏返回与侧滑手势离开并保留未保存确认；页面级破坏性/维护操作（如清空聊天记录、删除）收进底部独立 `SettingsGroup` 卡片内的 `SettingsActionRow` 居中操作行，操作反馈走 `SettingsFeedback` 悬浮通知。
 
 ## 用量与套餐页（`usage-insights.tsx`）
 

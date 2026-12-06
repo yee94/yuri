@@ -109,7 +109,7 @@ export function featureFixture(options: {
     './features-history': { FeaturesTaskHistory: 'FeaturesTaskHistory' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-controls': {
-      SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
+      SettingsActionRow: 'SettingsActionRow', SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
       SettingsCheckMark: 'SettingsCheckMark', SettingsErrorToast: 'SettingsErrorToast', SettingsFeedback: 'SettingsFeedback', SettingsToggleRow: 'SettingsToggleRow', SettingsValue: 'SettingsValue',
       settingsPageContent: () => nativeLayoutDensity().settings.page, settingsCanvasStyle: () => ({ backgroundColor: 'settings-canvas' }), settingsPalette: () => ({ canvas: 'settings-canvas' }), settingsPullToRefresh: (refresh: () => void) => refresh, settingsType: () => ({}),
     },

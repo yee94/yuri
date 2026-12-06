@@ -39,13 +39,11 @@ function parseHexLuma(hex: string): number {
 }
 
 describe('resolveSettingsPalette', () => {
-  test('follows the active Yuri theme canvas, primary accent, and status tokens instead of hardcoded iOS neutrals', () => {
+  test('follows the active Yuri theme on the page and grouped cards', () => {
     const auraDark = getThemeById('aura-dark');
     expect(auraDark).toBeDefined();
     const palette = resolveSettingsPalette({ dark: true, theme: auraDark });
     expect(palette.canvas).toBe('#15141bff');
-    expect(palette.accent).toBe('#a277ffff');
-    expect(palette.onlineDot).toBe('#61ffcaff');
     expect(palette.label).toBe('#edeceeff');
     expect(palette.card).not.toBe('#1c1c1eff');
     expect(parseHexLuma(palette.card) - parseHexLuma(palette.canvas)).toBeGreaterThanOrEqual(6);
@@ -54,8 +52,26 @@ describe('resolveSettingsPalette', () => {
     expect(catppuccinDark).toBeDefined();
     const catPalette = resolveSettingsPalette({ dark: true, theme: catppuccinDark });
     expect(catPalette.canvas).toBe('#1e1e2eff');
-    expect(catPalette.accent).toBe('#7d8fffff');
     expect(catPalette.label).toBe('#cdd6f4ff');
+  });
+
+  test('preserves compact control colors across different themes of the same mode', () => {
+    for (const [dark, ids, switchThumb, accent] of [
+      [false, ['carbonfox-light', 'yuri-light'], '#FFFFFF', '#007AFF'],
+      [true, ['tokyonight-dark', 'catppuccin-dark'], '#3A3A3C', '#0A84FF'],
+    ] as const) {
+      const [first, second] = ids.map(id => resolveSettingsPalette({ dark, theme: getThemeById(id) }));
+      expect(first.canvas).not.toBe(second.canvas);
+      expect(first.card).not.toBe(second.card);
+      expect(first).toMatchObject({ switchThumb, accent });
+      expect(second).toMatchObject({
+        switchThumb,
+        accent,
+        switchTrack: first.switchTrack,
+        androidSearchFill: first.androidSearchFill,
+        onlineBg: first.onlineBg,
+      });
+    }
   });
 
   test('maintains readable canvas/card separation and valid hex colors across every built-in theme', () => {
@@ -73,8 +89,6 @@ describe('resolveSettingsPalette', () => {
       expect(Math.abs(mutedLuma - cardLuma), `${theme.metadata.id} secondary label contrast`).toBeGreaterThanOrEqual(45);
       expect(palette.canvas).toMatch(/^#[\da-f]{8}$/i);
       expect(palette.card).toMatch(/^#[\da-f]{8}$/i);
-      expect(palette.accent).toMatch(/^#[\da-f]{8}$/i);
-      expect(palette.accentForeground).toMatch(/^#[\da-f]{8}$/i);
     }
   });
 
@@ -87,15 +101,9 @@ describe('resolveSettingsPalette', () => {
         foreground: '#212121',
         card: '#f1f1f1',
         mutedForeground: '#302c2a',
-        ring: '#054dfd',
-        success: '#1e8e3e',
-        destructive: '#fc533a',
       },
     });
     expect(light.canvas).toBe('#f8f8f8ff');
-    expect(light.accent).toBe('#054dfdff');
-    expect(light.onlineDot).toBe('#1e8e3eff');
-    expect(light.badgeDot).toBe('#fc533aff');
     expect(light.card).not.toBe(light.canvas);
 
     const dark = resolveSettingsPalette({
@@ -105,15 +113,11 @@ describe('resolveSettingsPalette', () => {
         background: '#121212',
         foreground: '#f1ece8',
         card: '#151414',
-        secondary: '#1b1b1a',
+        muted: '#1b1b1a',
         mutedForeground: '#cdc8c5',
-        ring: '#1456f7',
-        success: '#30d158',
-        destructive: '#fc533a',
       },
     });
     expect(dark.canvas).toBe('#121212ff');
-    expect(dark.accent).toBe('#1456f7ff');
     expect(parseHexLuma(dark.card) - parseHexLuma(dark.canvas)).toBeGreaterThanOrEqual(6);
   });
 

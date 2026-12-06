@@ -122,7 +122,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
     const palette = settingsPalette();
     switch (statusKind()) {
       case 'active': return { bg: palette.onlineBg, fg: palette.onlineText, dot: palette.onlineDot };
-      case 'failed': return { bg: palette.errorBg, fg: palette.badgeDot, dot: palette.badgeDot };
+      case 'failed': return { bg: 'rgba(255, 59, 48, 0.14)', fg: palette.badgeDot, dot: palette.badgeDot };
       case 'notReported': return { bg: palette.offlineBg, fg: palette.offlineText, dot: palette.offlineDot };
       default: return { bg: palette.inset, fg: palette.secondaryLabel, dot: palette.value };
     }

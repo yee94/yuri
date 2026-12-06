@@ -59,7 +59,7 @@ it('keeps the native responder through a slide and releases only the selected in
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 95000);
 
-it('connects the session and assistant composers to their existing send endpoints', async () => {
+async function runProductionVoiceTest(steps: string[]) {
   const root = await mkdtemp(path.join(directory, '.nsh/chat-voice-chat-'));
   try {
     const fixture = path.join(root, 'host.js');
@@ -70,6 +70,51 @@ it('connects the session and assistant composers to their existing send endpoint
       'import { expect, open, test } from "nsh/test";',
       'test("native voice send", async () => {',
       `const app = await open(${JSON.stringify(path.join(directory, 'App.tsx'))}, { platform: "android" });`,
+      ...steps,
+      '});',
+    ].join('\n'));
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, `${result.stdout}\n${result.stderr}`.slice(-8500)).toBe(0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+it('recognizes speech from the production new-session composer', async () => {
+  await runProductionVoiceTest([
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("id:projects-open-menu");',
+    'await app.press("id:projects-option-chat");',
+    'await app.waitFor("id:new-session-composer");',
+    'await app.waitFor("label:Message, hold to talk");',
+    'await app.waitFor("id:new-session-voice-hold");',
+    'await app.dragAndHold("id:new-session-voice-hold", { x: -95, y: -130 }, { hold: 350 });',
+    'await app.waitFor("id:voice-hold-overlay");',
+    'await app.waitFor("text:先总结");',
+    'await app.drop();',
+    'await app.waitFor("id:voice-hold-overlay", { state: "gone" });',
+    'expect(app.value("id:new-session-composer")).toBe("");',
+    'await app.dragAndHold("id:new-session-voice-hold", { x: 95, y: -130 }, { hold: 350 });',
+    'await app.waitFor("text:先总结");',
+    'await app.drop();',
+    'await app.waitUntil(() => app.value("id:new-session-composer") === "先总结今天的改动。");',
+    'expect(app.shows("id:new-session-voice-hold")).toBe(false);',
+    'await app.clear("id:new-session-composer");',
+    'await app.press("id:composer-dictation");',
+    'await app.waitUntil(() => app.value("id:new-session-composer") === "先总结");',
+    'expect(app.shows("id:voice-hold-overlay")).toBe(false);',
+    'await app.press("id:composer-dictation");',
+    'await app.waitUntil(() => app.value("id:new-session-composer") === "先总结今天的改动。");',
+    'await app.waitFor("id:send-arrow");',
+    'await app.clear("id:new-session-composer");',
+    'await app.dragAndHold("id:new-session-voice-hold", { x: 0, y: 0 }, { hold: 350 });',
+    'await app.waitFor("text:先总结");',
+    'await app.drop();',
+    'await app.waitFor("text:First voice prompt accepted", { timeout: 10000 });',
+  ]);
+}, 70000);
+
+it('connects the session and assistant composers to their existing send endpoints', async () => {
+  await runProductionVoiceTest([
       'await app.waitFor("text:Native conversation");',
       'await app.press("text:Native conversation");',
       'await app.waitFor("id:compact-voice-hold");',
@@ -145,10 +190,5 @@ it('connects the session and assistant composers to their existing send endpoint
       'await app.waitFor("text:先总结");',
       'await app.drop();',
       'await app.waitFor("text:Voice contact accepted", { timeout: 10000 });',
-      '});',
-    ].join('\n'));
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, `${result.stdout}\n${result.stderr}`.slice(-8500)).toBe(0);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  ]);
 }, 70000);

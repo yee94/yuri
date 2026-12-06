@@ -353,6 +353,21 @@ import CryptoKit
                     return nil
                 }
             }
+            surface.params["runtimeReload"] = true
+            surface.handle("runtime.reload") { [weak self] _, reply in
+                guard let self, self.shutdownTask == nil, self.failureView == nil, self.hostWindow != nil else {
+                    reply.reject("reload_unavailable")
+                    return
+                }
+                reply.resolve(true)
+                // Unwind the JS-to-native call before retiring Host bridges and replacing the root controller.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.shutdownTask == nil, self.failureView == nil else { return }
+                    self.bridge?.setForeground(false)
+                    self.shutdown()
+                    self.reloadRuntime(nil)
+                }
+            }
             surface.handle("camera.canScan") { _, reply in
                 reply.resolve(QRScanner.isAvailable)
             }
@@ -393,19 +408,34 @@ import CryptoKit
             failureView = RuntimeFailureView.show(in: view.window ?? view) { [weak self] overlay in self?.reloadRuntime(overlay) }
         }
     }
-    private func reloadRuntime(_ overlay: UIView) {
-        guard let window = view.window, window.rootViewController === self else { return }
+    private var hostWindow: UIWindow? {
+        if let window = view.window, window.rootViewController === self { return window }
+        return UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.rootViewController === self }
+    }
+    private func reloadRuntime(_ overlay: UIView?) {
+        guard hostWindow != nil else { return }
         let link = pendingLink
         let shutdown = shutdownTask
-        Task { @MainActor [weak self, weak window] in
+        Task { @MainActor [weak self] in
             await shutdown?.value
-            guard let window, let self, window.rootViewController === self else { return }
-            window.rootViewController = nil
-            DispatchQueue.main.async {
-                let replacement = YuriController()
-                window.rootViewController = replacement
-                if let link { replacement.receive(link) }
-                overlay.removeFromSuperview()
+            guard let self, let window = self.hostWindow else { return }
+            let finish = { [weak window] in
+                guard let window else { return }
+                window.rootViewController = nil
+                DispatchQueue.main.async {
+                    let replacement = YuriController()
+                    window.rootViewController = replacement
+                    if let link { replacement.receive(link) }
+                    overlay?.removeFromSuperview()
+                }
+            }
+            if self.presentedViewController != nil {
+                self.dismiss(animated: false, completion: finish)
+            } else {
+                finish()
             }
         }
     }

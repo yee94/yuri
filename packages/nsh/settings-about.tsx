@@ -258,13 +258,13 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
           </SettingsTarget>
           <SettingsTarget id="about.check-updates" target={props.target} onReveal={navigation.reveal}>
             <AboutAction testID={client.offer() ? 'about-client-apply' : 'about-client-check'} label={client.actionLabel()}
-              icon={client.phase() === 'checking' || client.phase() === 'downloading' ? 'loader' : client.offer() ? 'download' : 'refresh'}
-              disabled={client.phase() === 'checking' || !pageCurrent()} onPress={() => { void client.pressUpdate(); }} />
+              icon={client.phase() === 'checking' || client.phase() === 'downloading' || client.phase() === 'restarting' ? 'loader' : client.phase() === 'ready' ? 'refresh' : client.offer() ? 'download' : 'refresh'}
+              disabled={client.phase() === 'checking' || client.phase() === 'restarting' || !pageCurrent()} onPress={() => { void client.pressUpdate(); }} />
           </SettingsTarget>
         </View>
       </SettingsRow>
       <If when={client.showUnsupported()}><SettingsRow separated layout="stacked"><Text testID="about-client-unsupported" class="text-sm text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text></SettingsRow></If>
-      <If when={client.phase() === 'ready' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{client.status()}</Text></SettingsRow></If>
+      <If when={client.phase() === 'ready' || client.phase() === 'restarting' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{client.status()}</Text></SettingsRow></If>
       <SettingsTarget id="about.beta-updates" target={props.target} onReveal={navigation.reveal}>
         <SettingsToggleRow testID="about-beta-toggle" label={t('settings.yuri.about.betaUpdates.label')} description={t('settings.yuri.about.betaUpdates.description')} separated
           checked={client.channel() === 'beta'} disabled={!client.channel() || client.busy() || client.phase() === 'ready' || state().updateBusy || !pageCurrent()}

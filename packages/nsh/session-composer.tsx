@@ -1,14 +1,12 @@
 import { platform, signal, View, type JSX, type ViewRef } from 'nsh';
-import { Button, Input, type InputProps } from 'nsh/base';
+import { Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
-import { t } from './i18n';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
 import { NativeInputMetadata } from './native-input-metadata';
-import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import type { Attachment } from './model';
 import type { NativeReference } from './composer-references';
 
@@ -37,7 +35,6 @@ export function NativeSessionComposer(props: {
   onChange: NonNullable<InputProps['onChange']>;
   onAttach: (kind: 'images' | 'files') => void;
   attachDisabled: boolean;
-  dictation?: { id: string; disabled: boolean; recording: boolean; onPress: () => void };
   accessories?: JSX.Element;
   resizeHandle?: JSX.Element;
   voiceTouch?: JSX.Element;
@@ -81,14 +78,7 @@ export function NativeSessionComposer(props: {
         {props.voiceTouch}
       </View>
       <View ref={props.actionsRef} class="min-h-10 flex-row items-center" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
-        {/* Adjacent targets keep attachment and dictation hit areas separate. */}
-        <View class="flex-row items-center android:gap-2">
-          <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />
-          <If when={props.dictation}><Button testID={props.dictation?.id} class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
-            hitSlop={{ right: 4 }} disabled={props.dictation?.disabled} accessibilityLabel={t(props.dictation?.recording ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={props.dictation?.onPress}>
-            <NativeVoiceActivityIcon kind="mic" active={!!props.dictation?.recording} size={platform.os === 'android' ? 18 : 20} />
-          </Button></If>
-        </View>
+        <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />
         {props.modeControl}
         <View class="flex-1" />
         {props.children}

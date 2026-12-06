@@ -32,11 +32,12 @@ engine('Agent/Skill suggestions insert ordinary Web-boundary text and Cancel ret
   'await app.press("id:task-editor-choice-skill-generate");',
   'expect(app.value("id:features-task-prompt")).toContain("@generate");',
   'const draft = app.value("id:features-task-prompt");',
+  'expect(app.shows("id:features-task-cancel")).toBe(false);',
   'app.onDialog(() => "Cancel");',
-  'await app.press("id:features-task-cancel");',
+  'await app.back();',
   'expect(app.value("id:features-task-prompt")).toBe(draft);',
   'app.onDialog(() => "Discard");',
-  'await app.press("id:features-task-cancel");',
+  'await app.back();',
   'await app.waitFor("id:task-fixture-open");',
 ]), 75000);
 engine('project change scopes file autocomplete and preserves relative file insertion', () => run([

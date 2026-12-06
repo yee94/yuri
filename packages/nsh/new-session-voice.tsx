@@ -1,6 +1,5 @@
 import { batch, cleanup, effect, host, platform, signal, untracked } from 'nsh';
 import { Haptics } from 'nsh/mobile';
-import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import { voiceSettingsBridge } from './app-navigation';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from './chat-hold-to-talk-view';
@@ -14,8 +13,9 @@ import { app, captureHostOperation } from './state';
 export type NewSessionVoiceDeps = {
   /** Page and Host-generation fence. */
   current: () => boolean;
-  /** Page-level draft/selection state that must not change under an open capture. */
-  canStart: (hold: boolean) => boolean;
+  /** Draft surfaces that currently accept dictation. */
+  canStart: () => boolean;
+  canHold: () => boolean;
   recording: () => boolean;
   setRecording: (value: boolean) => void;
   draft: () => string;
@@ -30,24 +30,29 @@ export type NewSessionVoiceDeps = {
 const draftWithTranscript = (draft: string, transcript: string) =>
   transcript ? `${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}${transcript}` : draft;
 
-/** Hold-to-talk for the unsent new-session draft; shares the Host ASR pipeline and gesture owner with Chat. */
+/** Dictation for the unsent new-session draft uses the same Host ASR pipeline and gestures as Chat. */
 export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
-  const provider = signal<SpeechSettings['sttProvider'] | null>(null);
+  const settings = signal<ReturnType<typeof voiceSettingsBridge.getDictationSnapshot>>(undefined);
+  const provider = () => {
+    const snapshot = settings();
+    return snapshot && sameRuntimeScope(snapshot.scope, app.runtimeScope()) ? snapshot.provider : null;
+  };
   const holding = signal(false);
-  const canStart = (hold: boolean) => provider() !== null && !deps.recording() && deps.canStart(hold);
+  const tapRecording = signal(false);
+  const available = () => deps.current() && provider() !== null && deps.canStart();
+  const canStart = (hold: boolean) => available() && !deps.recording() && (!hold || deps.canHold());
   let speechDraftRevision = 0;
   let speechAttachments: unknown;
-  let voiceOwner = 0;
 
   const holdToTalk = createChatHoldToTalk({
     canStart,
     active: (active, held) => {
       if (active) { speechDraftRevision = deps.draftRevision(); speechAttachments = deps.attachments(); }
-      batch(() => { holding.set(active && held); deps.setRecording(active); });
+      batch(() => { holding.set(active && held); tapRecording.set(active && !held); deps.setRecording(active); });
     },
     async start(capture) {
       const lane = captureHostOperation(), selected = provider();
-      const currentCapture = () => capture.current() && lane.current() && deps.current() && provider() === selected;
+      const currentCapture = () => capture.current() && lane.current() && available() && provider() === selected;
       if (!selected || !currentCapture()) throw new Error('voice_capture_stale');
       const adapter = await createSettingsVoiceRecognitionAdapter({
         expectedHost: lane.scope,
@@ -61,16 +66,15 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
       const dispose = () => disposal ??= adapter.dispose().catch(async () => adapter.dispose());
       if (!currentCapture()) { await dispose(); throw new Error('voice_capture_stale'); }
       capture.onCancel(dispose);
-      return adapter.start({ owner: `new-session-voice:${++voiceOwner}:${voiceSettingsBridge.nextOwnerID()}`, revision: 1, provider: selected, partial: capture.partial });
+      return adapter.start({ owner: `new-session-voice:${voiceSettingsBridge.nextOwnerID()}`, revision: 1, provider: selected, partial: capture.partial });
     },
     haptic: style => Haptics.impact(style),
     focus: deps.focus,
     complete: (intent, transcript) => {
-      if (!deps.current() || provider() === null || !deps.canStart(false)) return;
+      if (!available()) return;
       const sameDraft = deps.draftRevision() === speechDraftRevision && deps.attachments() === speechAttachments;
-      if (intent === 'send' && !sameDraft) return;
       deps.setDraft(draftWithTranscript(deps.draft(), transcript));
-      if (intent === 'send') deps.send();
+      if (intent === 'send' && sameDraft) deps.send();
       else if (intent === 'edit') deps.focus();
     },
     failed: () => { if (deps.current()) deps.failed(); },
@@ -79,6 +83,7 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
   effect(() => {
     const revision = voiceSettingsBridge.revision();
     app.connection();
+    app.runtimeScope();
     if (!deps.current() || (platform.os !== 'ios' && platform.os !== 'android')) return;
     let currentRead = true;
     untracked(() => {
@@ -87,12 +92,12 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
       const publish = () => {
         const snapshot = voiceSettingsBridge.getDictationSnapshot();
         if (!currentRead || !operation.current() || !snapshot || !sameRuntimeScope(snapshot.scope, scope)) return;
-        const next = snapshot.provider;
-        if (provider() !== next) { holdToTalk.cancel(); provider.set(next); }
+        if (provider() !== snapshot.provider) holdToTalk.cancel();
+        settings.set(snapshot);
       };
       publish();
       void voiceSettingsBridge.read.load(async isCurrent => {
-        const valid = () => currentRead && isCurrent() && operation.current() && sameRuntimeScope(operation.scope, scope) && voiceSettingsBridge.revision() === revision;
+        const valid = () => isCurrent() && operation.current() && voiceSettingsBridge.revision() === revision;
         if (!valid()) return false;
         const settings = record(await retrySpeechSettingsRead(() => operation.request('/api/voice/settings'), valid));
         if (!valid() || typeof settings.dictationEnabled !== 'boolean') return false;
@@ -105,14 +110,16 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     return () => { currentRead = false; };
   });
   effect(() => {
-    provider();
-    if (!deps.current() || provider() === null) untracked(holdToTalk.cancel);
+    if (!available()) untracked(holdToTalk.cancel);
   });
   cleanup(holdToTalk.cancel);
 
   const touchVisible = () => holdToTalk.held() || canStart(true);
   return {
     cancel: holdToTalk.cancel,
+    dictation: { enabled: () => available() && (!deps.recording() || tapRecording()), recording: tapRecording, onPress: holdToTalk.toggle },
+    text: () => tapRecording() ? draftWithTranscript(deps.draft(), holdToTalk.caption().trim()) : deps.draft(),
+    readonly: () => tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     touch: <If when={touchVisible()}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
     overlay: <If when={holding()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>,
   };

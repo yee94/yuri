@@ -67,9 +67,9 @@ test('the native Settings fixture lays out at mobile width and adopts only new O
     'await app.press("id:fixture-preset");',
     'await app.press("text:Detailed");',
     'expect(app.texts().includes("Detailed")).toBe(true);',
-    'const selectedLight = app.viewStyle("id:fixture-style-toggle-off").backgroundColor;',
+    'expect(app.viewStyle("id:fixture-style-toggle-off").backgroundColor).toBe("#ffffffff");',
     'await app.setColorScheme("dark");',
-    'expect(app.viewStyle("id:fixture-style-toggle-off").backgroundColor).not.toBe(selectedLight);',
+    'expect(app.viewStyle("id:fixture-style-toggle-off").backgroundColor).toBe("#3a3a3cff");',
     'expect(app.layout("id:fixture-style-toggle-off").width).toBe(off.width);',
   ], 40_000);
   expect(result.error, result.stdout + result.stderr).toBeUndefined();

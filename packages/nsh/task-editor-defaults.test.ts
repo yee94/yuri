@@ -23,8 +23,10 @@ describe('Scheduled Task captured defaults', () => {
     const f = featureFixture({ creationContext: context });
     const root = f.element('task'); await settle();
     expect(f.calls[0].path).toBe('/api/config/catalog/providers?directory=%2Factual%2Fworktree');
-    (f.find(root, node => node.props.testID === 'features-task-cancel').props.onPress as () => void)(); await settle();
-    expect(f.dialogs).toHaveLength(0); expect(f.done()).toBe(1);
+    expect(f.nodes(root).some(node => node.props.testID === 'features-task-cancel')).toBe(false);
+    expect(root.props.popOnBack).toBe(true);
+    (root.props.onBackPress as () => void)(); await settle();
+    expect(f.dialogs).toHaveLength(0);
     (f.find(root, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('New task');
     (f.find(root, node => node.type === 'TaskEditorPrompt').props.onChange as (value: string) => void)('Inspect @src/main.ts');
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();

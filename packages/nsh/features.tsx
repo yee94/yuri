@@ -26,7 +26,7 @@ import { FeaturesTaskHistory } from './features-history';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
-import { SettingsCheckMark, SettingsConfirmButton, SettingsErrorToast, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPalette, settingsPullToRefresh, settingsType } from './settings-controls';
+import { SettingsActionRow, SettingsCheckMark, SettingsConfirmButton, SettingsErrorToast, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPalette, settingsPullToRefresh, settingsType } from './settings-controls';
 
 const scheduleKinds = ['daily', 'weekly', 'once', 'cron'] as const;
 
@@ -323,7 +323,16 @@ async function confirmDelete(title: string, description: string) {
   return result.action === "delete";
 }
 
-export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX.Element; defaultContext?: { directory?: string; selection?: BotDefaultSelection }; active?: boolean }) {
+export type BotEditorAction = {
+  id: string;
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  tone?: 'default' | 'accent' | 'destructive';
+  testID?: string;
+};
+
+export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX.Element; footerActions?: readonly BotEditorAction[]; overlay?: JSX.Element; defaultContext?: { directory?: string; selection?: BotDefaultSelection }; active?: boolean }) {
   const state = editorState(props.onDone, `bot:${text(props.bot?.id) || 'new'}`, () => props.active !== false),
     request = state.request,
     original = props.bot ?? {};
@@ -592,48 +601,46 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
           />
         </SettingsField>
         {props.children}
-        <If when={!state.committed()}>
-          <Button
-            testID="features-bot-cancel"
-            class={settingsAction}
-            disabled={state.busy()}
-            onPress={() => {
-              void navigation.cancel();
-            }}
-          >
-            <Text class="text-foreground">
-              {t("settings.common.actions.cancel")}
-            </Text>
-          </Button>
-        </If>
-        <If when={!!botID() && !state.committed()}>
-          <If when={!!state.error() && !state.uncertain()}>
-            <Button
-              class={settingsAction}
-              disabled={state.busy()}
-              onPress={() => {
-                void reloadRevision();
-              }}
-            >
-              <Text class="text-foreground">
-                {t("chat.questionDelegate.refreshStatus")}
-              </Text>
-            </Button>
-          </If>
-          <Button
-            class={settingsAction}
-            disabled={state.busy() || state.uncertain()}
-            onPress={() => {
-              void remove();
-            }}
-          >
-            <Text class="text-foreground">
-              {t("assistants.settings.delete")}
-            </Text>
-          </Button>
+        <If when={(props.footerActions?.length ?? 0) > 0 || (!!botID() && !state.committed())}>
+          <SettingsGroup testID="features-bot-actions">
+            <Each of={props.footerActions ?? []} key={item => item.id}>{(item, index) => (
+              <SettingsActionRow
+                testID={item().testID}
+                label={item().label}
+                tone={item().tone}
+                separated={index() > 0}
+                disabled={item().disabled}
+                onPress={item().onPress}
+              />
+            )}</Each>
+            <If when={!!botID() && !state.committed() && !!state.error() && !state.uncertain()}>
+              <SettingsActionRow
+                label={t("chat.questionDelegate.refreshStatus")}
+                tone="accent"
+                separated={(props.footerActions?.length ?? 0) > 0}
+                disabled={state.busy()}
+                onPress={() => {
+                  void reloadRevision();
+                }}
+              />
+            </If>
+            <If when={!!botID() && !state.committed()}>
+              <SettingsActionRow
+                testID="features-bot-delete"
+                label={t("assistants.settings.delete")}
+                tone="destructive"
+                separated={(props.footerActions?.length ?? 0) > 0 || (!!state.error() && !state.uncertain())}
+                disabled={state.busy() || state.uncertain()}
+                onPress={() => {
+                  void remove();
+                }}
+              />
+            </If>
+          </SettingsGroup>
         </If>
       </Scroll>
       <Feedback state={state} />
+      {props.overlay}
     </NavPage>
   );
 }
@@ -1134,32 +1141,18 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
             checked={goalEnabled()} disabled={disabled()} onChange={value => goalEnabled.set(value)} />
           <SettingsToggleRow label={t('sessions.scheduledTasks.editor.enabled.label')} checked={enabled()} disabled={disabled()} onChange={value => enabled.set(value)} separated />
         </SettingsGroup>
-        <If when={!state.committed()}>
-          <Button
-            testID="features-task-cancel"
-            class={settingsAction}
-            disabled={state.busy()}
-            onPress={() => {
-              void navigation.cancel();
-            }}
-          >
-            <Text class="text-foreground">
-              {t("settings.common.actions.cancel")}
-            </Text>
-          </Button>
-        </If>
         <If when={!!taskID() && !state.committed()}>
-          <Button
-            class={settingsAction}
-            disabled={state.busy() || state.uncertain()}
-            onPress={() => {
-              void remove();
-            }}
-          >
-            <Text class="text-destructive">
-              {t("settings.common.actions.delete")}
-            </Text>
-          </Button>
+          <SettingsGroup testID="features-task-actions">
+            <SettingsActionRow
+              testID="features-task-delete"
+              label={t("settings.common.actions.delete")}
+              tone="destructive"
+              disabled={state.busy() || state.uncertain()}
+              onPress={() => {
+                void remove();
+              }}
+            />
+          </SettingsGroup>
         </If>
       </Scroll>
       <Feedback state={state} />

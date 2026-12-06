@@ -1,5 +1,4 @@
 import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
-import { Speech, type SpeechSession } from './system-speech';
 import { Button, Input } from 'nsh/base';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
@@ -138,7 +137,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const notice = signal<ToastMessage | null>(null), pending = signal(false), attaching = signal(false), recording = signal(false), commands = signal<Row[]>([]);
   const anchor = signal<ViewRef | null>(null);
   let editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false;
-  let alive = true, speech: SpeechSession | undefined, speechOperation = 0;
+  let alive = true;
   let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
   const current = () => alive && props.active() && owner.current() && !props.switching();
   const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
@@ -224,9 +223,9 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const sendDisabled = () => !current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown();
   const voice = createNewSessionVoice({
     current,
-    canStart: hold => mode() === 'normal' && !panel() && !preview() && !pending() && !attaching() && !branchBusy() && !ownership.transferred()
-      && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && !owner.creationUnknown()
-      && (!hold || (owner.durable.draft() === '' && !keyboard.composing() && keyboardFrame().height === 0)),
+    canStart: () => mode() === 'normal' && !panel() && !addingProject() && !preview() && !pending() && !attaching() && !branchBusy() && !ownership.transferred()
+      && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && !owner.creationUnknown(),
+    canHold: () => owner.durable.draft() === '' && !keyboard.composing() && keyboardFrame().height === 0,
     recording: () => recording(),
     setRecording: value => recording.set(value),
     draft: owner.durable.draft,
@@ -237,15 +236,15 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     focus: () => keyboard.focus(),
     failed: () => showError(t('chat.dictation.failed')),
   });
-  const stopSpeech = () => { speechOperation++; speech?.abort(); speech = undefined; recording.set(false); voice.cancel(); };
+  const composerPlaceholder = () => t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.dictation.inputPlaceholder');
   effect(() => {
     owner.operation();
     untracked(attachmentPicker.sync);
     if (current()) return;
     restoreModelKeyboard = false;
-    panel.set(null); keyboard.dismiss(); stopSpeech(); void owner.durable.flush().catch(() => {});
+    panel.set(null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {});
   });
-  cleanup(() => { alive = false; stopSpeech(); attachmentPicker.dispose(); catalog.dispose(); });
+  cleanup(() => { alive = false; attachmentPicker.dispose(); catalog.dispose(); });
   const storageFailed = () => owner.durable.status() === 'error' || owner.error() === 'new-session-restore-failed';
   effect(() => {
     const operation = owner.operation();
@@ -312,7 +311,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       if (!current()) { cancelKeyboardHandoff(); await deliverInBackground(receipt); return; }
       const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0,
         viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, preview: previewMessage };
-      panel.set(null); stopSpeech();
+      panel.set(null); voice.cancel();
       let handoff: NativeNewSessionPageHandoff | undefined;
       try {
         handoff = ownership.transfer(receipt);
@@ -348,19 +347,6 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     if (!added || !captured.current() || !current() || panel() || mode() !== 'normal' || recording()) return;
     if (caret !== undefined && insertedRevision === owner.durable.draftRevision()) keyboard.restoreSelection(caret, true);
     else keyboard.focus();
-  }
-  async function dictate() {
-    if (recording()) { speech?.stop(); return; }
-    if (!current()) return;
-    const captured = owner.captureOperation();
-    const operation = ++speechOperation;
-    try {
-      if (!await Speech.available()) throw new Error('unavailable');
-      if (!current() || !captured.current() || operation !== speechOperation) return;
-      const initial = owner.durable.draft(); speech = Speech.start({ interim: true }); recording.set(true);
-      speech.on('result', result => { if (current() && captured.current() && operation === speechOperation) owner.setDraftText(initial + (initial ? '\n' : '') + result.text); });
-      speech.on('end', result => { if (operation === speechOperation) { speech = undefined; recording.set(false); if (result.error && current()) showError(t('chat.dictation.failed')); } });
-    } catch { if (current() && operation === speechOperation) showError(t('chat.dictation.failed')); }
   }
   async function loadCommands() {
     if (!current() || !owner.directory) return;
@@ -419,19 +405,18 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         </View></If>
         <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach"
           surfaceRef={node => anchor.set(node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !panel()} decorate={current()}
-          value={preview() ? '' : owner.durable.draft()} decorationText={preview() ? '' : owner.durable.draft()} references={preview() ? [] : owner.durable.references()}
+          value={preview() ? '' : voice.text()} decorationText={preview() ? '' : owner.durable.draft()} references={preview() ? [] : owner.durable.references()}
           showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />}
           attachments={mode() === 'normal' ? owner.durable.attachments() : undefined}
-          label={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')}
-          placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} readonly={recording() || !current() || !!preview()}
+          label={composerPlaceholder()}
+          placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!preview()}
           onChange={event => { if (preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
            onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()}
-          dictation={{ id: 'new-session-dictate', recording: recording(), disabled: !current() || owner.submitting(), onPress: () => { void dictate(); } }}
           voiceTouch={voice.touch}
           modeControl={<If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
            <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
-          <NativeComposerSend filledWhenDisabled optimistic={!!preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
+          <NativeComposerSend filledWhenDisabled dictation={voice.dictation} optimistic={!!preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
         <If when={!!keyboard.commandTrigger() && !!anchor() && !panel()}><Overlay testID="new-session-command-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
         <If when={!!keyboard.trigger() && !!anchor() && !panel()}><Overlay testID="new-session-reference-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>

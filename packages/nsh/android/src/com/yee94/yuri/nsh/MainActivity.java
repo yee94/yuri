@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     private RuntimeBridge runtime;
     private NativeHandlers handlers;
     private AlertDialog runtimeFailure;
+    private boolean reloading;
     private String pendingLink;
     private boolean visible;
     private boolean pickerReturning;
@@ -81,7 +82,23 @@ public final class MainActivity extends Activity {
         nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
         NativeSwitch.install(nsh);
-        nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true));
+        nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true));
+        nsh.handle("runtime.reload", (input, reply) -> {
+            if (reloading || runtimeFailure != null || isFinishing() || isDestroyed()) {
+                reply.reject("reload_unavailable");
+                return;
+            }
+            reloading = true;
+            reply.resolve(true);
+            // Unwind the JS-to-native call before tearing down NshView and recreating the Activity.
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                visible = false;
+                main.removeCallbacks(settleGlass);
+                if (pendingLink == null && getIntent() != null) setIntent(new Intent(getIntent()).setData(null));
+                recreate();
+            });
+        });
         handlers = new NativeHandlers(this, nsh);
         try {
             runtime = new RuntimeBridge(this, new ConnectionStore(this));

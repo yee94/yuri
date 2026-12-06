@@ -1,12 +1,12 @@
-import { cleanup, effect, lifecycle, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { cleanup, effect, lifecycle, signal, untracked } from 'nsh';
+import { AlertDialog } from 'nsh/base';
 import { BotEditor } from './features';
 import { AssistantChannels } from './assistants-channels';
 import { assistantRequest, assistantScheduledFallback, assistantScheduledTasks, assistantURL, clearAssistantHistory, type AssistantFence } from './assistants-core';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
 import { createPageOperations } from './page-operations';
-import { SettingsGroup, SettingsRow, settingsAction } from './settings-controls';
+import { SettingsFeedback, SettingsGroup, SettingsRow } from './settings-controls';
 
 export type AssistantDetailsProps = {
   bot: Row;
@@ -98,7 +98,20 @@ export function AssistantDetails(props: AssistantDetailsProps) {
     finally { if (captured.current() && attempt === sequence) loading.set(false); }
   }
   effect(() => { if (props.active !== false && lifecycle() === 'active' && fence.current()) untracked(() => { void load(); }); else { sequence++; loading.set(false); } });
-  return <BotEditor bot={props.bot} active={props.active !== false && operations.displayCurrent()} onDone={props.onDone}>
+  return <BotEditor
+    bot={props.bot}
+    active={props.active !== false && operations.displayCurrent()}
+    onDone={props.onDone}
+    footerActions={props.historyActions ? [{
+      id: 'clear-history',
+      testID: 'assistant-clear-history',
+      label: props.historyActions.clearLabel,
+      tone: 'destructive',
+      disabled: clearing() || !fence.current(),
+      onPress: () => { void clearHistory(); },
+    }] : undefined}
+    overlay={<SettingsFeedback testID="assistant-history-feedback" state={{ error: historyError, notice: historyNotice }} />}
+  >
     <If when={loading() || tasks().length > 0 || !incomplete()}>
       <SettingsGroup label={t('assistants.settings.scheduledTasks.title')}>
         <Each of={tasks()}>{(entry, index) => <SettingsRow label={text(record(entry().task).name)} separated={index() > 0}
@@ -109,6 +122,5 @@ export function AssistantDetails(props: AssistantDetailsProps) {
       </SettingsGroup>
     </If>
     <AssistantChannels bot={props.bot} active={props.active !== false && operations.displayCurrent()} />
-    <If when={!!props.historyActions}><View class="gap-2"><Button testID="assistant-clear-history" class={settingsAction} disabled={clearing() || !fence.current()} onPress={() => { void clearHistory(); }}><Text class="text-foreground">{props.historyActions?.clearLabel}</Text></Button><If when={!!historyError()}><Text role="alert" class="text-muted-foreground">{historyError()}</Text></If><If when={!!historyNotice()}><Text class="text-muted-foreground">{historyNotice()}</Text></If></View></If>
   </BotEditor>;
 }

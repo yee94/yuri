@@ -256,7 +256,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
       return call.path.startsWith('/api/agent') ? [] : { schemaVersion: 1, providers: [] };
     } });
     const root = f.element('task'); await settle();
-    const remove = f.find(root, node => node.type === 'Button' && node.children.some(child => child && typeof child === 'object' && 'children' in child && (child as { children: unknown[] }).children.includes('settings.common.actions.delete')));
+    const remove = f.find(root, node => node.props.testID === 'features-task-delete');
     f.setAnswer('delete'); (remove.props.onPress as () => void)(); await settle();
     const save = (root.props.headerRight as { props: { onPress: () => void } }).props.onPress;
     save(); await settle(); expect(f.state(root).committed()).toBe(false);
@@ -481,22 +481,24 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
 
   it('confirmed deletion invalidates before refresh and cancellation sends no DELETE', async () => {
     const f = featureFixture({ item }); const root = f.element('task'); await settle();
-    const remove = f.find(root, node => node.type === 'Button' && node.children.some(child => child && typeof child === 'object' && 'children' in child && (child as { children: unknown[] }).children.includes('settings.common.actions.delete')));
+    const remove = f.find(root, node => node.props.testID === 'features-task-delete');
     (remove.props.onPress as () => void)(); await settle(); expect(f.calls.some(call => call.method === 'DELETE')).toBe(false);
     f.setAnswer('delete'); (remove.props.onPress as () => void)(); await settle();
     expect(f.order).toContain('DELETE'); expect(f.order.indexOf('invalidate')).toBeLessThan(f.order.indexOf('refresh')); expect(f.done()).toBe(1);
   });
 
-  it('dirty native Back and Cancel preserve the draft until explicit discard', async () => {
+  it('dirty native Back preserves the draft until explicit discard and omits redundant footer Cancel buttons', async () => {
     const f = featureFixture({ bot }); const root = f.element('bot'); await settle();
     expect(root.props.headerBackTitle).toBe(''); expect(root.props.popOnBack).toBe(true);
+    expect(f.nodes(root).some(node => node.props.testID === 'features-bot-cancel')).toBe(false);
     (f.find(root, node => node.props.testID === 'features-bot-name').props.onChange as (value: string) => void)('Unsaved');
     (root.props.onBackPress as () => void)(); await settle(); expect(f.done()).toBe(0); expect(f.dialogs).toHaveLength(1);
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(f.calls.find(call => call.method === 'PATCH')?.body).toMatchObject({ name: 'Unsaved' });
     const other = featureFixture({ item }); const task = other.element('task'); await settle();
+    expect(other.nodes(task).some(node => node.props.testID === 'features-task-cancel')).toBe(false);
     (other.find(task, node => node.props.testID === 'features-task-name').props.onChange as (value: string) => void)('Draft');
-    other.setAnswer('discard'); (other.find(task, node => node.props.testID === 'features-task-cancel').props.onPress as () => void)(); await settle();
+    other.setAnswer('discard'); (task.props.onBackPress as () => void)(); await settle();
     expect(other.done()).toBe(1); expect(other.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
 

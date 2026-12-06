@@ -45,6 +45,7 @@
       "runtime.remoteRequest",
       "runtime.stream",
       "runtime.stop",
+      "runtime.reload",
       "runtime.pickAttachment",
       "runtime.uploadStagedAttachment",
       "runtime.previewStagedAttachment",

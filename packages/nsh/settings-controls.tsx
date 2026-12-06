@@ -63,7 +63,6 @@ export type SettingsPalette = {
   value: string;
   chevron: string;
   rowHover: string;
-  rowPressed: string;
   onlineBg: string;
   onlineText: string;
   onlineDot: string;
@@ -71,13 +70,11 @@ export type SettingsPalette = {
   offlineText: string;
   offlineDot: string;
   accent: string;
-  accentForeground: string;
-  accentBg: string;
   badgeDot: string;
-  errorBg: string;
   switchTrack: string;
   switchThumb: string;
   searchFill: string;
+  androidSearchFill: string;
   searchBorder: string;
   inset: string;
   insetLine: string;
@@ -88,13 +85,8 @@ export type SettingsPaletteTokenInput = {
   background?: string;
   foreground?: string;
   card?: string;
-  secondary?: string;
   muted?: string;
   mutedForeground?: string;
-  border?: string;
-  ring?: string;
-  success?: string;
-  destructive?: string;
 };
 
 function parseHexColor(color: string | undefined): readonly [number, number, number, number] | null {
@@ -203,16 +195,8 @@ function deriveSettingsCardColor(
   return mixOpaqueColors(canvas, '#ffffff', liftWeight);
 }
 
-function readableSettingsStatusText(color: string, label: string, dark: boolean): string {
-  const luma = colorLuma(color);
-  if (!dark && luma > 155) return mixOpaqueColors(color, label, 0.4);
-  if (dark && luma < 85) return mixOpaqueColors(color, label, 0.35);
-  return color;
-}
-
 /**
- * Resolves the Settings palette from the active Yuri theme and NSH semantic tokens
- * so Settings surfaces follow the user's selected theme instead of fixed iOS neutrals.
+ * Resolves Settings surfaces from the active Yuri theme and keeps the inset-grouped controls' colors.
  */
 export function resolveSettingsPalette(input: {
   dark: boolean;
@@ -221,8 +205,6 @@ export function resolveSettingsPalette(input: {
 }): SettingsPalette {
   const { dark, theme, tokens = {} } = input;
   const surface = theme?.colors.surface;
-  const status = theme?.colors.status;
-  const primary = theme?.colors.primary;
 
   const canvas = opaqueHexColor(
     surface?.background ?? tokens.background,
@@ -233,7 +215,7 @@ export function resolveSettingsPalette(input: {
 
   const card = deriveSettingsCardColor(
     canvas,
-    [surface?.elevated ?? tokens.card, surface?.subtle, surface?.muted ?? tokens.secondary ?? tokens.muted],
+    [surface?.elevated ?? tokens.card, surface?.subtle, surface?.muted ?? tokens.muted],
     roughForeground,
     dark,
   );
@@ -243,56 +225,34 @@ export function resolveSettingsPalette(input: {
   let muted = compositeOverColor(rawMuted, card, dark ? '#98989d' : '#6e6e73');
   if (Math.abs(colorLuma(muted) - colorLuma(card)) < 52) muted = mixOpaqueColors(muted, label, 0.35);
 
-  const accent = opaqueHexColor(
-    primary?.base ?? tokens.ring,
-    dark ? '#0a84ff' : '#007aff',
-  );
-  const candidateAccentFg = primary?.foreground ? opaqueHexColor(primary.foreground, '#ffffff') : undefined;
-  const accentForeground = candidateAccentFg && Math.abs(colorLuma(candidateAccentFg) - colorLuma(accent)) >= 70
-    ? candidateAccentFg
-    : (colorLuma(accent) >= 155 ? '#161618ff' : '#ffffffff');
-
-  const onlineDot = opaqueHexColor(status?.success ?? tokens.success, dark ? '#30d158' : '#1e8e3e');
-  const onlineText = readableSettingsStatusText(onlineDot, label, dark);
-  const offlineDot = opaqueHexColor(status?.warning, dark ? '#ff9f0a' : '#b25e00');
-  const offlineText = readableSettingsStatusText(offlineDot, label, dark);
-  const badgeDot = opaqueHexColor(status?.error ?? tokens.destructive, dark ? '#ff453a' : '#ff3b30');
-
-  const switchThumb = dark
-    ? mixOpaqueColors(card, label, 0.18)
-    : (colorLuma(card) < 250 ? mixOpaqueColors(card, '#ffffff', 0.9) : '#ffffffff');
-
   return {
     canvas,
     card,
     cardBorder: colorWithAlpha(label, dark ? 0.09 : 0.07),
     androidCardBorder: colorWithAlpha(label, dark ? 0.1 : 0.09),
-    divider: colorWithAlpha(label, dark ? 0.1 : 0.1),
+    divider: colorWithAlpha(label, 0.1),
     groupLabel: muted,
     label,
     secondaryLabel: muted,
     value: muted,
     chevron: colorWithAlpha(muted, dark ? 0.58 : 0.52),
-    rowHover: colorWithAlpha(label, dark ? 0.05 : 0.035),
-    rowPressed: colorWithAlpha(label, dark ? 0.09 : 0.065),
-    onlineBg: colorWithAlpha(onlineDot, dark ? 0.18 : 0.13),
-    onlineText,
-    onlineDot,
-    offlineBg: colorWithAlpha(offlineDot, dark ? 0.18 : 0.14),
-    offlineText,
-    offlineDot,
-    accent,
-    accentForeground,
-    accentBg: colorWithAlpha(accent, dark ? 0.18 : 0.12),
-    badgeDot,
-    errorBg: colorWithAlpha(badgeDot, dark ? 0.18 : 0.14),
-    switchTrack: colorWithAlpha(label, dark ? 0.11 : 0.08),
-    switchThumb,
-    searchFill: colorWithAlpha(card, dark ? 0.84 : 0.82),
-    searchBorder: colorWithAlpha(label, dark ? 0.11 : 0.1),
-    inset: colorWithAlpha(label, dark ? 0.09 : 0.06),
-    insetLine: colorWithAlpha(label, dark ? 0.24 : 0.2),
-    accentLine: colorWithAlpha(accent, dark ? 0.58 : 0.45),
+    rowHover: dark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.025)',
+    onlineBg: dark ? 'rgba(48, 209, 88, 0.16)' : 'rgba(52, 199, 89, 0.13)',
+    onlineText: dark ? '#30D158' : '#1E8E3E',
+    onlineDot: '#30D158',
+    offlineBg: dark ? 'rgba(255, 159, 10, 0.18)' : 'rgba(255, 149, 0, 0.14)',
+    offlineText: dark ? '#FF9F0A' : '#B25E00',
+    offlineDot: dark ? '#FF9F0A' : '#FF9500',
+    accent: dark ? '#0A84FF' : '#007AFF',
+    badgeDot: dark ? '#FF453A' : '#FF3B30',
+    switchTrack: dark ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)',
+    switchThumb: dark ? '#3A3A3C' : '#FFFFFF',
+    searchFill: dark ? 'rgba(44, 44, 46, 0.80)' : 'rgba(255, 255, 255, 0.78)',
+    androidSearchFill: dark ? '#1C1C1E' : '#FFFFFF',
+    searchBorder: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(60, 60, 67, 0.10)',
+    inset: dark ? 'rgba(118, 118, 128, 0.20)' : 'rgba(120, 120, 128, 0.08)',
+    insetLine: dark ? 'rgba(235, 235, 245, 0.22)' : 'rgba(60, 60, 67, 0.20)',
+    accentLine: dark ? 'rgba(10, 132, 255, 0.55)' : 'rgba(0, 122, 255, 0.42)',
   };
 }
 
@@ -324,13 +284,8 @@ export function settingsPalette(dark = readDarkScheme()): SettingsPalette {
       background: readSemanticToken('background'),
       foreground: readSemanticToken('foreground'),
       card: readSemanticToken('card'),
-      secondary: readSemanticToken('secondary'),
       muted: readSemanticToken('muted'),
       mutedForeground: readSemanticToken('muted-foreground'),
-      border: readSemanticToken('border'),
-      ring: readSemanticToken('ring'),
-      success: readSemanticToken('success'),
-      destructive: readSemanticToken('destructive'),
     }
     : undefined;
   return resolveSettingsPalette({ dark, theme: webTheme, tokens });
@@ -367,8 +322,8 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
     paddingHorizontal: 14,
     gap: 8,
     borderWidth: 0.5,
-    backgroundColor: platform.os === 'android' ? palette.card : palette.searchFill,
-    borderColor: platform.os === 'android' ? palette.androidCardBorder : palette.searchBorder,
+    backgroundColor: platform.os === 'android' ? palette.androidSearchFill : palette.searchFill,
+    borderColor: palette.searchBorder,
     ...(platform.os === 'android'
       ? {}
       : {
@@ -594,6 +549,32 @@ export function SettingsField(props: SettingsRowProps & { descriptionPlacement?:
   </SettingsGroup>;
 }
 
+/** Full-width iOS inset-grouped action row for page-level actions inside a SettingsGroup card. */
+export function SettingsActionRow(props: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  tone?: 'default' | 'accent' | 'destructive';
+  separated?: boolean;
+  testID?: string;
+  accessibilityLabel?: string;
+}) {
+  const color = () => {
+    const palette = settingsPalette();
+    if (props.tone === 'destructive') return palette.badgeDot;
+    if (props.tone === 'accent') return palette.accent;
+    return palette.label;
+  };
+  return <SettingsRow layout="flush" separated={props.separated} dividerInset={0}>
+    <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label}
+      disabled={props.disabled} onPress={props.onPress}
+      class="flex-row items-center justify-center active:bg-accent disabled:opacity-40"
+      style={nativeDensity().settings.row}>
+      <Text class="text-center" style={{ ...settingsType('label'), fontWeight: '500', color: color() }}>{props.label}</Text>
+    </Button>
+  </SettingsRow>;
+}
+
 export function SettingsValue(props: { children?: JSX.Element; numeric?: boolean }) {
   return <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined }}>{props.children}</Text>;
 }
@@ -660,8 +641,9 @@ export function settingsSegmentedOption(selected: boolean, options: { fill?: boo
 }
 
 export function settingsSegmentedText(selected: boolean): TextStyle {
-  const palette = settingsPalette();
-  return { ...settingsType('label'), fontWeight: selected ? '600' : '400', color: selected ? palette.label : palette.secondaryLabel, textAlign: 'center' };
+  const dark = readDarkScheme();
+  const color = selected ? (dark ? '#F5F5F7' : '#1C1C1E') : (dark ? '#98989D' : '#6E6E73');
+  return { ...settingsType('label'), fontWeight: selected ? '600' : '400', color, textAlign: 'center' };
 }
 
 /** Trailing iOS selection mark for option cards: filled accent disc with a check, or an empty hairline ring. */
@@ -672,7 +654,7 @@ export function SettingsSelectionMark(props: { selected: boolean }) {
     borderWidth: props.selected ? 0 : 1.5, borderColor: palette().chevron,
     backgroundColor: props.selected ? palette().accent : 'transparent',
   }}>
-    <If when={props.selected}><Icon name="check" size={14} color={palette().accentForeground} strokeWidth={2.6} /></If>
+    <If when={props.selected}><Icon name="check" size={14} color="#FFFFFF" strokeWidth={2.6} /></If>
   </View>;
 }
 

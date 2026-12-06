@@ -81,7 +81,7 @@ describe('Bot creation Web defaults', () => {
     expect(f.calls.find(call => call.method === 'POST')?.body).toMatchObject({ name: 'Yuri', providerID: 'provider', modelID: 'model', variant: 'high', workspacePath: null });
     expect(f.calls.some(call => call.path === '/api/config/settings' && call.method !== 'GET')).toBe(false);
   });
-  it('resolved creation defaults are pristine, so Cancel does not show unsaved confirmation', async () => {
+  it('resolved creation defaults are pristine, so Back does not show unsaved confirmation and no footer Cancel button is rendered', async () => {
     const f = featureFixture({ request: async call => {
       if (call.path === '/api/config/settings/bootstrap') return { schemaVersion: 1, defaultModel: 'provider/model#high' };
       if (call.path === '/api/config') return [];
@@ -89,9 +89,13 @@ describe('Bot creation Web defaults', () => {
       return { assistants: [] };
     } });
     const root = f.element('bot'); await settle();
-    const button = f.find(root, node => node.props.testID === 'features-bot-cancel');
-    (button.props.onPress as () => void)(); await settle();
-    expect(f.dialogs).toHaveLength(0); expect(f.done()).toBe(1);
+    expect(f.nodes(root).some(node => node.props.testID === 'features-bot-cancel')).toBe(false);
+    expect(root.props.popOnBack).toBe(true);
+    (root.props.onBackPress as () => void)(); await settle();
+    expect(f.dialogs).toHaveLength(0);
+    (f.find(root, node => node.props.testID === 'features-bot-name').props.onChange as (value: string) => void)('Changed');
+    (root.props.onBackPress as () => void)(); await settle();
+    expect(f.dialogs).toHaveLength(1);
   });
   it('does not overwrite a user name typed before the defaults response, nor apply an old Host response', async () => {
     let finish!: (value: unknown) => void;

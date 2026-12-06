@@ -1,0 +1,356 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { describe, expect, test, vi } from 'vitest';
+import type { ToastMessage } from './error-notice';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const ticks = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+type Signal<T> = { (): T; set(value: T): void; update(fn: (value: T) => T): void };
+
+function createReactiveHarness() {
+  let tracking: Set<() => void> | null = null;
+  const cleanups: Array<() => void> = [];
+  function signal<T>(initial: T): Signal<T> {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    const read = (() => {
+      if (tracking) listeners.add(trackingRun!);
+      return value;
+    }) as Signal<T>;
+    read.set = (next: T) => {
+      if (Object.is(value, next)) return;
+      value = next;
+      for (const listener of [...listeners]) listener();
+    };
+    read.update = fn => read.set(fn(value));
+    return read;
+  }
+  let trackingRun: (() => void) | null = null;
+  function effect(fn: () => void | (() => void)) {
+    let teardown: void | (() => void);
+    const run = () => {
+      if (typeof teardown === 'function') teardown();
+      const prevTracking = tracking;
+      const prevRun = trackingRun;
+      tracking = new Set();
+      trackingRun = run;
+      try { teardown = fn(); } finally {
+        tracking = prevTracking;
+        trackingRun = prevRun;
+      }
+    };
+    cleanups.push(() => { if (typeof teardown === 'function') teardown(); });
+    run();
+  }
+  function untracked<T>(fn: () => T): T {
+    const prevTracking = tracking;
+    const prevRun = trackingRun;
+    tracking = null;
+    trackingRun = null;
+    try { return fn(); } finally {
+      tracking = prevTracking;
+      trackingRun = prevRun;
+    }
+  }
+  function cleanup(fn: () => void) { cleanups.push(fn); }
+  return { signal, effect, untracked, cleanup, dispose: () => { for (const fn of cleanups.splice(0)) fn(); } };
+}
+
+/** Transpile with a getter wrapper for JSX props so signal reads re-evaluate lazily like NSH's JSX compiler. */
+function loadReactiveClientUpdate(options: {
+  runtimeReload?: boolean;
+  download?: () => Promise<void>;
+  reload?: () => Promise<unknown>;
+} = {}) {
+  const reactive = createReactiveHarness();
+  const storage = new Map<string, string>();
+  const toastState = reactive.signal<ToastMessage | null>(null);
+  const checkForPackage = vi.fn(async () => ({ version: '0.4.0-beta.17', build: 17, notes: 'Notes' }));
+  const downloadPackage = vi.fn(async (onProgress?: (p: { received: number; total?: number }) => void) => {
+    onProgress?.({ received: 100, total: 100 });
+    if (options.download) await options.download();
+  });
+  const nativeCall = vi.fn(async (name: string) => {
+    if (name === 'runtime.reload') return options.reload ? options.reload() : true;
+    throw new Error(`unexpected native call: ${name}`);
+  });
+  const host = {
+    available: () => true,
+    params: options.runtimeReload === false ? {} : { runtimeReload: true },
+    call: nativeCall,
+  };
+  let toastPropReader: (() => ToastMessage | null) | null = null;
+  let sheetPropReader: (() => Record<string, unknown>) | null = null;
+  const modules: Record<string, unknown> = {
+    nsh: {
+      cleanup: reactive.cleanup,
+      effect: reactive.effect,
+      host,
+      locale: () => 'zh-CN',
+      openUrl: async () => ({ opened: true }),
+      signal: reactive.signal,
+      Storage: {
+        getItem: async (key: string) => storage.get(key) ?? null,
+        setItem: async (key: string, value: string) => { storage.set(key, value); },
+      },
+      untracked: reactive.untracked,
+    },
+    'nsh/base': { AlertDialog: { show: async () => ({ action: 'confirm' }) } },
+    'nsh/updater': {
+      checkForPackage,
+      checkForUpdate: vi.fn(async () => null),
+      downloadPackage,
+      runningPackage: () => ({ version: '0.4.0-beta.16', build: 16 }),
+      shellInfo: () => ({ version: '0.4.0-beta.16', build: 16, nshVersion: '0.8.0', packages: true }),
+    },
+    './i18n': {
+      language: () => 'zh-CN',
+      t: (key: string, params?: Record<string, string>) => params ? `${key}:${JSON.stringify(params)}` : key,
+    },
+    './runtime': { native: nativeCall },
+    './settings-about-release': { readReleaseNotes: async () => null },
+    './settings-about-update-view': {
+      AboutUpdateSheet: (props: Record<string, () => unknown>) => {
+        sheetPropReader = () => Object.fromEntries(Object.entries(props).map(([k, v]) => [k, typeof v === 'function' && k !== 'onClose' ? v() : v]));
+        return { type: 'AboutUpdateSheet', props };
+      },
+    },
+    './error-notice': {
+      NativeToast: (props: { message: () => ToastMessage | null }) => {
+        toastPropReader = () => props.message();
+        reactive.effect(() => { toastState.set(props.message()); });
+        return { type: 'NativeToast', props };
+      },
+    },
+  };
+  const lazyJsxProps: ts.TransformerFactory<ts.SourceFile> = context => file => {
+    const visit: ts.Visitor = node => {
+      if (ts.isJsxAttribute(node) && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+        const tag = node.parent.parent.tagName.getText();
+        const name = node.name.getText();
+        if ((tag === 'NativeToast' && name === 'message') || (tag === 'AboutUpdateSheet' && name !== 'onClose')) {
+          return ts.factory.updateJsxAttribute(node, node.name, ts.factory.createJsxExpression(undefined,
+            ts.factory.createArrowFunction(undefined, undefined, [], undefined, ts.factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken), node.initializer.expression)));
+        }
+      }
+      return ts.visitEachChild(node, visit, context);
+    };
+    return ts.visitNode(file, visit) as ts.SourceFile;
+  };
+  const source = readFileSync(path.join(root, 'settings-client-update.tsx'), 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    fileName: 'settings-client-update.tsx',
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2023,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'jsx',
+      jsxFragmentFactory: 'Fragment',
+    },
+    transformers: { before: [lazyJsxProps] },
+  }).outputText;
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(transpiled, {
+    exports,
+    jsx: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) =>
+      typeof type === 'function' ? type({ ...(props ?? {}), children }) : { type, props: props ?? {}, children },
+    Fragment: 'Fragment',
+    require: (id: string) => {
+      if (!(id in modules)) throw new Error(`Unexpected require: ${id}`);
+      return modules[id];
+    },
+  });
+  const mod = exports as typeof import('./settings-client-update');
+  return {
+    mod,
+    reactive,
+    nativeCall,
+    downloadPackage,
+    getToast: () => toastPropReader?.() ?? null,
+    getSheet: () => sheetPropReader?.() ?? null,
+  };
+}
+
+describe('settings-client-update restart & notification flow', () => {
+  test('finishing download while the half-sheet stays open suppresses toast and shows restart button in the sheet', async () => {
+    let finishDownload!: () => void;
+    const env = loadReactiveClientUpdate({
+      runtimeReload: true,
+      download: () => new Promise<void>(resolve => { finishDownload = resolve; }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    await ticks();
+
+    // Startup toast offers available update.
+    expect(env.getToast()?.title).toBe('mobileUpdate.toast.available.title');
+    // Tapping Update opens the half-sheet and starts downloading.
+    env.getToast()!.action!.onPress();
+    await ticks();
+    expect(env.getToast()).toBeNull();
+    expect(env.getSheet()?.open).toBe(true);
+    expect(env.getSheet()?.busy).toBe(true);
+
+    // Download completes while half-sheet is still open.
+    finishDownload();
+    await ticks();
+    expect(env.getToast()).toBeNull();
+    expect(env.getSheet()?.status).toBe('settings.nsh.about.clientUpdateReadyRestart');
+    const action = env.getSheet()?.action as { label: string; testID: string; press(): void } | undefined;
+    expect(action?.label).toBe('updateDialog.actions.restartToUpdate');
+    expect(action?.testID).toBe('about-client-restart');
+
+    // Tapping restart invokes native runtime.reload.
+    action!.press();
+    await ticks();
+    expect(env.nativeCall).toHaveBeenCalledExactlyOnceWith('runtime.reload');
+    env.reactive.dispose();
+  });
+
+  test('closing the half-sheet during download pops a ready notification with a restart button on completion', async () => {
+    let finishDownload!: () => void;
+    const env = loadReactiveClientUpdate({
+      runtimeReload: true,
+      download: () => new Promise<void>(resolve => { finishDownload = resolve; }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    await ticks();
+
+    env.getToast()!.action!.onPress();
+    await ticks();
+    expect(env.getSheet()?.open).toBe(true);
+
+    // User closes the half-sheet while download is still running.
+    (env.getSheet()!.onClose as () => void)();
+    await ticks();
+    expect(env.getSheet()?.open).toBe(false);
+
+    // Download completes outside the half-sheet -> ready toast appears with restart button.
+    finishDownload();
+    await ticks();
+    const toast = env.getToast();
+    expect(toast?.kind).toBe('success');
+    expect(toast?.title).toBe('settings.nsh.about.clientUpdateReadyTitle');
+    expect(toast?.description).toBe('settings.nsh.about.clientUpdateReadyDescription:{"version":"0.4.0-beta.17"}');
+    expect(toast?.action?.label).toBe('updateDialog.actions.restartToUpdate');
+    expect(toast?.dismiss?.label).toBe('updateDialog.actions.later');
+
+    // Clicking restart from the toast calls native runtime.reload.
+    toast!.action!.onPress();
+    await ticks();
+    expect(env.nativeCall).toHaveBeenCalledExactlyOnceWith('runtime.reload');
+    env.reactive.dispose();
+  });
+
+  test('failed native reload rolls back to ready with manual reopen copy and Updated button', async () => {
+    const env = loadReactiveClientUpdate({
+      runtimeReload: true,
+      reload: async () => { throw new Error('reload_unavailable'); },
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    await ticks();
+
+    env.getToast()!.action!.onPress();
+    await ticks();
+    const restartAction = env.getSheet()?.action as { label: string; testID: string; press(): void };
+    expect(restartAction.testID).toBe('about-client-restart');
+
+    restartAction.press();
+    await ticks();
+    expect(env.getSheet()?.status).toBe('settings.nsh.about.clientUpdateReady');
+    const fallbackAction = env.getSheet()?.action as { label: string; testID: string; press(): void };
+    expect(fallbackAction.label).toBe('settings.nsh.about.clientUpdated');
+    expect(fallbackAction.testID).toBe('about-client-done');
+    env.reactive.dispose();
+  });
+
+  test('older shells without runtimeReload param show Updated button and manual reopen guidance without calling runtime.reload', async () => {
+    let finishDownload!: () => void;
+    const env = loadReactiveClientUpdate({
+      runtimeReload: false,
+      download: () => new Promise<void>(resolve => { finishDownload = resolve; }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    await ticks();
+
+    env.getToast()!.action!.onPress();
+    await ticks();
+    (env.getSheet()!.onClose as () => void)();
+    await ticks();
+
+    finishDownload();
+    await ticks();
+    const toast = env.getToast();
+    expect(toast?.title).toBe('settings.nsh.about.clientUpdateReadyTitle');
+    expect(toast?.description).toBe('settings.nsh.about.clientUpdateReady');
+    expect(toast?.action?.label).toBe('settings.nsh.about.clientUpdated');
+    toast!.action!.onPress();
+    await ticks();
+    expect(env.nativeCall).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('download started in About page notifies via root notice after leaving About page, and reopening sheet dismisses the toast', async () => {
+    let finishDownload!: () => void;
+    const env = loadReactiveClientUpdate({
+      runtimeReload: true,
+      download: () => new Promise<void>(resolve => { finishDownload = resolve; }),
+    });
+    const rootActive = env.reactive.signal(true);
+    const rootReady = env.reactive.signal(true);
+    const aboutActive = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active: rootActive, ready: rootReady });
+    const about = env.mod.createSettingsClientUpdate(aboutActive, () => {});
+    about.dialog();
+    await ticks();
+
+    // Open update sheet from About and start download.
+    await about.pressUpdate();
+    await ticks();
+    const confirmAction = env.getSheet()?.action as { testID: string; press(): void };
+    expect(confirmAction?.testID).toBe('about-client-confirm');
+    confirmAction.press();
+    await ticks();
+
+    // User navigates away from About while download is running.
+    aboutActive.set(false);
+    await ticks();
+
+    finishDownload();
+    await ticks();
+    expect(env.getToast()?.title).toBe('settings.nsh.about.clientUpdateReadyTitle');
+    expect(env.getToast()?.action?.label).toBe('updateDialog.actions.restartToUpdate');
+
+    // Returning to About and reopening the sheet clears the floating toast.
+    aboutActive.set(true);
+    await ticks();
+    expect(about.actionLabel()).toBe('updateDialog.actions.restartToUpdate');
+    env.reactive.dispose();
+  });
+
+  test('native shell capability and handlers are wired in nsh.json, iOS main.swift, and Android MainActivity.java', () => {
+    const manifest = JSON.parse(readFileSync(path.join(root, 'nsh.json'), 'utf8')) as { capabilities: { host: string[] } };
+    expect(manifest.capabilities.host).toContain('runtime.reload');
+
+    const swift = readFileSync(path.join(root, 'ios/main.swift'), 'utf8');
+    expect(swift).toContain('surface.params["runtimeReload"] = true');
+    expect(swift).toContain('surface.handle("runtime.reload")');
+    expect(swift).toContain('self.dismiss(animated: false, completion: finish)');
+
+    const java = readFileSync(path.join(root, 'android/src/com/yee94/yuri/nsh/MainActivity.java'), 'utf8');
+    expect(java).toContain('"runtimeReload", true');
+    expect(java).toContain('nsh.handle("runtime.reload"');
+    expect(java).toContain('recreate();');
+  });
+});
