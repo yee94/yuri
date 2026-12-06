@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, platform, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, host, lifecycle, platform, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -28,7 +28,7 @@ import type { JSX } from 'nsh';
 export function NativeComposerSelectionControls(props: {
   agentID: string; modelID: string; labelID?: string;
   agent: string; agentLabel: string; agentAccessibilityLabel: string; agentLabelVisible: boolean; agentDisabled: boolean;
-  model: ModelRef; modelLabel: string; modelLoading: boolean; modelUnavailable: boolean; modelDisabled: boolean; error?: string;
+  model: ModelRef; modelLabel: string; modelLoading: boolean; modelUnavailable: boolean; modelDisabled: boolean; error?: string; active?: boolean;
   onCycle: () => void; onOpen: (mode: 'model' | 'agent') => void; children?: JSX.Element;
 }) {
   const android = platform.os === 'android';
@@ -56,7 +56,7 @@ export function NativeComposerSelectionControls(props: {
     </View>
     <Button testID={props.modelID} class="flex-row items-center gap-1 rounded-lg" style={{ height: controlHeight, maxWidth: 192, flexShrink: 1, minWidth: 0 }} hitSlop={android ? verticalHitSlop : { left: 3, right: 3 }} disabled={props.modelDisabled}
       accessibilityLabel={props.modelLoading ? t('common.loading') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
-      <If when={props.modelLoading}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
+      <If when={props.modelLoading}><View class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
       <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logoSize * nativeControlScale} /></If>
       <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 144, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLabel}</Text>
       <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
@@ -247,7 +247,7 @@ export function NativeComposerSelection(props: {
     agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')} agentLabelVisible={labelVisible()}
     agentDisabled={pending() || !!optimisticModel() || !ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
-    modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()}>
+    modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} active={props.active}>
     <NativeToast testID="composer-selection-toast" active={props.active && !props.onNotify} message={notice()} />
     <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
       onDismissing={event => {

@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
+import { cleanup, Clipboard, effect, lifecycle, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles, nativeDensity } from './appearance';
@@ -8,7 +8,7 @@ import { text, type Row } from './model';
 import { SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsIconTile, SettingsRow, SETTINGS_ICON_TONES, settingsActionCompact, settingsPageLifetime, settingsPalette, settingsType, type SettingsHeaderRegistration, type SettingsOperation } from './settings-controls';
 import { findRuntimeMatches, nativePluginRegistryWarning, nativePluginRewrite, nativePluginTarget, readNativePluginInventory, readNativePluginRegistry, reloadNativePlugins, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag, splitPluginSpec, updateNativePlugin, type PluginRuntimeInfo } from './settings-plugin-runtime-core';
 
-export function SettingsPluginRuntime(props: { item: Row; directory?: string; disabled: boolean; registerHeader?: SettingsHeaderRegistration; headerActions: (reload: JSX.Element) => JSX.Element; onUpdated: (spec?: string) => void; onBusy: (value: boolean) => void }) {
+export function SettingsPluginRuntime(props: { item: Row; directory?: string; active?: boolean; disabled: boolean; registerHeader?: SettingsHeaderRegistration; headerActions: (reload: JSX.Element) => JSX.Element; onUpdated: (spec?: string) => void; onBusy: (value: boolean) => void }) {
   const state = settingsPageLifetime(), registryState = settingsPageLifetime();
 
   const directory = props.directory;
@@ -145,6 +145,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
   const isUpdatingNow = () => updating() || update() === 'updating';
   const latestVersion = () => text(currentRegistry()?.latestVersion);
   const headerButtonClass = () => navigationIconActionClass(props.registerHeader ? 'group' : 'sheet');
+  const spin = () => props.active !== false && lifecycle() === 'active' && !reduceMotion();
   return <>
     <SettingsPageActions register={props.registerHeader}>{props.headerActions(
       <Button testID="plugin-reload" class={headerButtonClass()}
@@ -152,7 +153,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
         disabled={!current() || props.disabled || state.busy()}
         onPress={() => { void reload(); }}>
         <If when={reloading()} else={<Icon name="refresh" size={18} />}>
-          <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 18, height: 18 }}><Icon name="loader-4" size={18} /></View>
+          <View class={spin() ? 'animate-spin' : undefined} style={{ width: 18, height: 18 }}><Icon name="loader-4" size={18} /></View>
         </If>
       </Button>
     )}</SettingsPageActions>
@@ -173,7 +174,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
             <View class="flex-row flex-wrap items-center gap-2">
               <View class="flex-row items-center gap-1.5 rounded-full" style={{ paddingHorizontal: 8, paddingVertical: 2, backgroundColor: statusBadgeColors().bg }}>
                 <If when={statusKind() === 'loading'} else={<View accessible={false} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusBadgeColors().dot }} />}>
-                  <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 10, height: 10 }}><Icon name="loader-4" size={10} color={statusBadgeColors().fg} /></View>
+                  <View class={spin() ? 'animate-spin' : undefined} style={{ width: 10, height: 10 }}><Icon name="loader-4" size={10} color={statusBadgeColors().fg} /></View>
                 </If>
                 <Text style={{ ...settingsType('helper'), fontWeight: '500', color: statusBadgeColors().fg }}>{statusText()}</Text>
               </View>
@@ -186,7 +187,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
               onPress={() => { void checkUpdates(); }}>
               <View class="flex-row items-center gap-1.5">
                 <If when={checking()}>
-                  <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 14, height: 14 }}><Icon name="loader-4" size={14} /></View>
+                  <View class={spin() ? 'animate-spin' : undefined} style={{ width: 14, height: 14 }}><Icon name="loader-4" size={14} /></View>
                 </If>
                 <Text class="text-sm font-medium text-foreground">{t('settings.plugins.sidebar.actions.refresh')}</Text>
               </View>
@@ -233,7 +234,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
             onPress={() => { void updatePackage(); }}>
             <View class="flex-row items-center gap-1.5">
               <If when={isUpdatingNow()}>
-                <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 14, height: 14 }}><Icon name="loader-4" size={14} /></View>
+                <View class={spin() ? 'animate-spin' : undefined} style={{ width: 14, height: 14 }}><Icon name="loader-4" size={14} /></View>
               </If>
               <Text class="text-sm font-medium text-foreground">{isUpdatingNow() ? t('settings.plugins.update.running') : t('settings.plugins.update.action')}</Text>
             </View>

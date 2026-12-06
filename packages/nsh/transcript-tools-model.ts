@@ -14,13 +14,41 @@ import { formatShellCommandFirstLinePreview, readMetadataExitCode } from '../ui/
 export type NativeToolFile = { path: string; patch: string; before?: string; after?: string; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type NativeToolField = { key: string; value: string };
 export type NativeSearchFileMatch = { key: string; path: string; displayPath: string; line?: number; preview?: string };
+export type NativeSearchFileGroup = {
+  path: string;
+  displayPath: string;
+  fileName: string;
+  dirPath: string;
+  matches: NativeSearchFileMatch[];
+};
+export type NativeSearchOutput = {
+  kind: 'content' | 'files';
+  pattern: string;
+  scopePath: string;
+  rawPath: string;
+  include: string;
+  flags: string[];
+  matches: NativeSearchFileMatch[];
+  groups: NativeSearchFileGroup[];
+  fileCount: number;
+  matchCount: number;
+  truncated: boolean;
+  truncationNote: string;
+  rawOutput: string;
+};
 
 const FILE_PATH_TOOL_NAMES = new Set(['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'read', 'view', 'file_read', 'cat', 'lsp', 'skill']);
 const DIFF_FILE_TOOL_NAMES = new Set(['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write']);
 const READ_TOOL_NAMES = new Set(['read', 'view', 'file_read', 'cat']);
 const WRITE_TOOL_NAMES = new Set(['write', 'create', 'file_write']);
 const SEARCH_TOOL_NAMES = new Set(['grep', 'glob', 'search', 'find', 'ripgrep']);
+const LIST_TOOL_NAMES = new Set(['list', 'ls', 'dir', 'list_files']);
 const WEB_TOOL_NAMES = new Set(['webfetch', 'websearch', 'web-search', 'search_web', 'codesearch', 'perplexity', 'fetch', 'curl', 'wget']);
+
+export function isFileSearchToolName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return SEARCH_TOOL_NAMES.has(lower) || LIST_TOOL_NAMES.has(lower);
+}
 
 function positiveLine(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.trunc(value) : undefined;
@@ -165,8 +193,8 @@ export function nativeToolDescription(details: ReturnType<typeof nativeToolDetai
   if (path) return shortenPath(path, directory);
   if (details.command) return formatShellCommandFirstLinePreview(details.command, 100);
   if (details.task) return details.description.slice(0, 80);
-  if (SEARCH_TOOL_NAMES.has(details.name)) return details.description || text(details.input.pattern);
-  if (details.name === 'list') {
+  if (SEARCH_TOOL_NAMES.has(details.name)) return details.description || text(details.input.pattern) || text(details.input.query);
+  if (LIST_TOOL_NAMES.has(details.name)) {
     const dir = text(details.input.path);
     return details.description || (dir ? shortenPath(dir, directory) : '');
   }
@@ -177,6 +205,7 @@ export function nativeToolDescription(details: ReturnType<typeof nativeToolDetai
 }
 
 const MATCH_SUMMARY_LINE = /^(?:Found \d+ match(?:es)?|No files found|No matches found|\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i;
+const TRUNCATION_LINE = /^(?:\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i;
 
 function looksLikeFilePath(candidate: string): boolean {
   const value = candidate.trim();
@@ -188,6 +217,15 @@ function looksLikeFilePath(candidate: string): boolean {
   return /^[A-Za-z0-9._-]+\.[A-Za-z0-9_-]{1,16}$/.test(value);
 }
 
+function looksLikeListLeafName(candidate: string): boolean {
+  const value = candidate.trim();
+  if (!value || value.length > 256) return false;
+  if (/[\u0000-\u001f\u007f*?`"<>|]/.test(value)) return false;
+  if (value.includes('  ')) return false;
+  if (value.endsWith('/') || value.endsWith('\\')) return false;
+  return /^[A-Za-z0-9._@+-][A-Za-z0-9._@+\- ]*$/.test(value) && !/\s{2,}/.test(value) && value.split(/\s+/).length <= 3;
+}
+
 function resolveSearchPath(raw: string, directory: string, inputPath: string): string {
   const normalized = raw.replace(/\\/g, '/').trim();
   if (normalized.startsWith('/')) return resourcePath(normalized);
@@ -196,11 +234,63 @@ function resolveSearchPath(raw: string, directory: string, inputPath: string): s
   return resourcePath(`${base.replace(/\/+$/, '')}/${normalized}`);
 }
 
-/** Parses structured file/line entries from grep/glob outputs so users can jump straight to file preview. */
+function splitDisplayPath(displayPath: string): { fileName: string; dirPath: string } {
+  const normalized = displayPath.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  if (slash === -1) return { fileName: normalized, dirPath: '' };
+  return { fileName: normalized.slice(slash + 1) || normalized, dirPath: normalized.slice(0, slash) };
+}
+
+function parseListTreeMatches(lines: readonly string[], directory: string, inputPath: string): NativeSearchFileMatch[] {
+  const baseRoot = inputPath
+    ? resolveSearchPath(inputPath, directory, '')
+    : directory ? resourcePath(directory) : '';
+  const stack: Array<{ indent: number; dir: string }> = [];
+  const matches: NativeSearchFileMatch[] = [];
+  let unrecognized = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index]!;
+    const trimmed = raw.trim();
+    if (!trimmed || MATCH_SUMMARY_LINE.test(trimmed)) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (trimmed.endsWith('/') || trimmed.endsWith('\\')) {
+      const dirSegment = trimmed.replace(/[\\/]+$/, '');
+      if (!dirSegment || /[\u0000-\u001f\u007f*?`"<>|]/.test(dirSegment)) {
+        unrecognized += 1;
+        if (unrecognized > 2) return [];
+        continue;
+      }
+      while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop();
+      const parent = stack.length > 0 ? stack[stack.length - 1]!.dir : baseRoot;
+      const nextDir = dirSegment.startsWith('/')
+        ? resourcePath(dirSegment)
+        : parent ? resourcePath(`${parent.replace(/\/+$/, '')}/${dirSegment}`) : dirSegment;
+      stack.push({ indent, dir: nextDir });
+      continue;
+    }
+    while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop();
+    const parent = stack.length > 0 ? stack[stack.length - 1]!.dir : baseRoot;
+    if (looksLikeFilePath(trimmed) || (stack.length > 0 && looksLikeListLeafName(trimmed))) {
+      const resolved = trimmed.startsWith('/')
+        ? resourcePath(trimmed)
+        : parent ? resourcePath(`${parent.replace(/\/+$/, '')}/${trimmed}`) : resolveSearchPath(trimmed, directory, inputPath);
+      matches.push({ key: `${resolved}:${index}`, path: resolved, displayPath: shortenPath(resolved, directory) });
+      continue;
+    }
+    unrecognized += 1;
+    if (unrecognized > 2) return [];
+  }
+  return matches;
+}
+
+/** Parses structured file/line entries from grep/glob/list outputs so users can jump straight to file preview. */
 export function nativeSearchFileMatches(details: ReturnType<typeof nativeToolDetails>, directory: string): NativeSearchFileMatch[] {
-  if (!SEARCH_TOOL_NAMES.has(details.name) || details.slim || !details.output.trim()) return [];
+  if (!isFileSearchToolName(details.name) || details.slim || !details.output.trim()) return [];
   const inputPath = text(details.input.path).trim();
   const lines = details.output.split(/\r?\n/);
+  if (LIST_TOOL_NAMES.has(details.name)) {
+    return parseListTreeMatches(lines, directory, inputPath);
+  }
   const matches: NativeSearchFileMatch[] = [];
   let currentFile = '';
   let unrecognized = 0;
@@ -242,6 +332,60 @@ export function nativeSearchFileMatches(details: ReturnType<typeof nativeToolDet
     if (unrecognized > 2) return [];
   }
   return matches;
+}
+
+/** Structured projection for the search/find/list NativeSheet inspector. */
+export function nativeSearchOutput(details: ReturnType<typeof nativeToolDetails>, directory: string): NativeSearchOutput {
+  const matches = nativeSearchFileMatches(details, directory);
+  const byFile = new Map<string, NativeSearchFileGroup>();
+  for (const match of matches) {
+    const existing = byFile.get(match.path);
+    if (existing) {
+      existing.matches.push(match);
+      continue;
+    }
+    const { fileName, dirPath } = splitDisplayPath(match.displayPath);
+    byFile.set(match.path, {
+      path: match.path,
+      displayPath: match.displayPath,
+      fileName,
+      dirPath,
+      matches: [match],
+    });
+  }
+  const groups = [...byFile.values()];
+  const hasLineMatches = matches.some(item => item.line !== undefined || item.preview !== undefined);
+  const rawPath = text(details.input.path).trim();
+  const scopePath = rawPath ? shortenPath(rawPath, directory) : '';
+  const pattern = text(details.input.pattern).trim() || text(details.input.query).trim();
+  const include = text(details.input.include).trim();
+  const flags: string[] = [];
+  if (details.input.literal === true) flags.push('literal');
+  if (details.input.caseSensitive === false) flags.push('ignore-case');
+  if (details.input.hidden === true) flags.push('hidden');
+  let truncationNote = '';
+  for (const line of details.output.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && TRUNCATION_LINE.test(trimmed)) {
+      truncationNote = trimmed;
+      break;
+    }
+  }
+  return {
+    kind: hasLineMatches ? 'content' : 'files',
+    pattern,
+    scopePath,
+    rawPath,
+    include,
+    flags,
+    matches,
+    groups,
+    fileCount: groups.length,
+    matchCount: matches.length,
+    truncated: !!truncationNote,
+    truncationNote,
+    rawOutput: details.output,
+  };
 }
 
 export function isWebMarkdownToolName(name: string): boolean {

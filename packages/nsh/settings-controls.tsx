@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, computed, effect, lifecycle, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle, type ViewStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
 import { t } from './i18n';
@@ -16,7 +16,9 @@ const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/
 export const settingsAction = `min-h-10 px-4 py-2 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
 export const settingsActionCompact = `min-h-9 px-3.5 py-1.5 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
 
-export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
+const lifecycleActive = () => typeof lifecycle === 'function' ? lifecycle() === 'active' : true;
+
+export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved'; active?: boolean }) {
   // In-page saves match the navigation bar's round Liquid Glass button on iOS 26; the bar supplies its own glass.
   const contentGlass = () => !props.inNavigationBar && platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return <Button testID={props.testID} accessibilityLabel={props.status === 'saving' ? t('filesView.editor.saving') : props.status === 'saved' ? t('filesView.editor.saved') : props.label}
@@ -25,7 +27,7 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
     class={contentGlass() ? 'size-10 shrink-0 items-center justify-center rounded-full p-0 disabled:opacity-40' : navigationIconActionClass(props.inNavigationBar ? 'navigation' : 'sheet')}>
     <If when={props.status === 'saving'} else={<Icon name={props.status === 'saved' ? 'check' : props.icon ?? 'check'} size={20}
       color={props.status === 'saved' ? token('success') : undefined} />}>
-      <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 20, height: 20 }}><Icon name="loader-4" size={20} /></View>
+      <View class={props.active !== false && lifecycleActive() && !reduceMotion() ? 'animate-spin' : undefined} style={{ width: 20, height: 20 }}><Icon name="loader-4" size={20} /></View>
     </If>
   </Button>;
 }
@@ -39,10 +41,10 @@ export function SettingsEditorSheetHeader(props: { title: string; onClose: () =>
   </View>;
 }
 
-export function SettingsSheetLoading() {
+export function SettingsSheetLoading(props: { active?: boolean } = {}) {
   return <View testID="settings-sheet-loading" role="progressbar" accessibilityLabel={t('common.loading')}
     style={{ pointerEvents: 'none' }} class="absolute inset-0 items-center justify-center">
-    <View class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View>
+    <View class={props.active !== false && lifecycleActive() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View>
   </View>;
 }
 

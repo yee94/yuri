@@ -73,7 +73,7 @@ export function AssistantSettings(props: AssistantSettingsProps) {
         </If>
       </SettingsGroup>
     </Scroll>
-    <If when={loading()}><SettingsSheetLoading /></If>
+    <If when={loading()}><SettingsSheetLoading active={active()} /></If>
     <SettingsErrorToast testID="assistant-settings-error" title={error()} />
   </NavPage>;
 }

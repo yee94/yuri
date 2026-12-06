@@ -76,6 +76,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
   const selectedModels = computed(() => new Set(selected() ? usageModelSelection(displaySettings(), selected()!) : []));
   const headerProviders = computed(() => usageHeaderProviders(displaySettings(), state().results));
   const mode = () => state().settings?.usageDisplayMode === 'remaining' ? 'remaining' as const : 'usage' as const;
+  const pageActive = () => props.active !== false && lifecycle() === 'active';
   const disabled = () => !state().settings || state().writing || state().refreshing || state().recovery || props.active === false || lifecycle() !== 'active';
   const updated = (timestamp: number | null | undefined) => t('settings.usage.page.header.lastUpdated', { time: timestamp && Number.isFinite(timestamp) ? formatTimeForLocale(timestamp, nativeTimeFormat() ?? 'auto', intlLocale()) : '-' });
   const groups = computed(() => selected() ? usageModelGroups(selected()!) : []);
@@ -124,7 +125,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
                   if (nextTarget) void owner.refreshMagpieItem(nextTarget);
                 }}
               >
-                <View class={busy() && !reduceMotion() ? 'animate-spin' : undefined}>
+                <View class={busy() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}>
                   <Icon name={busy() ? 'loader-4' : 'refresh'} size={16} color={token('muted-foreground')} />
                 </View>
               </Button>;
@@ -186,7 +187,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
                 if (nextTarget) void owner.refreshMagpieItem(nextTarget);
               }}
             >
-              <View class={accountBusy() && !reduceMotion() ? 'animate-spin' : undefined}>
+              <View class={accountBusy() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}>
                 <Icon name={accountBusy() ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} />
               </View>
             </Button>
@@ -197,7 +198,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
           <If when={account().stale}><Text testID={`usage-stale-${account().id}`} class="text-xs text-muted-foreground">{t('settings.usage.magpie.cached')}</Text></If>
           <If when={!!account().error}><Text class="text-xs text-muted-foreground">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
         </SettingsRow></If>
-        <If when={account().windows.length > 0}><SettingsRow layout="stacked" separated={account().account}><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></SettingsRow></If>
+        <If when={account().windows.length > 0}><SettingsRow layout="stacked" separated={account().account}><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} active={pageActive()} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></SettingsRow></If>
         <Each of={account().windows} key={entry => entry[0]}>{entry => <UsageWindowRow separated id={`${account().id}:${entry()[0]}`} title={account().account ? entry()[1].label ?? entry()[0] : entry()[0]} window={entry()[1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} />}</Each>
       </SettingsGroup>;
       }}</Each>
@@ -209,7 +210,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       </>}</Each></SettingsGroup></SettingsTarget></If>
       <If when={selected()!.configured && !!selected()!.usage && !hasWindows()}><SettingsField label={t('settings.usage.page.state.noQuotaWindowsTitle')} description={t('settings.usage.page.state.noQuotaWindowsDescription')} descriptionPlacement="outside" /></If>
     </If>
-  </Scroll><If when={state().refreshing}><SettingsSheetLoading /></If>
+  </Scroll><If when={state().refreshing}><SettingsSheetLoading active={pageActive()} /></If>
     <SettingsErrorToast testID="usage-feedback" title={state().settingsFailed || Object.keys(state().errors).length ? t('settings.usage.page.state.refreshFailedTitle') : state().preferenceFailed ? t('settings.usage.page.state.preferenceUnconfirmed') : null}
       description={Object.keys(state().errors).join(' · ')} /></View>;
 }

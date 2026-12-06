@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, reduceMotion, Scroll, signal, Text, untracked, View } from 'nsh';
+import { cleanup, computed, effect, lifecycle, reduceMotion, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
@@ -307,6 +307,7 @@ export interface ProjectDirectoryProps {
   onAdded: (project: Project, options: { openDraft: boolean }) => void;
   onRemoteAdded?: (draft: RemoteProjectDraftTarget, options: { openDraft: boolean }) => void;
   headerVisible?: boolean;
+  active?: boolean;
   onPendingChange?: (pending: boolean) => void;
 }
 
@@ -399,7 +400,7 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
             <Text class="text-foreground">{machine().name}</Text><Text class="text-xs text-muted-foreground">{t(`remoteProjects.state.${machine().state}`)}</Text>
           </Button>}</Each>
           <If when={!!controller.error()}><Text class="text-sm text-destructive">{controller.error()}</Text></If>
-        </>}><View role="progressbar" accessibilityLabel={t('common.loading')} class="items-center py-4"><View class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={16} /></View></View></If>
+        </>}><View role="progressbar" accessibilityLabel={t('common.loading')} class="items-center py-4"><View class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={16} /></View></View></If>
       </Scroll>
     </If>
   </NavPage>;

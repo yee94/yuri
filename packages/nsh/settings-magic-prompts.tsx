@@ -102,5 +102,5 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string; r
         </SettingsTarget>;
       }}</Each>
     </If>
-  </Scroll><If when={snapshot().busy === 'load'}><SettingsSheetLoading /></If><NativeToast testID="magic-feedback" message={feedback()} /></View>;
+  </Scroll><If when={snapshot().busy === 'load'}><SettingsSheetLoading active={lifetime.current()} /></If><NativeToast testID="magic-feedback" message={feedback()} /></View>;
 }

@@ -61,13 +61,13 @@ function androidLitDots(width: number, height: number, cx: number, cy: number) {
   );
 }
 
-function AndroidLoadingDots() {
+function AndroidLoadingDots(props: { active?: boolean }) {
   const size = signal({ width: 0, height: 0 });
   const breath = createMotion({ initial: { opacity: 1 } });
   const first = createMotion({ initial: { opacity: 1 } });
   const second = createMotion({ initial: { opacity: 0 } });
   effect(() => {
-    if (lifecycle() !== 'active' || reduceMotion() || androidMotionInFlight() || size().width <= 0) {
+    if (props.active === false || lifecycle() !== 'active' || reduceMotion() || androidMotionInFlight() || size().width <= 0) {
       breath.stop(); first.stop(); second.stop();
       breath.opacity.set(1); first.opacity.set(1); second.opacity.set(0);
       return;
@@ -99,11 +99,11 @@ function AndroidLoadingDots() {
   </View>;
 }
 
-export function NativeImageLoadingPlaceholder() {
+export function NativeImageLoadingPlaceholder(props: { active?: boolean } = {}) {
   // Avoid per-frame wgpu shader CPU readback and Bitmap texture upload on Android.
-  if (platform.os === 'android') return <AndroidLoadingDots />;
+  if (platform.os === 'android') return <AndroidLoadingDots active={props.active} />;
   return <Shader testID="image-loading-placeholder" role="progressbar" accessible accessibilityLabel={t('chat.fileAttachment.image.loading')}
-    source={dots} paused={lifecycle() !== 'active' || reduceMotion()}
+    source={dots} paused={props.active === false || lifecycle() !== 'active' || reduceMotion()}
     uniforms={{ foreground: token('foreground'), mutedForeground: token('muted-foreground'), reduced: reduceMotion() ? 1 : 0 }}
     class="absolute inset-0 bg-muted" style={{ pointerEvents: 'none' }} />;
 }

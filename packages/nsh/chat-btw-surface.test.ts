@@ -58,7 +58,7 @@ function fixture(immediate = false) {
     };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup: (fn: () => void) => { cleanups.push(fn); }, createAnimatedValue, reduceMotion: () => false, Image: 'Image', Scroll: 'Scroll', Text: 'Text', View: 'View',
+    nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup: (fn: () => void) => { cleanups.push(fn); }, createAnimatedValue, lifecycle: () => 'active', reduceMotion: () => false, Image: 'Image', Scroll: 'Scroll', Text: 'Text', View: 'View',
       platform: { os: 'ios', version: '26.0' }, token: () => '#888888', windowSize: () => ({ width: 390 }), keyboardFrame: () => ({ height: 0 }), safeArea: () => ({ bottom: 34 }) },
     'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView' },
     './appearance': { nativeChatTextStyle: () => { font(); return {}; }, nativeDensity: () => { font(); return { chat: { composerOuter: {}, composerSurface: {}, input: {}, actions: {} } }; },

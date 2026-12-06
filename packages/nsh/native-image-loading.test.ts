@@ -182,4 +182,15 @@ describe('NativeContentImage loading placeholder lifecycle', () => {
     expect(f.placeholder()).toBeUndefined();
     f.dispose();
   });
+
+  it('forwards active state and unmounts loading placeholder when inactive', () => {
+    const f = mountContentImage({ src: '', active: true });
+    f.sync();
+    expect(f.placeholder()?.props.active).toBe(true);
+    f.setActive(false);
+    expect(f.placeholder()).toBeUndefined();
+    f.setActive(true);
+    expect(f.placeholder()?.props.active).toBe(true);
+    f.dispose();
+  });
 });

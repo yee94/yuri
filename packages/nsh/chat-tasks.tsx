@@ -84,7 +84,7 @@ export function NativeComposerTasks(props: { todos: readonly NativeTask[]; liveW
   const summary = computed(() => summarizeTasks(props.todos, props.liveWorking));
   const maximumHeight = computed(() => Math.min(352, windowSize().height * .5));
   const anchor = signal<ViewRef | null>(null);
-  return <If when={summary().show}>
+  return <If when={summary().show}><View style={{ flexShrink: 0 }}>
     <View ref={ref => anchor.set(ref)} style={{ flexShrink: 0 }} accessibilityState={{ expanded: props.expanded }}><Button testID="composer-tasks" class="min-h-7 flex-row items-center gap-1" hitSlop={4} accessibilityLabel={t('chat.statusRow.summary.activeLeft', { active: summary().active, left: summary().left })} onPress={() => { if (props.active) props.onExpandedChange(!props.expanded); }}>
       <NativeTaskProgress completed={summary().completed} total={summary().total} spinning={summary().spinning} active={props.active} /><Text class="text-xs text-muted-foreground">{t('chat.statusRow.tasksTitle')}</Text><Text class="text-xs text-muted-foreground">{summary().completed}/{summary().total}</Text><Icon name={props.expanded ? 'arrow-up-s' : 'arrow-down-s'} size={12} />
     </Button></View>
@@ -92,7 +92,7 @@ export function NativeComposerTasks(props: { todos: readonly NativeTask[]; liveW
       <View class="px-1 flex-row items-center gap-2"><NativeTaskProgress completed={summary().completed} total={summary().total} spinning={summary().spinning} active={props.active} /><Text class="flex-1 text-xs text-foreground">{t('chat.workStatus.todos.title')}</Text><NativeTaskCount completed={summary().completed} total={summary().total} /></View>
       <NativeTaskList summary={summary()} maximumHeight={maximumHeight()} />
     </Overlay></If>
-  </If>;
+  </View></If>;
 }
 
 function NativeTaskList(props: { summary: TasksSummary; maximumHeight: number }) {

@@ -1,4 +1,4 @@
-import { computed, effect, Keyboard, keyboardFrame, safeArea, Scroll, signal, Text, untracked, View } from 'nsh';
+import { computed, effect, Keyboard, keyboardFrame, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { DEFAULT_BRANCH_RENDER_LIMIT, rankBranchesForQuery, type BranchRecencySource, type RankedBranchItem } from '../ui/src/lib/worktrees/branchSearch';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
@@ -218,7 +218,7 @@ export function NewSessionBranches(props: {
     <Text class="flex-1 min-w-0 text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
   </View>;
   const actionIcon = (action: 'checkout' | 'worktree' | 'branch', icon: 'arrow-left-right' | 'git-branch' | 'add') =>
-    <View class={acting() === action ? 'animate-spin' : ''}><Icon name={acting() === action ? 'loader-4' : icon} size={18} /></View>;
+    <View class={acting() === action && props.active() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : ''}><Icon name={acting() === action ? 'loader-4' : icon} size={18} /></View>;
   return <View class="flex-1">
     <NativeModelPickerHandle sheet={props.sheet} />
     <NativeToast testID="new-session-branch-toast" message={notice()} active={props.active()} />

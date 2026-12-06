@@ -1,4 +1,4 @@
-import { computed, locale, reduceMotion, signal, Text, token, View } from 'nsh';
+import { computed, lifecycle, locale, reduceMotion, signal, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { UsageWindow } from '../ui/src/types/quota';
@@ -29,6 +29,7 @@ export function ChatSessionUsage(props: {
   const snapshot = () => props.snapshot;
   const manualRefresh = signal(false);
   const showProgress = () => snapshot().loading && (!snapshot().loaded || manualRefresh());
+  const animate = () => props.active && lifecycle() === 'active' && !reduceMotion();
   const groups = computed(() => snapshot().groups.filter(group => !(group.error && !group.rows.length) && !isUnlimitedOnly(group.rows.map(row => row.window))));
   const failed = () => snapshot().errors.length > 0 || snapshot().groups.some(group => !!group.error);
   const hasAccountError = () => groups().some(group => group.rows.some(row => !!row.accountError));
@@ -45,7 +46,7 @@ export function ChatSessionUsage(props: {
       <Button testID="chat-quota-refresh" class="size-11 items-center justify-center rounded-full active:bg-accent"
         disabled={!props.active || snapshot().loading} accessibilityLabel={t('chat.workStatus.usage.refresh')}
         onPress={() => { manualRefresh.set(true); void props.onRefresh().finally(() => manualRefresh.set(false)); }}>
-        <View class={showProgress() && !reduceMotion() ? 'animate-spin' : undefined}>
+        <View class={showProgress() && animate() ? 'animate-spin' : undefined}>
           <Icon name={showProgress() ? 'loader-4' : 'refresh'} size={16} color={token('muted-foreground')} />
         </View>
       </Button>
@@ -77,14 +78,14 @@ export function ChatSessionUsage(props: {
                 if (key) void props.onRefreshMagpieItem?.(key);
               }}
             >
-              <View class={cardBusy() && !reduceMotion() ? 'animate-spin' : undefined}>
+              <View class={cardBusy() && animate() ? 'animate-spin' : undefined}>
                 <Icon name={cardBusy() ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} />
               </View>
             </Button>
           </If>
         </View>
         <If when={group().rows.length > 0}>
-          <UsageRingGrid layout="chat-header" testIDPrefix={`chat-quota-${group().id}`} displayMode={snapshot().displayMode}
+          <UsageRingGrid layout="chat-header" testIDPrefix={`chat-quota-${group().id}`} displayMode={snapshot().displayMode} active={props.active}
             items={group().rows.map(row => ({ ...row, label: formatWindowLabel(row.label), stale: row.stale || !!group().error || !!row.accountError }))}
             formatReset={reset} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('chat.questionDelegate.stale')}
             canRefreshSection={multiAccount() && props.onRefreshMagpieItem ? section => !!section.refreshKey : undefined}

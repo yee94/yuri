@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nativeMultiFileEntries, nativeSearchFileMatches, nativeToolDescription, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
+import { isFileSearchToolName, nativeMultiFileEntries, nativeSearchFileMatches, nativeSearchOutput, nativeToolDescription, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
@@ -151,6 +151,69 @@ describe('production native tool projection', () => {
 
     const literal = nativeToolDetails({ name: 'grep', state: { status: 'completed', input: { pattern: 'word', path: '/fixture' }, output: 'fixture literal **result**' } });
     expect(nativeSearchFileMatches(literal, '/fixture')).toEqual([]);
+  });
+  it('recognizes file-search and directory-list tools and projects grouped matches, list trees, and truncation', () => {
+    expect(isFileSearchToolName('grep')).toBe(true);
+    expect(isFileSearchToolName('glob')).toBe(true);
+    expect(isFileSearchToolName('list')).toBe(true);
+    expect(isFileSearchToolName('list_files')).toBe(true);
+    expect(isFileSearchToolName('read')).toBe(false);
+    expect(isFileSearchToolName('webfetch')).toBe(false);
+
+    const grep = nativeToolDetails({
+      name: 'grep',
+      state: {
+        status: 'completed',
+        input: { pattern: 'animate-spin', path: '/fixture/packages/nsh', include: '*.tsx', caseSensitive: false },
+        output: [
+          'Found 3 matches',
+          '/fixture/packages/nsh/settings-about.tsx:',
+          '  Line 12: animate-spin',
+          '  Line 245: reduceMotion() ? undefined : "animate-spin"',
+          '/fixture/packages/nsh/chat-session-usage.tsx:',
+          '  Line 45: showProgress() && "animate-spin"',
+          '(Results are truncated. Consider using a more specific path or pattern.)',
+        ].join('\n'),
+      },
+    });
+    const projected = nativeSearchOutput(grep, '/fixture');
+    expect(projected).toMatchObject({
+      kind: 'content',
+      pattern: 'animate-spin',
+      scopePath: 'packages/nsh',
+      include: '*.tsx',
+      flags: ['ignore-case'],
+      fileCount: 2,
+      matchCount: 3,
+      truncated: true,
+    });
+    expect(projected.groups.map(group => ({ fileName: group.fileName, dirPath: group.dirPath, count: group.matches.length }))).toEqual([
+      { fileName: 'settings-about.tsx', dirPath: 'packages/nsh', count: 2 },
+      { fileName: 'chat-session-usage.tsx', dirPath: 'packages/nsh', count: 1 },
+    ]);
+
+    const listTool = nativeToolDetails({
+      name: 'list',
+      state: {
+        status: 'completed',
+        input: { path: '/fixture/packages/nsh' },
+        output: [
+          '/fixture/packages/nsh/',
+          '  ios/',
+          '    App.swift',
+          '  transcript-tools.tsx',
+          '  README.md',
+        ].join('\n'),
+      },
+    });
+    const listProjected = nativeSearchOutput(listTool, '/fixture');
+    expect(listProjected.kind).toBe('files');
+    expect(listProjected.fileCount).toBe(3);
+    expect(listProjected.groups.map(group => group.displayPath)).toEqual([
+      'packages/nsh/ios/App.swift',
+      'packages/nsh/transcript-tools.tsx',
+      'packages/nsh/README.md',
+    ]);
   });
   it('falls back to a non-empty tool name when a tool part arrives without a name', () => {
     expect(nativeToolDetails({ type: 'tool', id: 'call-1', name: '', state: { status: 'completed' } }).name).toBe('tool');

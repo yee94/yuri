@@ -1,4 +1,4 @@
-import { platform, View } from 'nsh';
+import { lifecycle, platform, reduceMotion, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -7,7 +7,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { nativeControlScale } from './native-density';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 
-export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; optimistic?: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean; dictation?: { enabled: () => boolean; recording: () => boolean; onPress: () => void } }) {
+export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; optimistic?: boolean; active?: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean; dictation?: { enabled: () => boolean; recording: () => boolean; onPress: () => void } }) {
   const id = (name: string) => `${props.testIDPrefix ?? ''}${name}`;
   const geometry = () => nativeDensity().chat.send;
   const androidExpanded = () => platform.os === 'android' && props.filledWhenDisabled;
@@ -33,7 +33,7 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
       <If when={filledWhenDisabled() || !props.disabled || showLoading()} else={<View testID={id('send-ghost')}><Icon name="send-plane-2" size={geometry().ghost} /></View>}>
         <View testID={id('send-disc')} class="size-6 rounded-full bg-foreground items-center justify-center" style={{ width: disc(), height: disc() }}>
           <If when={showLoading()} else={<View testID={id('send-arrow')}><Icon name="arrow-up" size={disc() * .56} tone="background" /></View>}>
-            <View testID={id('send-loading')} class="animate-spin"><Icon name="loader-4" size={disc() * .5} tone="background" /></View>
+            <View testID={id('send-loading')} class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={disc() * .5} tone="background" /></View>
           </If>
         </View>
       </If>
@@ -46,7 +46,7 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
   const controls = props.dictation ? <If when={showDictation()} else={buttons}>
     <Button testID={id(props.compact ? 'dictation' : 'composer-dictation')} class={sendClass} style={target()} hitSlop={hitSlop()}
       accessibilityLabel={t(props.dictation.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={props.dictation.onPress}>
-      <NativeVoiceActivityIcon kind="mic" active={props.dictation.recording()} size={18} />
+      <NativeVoiceActivityIcon kind="mic" active={props.dictation.recording()} visible={props.active !== false} size={18} />
     </Button>
   </If> : buttons;
   // Keep the editor focused on desktop pointer presses while the buttons remain keyboard stops.

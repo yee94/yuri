@@ -1439,7 +1439,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     if (!ok) quotaRefreshFailed.set(true);
   }
 
-  const refreshIcon = () => <View class={quotaRefreshing() && !reduceMotion() ? 'animate-spin' : undefined}>
+  const pageActive = () => props.active !== false && lifecycle() === 'active';
+  const refreshIcon = () => <View class={quotaRefreshing() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}>
     <Icon name={quotaRefreshing() ? 'loader-4' : 'refresh'} size={18} />
   </View>;
 
@@ -1469,7 +1470,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         if (target) void refreshMagpieItem(target);
       }}
     >
-      <View class={busy() && !reduceMotion() ? 'animate-spin' : undefined}>
+      <View class={busy() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}>
         <Icon name={busy() ? 'loader-4' : 'refresh'} size={opts.iconSize} color={u().l2} />
       </View>
     </Button>;
@@ -1680,7 +1681,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </If>
 
             <If when={state().analyticsLoading && !state().analytics}>
-              <SettingsSheetLoading />
+              <SettingsSheetLoading active={pageActive()} />
             </If>
 
             <If when={state().analytics?.meta.emptyReason === 'no_opencode_db'}>
@@ -2027,7 +2028,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </View>
 
             <If when={state().usage.refreshing && quotaCards().length === 0}>
-              <SettingsSheetLoading />
+              <SettingsSheetLoading active={pageActive()} />
             </If>
 
             <If when={!state().usage.refreshing && quotaCards().length === 0}>

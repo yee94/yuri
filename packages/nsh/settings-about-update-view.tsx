@@ -1,14 +1,14 @@
-import { openUrl, reduceMotion, Scroll, Text, View } from 'nsh';
+import { lifecycle, openUrl, reduceMotion, Scroll, Text, View } from 'nsh';
 import { Button, Progress, TextView } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
 import { settingsAction, settingsActionCompact, settingsCanvasStyle, SettingsEditorSheetHeader, SettingsErrorToast, SettingsGroup, settingsPageContent, settingsPalette, SettingsRow, settingsType } from './settings-controls';
 
-export function AboutAction(props: { label: string; icon?: 'refresh' | 'loader' | 'download' | 'question'; disabled?: boolean; testID?: string; onPress(): void }) {
+export function AboutAction(props: { label: string; icon?: 'refresh' | 'loader' | 'download' | 'question'; disabled?: boolean; active?: boolean; testID?: string; onPress(): void }) {
   return <Button testID={props.testID} disabled={props.disabled} onPress={props.onPress}
     class={`${settingsActionCompact} shrink flex-row gap-1.5 disabled:opacity-50`}>
-    <If when={props.icon}>{icon => <View class={icon() === 'loader' && !reduceMotion() ? 'animate-spin shrink-0' : 'shrink-0'}><Icon name={icon()} size={16} color={settingsPalette().label} /></View>}</If>
+    <If when={props.icon}>{icon => <View class={icon() === 'loader' && props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin shrink-0' : 'shrink-0'}><Icon name={icon()} size={16} color={settingsPalette().label} /></View>}</If>
     <Text class="shrink min-w-0" style={{ ...settingsType('label'), fontWeight: '500', color: settingsPalette().label }}>{props.label}</Text>
   </Button>;
 }

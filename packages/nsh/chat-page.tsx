@@ -1321,9 +1321,9 @@ export function Chat(props: ChatPageProps) {
       </View>
 
       {/* Floating indicators & assistant header */}
-      <If when={openingHistory()}><View testID="history-initial-loading" class="absolute inset-x-0 items-center" style={{ top: mode.headerBottom() + 8, zIndex: 2, pointerEvents: 'none' }}><NativeHistoryLoading /></View></If>
+      <If when={openingHistory()}><View testID="history-initial-loading" class="absolute inset-x-0 items-center" style={{ top: mode.headerBottom() + 8, zIndex: 2, pointerEvents: 'none' }}><NativeHistoryLoading active={statusCurrent()} /></View></If>
       <If when={!openingHistory() && scroll.historyLoadingVisible() && chat.olderLoading() && statusCurrent() && !overlays.resizedComposer() && !sessionSheet.modal() && !overlays.voiceOverlayVisible()}>
-        <NativeHistoryLoading topInset={mode.headerBottom()} />
+        <NativeHistoryLoading topInset={mode.headerBottom()} active={statusCurrent()} />
       </If>
       <If when={!!focusState() && !['idle', 'loading', 'revealed', 'cancelled'].includes(focusState()!.status)}>
         <View class="px-3 py-2 gap-2">
@@ -1384,7 +1384,7 @@ export function Chat(props: ChatPageProps) {
             onChange={dispatch.setComposerText}
             holdToTalk={<If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID="composer-voice-hold" /></If>}
           >
-            <NativeComposerSend testIDPrefix="bot-" dictation={composerDictation} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+            <NativeComposerSend testIDPrefix="bot-" active={statusCurrent()} dictation={composerDictation} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
           </AssistantComposerField>
         </View>
       </If>
@@ -1417,7 +1417,7 @@ export function Chat(props: ChatPageProps) {
                   <Icon name="arrow-down-s" size={androidSession ? 18 : 20} />
                 </Button>
               </If>
-              <NativeComposerSend testIDPrefix="compact-" compact dictation={composerDictation} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending() && !dispatch.btwDraft()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+              <NativeComposerSend testIDPrefix="compact-" compact active={statusCurrent()} dictation={composerDictation} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending() && !dispatch.btwDraft()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </>
           }
           accessories={
@@ -1554,6 +1554,7 @@ export function Chat(props: ChatPageProps) {
                 </If>
                 <NativeComposerSend
                   filledWhenDisabled
+                  active={statusCurrent()}
                   dictation={composerDictation}
                   optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()}
                   canAbort={chat.busy()}

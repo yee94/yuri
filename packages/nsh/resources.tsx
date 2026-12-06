@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, lifecycle, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, host, lifecycle, reduceMotion, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
 import { Button, Editor, Input, type EditorProps, type EditorRef } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
@@ -261,7 +261,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
   function openParent() { const path = parent(); if (path && active()) openDirectory(path); }
   const closeButton = (inNavigationBar = false) => props.sheetClose || props.onClose ? <Button testID="session-resource-close" class={inNavigationBar ? browserIconAction : `${browserIconAction} -ml-1`} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.sheetClose ?? props.onClose}><Icon name="close" color={browserIconColor()} /></Button> : null;
   const refreshButton = () => <Button testID="resource-refresh" class={browserIconAction} disabled={busy()} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => void load()}>
-    <View class={busy() ? 'animate-spin' : undefined}><Icon name="refresh" color={browserIconColor()} /></View>
+    <View class={busy() && active() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="refresh" color={browserIconColor()} /></View>
   </Button>;
   return <View class="flex-1 bg-background">
     <NativeToast testID="resource-browser-toast" active={active()} message={browserNotice()} />
@@ -326,7 +326,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
       <If when={!!error() || entries().length === 0}>
         <If when={!!error() || busy() || searching()} else={<View class="mx-4 rounded-2xl border border-border/40 bg-card px-4 py-8"><Text class="text-center text-muted-foreground" style={nativeChatTextStyle('markdown')}>{t('mobile.files.empty.directory')}</Text></View>}>
           <View class={entries().length ? 'items-center px-6 pb-3' : 'flex-1 items-center justify-center gap-2 px-6'}>
-            <If when={entries().length === 0}><View class={busy() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'folder-open-fill'} size={busy() ? 20 : 24} color={browserIconColor()} /></View></If>
+            <If when={entries().length === 0}><View class={busy() && active() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'folder-open-fill'} size={busy() ? 20 : 24} color={browserIconColor()} /></View></If>
             <Text class={error() ? 'text-center text-destructive' : 'text-center font-semibold text-foreground'} style={nativeChatTextStyle('uiLabel')}>{error() || (busy() ? '' : t('mobile.files.search.empty'))}</Text>
           </View>
         </If>

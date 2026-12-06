@@ -52,7 +52,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } }).outputText;
   const exports: Record<string, (props: Record<string, unknown>) => Node> = {};
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, colorScheme: () => 'dark', locale: () => 'ja', token: () => '#888888',
+    nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'ja', token: () => '#888888',
       host: { on: () => () => {} }, platform: { os }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
       View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() } },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView' },

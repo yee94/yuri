@@ -22,8 +22,6 @@ const allowedUnboundedEach: Record<string, string> = {
     'Assistant contact message bubble parts; assistant contact messages are excluded from nested virtualization.',
   'transcript-tools.tsx > NativeToolRow > multi()':
     'Wrapping inline multi-file badges on a single tool header.',
-  'transcript-tools.tsx > NativeToolRow > flatShellEntries()':
-    'Wrapping flat-JSON key/value badges inside an expanded shell tool preview card.',
   'transcript-tools.tsx > NativeToolRow > details().files':
     'Expanded non-shell tool file list; NativeToolRow itself is outside the current virtualized boundary.',
   "transcript-tools.tsx > NativeToolRow > (question() as Extract<NativeQuestionBody, { kind: 'answers' }>).items":

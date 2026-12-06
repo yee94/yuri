@@ -22,10 +22,10 @@ test('NSH OTA-only derives the installer version separately from the active pack
   const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
   const directory = await mkdtemp(path.join(tmpdir(), 'nsh-ota-version-'));
   const installerUrl = 'https://github.com/yee94/yuri/releases/download/v0.4.0-beta.19/YuriNative-0.4.0-beta.19-android.apk';
-  const run = async (manifestVersion, releaseVersion) => {
+  const run = async (manifestVersion, releaseVersion, releaseTag = '', androidUrl = installerUrl) => {
     await writeFile(path.join(directory, 'previous.json'), JSON.stringify({
       version: manifestVersion, package: { version: '0.4.0-beta.20', build: 1119 },
-      platforms: { android: { url: installerUrl } },
+      platforms: { android: { url: androidUrl } },
     }));
     return exec('bash', ['-c', `
       git() {
@@ -46,8 +46,9 @@ test('NSH OTA-only derives the installer version separately from the active pack
       }
       ${build}
     `], { cwd: root, env: {
-      ...process.env, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '10', OTA_ONLY: '1',
-      OTA_ORIGIN: 'https://example.com', RELEASE_TAG: '', YURI_NSH_OTA_NATIVE_ONLY: '0',
+      ...process.env, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '10', OTA_ONLY: releaseTag ? '0' : '1',
+      OTA_ORIGIN: 'https://example.com', RELEASE_TAG: releaseTag, YURI_NSH_OTA_NATIVE_ONLY: '0',
+      GITHUB_REPOSITORY: 'yee94/yuri',
       YURI_NSH_RELEASE_BUILD: '1120', YURI_NSH_RELEASE_VERSION: releaseVersion,
       MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
     } });
@@ -57,7 +58,12 @@ test('NSH OTA-only derives the installer version separately from the active pack
     assert.equal(fromLegacy.stdout.trim(), `0.4.0-beta.19\n${installerUrl}`);
     const fromSeparated = await run('0.4.0-beta.19', '0.4.0-beta.21');
     assert.equal(fromSeparated.stdout, fromLegacy.stdout);
+    const fromReleasePage = await run('0.4.0-beta.19', '0.4.0-beta.21', '', 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.19');
+    assert.equal(fromReleasePage.stdout.trim(), '0.4.0-beta.19\nhttps://github.com/yee94/yuri/releases/tag/v0.4.0-beta.19');
     await assert.rejects(() => run('0.4.0-beta.19', '0.4.0-beta.20'), /must advance the active version/);
+    const fullRelease = await run('0.4.0-beta.19', '0.4.0-beta.21', 'v0.4.0-beta.21');
+    const releasePage = 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.21';
+    assert.equal(fullRelease.stdout.trim(), `${releasePage}\n\n${releasePage}`);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

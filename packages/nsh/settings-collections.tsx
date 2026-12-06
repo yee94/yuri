@@ -411,7 +411,7 @@ export function SettingsCollection(props: Props) {
   return <View class="flex-1"><Scroll ref={ref => { scroll = ref; }} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!dirty()) void load(); })}>
     <If when={editing && state.ready() && (domain !== 'plugins' || creating)}><SettingsPageActions register={props.registerHeader}>{entityAction()}</SettingsPageActions></If>
     <If when={editing && state.ready() && domain === 'plugins' && !creating}>
-      <SettingsPluginRuntime item={original()} directory={directory} registerHeader={props.registerHeader} headerActions={entityAction}
+      <SettingsPluginRuntime item={original()} directory={directory} active={props.active} registerHeader={props.registerHeader} headerActions={entityAction}
         disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || pluginOptionsDirty()))}
         onBusy={busy => pluginBusy.set(busy)} onUpdated={spec => { if (spec) { original.set({ ...original(), spec }); draft.set({ ...draft(), spec }); } committed.set(true); invalidate(); }} />
     </If>
@@ -579,5 +579,5 @@ export function SettingsCollection(props: Props) {
         </If>
       </If>
     </If>
-  </Scroll><If when={state.busy() && !state.ready()}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={state.busy() && !state.ready()}><SettingsSheetLoading active={props.active} /></If></View>;
 }

@@ -180,7 +180,7 @@ function RunCard(props: { run: ScheduledTaskRun; project?: Project; started: str
   };
   const body = () => <View class="flex-row items-start gap-2.5">
     <View class="mt-0.5 size-7 shrink-0 rounded-full border border-border/40 bg-secondary items-center justify-center" style={{ borderColor: nativeAgentPaletteTokens()[`--status-${status().tone}-border`], backgroundColor: nativeAgentPaletteTokens()[`--status-${status().tone}-background`] }}>
-      <View class={props.run.status === 'running' && !reduceMotion() ? 'animate-spin' : ''}><Icon size={14} name={status().icon} color={color()} /></View>
+      <View class={props.run.status === 'running' && props.current() && !reduceMotion() ? 'animate-spin' : ''}><Icon size={14} name={status().icon} color={color()} /></View>
     </View>
     <View class="flex-1 min-w-0 gap-1">
       <View class="flex-row items-start justify-between gap-2">
@@ -207,8 +207,8 @@ function pullToRefresh(loading: () => boolean, load: () => Promise<void>) {
   };
 }
 
-function LoadingIcon(props: { name: 'calendar-schedule' | 'history'; busy: boolean }) {
-  const animate = () => props.busy && !reduceMotion();
+function LoadingIcon(props: { name: 'calendar-schedule' | 'history'; busy: boolean; active?: boolean }) {
+  const animate = () => props.busy && props.active !== false && lifecycle() === 'active' && !reduceMotion();
   return <View accessible={false} style={{ animationName: animate() ? 'pulse' : 'none', animationDuration: 1200, animationIterationCount: 'infinite', opacity: props.busy && !animate() ? 0.55 : 1 }}><Icon name={props.name} size={16} /></View>;
 }
 
@@ -250,7 +250,7 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; headerC
     </>}
     footer={() => <>
       <If when={!!history.error() && history.runs().length > 0}><View class="flex-row flex-wrap items-center justify-between gap-2 rounded-xl border border-border p-3"><Text class="text-sm text-destructive">{t('sessions.scheduledTasks.history.error.more')}</Text><Button class={action} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button></View></If>
-      <If when={history.runs().length > 0 && history.loadingMore()}><View class="items-center" accessibilityLabel={t('sessions.scheduledTasks.history.loadingMore')}><View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View></View></If>
+      <If when={history.runs().length > 0 && history.loadingMore()}><View class="items-center" accessibilityLabel={t('sessions.scheduledTasks.history.loadingMore')}><View class={active() && !reduceMotion() ? 'animate-spin' : ''}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View></View></If>
     </>}
   >{run => <RunCard run={run()} project={projects().get(run().projectId)} started={runDate().format(run().startedAt)} now={run().status === 'running' ? now() : 0} current={active} onOpenSession={props.onOpenSession} />}</List>;
 }
@@ -354,8 +354,8 @@ function ScopedHome(props: ScheduledHomeProps) {
   observeRuns(active, () => { void catalog.revalidate(); }, catalog.invalidate);
   const controls = (pane: 'tasks' | 'history') => <View class="gap-3">
       <View role="tablist" accessibilityLabel={t('sessions.scheduledTasks.workspace.views.aria')} class="flex-row" style={settingsSegmentedTrack({ fill: true })}>
-        <Button testID="scheduled-tasks-tab" role="tab" selected={view() === 'tasks'} busy={view() === 'tasks' && taskLoading()} class="flex-row gap-2 items-center justify-center" style={settingsSegmentedOption(view() === 'tasks', { fill: true })} onPress={() => view.set('tasks')}><LoadingIcon name="calendar-schedule" busy={view() === 'tasks' && taskLoading()} /><Text style={settingsSegmentedText(view() === 'tasks')}>{t('sessions.scheduledTasks.workspace.views.tasks')}</Text></Button>
-        <Button testID="scheduled-history-tab" role="tab" selected={view() === 'history'} busy={view() === 'history' && historyBusy()} class="flex-row gap-2 items-center justify-center" style={settingsSegmentedOption(view() === 'history', { fill: true })} onPress={() => openHistory(null)}><LoadingIcon name="history" busy={view() === 'history' && historyBusy()} /><Text style={settingsSegmentedText(view() === 'history')}>{t('sessions.scheduledTasks.workspace.views.history')}</Text></Button>
+        <Button testID="scheduled-tasks-tab" role="tab" selected={view() === 'tasks'} busy={view() === 'tasks' && taskLoading()} class="flex-row gap-2 items-center justify-center" style={settingsSegmentedOption(view() === 'tasks', { fill: true })} onPress={() => view.set('tasks')}><LoadingIcon name="calendar-schedule" busy={view() === 'tasks' && taskLoading()} active={active() && view() === pane} /><Text style={settingsSegmentedText(view() === 'tasks')}>{t('sessions.scheduledTasks.workspace.views.tasks')}</Text></Button>
+        <Button testID="scheduled-history-tab" role="tab" selected={view() === 'history'} busy={view() === 'history' && historyBusy()} class="flex-row gap-2 items-center justify-center" style={settingsSegmentedOption(view() === 'history', { fill: true })} onPress={() => openHistory(null)}><LoadingIcon name="history" busy={view() === 'history' && historyBusy()} active={active() && view() === pane} /><Text style={settingsSegmentedText(view() === 'history')}>{t('sessions.scheduledTasks.workspace.views.history')}</Text></Button>
       </View>
       <If when={pane === 'tasks'}><View testID="scheduled-task-filters" class="flex-row items-center" style={nativeDensity().settings.rowValue}>
         <View class="flex-1 flex-row" style={settingsSegmentedTrack({ fill: true })}>

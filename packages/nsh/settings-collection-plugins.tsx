@@ -1,4 +1,4 @@
-import { reduceMotion, signal, Text, token, View } from 'nsh';
+import { lifecycle, reduceMotion, signal, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { nativeDensity } from './appearance';
@@ -109,7 +109,7 @@ export function SettingsCollectionPlugins(props: { rows: Row[]; ready: boolean; 
       <Button testID="plugins-update-all" class={settingsActionCompact} disabled={state.busy() || !props.ready} onPress={runUpdateAll}>
         <View class="flex-row items-center gap-1.5">
           <If when={updatingAll()}>
-            <View class={reduceMotion() ? undefined : 'animate-spin'} style={{ width: 14, height: 14 }}><Icon name="loader-4" size={14} /></View>
+            <View class={props.current() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined} style={{ width: 14, height: 14 }}><Icon name="loader-4" size={14} /></View>
           </If>
           <Text class="text-sm font-medium text-foreground">{t('settings.plugins.sidebar.actions.updateAll')}</Text>
         </View>

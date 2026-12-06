@@ -728,7 +728,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         </SettingsTarget>}</Each>
       </SettingsGroup>
     </If>}</Each>
-  </Scroll><If when={state.busy() && !state.ready() && !saving()}><SettingsSheetLoading /></If>
+  </Scroll><If when={state.busy() && !state.ready() && !saving()}><SettingsSheetLoading active={pageActive()} /></If>
     <NativeToast testID="settings-preferences-feedback" message={feedback()} active={pageActive()} topInset={androidNavigationHeaderTopInset()} />
   </View>;
 }

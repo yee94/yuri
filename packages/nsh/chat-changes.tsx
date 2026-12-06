@@ -117,7 +117,8 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     openedDirectory.set(file.directory);
     void owner.reader.select(file.path, file.staged);
   }
-  return <View class="gap-1">
+  return <View>
+    <View class="gap-1">
     <Sheet testID="composer-changed-files" open={expanded() && !pendingFile()} detents={[.5, 1]} closeOnSwipe
       onOpenChange={event => { if (!event.open && !pendingFile()) setExpanded(false); }} onClose={summaryDismissed} popupClass="bg-background">
       <View class="flex-1" style={{ paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
@@ -156,6 +157,7 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, owner]) => owner.state().loading)} onPress={() => {
       for (const [, owner] of failed()) if (!owner.state().loading) void owner.reader.refresh();
     }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
+    </View>
     <If when={openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: openedDirectory()!, workspaceDirectories: directories }} workspace={workspace} open active={props.active} onClose={() => openedDirectory.set(null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
 }

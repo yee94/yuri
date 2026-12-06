@@ -80,7 +80,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
   };
   const modules: Record<string, unknown> = {
     nsh: { View: 'View', Text: 'Text', Scroll: 'Scroll', Image: 'Image', List: 'List', signal: source, computed: (read: () => unknown) => read,
-      effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
+      effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
       platform: { os: 'ios' }, host: { on: () => () => {} }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
     './navigation-page': { NavPage: 'NavPage' },

@@ -77,6 +77,7 @@ function createDirectHarness() {
       effect: (fn: () => void) => effects.push(fn),
       untracked: (fn: () => unknown) => fn(),
       lifecycle: () => activeLifecycle,
+      reduceMotion: () => false,
       View: 'View',
       Image: 'Image',
     },

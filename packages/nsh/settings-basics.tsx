@@ -168,7 +168,7 @@ function SettingsConnections(props: SettingsCallbacks & {
                 <Button testID={`connection-edit-${connection().id}`} class={rowAction} disabled={disabled()}
                   accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(connection().id)}><Icon name="edit" size={18} color={token('muted-foreground')} /></Button>
               </If>}>
-                <View class={rowAction}><View class="motion-safe:animate-spin"><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View></View>
+                <View class={rowAction}><View class={active() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View></View>
               </If>
               <Button testID={`connection-delete-${connection().id}`} class={rowAction} disabled={disabled()}
                 accessibilityLabel={t('mobile.instances.deleteAria', { label: connection().label })}
@@ -182,7 +182,7 @@ function SettingsConnections(props: SettingsCallbacks & {
       <SettingsRow layout="stacked">
         <View class="gap-3">
           <If when={scanSupported()}><Button testID="settings-instances-scan" class={settingsAction + actionLayout} disabled={disabled()} onPress={() => { void scan(); }}>
-            <View class={controller.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+            <View class={controller.isScanning() && active() && !reduceMotion() ? 'animate-spin' : undefined}>
               <Icon name={controller.isScanning() ? 'loader-4' : 'scan-2'} size={18} />
             </View>
             <Text class="text-sm font-medium text-foreground">{t(controller.isScanning() && welcomeSharedProps.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
@@ -517,5 +517,5 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
       }}</Each>
     </If>
     <If when={!supported}><SettingsField label={t('settings.view.unavailable.title')} description={t('settings.view.unavailable.description')} descriptionPlacement="outside" /></If>
-  </Scroll><If when={state.busy() && !state.ready()}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={state.busy() && !state.ready()}><SettingsSheetLoading active={pageActive()} /></If></View>;
 }

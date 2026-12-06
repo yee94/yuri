@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Image, lifecycle, signal, untracked, View } from 'nsh';
+import { cleanup, computed, effect, Image, lifecycle, reduceMotion, signal, untracked, View } from 'nsh';
 import type { NativeMediaSource } from './attachment-presentation';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -204,7 +204,7 @@ export function DirectResourcePreview(props: DirectResourcePreviewProps) {
         label: name,
         renderImage: () => (
           <View testID="direct-image-loading" class="flex-1 items-center justify-center">
-            <View class="animate-spin">
+            <View class={active() && !reduceMotion() ? 'animate-spin' : undefined}>
               <Icon name="loader-4" size={24} color="#ffffff" />
             </View>
           </View>

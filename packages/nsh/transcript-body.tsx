@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, lifecycle, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from 'nsh';
 import { Button, type TextViewImage, type TextViewRef } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
@@ -47,7 +47,7 @@ export function createNativeCompactionDisclosure() {
   };
 }
 
-type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage' | 'disclosure' | 'agentGroup'> & {
+type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage' | 'materializeTool' | 'disclosure' | 'agentGroup'> & {
   speech?: import('./speech').NativeSpeech;
   speechFollow?: ReturnType<typeof import('./speech').createNativeSpeechFollow>;
   onOpenDiff?: (path: string | undefined, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
@@ -215,10 +215,14 @@ function Tool(props: { part: NativeBodyPart; body: BodyProps; agentGroup?: boole
     await props.body.activityMaterialization?.request([messageID]);
     return props.body.row.messages.find(message => message.id === messageID)?.content?.find(part => part.id === partID && part.slim !== true);
   }
+  async function materializeTool() {
+    await props.body.activityMaterialization?.request([props.part.messageID]);
+  }
   const disclosure = computed(() => props.body.retained?.(`tool:${props.part.key}`, () => signal(false)));
   return <NativeToolRow disclosure={disclosure()} tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting} agentGroup={props.agentGroup}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
     onOpenReadImageFile={props.body.onOpenReadImageFile} materializeReadImage={props.body.activityMaterialization ? materializeReadImage : undefined}
+    materializeTool={props.body.activityMaterialization ? materializeTool : undefined}
     onOpenLink={props.body.onOpenLink}
     onOpenDiff={(path, target, files) => props.body.onOpenDiff?.(path, target, props.part.messageID, files)}
     onError={props.body.onError} />;
@@ -340,7 +344,7 @@ function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageT
     onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
     <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/10' : 'w-full overflow-hidden rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
       <If when={image() && props.body.current() && !!props.body.activityMaterialization && !fill()?.failed && !fill()?.empty}>
-        <NativeImageLoadingPlaceholder />
+        <NativeImageLoadingPlaceholder active={props.body.current()} />
       </If>
       <If when={!image() || fill()?.failed || fill()?.empty}>
         <Text class="text-xs text-muted-foreground">{fill()?.loading ? '' : t('mobile.files.error.readUnavailable')}</Text>
@@ -375,7 +379,7 @@ function UserSendMark(props: { body: BodyProps; messageID: string }) {
     </If>
     <If when={state() === 'sending' && spinnerShown()}>
       <View testID={`user-send-pending-${props.messageID}`} accessible accessibilityLabel={t('chat.chatInput.actions.sendingMessageAria')} class="h-6 w-6 items-center justify-center">
-        <View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={14} color={token('muted-foreground')} /></View>
+        <View class={props.body.current() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : ''}><Icon name="loader-4" size={14} color={token('muted-foreground')} /></View>
       </View>
     </If>
   </>;

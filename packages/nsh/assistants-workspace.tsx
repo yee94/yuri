@@ -1,4 +1,4 @@
-import { colorScheme, computed, Image, locale, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX } from 'nsh';
+import { colorScheme, computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX } from 'nsh';
 import pattern from './assets/assistant-wallpaper/telegram-pattern.svg';
 import { nativeAgentPaletteTokens, nativeChatTextStyle } from './appearance';
 import { assistantPanelColor } from './assistants-presentation';
@@ -61,10 +61,11 @@ export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: bool
 }
 
 export function AssistantProcessing(props: { bot: Row; active: boolean; pauseAvatar?: boolean }) {
+  const animate = () => props.active && lifecycle() === 'active' && !reduceMotion();
   return <View testID="assistant-contact-processing" accessible accessibilityLabel={t('assistants.contact.processing')} class="flex-row items-end gap-2 self-start px-2 pt-2">
     <AssistantAvatar bot={props.bot} size={32} active={props.active} paused={props.pauseAvatar} />
     <View class="h-9 flex-row items-center gap-1 px-4 rounded-full" style={assistantPanelStyle()}>
-      <Each of={[-450, -220, 0]}>{delay => <View class="size-1.5 rounded-full bg-muted-foreground" style={{ animationName: reduceMotion() ? 'none' : 'pulse', animationDuration: 1400, animationDelay: delay(), animationIterationCount: 'infinite' }} />}</Each>
+      <Each of={[-450, -220, 0]}>{delay => <View class="size-1.5 rounded-full bg-muted-foreground" style={{ animationName: animate() ? 'pulse' : 'none', animationDuration: 1400, animationDelay: delay(), animationIterationCount: 'infinite' }} />}</Each>
     </View>
   </View>;
 }

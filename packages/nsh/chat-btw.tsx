@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, effect, Image, keyboardFrame, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
+import { cleanup, Clipboard, computed, createAnimatedValue, effect, Image, keyboardFrame, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
@@ -148,7 +148,7 @@ function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => Re
               <NativeModelLogo providerID={model().providerID} modelID={model().modelID} size={16} />
               <Text class="text-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1, flexShrink: 1 }}>{model().label}</Text>
             </View>}</If></View>
-            <NativeComposerSend testIDPrefix="chat-btw-" canAbort={props.active && pending()} hasContent={false} disabled={!props.active || pending() || !state().draft.trim()} inFlight={false} onStop={press('cancel')} onPress={press('submit')} />
+            <NativeComposerSend testIDPrefix="chat-btw-" active={props.active} canAbort={props.active && pending()} hasContent={false} disabled={!props.active || pending() || !state().draft.trim()} inFlight={false} onStop={press('cancel')} onPress={press('submit')} />
           </View>
         </View>
       </View>
@@ -175,7 +175,7 @@ function NativeBtwTurn(props: Omit<BtwContext, 'model'> & { turn: BtwTurn; id: s
     <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 48) * .85 }}>
       <NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} current={current} renderImage={props.target ? image => renderImage(image, questionImages) : undefined} />
     </View></View>
-    <If when={turn().status === 'pending'}><View class="flex-row items-center gap-1.5"><View class="animate-spin"><Icon name="loader-4" size={14} color={color()} /></View><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.pending')}</Text></View></If>
+    <If when={turn().status === 'pending'}><View class="flex-row items-center gap-1.5"><View class={props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={14} color={color()} /></View><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.pending')}</Text></View></If>
     <If when={turn().status === 'failed'}><Text role="alert" class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.failed')}</Text></If>
     <If when={turn().status === 'cancelled'}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.cancelled')}</Text></If>
     <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} renderImage={props.target ? image => renderImage(image, answerImages) : undefined} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.onOpenLink?.(event.url)}

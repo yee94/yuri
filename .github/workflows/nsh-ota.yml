@@ -179,7 +179,7 @@ jobs:
           export YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH"
           export YURI_NSH_OTA_ARTIFACT_BASE="$YURI_NSH_OTA_BASE/bundles"
           if [[ -n "$RELEASE_TAG" ]]; then
-            export YURI_NSH_ANDROID_INSTALL_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/YuriNative-$YURI_NSH_RELEASE_VERSION-android.apk"
+            export YURI_NSH_ANDROID_INSTALL_URL="https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
           fi
           tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
           if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]] && gh release view "$tag" >/dev/null 2>&1; then

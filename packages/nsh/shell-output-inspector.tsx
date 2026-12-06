@@ -5,7 +5,6 @@ import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
-import { NativeSheetSearch } from './sheet-search';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import type { Theme } from '../ui/src/types/theme';
@@ -30,7 +29,6 @@ const shellPalette = computed(() => {
     successBg: status.successBackground,
     warning: status.warning,
     warningBg: status.warningBackground,
-    matchBg: status.warningBackground,
     syntaxString: syntax.base.string,
     syntaxNumber: syntax.base.number,
     syntaxBoolean: syntax.tokens?.boolean ?? syntax.base.number,
@@ -39,7 +37,7 @@ const shellPalette = computed(() => {
   };
 });
 
-export function nativeShellScalarStyle(key: string, value: unknown): { color: string; backgroundColor?: string; isStatusBadge?: boolean } {
+function nativeShellScalarStyle(key: string, value: unknown): { color: string; backgroundColor?: string; isStatusBadge?: boolean } {
   const colors = shellPalette();
   const str = value === null ? 'null' : String(value);
   const lowerKey = key.toLowerCase();
@@ -68,49 +66,40 @@ function microCodeStyle(): TextStyle {
   return { fontFamily: base.fontFamily, fontSize: 11, lineHeight: 15 };
 }
 
-function matchesQuery(value: string, normalizedQuery: string): boolean {
-  if (!normalizedQuery) return false;
-  return value.toLowerCase().includes(normalizedQuery);
-}
-
-function jsonValueMatchesQuery(value: unknown, normalizedQuery: string): boolean {
-  if (!normalizedQuery) return true;
-  if (value === null || value === undefined) return 'null'.includes(normalizedQuery);
-  if (typeof value !== 'object') return String(value).toLowerCase().includes(normalizedQuery);
-  if (Array.isArray(value)) return value.some(item => jsonValueMatchesQuery(item, normalizedQuery));
-  return Object.entries(value as Record<string, unknown>).some(
-    ([key, child]) => key.toLowerCase().includes(normalizedQuery) || jsonValueMatchesQuery(child, normalizedQuery),
-  );
-}
-
 function resolveDefaultViewMode(parsed: ParsedShellOutput): InspectorViewMode {
   if (parsed.isJson) return parsed.isFlatObject ? 'fields' : 'tree';
   if (parsed.hasMixedJson) return 'events';
   return 'log';
 }
 
-export function NativeShellExitBadge(props: { code: number | null; showZero?: boolean; testID?: string }) {
+function NativeShellExitBadge(props: { code: number | null; showZero?: boolean; testID?: string }) {
   const visible = () => props.code !== null && (props.code !== 0 || props.showZero === true);
   const success = () => props.code === 0;
   return <If when={visible()}>
     <View
       testID={props.testID}
       accessibilityLabel={t('chat.toolPart.shell.exitCodeAria', { code: props.code ?? 0 })}
-      class="flex-row items-center gap-1 rounded-md px-1.5 py-0.5"
+      class={success() ? 'size-5 items-center justify-center rounded-md' : 'flex-row items-center gap-1 rounded-md px-1.5 py-0.5'}
       style={{
         flexShrink: 0,
         backgroundColor: success() ? shellPalette().successBg : shellPalette().errorBg,
       }}
     >
-      <If when={!success()}><Icon name="alert" size={11} color={shellPalette().error} /></If>
-      <Text class="font-medium" style={{ ...microCodeStyle(), color: success() ? shellPalette().success : shellPalette().error }}>
-        {t('chat.toolPart.shell.exitCode', { code: props.code ?? 0 })}
-      </Text>
+      <If when={success()} else={
+        <>
+          <Icon name="alert" size={11} color={shellPalette().error} />
+          <Text class="font-medium" style={{ ...microCodeStyle(), color: shellPalette().error }}>
+            {t('chat.toolPart.shell.exitCode', { code: props.code ?? 0 })}
+          </Text>
+        </>
+      }>
+        <Icon name="check" size={11} color={shellPalette().success} />
+      </If>
     </View>
   </If>;
 }
 
-export function NativeShellCommandCopy(props: { command: string; current: () => boolean; testID: string }) {
+function NativeShellCommandCopy(props: { command: string; current: () => boolean; testID: string }) {
   const copied = signal('');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let alive = true;
@@ -146,13 +135,11 @@ function NativeJsonTreeNode(props: {
   keyName?: string;
   value: unknown;
   depth: number;
-  normalizedQuery: () => string;
   expandedPaths: () => Record<string, boolean>;
   onTogglePath: (path: string, currentlyExpanded: boolean) => void;
 }) {
   const isObject = () => props.value !== null && typeof props.value === 'object';
   const isArray = () => Array.isArray(props.value);
-  const keyHit = () => props.keyName !== undefined && matchesQuery(props.keyName, props.normalizedQuery());
   const primitiveText = () => {
     const val = props.value;
     if (typeof val === 'string') return `"${val}"`;
@@ -167,11 +154,6 @@ function NativeJsonTreeNode(props: {
     if (typeof val === 'boolean') return colors.syntaxBoolean;
     return colors.syntaxNull;
   };
-  const primitiveHit = () => {
-    const val = props.value;
-    if (val === null || val === undefined) return matchesQuery('null', props.normalizedQuery());
-    return matchesQuery(String(val), props.normalizedQuery());
-  };
   const entries = computed<[string, unknown][]>(() => {
     const val = props.value;
     if (val === null || typeof val !== 'object') return [];
@@ -181,8 +163,7 @@ function NativeJsonTreeNode(props: {
   const expanded = () => {
     const explicit = props.expandedPaths()[props.path];
     if (explicit !== undefined) return explicit;
-    const query = props.normalizedQuery();
-    return props.depth < 1 || (Boolean(query) && jsonValueMatchesQuery(props.value, query));
+    return props.depth < 1;
   };
   const previewSummary = () => {
     const list = entries();
@@ -198,12 +179,12 @@ function NativeJsonTreeNode(props: {
   return <If when={isObject()} else={
     <View class="flex-row items-start gap-1.5 rounded px-1 py-0.5" style={{ paddingLeft: props.depth * 14 + 4 }}>
       <If when={props.keyName !== undefined}>
-        <Text style={{ ...codeTextStyle(), flexShrink: 0, color: shellPalette().syntaxProperty, backgroundColor: keyHit() ? shellPalette().matchBg : undefined }}>
+        <Text style={{ ...codeTextStyle(), flexShrink: 0, color: shellPalette().syntaxProperty }}>
           {props.keyName}:
         </Text>
       </If>
       <View selectable class="flex-1 min-w-0">
-        <Text style={{ ...codeTextStyle(), color: primitiveColor(), backgroundColor: primitiveHit() ? shellPalette().matchBg : undefined }}>
+        <Text style={{ ...codeTextStyle(), color: primitiveColor() }}>
           {primitiveText()}
         </Text>
       </View>
@@ -219,7 +200,7 @@ function NativeJsonTreeNode(props: {
       >
         <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={token('muted-foreground')} />
         <If when={props.keyName !== undefined}>
-          <Text style={{ ...codeTextStyle(), flexShrink: 0, color: shellPalette().syntaxProperty, backgroundColor: keyHit() ? shellPalette().matchBg : undefined }}>
+          <Text style={{ ...codeTextStyle(), flexShrink: 0, color: shellPalette().syntaxProperty }}>
             {props.keyName}:
           </Text>
         </If>
@@ -237,7 +218,6 @@ function NativeJsonTreeNode(props: {
               keyName={isArray() ? `[${childKey()}]` : childKey()}
               value={entry()[1]}
               depth={props.depth + 1}
-              normalizedQuery={props.normalizedQuery}
               expandedPaths={props.expandedPaths}
               onTogglePath={props.onTogglePath}
             />;
@@ -253,14 +233,8 @@ function NativeJsonTreeNode(props: {
 
 function NativeFlatFieldsView(props: {
   data: () => Record<string, unknown>;
-  normalizedQuery: () => string;
 }) {
-  const entries = computed(() => {
-    const all = Object.entries(props.data());
-    const q = props.normalizedQuery();
-    if (!q) return all;
-    return all.filter(([key, val]) => matchesQuery(key, q) || matchesQuery(String(val), q));
-  });
+  const entries = computed(() => Object.entries(props.data()));
   return <If when={entries().length > 0} else={
     <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>
   }>
@@ -270,19 +244,17 @@ function NativeFlatFieldsView(props: {
         const val = () => entry()[1];
         const display = () => val() === null ? 'null' : String(val());
         const semantic = () => nativeShellScalarStyle(key(), val());
-        const hitKey = () => matchesQuery(key(), props.normalizedQuery());
-        const hitVal = () => matchesQuery(display(), props.normalizedQuery());
         return <View
           class={index() > 0 ? 'flex-row items-center gap-2.5 border-t border-foreground/6 px-1.5 py-2' : 'flex-row items-center gap-2.5 px-1.5 py-2'}
         >
           <View style={{ width: 92, flexShrink: 0 }}>
-            <Text class="text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1, backgroundColor: hitKey() ? shellPalette().matchBg : undefined }}>
+            <Text class="text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1 }}>
               {key()}
             </Text>
           </View>
           <View selectable class="flex-1 min-w-0 flex-row items-center">
             <If when={semantic().isStatusBadge === true} else={
-              <Text style={{ ...codeTextStyle(), color: semantic().color, backgroundColor: hitVal() ? shellPalette().matchBg : undefined }}>
+              <Text style={{ ...codeTextStyle(), color: semantic().color }}>
                 {display()}
               </Text>
             }>
@@ -300,25 +272,15 @@ function NativeFlatFieldsView(props: {
 
 function NativeMixedEventsView(props: {
   segments: () => ShellMixedSegment[];
-  normalizedQuery: () => string;
   expandedPaths: () => Record<string, boolean>;
   onTogglePath: (path: string, currentlyExpanded: boolean) => void;
 }) {
-  const visibleItems = computed(() => {
-    const q = props.normalizedQuery();
-    const items: Array<{ id: string; index: number; segment: ShellMixedSegment; filteredText?: string }> = [];
-    props.segments().forEach((segment, index) => {
-      if (segment.type === 'text') {
-        const lines = segment.text.split('\n').filter(line => !q || matchesQuery(line, q));
-        if (lines.length > 0) items.push({ id: `text:${index}`, index, segment, filteredText: lines.join('\n') });
-        return;
-      }
-      if (!q || matchesQuery(segment.raw, q)) {
-        items.push({ id: `json:${index}`, index, segment });
-      }
-    });
-    return items;
-  });
+  const visibleItems = computed(() => props.segments().map((segment, index) => ({
+    id: segment.type === 'text' ? `text:${index}` : `json:${index}`,
+    index,
+    segment,
+    filteredText: segment.type === 'text' ? segment.text : undefined,
+  })));
 
   return <If when={visibleItems().length > 0} else={
     <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>
@@ -359,7 +321,6 @@ function NativeMixedEventsView(props: {
                   path={`${rowKey()}:$`}
                   value={jsonRecord()}
                   depth={0}
-                  normalizedQuery={props.normalizedQuery}
                   expandedPaths={props.expandedPaths}
                   onTogglePath={props.onTogglePath}
                 />
@@ -375,18 +336,12 @@ function NativeMixedEventsView(props: {
 function NativeLogLinesView(props: {
   body: () => string;
   onlyErrors: () => boolean;
-  normalizedQuery: () => string;
 }) {
   const filteredLines = computed(() => {
-    const q = props.normalizedQuery();
     const errOnly = props.onlyErrors();
     return props.body().split(/\r?\n/)
       .map((line, index) => ({ line, num: index + 1 }))
-      .filter(({ line }) => {
-        if (errOnly && !isShellErrorContextLine(line)) return false;
-        if (q && !matchesQuery(line, q)) return false;
-        return true;
-      });
+      .filter(({ line }) => !errOnly || isShellErrorContextLine(line));
   });
 
   return <If when={filteredLines().length > 0} else={
@@ -424,6 +379,7 @@ export type NativeShellOutputInspectorProps = {
   command: string;
   parsed: ParsedShellOutput;
   duration?: string;
+  error?: string;
   current: () => boolean;
   onOpenChange: (open: boolean) => void;
   onClosed: () => void;
@@ -431,7 +387,6 @@ export type NativeShellOutputInspectorProps = {
 
 export function NativeShellOutputInspector(props: NativeShellOutputInspectorProps) {
   const mode = signal<InspectorViewMode>(resolveDefaultViewMode(props.parsed));
-  const query = signal('');
   const onlyErrors = signal(false);
   const expandedPaths = signal<Record<string, boolean>>({});
   const copied = signal<'command' | 'output' | null>(null);
@@ -451,7 +406,6 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
     if (!props.open) {
       lastDefaultMode = next;
       mode.set(next);
-      query.set('');
       onlyErrors.set(false);
       expandedPaths.set({});
       copied.set(null);
@@ -468,8 +422,6 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
     }
   });
 
-  const normalizedQuery = () => query().trim().toLowerCase();
-  const hasQuery = computed(() => query().length > 0);
   const hasOutput = () => props.parsed.cleanBody.trim().length > 0;
   const hasCommand = () => props.command.trim().length > 0;
   const actionClass = 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
@@ -489,9 +441,6 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
       addView('raw');
     } else if (hasOutput() && props.parsed.errorLineCount > 0) {
       items.push({ id: 'only-errors', label: t('chat.toolPart.shell.onlyErrors', { count: props.parsed.errorLineCount }), checked: onlyErrors(), select: () => onlyErrors.set(!onlyErrors()) });
-    }
-    if (hasQuery() && mode() !== 'raw') {
-      items.push({ id: 'clear-search', label: t('chat.toolPart.shell.clearSearchAria'), select: () => query.set('') });
     }
     if (hasCommand()) {
       items.push({ id: 'copy-command', label: t(copied() === 'command' ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand'), select: () => { void copy('command'); } });
@@ -540,16 +489,14 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
       onOpenChange={event => props.onOpenChange(event.open)}
       onClose={props.onClosed}
     >
-      <View testID="tool-shell-inspector-header" class="flex-row shrink-0 items-center gap-1 px-4 pb-1">
+      <View testID="tool-shell-inspector-header" class="flex-row shrink-0 items-center gap-1.5 px-4 pb-1">
         <Icon name="terminal" size={16} color={token('muted-foreground')} />
-        <View class="flex-1 min-w-0">
-          <Text class="text-foreground font-medium" style={{ numberOfLines: 1 }}>{props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}</Text>
-          <If when={!!props.duration || props.parsed.exitCode !== null}>
-            <View class="flex-row items-center gap-1.5">
-              <If when={!!props.duration}><Text class="text-muted-foreground" style={microCodeStyle()}>{props.duration}</Text></If>
-              <NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />
-            </View>
+        <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+          <Text class="text-foreground font-medium" style={{ flexShrink: 1, numberOfLines: 1 }}>{props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}</Text>
+          <If when={!!props.duration}>
+            <Text class="text-muted-foreground" style={{ ...microCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}>{props.duration}</Text>
           </If>
+          <NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />
         </View>
         <If when={actions().length > 0}>
           {systemMenu ? <MenuButton testID={optionsID} class={actionClass} disabled={!props.current()}
@@ -577,45 +524,46 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
       </View>
       <If when={props.open}>
         <Scroll testID="tool-shell-inspector-scroll" class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">
-          <If when={hasOutput() && mode() !== 'raw'}>
-            <NativeSheetSearch
-              testID="tool-shell-inspector-search"
-              compact
-              value={query()}
-              placeholder={t('chat.toolPart.shell.searchPlaceholder')}
-              onChange={event => query.set(event.value)}
-            />
-          </If>
           <If when={hasCommand()}>
             <View testID="tool-shell-inspector-command" class="flex-row items-start gap-2 rounded-lg bg-foreground/4 px-3 py-2">
               <Text class="text-muted-foreground font-semibold" style={{ ...codeTextStyle(), flexShrink: 0 }}>$</Text>
               <View selectable class="flex-1 min-w-0">
                 <Text class="text-foreground" style={codeTextStyle()}>{props.command}</Text>
               </View>
+              <NativeShellCommandCopy testID="tool-shell-inspector-copy-command-inline" command={props.command} current={props.current} />
+            </View>
+          </If>
+
+          <If when={!!props.error}>
+            <View testID="tool-shell-inspector-error" class="rounded-xl px-3 py-2.5 flex-row items-start gap-2" style={{ backgroundColor: shellPalette().errorBg }}>
+              <View style={{ paddingTop: 2 }}><Icon name="alert" size={14} color={shellPalette().error} /></View>
+              <View selectable class="flex-1 min-w-0">
+                <Text style={{ ...nativeChatTextStyle('meta'), color: shellPalette().error }}>{props.error}</Text>
+              </View>
             </View>
           </If>
 
           <View class="min-w-0 rounded-xl bg-foreground/3 p-2">
             <If when={!hasOutput()}>
-              <View class="flex-row items-center justify-between py-2">
+              <View class="flex-row items-center justify-between px-1 py-2">
                 <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text>
               </View>
             </If>
 
             <If when={hasOutput() && props.parsed.isJson && mode() === 'fields' && props.parsed.isFlatObject}>
-              <NativeFlatFieldsView data={() => props.parsed.parsedJson as Record<string, unknown>} normalizedQuery={normalizedQuery} />
+              <NativeFlatFieldsView data={() => props.parsed.parsedJson as Record<string, unknown>} />
             </If>
 
             <If when={hasOutput() && props.parsed.isJson && mode() === 'tree'}>
               <View testID="tool-shell-inspector-view-tree" class="p-1">
                 <NativeJsonTreeNode path="$" value={props.parsed.parsedJson} depth={0}
-                  normalizedQuery={normalizedQuery} expandedPaths={expandedPaths} onTogglePath={togglePath} />
+                  expandedPaths={expandedPaths} onTogglePath={togglePath} />
               </View>
             </If>
 
             <If when={hasOutput() && props.parsed.hasMixedJson && mode() === 'events'}>
               <NativeMixedEventsView segments={() => props.parsed.mixedSegments}
-                normalizedQuery={normalizedQuery} expandedPaths={expandedPaths} onTogglePath={togglePath} />
+                expandedPaths={expandedPaths} onTogglePath={togglePath} />
             </If>
 
             <If when={hasOutput() && mode() === 'raw'}>
@@ -625,7 +573,7 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
             </If>
 
             <If when={hasOutput() && !props.parsed.isJson && !props.parsed.hasMixedJson && mode() === 'log'}>
-              <NativeLogLinesView body={() => props.parsed.cleanBody} onlyErrors={onlyErrors} normalizedQuery={normalizedQuery} />
+              <NativeLogLinesView body={() => props.parsed.cleanBody} onlyErrors={onlyErrors} />
             </If>
           </View>
         </Scroll>

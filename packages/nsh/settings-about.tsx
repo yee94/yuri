@@ -242,7 +242,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
             <Button testID="about-host-check" class="size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50"
               accessibilityLabel={t('settings.yuri.about.hostUpdate.title')} disabled={!lifetime.current() || !client.channel() || hostChecking() && !hostBusy()}
               onPress={() => { void checkHost(); }}>
-              <View class={(hostChecking() || hostBusy()) && !reduceMotion() ? 'animate-spin' : undefined}>
+              <View class={(hostChecking() || hostBusy()) && pageCurrent() && !reduceMotion() ? 'animate-spin' : undefined}>
                 <Icon name={hostChecking() || hostBusy() ? 'loader' : hostOffer() ? 'download' : 'refresh'} size={16} />
               </View>
             </Button>
@@ -258,7 +258,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
             <AboutAction testID="about-feedback" label={t('settings.yuri.about.actions.submitFeedback')} icon="question" onPress={() => { void openAboutLink(`${githubUrl}/issues/new`); }} />
           </SettingsTarget>
           <SettingsTarget id="about.check-updates" target={props.target} onReveal={navigation.reveal}>
-            <AboutAction testID={client.offer() ? 'about-client-apply' : 'about-client-check'} label={client.actionLabel()}
+            <AboutAction testID={client.offer() ? 'about-client-apply' : 'about-client-check'} label={client.actionLabel()} active={pageCurrent()}
               icon={client.phase() === 'checking' || client.phase() === 'downloading' || client.phase() === 'restarting' ? 'loader' : client.phase() === 'ready' ? 'refresh' : client.offer() ? 'download' : 'refresh'}
               disabled={client.phase() === 'checking' || client.phase() === 'restarting' || !pageCurrent()} onPress={() => { void client.pressUpdate(); }} />
           </SettingsTarget>

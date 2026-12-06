@@ -940,7 +940,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
         <Icon name="file-image" size={compact() ? 20 : 28} />
       </View>
     </If>
-    <If when={showLoading()}><NativeImageLoadingPlaceholder /></If>
+    <If when={showLoading()}><NativeImageLoadingPlaceholder active={stillActive()} /></If>
     <If when={viewer()}>
       <NativeImagePreview
         open={!closeRequested()}

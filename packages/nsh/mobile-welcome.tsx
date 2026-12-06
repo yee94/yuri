@@ -681,7 +681,7 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   }}
                   onPress={() => { void triggerScan(); }}
                 >
-                  <View class={c.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+                  <View class={c.isScanning() && props.active() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}>
                     <Icon name={c.isScanning() ? 'loader-4' : 'scan-2'} size={20} color={p().background} />
                   </View>
                   <Text style={{ color: p().background, fontSize: 17, fontWeight: '500' }}>
@@ -1394,7 +1394,7 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
                   }}
               onPress={() => { void triggerScan(); }}
             >
-              <View class={c.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+              <View class={c.isScanning() && visible() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}>
                 <Icon
                   name={c.isScanning() ? 'loader-4' : 'scan-2'}
                   size={20}
@@ -1698,7 +1698,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
             }}
             onPress={() => { void triggerScan(); }}
           >
-            <View class={c.isScanning() && !reduceMotion() ? 'animate-spin' : undefined}>
+            <View class={c.isScanning() && props.active() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}>
               <Icon name={c.isScanning() ? 'loader-4' : 'scan-2'} size={20} color={p().foreground} />
             </View>
             <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500' }}>

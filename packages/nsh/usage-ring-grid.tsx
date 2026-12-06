@@ -1,4 +1,4 @@
-import { colorScheme, Image, reduceMotion, Text, token, View } from 'nsh';
+import { colorScheme, Image, lifecycle, reduceMotion, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
@@ -28,6 +28,7 @@ export function UsageRingGrid(props: {
   isSectionRefreshing?: (section: UsageRingSection) => boolean;
   sectionRefreshLabel?: (section: UsageRingSection) => string;
   onRefreshSection?: (section: UsageRingSection) => void;
+  active?: boolean;
 }) {
   const sections = () => buildUsageRingSections(props.items, props.displayMode, props.maxRings ?? MOBILE_MAX_RINGS);
   const chatHeader = () => props.layout === 'chat-header';
@@ -64,7 +65,7 @@ export function UsageRingGrid(props: {
                         accessibilityLabel={props.sectionRefreshLabel?.(section()) ?? section().heading ?? ''}
                         onPress={() => props.onRefreshSection?.(section())}
                       >
-                        <View class={(props.isSectionRefreshing?.(section()) ?? false) && !reduceMotion() ? 'animate-spin' : undefined}>
+                        <View class={(props.isSectionRefreshing?.(section()) ?? false) && props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}>
                           <Icon name={(props.isSectionRefreshing?.(section()) ?? false) ? 'loader-4' : 'refresh'} size={12.5} color={token('muted-foreground')} />
                         </View>
                       </Button>

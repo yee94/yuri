@@ -259,7 +259,7 @@ export function NativeRemoteDesktopPage(props: {
           </View>
           <If when={!live()}><View testID="remote-desktop-status" class="absolute inset-0 p-6 gap-3 items-center justify-center" style={{ backgroundColor: '#000000', pointerEvents: 'box-none' }}>
             <If when={errorCode()} else={
-              <View role="progressbar" accessibilityLabel={t('remoteDesktop.connecting')} class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={22} color={white} /></View>
+              <View role="progressbar" accessibilityLabel={t('remoteDesktop.connecting')} class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={22} color={white} /></View>
             }>
               <Text class="text-base font-semibold text-center" style={{ color: white, maxWidth: 420 }}>{t(remoteDesktopMessageKey(errorCode()))}</Text>
               <If when={measurementFailed() || !['unsupported', 'runtime_changed'].includes(state().code ?? '')}>
