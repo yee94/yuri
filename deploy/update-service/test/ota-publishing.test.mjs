@@ -17,6 +17,61 @@ import { parse as parseYaml } from 'yaml';
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
+test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatible feeds', async (mode) => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const publish = workflow.jobs.release.steps.find(step => step.name === 'Publish signed channel and verify EdgeOne').run;
+  const otaOnly = mode === 'ota-only';
+  const nativeOnly = mode === 'native-only';
+  const old = { version: '0.4.0-beta.18' };
+  const installer = { version: '0.4.0-beta.19', platforms: { android: { url: 'https://example.com/yuri.apk' } } };
+  const current = nativeOnly ? installer : { ...installer, package: { build: 1118 } };
+  const currentSignature = nativeOnly ? 'installer' : 'package';
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-publish-'));
+  const feeds = path.join(directory, 'deploy/update-service/nsh-ota');
+  const runner = path.join(directory, 'runner');
+  const verified = path.join(directory, 'verified');
+  const writeManifest = async (folder, manifest, signature) => {
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'latest.json'), JSON.stringify(manifest));
+    await writeFile(path.join(folder, 'latest.json.sig'), signature);
+  };
+  try {
+    for (const feed of ['8/beta', '9/beta', '11/beta', '8/stable']) {
+      await writeManifest(path.join(feeds, feed), old, 'old');
+    }
+    await writeManifest(path.join(runner, 'nsh-release/manifest'), current, currentSignature);
+    if (mode === 'full') await writeManifest(path.join(runner, 'nsh-installers/manifest'), installer, 'installer');
+    await exec('bash', ['-c', `
+      git() { return 0; }
+      node() {
+        if [[ "$1" == */verify-ota-distribution.mjs ]]; then
+          printf '%s\n' "$2" >> "$VERIFIED"
+        fi
+      }
+      ${publish}
+    `], { cwd: directory, env: {
+      ...process.env, RUNNER_TEMP: runner, VERIFIED: verified, CHANNEL: 'beta', OTA_EPOCH: '10',
+      OTA_ORIGIN: 'https://example.com', YURI_NSH_RELEASE_BUILD: '1118', YURI_NSH_OTA_NATIVE_ONLY: nativeOnly ? '1' : '0',
+      YURI_NSH_RELEASE_VERSION: installer.version, OTA_ONLY: otaOnly ? '1' : '0',
+      RELEASE_TAG: mode === 'full' ? `v${installer.version}` : '',
+    } });
+    const olderManifest = otaOnly ? old : installer;
+    const olderSignature = otaOnly ? 'old' : 'installer';
+    for (const [feed, manifest, signature] of [
+      ['8/beta', olderManifest, olderSignature], ['9/beta', olderManifest, olderSignature],
+      ['10/beta', current, currentSignature], ['11/beta', old, 'old'], ['8/stable', old, 'old'],
+    ]) {
+      assert.deepEqual(JSON.parse(await readFile(path.join(feeds, feed, 'latest.json'), 'utf8')), manifest, feed);
+      assert.equal(await readFile(path.join(feeds, feed, 'latest.json.sig'), 'utf8'), signature, feed);
+    }
+    const checked = (await readFile(verified, 'utf8')).trim().split('\n').sort();
+    const expected = (otaOnly ? ['10'] : ['10', '8', '9']).map(epoch => `https://example.com/nsh-ota/${epoch}/beta`);
+    assert.deepEqual(checked, expected);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('every OTA publication requires complete local EdgeOne downloads, including same-version distribution repair', async () => {
   for (const [name, job] of [['release.yml', 'mobile-native-targets'], ['mobile-beta-ota.yml', 'deploy'], ['mobile-beta-rollout.yml', 'rollout']]) {
     const workflow = parseYaml(await readFile(path.join(root, '.github/workflows', name), 'utf8'));

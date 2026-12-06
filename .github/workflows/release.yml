@@ -649,7 +649,6 @@ jobs:
       build: ${{ fromJSON(needs.create-release.outputs.build_number) }}
       source_ref: ${{ needs.create-release.outputs.source_sha }}
       release_tag: v${{ needs.create-release.outputs.version }}
-      previous_epoch: ${{ needs.create-release.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_PREVIOUS_EPOCH || '' }}
     secrets: inherit
 
   ota-origin-check:

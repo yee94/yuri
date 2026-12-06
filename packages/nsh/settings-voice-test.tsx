@@ -78,7 +78,7 @@ function SettingsVoiceAsrTestDialog(props: {
           headerRight={<Button testID="settings-voice-asr-close" class={settingsActionCompact} onPress={close} accessibilityLabel={t('settings.common.actions.cancel')}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
            <Scroll class="flex-1" contentClass="p-5 gap-5 items-center" contentStyle={nativeDensity().pages.voiceTest}>
             <Text class="text-xs text-muted-foreground">{t('settings.voice.volcengine.testHelp')}</Text>
-            <Button testID="settings-voice-asr-primary" class="size-28 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 items-center justify-center disabled:opacity-40" disabled={props.blocked() || asrBusy() || state().asr === 'unsupported'} accessibilityLabel={t(voiceTestAsrAction(state()))} onPress={props.primary}>
+            <Button testID="settings-voice-asr-primary" class="size-28 rounded-full bg-secondary active:bg-accent items-center justify-center disabled:opacity-40" disabled={props.blocked() || asrBusy() || state().asr === 'unsupported'} accessibilityLabel={t(voiceTestAsrAction(state()))} onPress={props.primary}>
               <Icon name={asrBusy() || state().asr === 'failed' ? 'refresh' : state().asr === 'recording' ? 'stop' : 'mic'} size={48} />
             </Button>
             <Text class="text-sm text-muted-foreground">{t(voiceTestAsrAction(state()))}</Text>

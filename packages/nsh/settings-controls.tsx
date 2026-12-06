@@ -11,8 +11,10 @@ import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import type { Theme } from '../ui/src/types/theme';
 
-export const settingsAction = 'min-h-10 px-4 py-2 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
-export const settingsActionCompact = 'min-h-9 px-3.5 py-1.5 rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40 items-center justify-center';
+// Fixed iOS gray fill shared with the segmented track; the themed card color can equal `secondary`.
+const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';
+export const settingsAction = `min-h-10 px-4 py-2 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
+export const settingsActionCompact = `min-h-9 px-3.5 py-1.5 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved' }) {
   // In-page saves match the navigation bar's round Liquid Glass button on iOS 26; the bar supplies its own glass.
@@ -31,7 +33,7 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
 export function SettingsEditorSheetHeader(props: { title: string; onClose: () => void; closeDisabled?: boolean; closeTestID?: string; actions?: JSX.Element }) {
   return <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: 48 }}>
     <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
-      class="size-10 shrink-0 items-center justify-center rounded-full border border-foreground/12 bg-foreground/10 active:bg-foreground/20 disabled:opacity-40"><Icon name="close" size={20} /></Button>
+      class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
     <Text class="flex-1 min-w-0 text-center text-foreground font-semibold" style={{ numberOfLines: 1 }}>{props.title}</Text>
     <View class="min-w-10 flex-row justify-end items-center gap-1">{props.actions}</View>
   </View>;
