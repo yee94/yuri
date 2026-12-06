@@ -15,7 +15,7 @@ test('saved Host enablement never schedules destructive work without atomic serv
     expect(vi.getTimerCount()).toBe(0);
     await controller.save({ autoDeleteEnabled: true, autoDeleteAfterDays: 30, sessionRetentionAction: 'archive' });
     for (let index = 0; index < 100; index++) scheduler.update(true);
-    expect(controller.snapshot()).toMatchObject({ hostSynced: true, preferences: { autoDeleteEnabled: true }, admission: 'server-atomic-required', error: 'admission' });
+    expect(controller.snapshot()).toMatchObject({ hostSynced: true, preferences: { autoDeleteEnabled: true }, admission: 'server-atomic-required', error: '' });
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(7999);
     expect(host.call('retention.fixture.audit').catalogReads).toBe(0);

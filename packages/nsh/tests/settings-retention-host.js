@@ -4,7 +4,7 @@ export function createHost() {
   const row = (id, days, extra = {}) => ({ id, title: id, location: { directory }, time: { created: now - days * 86_400_000, updated: now - days * 86_400_000 }, ...extra });
   const rows = new Map([
     ...Array.from({ length: 505 }, (_, index) => row(`recent-${index}`, 1 + index / 1000)),
-    row('expired-a', 60), row('expired-b', 61), row('shared', 70, { share: { url: 'https://example.invalid/shared' } }),
+    row('expired-a', 60), row('expired-b', 61, { title: undefined }), row('shared', 70, { share: { url: 'https://example.invalid/shared' } }),
     row('system', 90, { metadata: { yuri: { assistant: { assistantID: 'fixture-bot' } } } }),
     row('child', 80, { parentID: 'recent-0' }),
   ].map(value => [value.id, value]));

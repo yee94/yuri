@@ -10,6 +10,11 @@ function RetentionFixture() {
   const active = signal(true), audit = signal('');
   const controller = createNativeRetentionOwner({
     scope: 'retention-synthetic-host', current: () => true, active, protectedIDs: () => new Set(), autoRun: false, now: () => 200 * 86_400_000,
+    send: async (path, method = 'GET', body) => {
+      const response = await native<{ status: number; body: unknown }>('runtime.request', { path, method, ...(body === undefined ? {} : { body }) });
+      if (response.status >= 400) throw Object.assign(new Error('Synthetic retention request failed'), { status: response.status });
+      return response.body;
+    },
     storage: {
       getItem: key => native<string | null>('retention.fixture.storage', { key }),
       setItem: async (key, value) => { await native('retention.fixture.storage', { key, value }); },

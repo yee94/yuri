@@ -53,7 +53,13 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
     if (!controller.snapshot().ready) await controller.load();
     if (operation.current() && props.active && controller.snapshot().ready) await controller.scan();
   }
-  effect(() => { const active = props.active; untracked(() => { if (active) void refresh(); else controller.cancel(); }); });
+  effect(() => {
+    const active = props.active;
+    untracked(() => {
+      if (!active) controller.cancel();
+      else if (!controller.snapshot().ready) void controller.load();
+    });
+  });
   const disabled = () => !props.active || state().busy || confirming();
   const controlsDisabled = () => disabled() || !state().ready;
   const admissionBlocked = () => state().admission === 'server-atomic-required';
@@ -133,7 +139,8 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
     <If when={state().ready && !state().hostSynced}><Text testID="retention-unsynced" class="text-sm text-muted-foreground">{t('settings.yuri.sessionRetention.state.unsynced')}</Text></If>
     <SettingsTarget id="sessions.retention-cleanup" target={props.target} onReveal={props.onReveal}>
       <View testID="retention-count">
-        <SettingsField layout="stacked" label={t('settings.yuri.sessionRetention.manualCleanup.title')} description={countText()} descriptionPlacement="outside">
+        <SettingsField layout="stacked" label={t('settings.yuri.sessionRetention.manualCleanup.title')} description={countText()} descriptionPlacement="outside"
+          footer={<If when={state().ready && admissionBlocked()}><Text class="text-sm text-muted-foreground">{t('settings.yuri.sessionRetention.error.admission')}</Text></If>}>
           <View class="flex-row flex-wrap justify-end gap-2">
             <Button testID="retention-refresh" class={settingsAction} disabled={disabled() || dirty()} onPress={() => { void refresh(); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.sessionRetention.actions.scan')}</Text></Button>
             <Button testID="retention-run" class={settingsAction} disabled={controlsDisabled() || dirty() || state().count === null || admissionBlocked()} onPress={() => { void run(); }}><Text class="text-sm font-medium text-foreground">{t(state().busy ? 'settings.yuri.sessionRetention.actions.cleaningUp' : 'settings.yuri.sessionRetention.actions.runCleanupNow')}</Text></Button>

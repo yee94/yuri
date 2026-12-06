@@ -354,4 +354,36 @@ describe('Settings constructor-captured request migration', () => {
     expect(page.calls.filter(call => call.method === 'PUT').every(call => runtimeScope.sameRuntimeScope(call.scope, page.scope()))).toBe(true);
     page.dispose();
   });
+
+  it('opening Retention loads preferences; only Refresh candidates reads the catalog and reports genuine failures', async () => {
+    const page = productionPages();
+    const { createNativeRetentionOwner, SettingsSessionRetentionSection } = page.evaluate<typeof import('./settings-retention')>('settings-retention.tsx');
+    let catalogUnavailable = false;
+    page.respond(async ({ path }) => {
+      if (path === '/api/config/settings') return {};
+      if (path === '/api/session?limit=500') {
+        if (catalogUnavailable) throw new Error('catalog unavailable');
+        return { data: [], cursor: {} };
+      }
+      if (path === '/api/session/active') return { data: {} };
+      throw new Error('Unexpected request: ' + path);
+    });
+    const controller = createNativeRetentionOwner({ scope: 'settings-entry', current: () => true, active: () => true, protectedIDs: () => new Set() });
+    await flush();
+    SettingsSessionRetentionSection({ controller, active: true });
+    await flush();
+    expect(page.calls.map(call => call.path)).toEqual(['/api/config/settings']);
+    expect(controller.snapshot()).toMatchObject({ ready: true, error: '', count: null });
+
+    const refresh = page.button('settings.yuri.sessionRetention.actions.scan');
+    refresh(); await flush();
+    expect(page.calls.slice(1).map(call => call.path)).toEqual(['/api/session?limit=500', '/api/session/active']);
+    expect(controller.snapshot()).toMatchObject({ error: '', count: 0, admission: 'server-atomic-required' });
+
+    catalogUnavailable = true;
+    refresh(); await flush();
+    expect(controller.snapshot()).toMatchObject({ error: 'catalog', count: null });
+    expect(page.calls.every(call => call.method === 'GET')).toBe(true);
+    page.dispose();
+  });
 });

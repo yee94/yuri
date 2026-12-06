@@ -9,12 +9,13 @@ export const retentionObject = (value: unknown): ObjectValue => {
   return object;
 };
 const nested = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
-export type RetentionSession = { id: string; directory: string; title: string; parentID?: string; metadata: ObjectValue; time: { created?: number; updated?: number; archived?: number }; share?: unknown };
+export type RetentionSession = { id: string; directory: string; title?: string; parentID?: string; metadata: ObjectValue; time: { created?: number; updated?: number; archived?: number }; share?: unknown };
 export type RetentionAction = 'archive' | 'delete';
 export function retentionSession(value: unknown): RetentionSession {
   const item = retentionObject(value), location = nested(item.location), time = retentionObject(item.time);
   const directory = location.directory ?? item.directory;
-  if (typeof item.id !== 'string' || !item.id.trim() || typeof directory !== 'string' || !directory.trim() || typeof item.title !== 'string') throw new Error('invalid-session');
+  if (typeof item.id !== 'string' || !item.id.trim() || typeof directory !== 'string' || !directory.trim()) throw new Error('invalid-session');
+  if (item.title !== undefined && typeof item.title !== 'string') throw new Error('invalid-session');
   if (item.parentID != null && typeof item.parentID !== 'string') throw new Error('invalid-session');
   for (const key of ['created', 'updated', 'archived']) if (time[key] != null && (typeof time[key] !== 'number' || !Number.isFinite(time[key]) || Number(time[key]) < 0)) throw new Error('invalid-session');
   if (item.metadata != null) retentionObject(item.metadata);
