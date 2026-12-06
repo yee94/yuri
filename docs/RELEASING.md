@@ -110,7 +110,7 @@ VERSION=1.15.8
 
 使用 `nsh-beta/vX.Y.Z-beta.N`，先在 `main` 提交匹配的根版本和 CHANGELOG，再推送该标签。此入口和完整发布共用 `Release` 工作流的构建号序列及生产 OTA 锁，只调用 `Yuri NSH OTA` 构建签名包、归档并发布 EdgeOne Beta 清单。清单携带本版更新说明，并沿用当前代际的原生安装入口。现有 `mobile-beta/v*` 仍用于桌面与 Capacitor WebView OTA。
 
-标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。仅 OTA 发布只更新当前壳代际。原生桥、能力或 SDK 变更用完整 `v*`，先为新壳提高 Beta 代际。完整发布为新壳发布签名包，并同步同渠道所有已发布旧壳的安装入口，让旧客户端直接升级到这次的原生版本。已有发布的重试沿用原标签及构建号。
+标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。仅 OTA 发布只更新当前壳代际。原生桥、能力或 SDK 变更用完整 `v*`，且**必须在推送 `v*` 标签之前**把 GitHub Actions 仓库变量升级到新代际（Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新 `YURI_NSH_OTA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_EPOCH` 和 `YURI_NSH_OTA_SHELL_FINGERPRINT`），以便原生安装包内嵌新代际且 `create-release` 的 NSH 壳指纹前置校验通过。完整发布为新壳发布签名包，并同步同渠道所有已发布旧壳的安装入口，让旧客户端直接升级到这次的原生版本。已有发布的重试沿用原标签及构建号。
 
 ### 明确不发布 OTA
 

@@ -373,3 +373,70 @@ test('publishing and rollout retain both majors, channels and referenced bundles
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('full release fails fast in create-release when NSH shell fingerprint mismatches repository variables', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
+  const steps = workflow.jobs['create-release'].steps;
+  const checkIndex = steps.findIndex(step => step.name === 'Validate NSH OTA shell fingerprint');
+  const createIndex = steps.findIndex(step => step.name === 'Create GitHub Release');
+  assert.ok(checkIndex >= 0 && checkIndex < createIndex, 'shell fingerprint gate must run before creating a release or building installers');
+
+  const step = steps[checkIndex];
+  assert.match(step.if, /!inputs\.dry_run && !inputs\.skip_ota/);
+  assert.match(step.if, /nsh_android_required/);
+  assert.match(step.env.OTA_EPOCH, /vars\.YURI_NSH_OTA_BETA_EPOCH/);
+  assert.match(step.env.OTA_EPOCH, /vars\.YURI_NSH_OTA_EPOCH/);
+  assert.match(step.env.EXPECTED_FINGERPRINT, /vars\.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT/);
+  assert.match(step.env.EXPECTED_FINGERPRINT, /vars\.YURI_NSH_OTA_SHELL_FINGERPRINT/);
+
+  const actual = (await exec(process.execPath, ['packages/nsh/scripts/ota-shell-fingerprint.mjs'], { cwd: root })).stdout.trim();
+  const runCheck = (env) => exec('bash', ['-c', step.run], { cwd: root, env: { ...process.env, ...env } });
+
+  const ok = await runCheck({
+    CHANNEL: 'beta',
+    OTA_EPOCH: '12',
+    EXPECTED_FINGERPRINT: actual,
+    USE_BETA_VARS: 'true',
+  });
+  assert.match(ok.stdout, new RegExp(`verified for channel 'beta' \\(epoch 12\\): ${actual}`));
+
+  await assert.rejects(
+    () => runCheck({
+      CHANNEL: 'beta',
+      OTA_EPOCH: '11',
+      EXPECTED_FINGERPRINT: '0'.repeat(64),
+      USE_BETA_VARS: 'true',
+    }),
+    (error) => {
+      assert.match(error.stderr, /YURI_NSH_OTA_BETA_PREVIOUS_EPOCH --body 11/);
+      assert.match(error.stderr, /YURI_NSH_OTA_BETA_EPOCH --body 12/);
+      assert.match(error.stderr, new RegExp(`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT --body ${actual}`));
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => runCheck({
+      CHANNEL: 'stable',
+      OTA_EPOCH: '1',
+      EXPECTED_FINGERPRINT: '0'.repeat(64),
+      USE_BETA_VARS: 'false',
+    }),
+    (error) => {
+      assert.match(error.stderr, /YURI_NSH_OTA_PREVIOUS_EPOCH --body 1/);
+      assert.match(error.stderr, /YURI_NSH_OTA_EPOCH --body 2/);
+      assert.match(error.stderr, new RegExp(`YURI_NSH_OTA_SHELL_FINGERPRINT --body ${actual}`));
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => runCheck({
+      CHANNEL: 'beta',
+      OTA_EPOCH: '',
+      EXPECTED_FINGERPRINT: actual,
+      USE_BETA_VARS: 'true',
+    }),
+    /Invalid NSH OTA epoch/,
+  );
+});

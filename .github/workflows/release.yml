@@ -194,6 +194,45 @@ jobs:
           fs.writeFileSync('artifacts/release-notes.md', content + '\n');
           NODE
 
+      - name: Validate NSH OTA shell fingerprint
+        if: ${{ !inputs.dry_run && !inputs.skip_ota && (steps.recovery.outputs.nsh_android_required || 'true') == 'true' }}
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.get_version.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+          OTA_EPOCH: ${{ (steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH }}
+          EXPECTED_FINGERPRINT: ${{ (steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_EPOCH && vars.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT) || ((steps.get_version.outputs.is_prerelease != 'true' || !vars.YURI_NSH_OTA_BETA_EPOCH) && vars.YURI_NSH_OTA_SHELL_FINGERPRINT) || '' }}
+          USE_BETA_VARS: ${{ steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_EPOCH != '' }}
+        run: |
+          set -euo pipefail
+          actual=$(node packages/nsh/scripts/ota-shell-fingerprint.mjs)
+          if [[ ! "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid NSH OTA epoch for channel '$CHANNEL': '$OTA_EPOCH'" >&2
+            exit 1
+          fi
+          if [[ -z "$EXPECTED_FINGERPRINT" || "$actual" != "$EXPECTED_FINGERPRINT" ]]; then
+            next_epoch=$((OTA_EPOCH + 1))
+            if [[ "$USE_BETA_VARS" == "true" ]]; then
+              epoch_var="YURI_NSH_OTA_BETA_EPOCH"
+              prev_var="YURI_NSH_OTA_BETA_PREVIOUS_EPOCH"
+              fp_var="YURI_NSH_OTA_BETA_SHELL_FINGERPRINT"
+            else
+              epoch_var="YURI_NSH_OTA_EPOCH"
+              prev_var="YURI_NSH_OTA_PREVIOUS_EPOCH"
+              fp_var="YURI_NSH_OTA_SHELL_FINGERPRINT"
+            fi
+            {
+              echo "NSH native shell fingerprint mismatch for channel '$CHANNEL' (epoch $OTA_EPOCH)."
+              echo "  Expected ($fp_var): ${EXPECTED_FINGERPRINT:-<unset>}"
+              echo "  Actual:   $actual"
+              echo "Update GitHub Actions variables before tagging a native shell release:"
+              echo "  gh variable set $prev_var --body $OTA_EPOCH"
+              echo "  gh variable set $epoch_var --body $next_epoch"
+              echo "  gh variable set $fp_var --body $actual"
+            } >&2
+            exit 1
+          fi
+          echo "NSH OTA shell fingerprint verified for channel '$CHANNEL' (epoch $OTA_EPOCH): $actual"
+
       - name: Create GitHub Release
         if: inputs.resume_run_id == ''
         id: create_release
