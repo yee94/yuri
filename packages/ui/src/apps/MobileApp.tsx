@@ -25,6 +25,7 @@ import { YuriLogo } from '@/components/ui/YuriLogo';
 import { MobileConnectionWelcome } from './MobileConnectionWelcome';
 import { UsageRingGrid } from '@/components/sections/usage/UsageRingGrid';
 import { SortableUsageItem, SortableUsageList, UsageProviderLogo } from '@/components/sections/usage/SortableUsageCards';
+import { MagpieQuotaRefreshButton, useMagpieQuotaRefreshAction } from '@/components/sections/usage/MagpieQuotaRefreshButton';
 import { MobileGlobalSearchHost } from '@/mobile/MobileGlobalSearchHost';
 import { MobileHtmlPreviewSheet as UnscopedMobileHtmlPreviewSheet } from '@/mobile/MobileHtmlPreviewSheet';
 import { SelectedProjectHostBoundary } from '@/contexts/SelectedProjectHostBoundary';
@@ -61,6 +62,12 @@ import { isIPadApp } from '@/lib/platform';
 import { resolveProjectForDirectory, resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { formatWindowLabel, isUnlimitedOnly, quotaProviders } from '@/lib/quota';
 import { tagWindowsWithAccount } from '@/lib/quota/accountGroups';
+import {
+  hasMultipleAccountSections,
+  isMagpieTargetRefreshing,
+  resolveMagpieAccountTargetForWindows,
+  resolveMagpieRefreshTarget,
+} from '@/lib/quota/magpieRefresh';
 import { getDisplayModelName } from '@/lib/quota/model-families';
 import { getRuntimeApiBaseUrl, subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { sessionEvents } from '@/lib/sessionEvents';
@@ -73,7 +80,7 @@ import { useMcpConfigStore, type McpDraft } from '@/stores/useMcpConfigStore';
 import { mcpConfigsQueryOptions, mcpStatusQueryOptions } from '@/queries/mcpQueries';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
-import type { QuotaProviderId, UsageWindow } from '@/types';
+import type { ProviderResult, QuotaProviderId, UsageWindow } from '@/types';
 import { useUIStore, type TimeFormatPreference } from '@/stores/useUIStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { useSelectionStore } from '@/sync/selection-store';
@@ -1362,6 +1369,7 @@ type MobileUsageLimitRow = {
 type MobileUsageProviderGroup = {
   providerId: QuotaProviderId;
   providerName: string;
+  result?: ProviderResult;
   rows: MobileUsageLimitRow[];
   status: string | null;
 };
@@ -1551,6 +1559,7 @@ const MobileUsageLimits: React.FC<{
   timeFormatPreference: TimeFormatPreference;
 }> = ({ groups, displayMode, isLoading, timeFormatPreference }) => {
   const { t } = useI18n();
+  const { refreshingMagpieKeys, refreshItem } = useMagpieQuotaRefreshAction();
   const modeLabel = displayMode === 'remaining' ? t('header.services.remaining') : t('header.services.used');
 
   if (groups.length === 0) return null;
@@ -1572,7 +1581,10 @@ const MobileUsageLimits: React.FC<{
 
       <div className="space-y-1.5">
         <SortableUsageList ids={groups.map((group) => group.providerId)}>
-        {groups.map((group) => (
+        {groups.map((group) => {
+          const multiAccount = hasMultipleAccountSections(group.rows.map((row) => row.window));
+          const cardRefreshTarget = !multiAccount && group.result ? resolveMagpieRefreshTarget(group.result) : null;
+          return (
           <SortableUsageItem key={group.providerId} id={group.providerId} className="min-w-0 rounded-xl bg-[var(--surface-muted)] p-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="size-4 shrink-0" />
@@ -1583,6 +1595,16 @@ const MobileUsageLimits: React.FC<{
                 <span className="min-w-0 max-w-[60%] truncate typography-micro text-muted-foreground">
                   {group.status}
                 </span>
+              ) : null}
+              {cardRefreshTarget ? (
+                <MagpieQuotaRefreshButton
+                  size="card"
+                  label={t('usageInsights.actions.refreshProvider', { provider: group.providerName })}
+                  refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, cardRefreshTarget)}
+                  onRefresh={() => {
+                    void refreshItem(cardRefreshTarget);
+                  }}
+                />
               ) : null}
             </div>
             {group.rows.length > 0 ? (
@@ -1597,13 +1619,31 @@ const MobileUsageLimits: React.FC<{
                 }))}
                 displayMode={displayMode}
                 timeFormatPreference={timeFormatPreference}
+                renderSectionAction={multiAccount && group.result ? (section) => {
+                  const resolved = resolveMagpieAccountTargetForWindows(
+                    group.result,
+                    section.items.map((item) => item.window),
+                  );
+                  if (!resolved) return null;
+                  return (
+                    <MagpieQuotaRefreshButton
+                      size="account"
+                      label={t('usageInsights.actions.refreshAccount', { account: resolved.label })}
+                      refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, resolved.target)}
+                      onRefresh={() => {
+                        void refreshItem(resolved.target);
+                      }}
+                    />
+                  );
+                } : undefined}
               />
             ) : null}
             {group.status && group.rows.length > 0 ? (
               <div className="mt-1.5 truncate typography-micro text-muted-foreground" title={group.status}>{group.status}</div>
             ) : null}
           </SortableUsageItem>
-        ))}
+          );
+        })}
         </SortableUsageList>
       </div>
     </div>
@@ -1849,6 +1889,7 @@ const MobileSessionMetadataButton = React.memo(function MobileSessionMetadataBut
         return {
           providerId: providerMeta.id,
           providerName: providerMeta.name,
+          result,
           rows,
           status,
         };

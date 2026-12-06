@@ -3,8 +3,9 @@ import type { ProviderResult, QuotaProviderId } from '@/types';
 import type { HostRuntimeEntry } from '@/lib/remote-projects/registry';
 import { captureProjectScope } from '@/lib/api/project-scope';
 import { QUOTA_PROVIDERS } from '@/lib/quota';
-import { isProviderResult } from '@/lib/queryRuntime';
+import { isProviderResult, queryClient } from '@/lib/queryRuntime';
 import type { MagpieSource } from '@/lib/quota/magpieQueries';
+import { mergeMagpieRefreshResult, type MagpieRefreshTarget } from '@/lib/quota/magpieRefresh';
 
 const options = <T>(entry: HostRuntimeEntry, resource: string, load: (signal: AbortSignal) => Promise<T>) => queryOptions({
   queryKey: [...entry.queryScope, 'mobile-session-metadata', resource],
@@ -65,4 +66,37 @@ export function remoteMobileMagpieOptions(entry: HostRuntimeEntry) {
     }
     return data.sources.flatMap((source) => source.results);
   });
+}
+
+export async function refreshRemoteMobileMagpieQuota(
+  entry: HostRuntimeEntry,
+  target: MagpieRefreshTarget,
+): Promise<ProviderResult | null> {
+  const scope = captureProjectScope(entry);
+  const body = await scope.json<{ sourceId?: unknown; result?: unknown }>('/api/quota/magpie/refresh', {
+    method: 'POST',
+    query: { directory: entry.location.directory },
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceId: target.sourceId,
+      provider: target.provider,
+      ...(target.user ? { user: target.user } : {}),
+    }),
+  });
+  if (body.sourceId !== target.sourceId) throw new Error('Invalid Magpie quota refresh response');
+  if (body.result === null || body.result === undefined) return null;
+  if (
+    !isProviderResult(body.result)
+    || body.result.source !== 'magpie'
+    || body.result.sourceId !== target.sourceId
+    || !body.result.providerId.startsWith(`magpie:${target.sourceId}:`)
+  ) {
+    throw new Error('Invalid Magpie quota refresh response');
+  }
+  const refreshed = body.result;
+  queryClient.setQueryData<ProviderResult[]>(
+    remoteMobileMagpieOptions(entry).queryKey,
+    (previous) => mergeMagpieRefreshResult(previous ?? [], refreshed, target),
+  );
+  return refreshed;
 }

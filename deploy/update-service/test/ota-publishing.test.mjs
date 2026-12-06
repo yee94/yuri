@@ -17,6 +17,52 @@ import { parse as parseYaml } from 'yaml';
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
+test('NSH OTA-only derives the installer version separately from the active package version', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-ota-version-'));
+  const installerUrl = 'https://github.com/yee94/yuri/releases/download/v0.4.0-beta.19/YuriNative-0.4.0-beta.19-android.apk';
+  const run = async (manifestVersion, releaseVersion) => {
+    await writeFile(path.join(directory, 'previous.json'), JSON.stringify({
+      version: manifestVersion, package: { version: '0.4.0-beta.20', build: 1119 },
+      platforms: { android: { url: installerUrl } },
+    }));
+    return exec('bash', ['-c', `
+      git() {
+        if [[ "$1" == show ]]; then
+          case "$2" in
+            */last-build) printf '1119\\n' ;;
+            */latest.json) cat "$RUNNER_TEMP/previous.json" ;;
+          esac
+        fi
+      }
+      gh() { return 1; }
+      node() {
+        if [[ "$1" == packages/nsh/scripts/build-ota-release.mjs ]]; then
+          printf '%s\\n' "\${YURI_NSH_OTA_INSTALLER_VERSION:-}" "$YURI_NSH_ANDROID_INSTALL_URL"
+        else
+          command node "$@"
+        fi
+      }
+      ${build}
+    `], { cwd: root, env: {
+      ...process.env, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '10', OTA_ONLY: '1',
+      OTA_ORIGIN: 'https://example.com', RELEASE_TAG: '', YURI_NSH_OTA_NATIVE_ONLY: '0',
+      YURI_NSH_RELEASE_BUILD: '1120', YURI_NSH_RELEASE_VERSION: releaseVersion,
+      MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
+    } });
+  };
+  try {
+    const fromLegacy = await run('0.4.0-beta.20', '0.4.0-beta.21');
+    assert.equal(fromLegacy.stdout.trim(), `0.4.0-beta.19\n${installerUrl}`);
+    const fromSeparated = await run('0.4.0-beta.19', '0.4.0-beta.21');
+    assert.equal(fromSeparated.stdout, fromLegacy.stdout);
+    await assert.rejects(() => run('0.4.0-beta.19', '0.4.0-beta.20'), /must advance the active version/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatible feeds', async (mode) => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
   const publish = workflow.jobs.release.steps.find(step => step.name === 'Publish signed channel and verify EdgeOne').run;

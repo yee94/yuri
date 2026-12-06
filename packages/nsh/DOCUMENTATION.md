@@ -558,7 +558,7 @@ Android 与 iOS 的有意差异：
 | 模块 | 职责 |
 | --- | --- |
 | `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。每次打开弹层时按会话目录请求 Host 刷新 Magpie 用量，同一在途刷新合并处理。刷新期间显示进度并保留已有账号和用量。部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
-| `usage-insights-core.ts` / `usage-insights.tsx` | 「用量与套餐」位于「切换实例」下方，视觉 1:1 沿用 `docs/mockups/usage-insights.eficy` 与 `usage-insights.css` 移动端 WebView 的专用色板、边框、圆角、分段胶囊、双轨刻度条与节奏标签（有意不走共享语义主题 token）。`createUsageInsightsController` 持有用量统计和套餐额度；套餐卡片沿用 `usageProviderOrder`，宽屏双列摆放，手机单列，卡内按账号分组并以双列显示额度刻度、时间轨和重置时间。进入额度页会清除当前实例的未读黄点，成功恢复额度后再次偏低才会为同一套餐重新提醒。刷新失败保留上一份快照。 |
+| `usage-insights-core.ts` / `usage-insights.tsx` | 「用量与套餐」位于「切换实例」下方，视觉 1:1 沿用 `docs/mockups/usage-insights.eficy` 与 `usage-insights.css` 移动端 WebView 的专用色板、边框、圆角、分段胶囊、双轨刻度条与节奏标签（有意不走共享语义主题 token）。`createUsageInsightsController` 持有用量统计和套餐额度；套餐卡片沿用 `usageProviderOrder`，宽屏双列摆放，手机单列，卡内按账号分组并以双列显示额度刻度、时间轨和重置时间。套餐页复用用量设置里的供应商和模型显示规则，筛选计数和未读黄点也基于可见卡片。缓存随额度存储显示偏好，旧缓存等 Host 设置回读后再展示。进入额度页会清除当前实例的未读黄点，成功恢复额度后再次偏低才会为同一套餐重新提醒。右上角刷新按钮只读取额度及其设置，复用同一在途请求。刷新失败保留上一份快照。 |
 | `chat-models-helpers.ts` | 在保留三导入隔离的前提下，通过 `pickerModels` 过滤已屏蔽的 `'opencode'`（保留 `'opencode-go'`），并对齐 `liftSelectedProvider`、`rankPickerSearchEntries` 与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
 | `projects-worktree-branches.ts` / `projects-worktree-form.ts` | 复用共享 `rankBranchesForQuery`，补齐多词、子序列缩写、`currentBranch` 与 `branchRecency` 排序 |
 | `transcript-search.ts` / `transcript-search-bar.tsx` | 对话内搜索（`chat-header.tsx` 菜单 `search` 与 `mod+f`/`escape` 快捷键）：按时间顺序遍历已加载消息、保持倒序 `<List>` `scrollToIndex` 行映射、聚焦高亮与循环上下条导航 |

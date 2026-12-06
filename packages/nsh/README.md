@@ -90,7 +90,7 @@ bun run --cwd packages/nsh android:build
 
 Beta 先升级壳时，用 `YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` 配置新代际。新壳读取带签名包的清单，旧壳读取只带安装链接的清单。稳定版继续读取通用代际配置。
 
-兼容现有 Beta 壳的改动可通过 `nsh-beta/vX.Y.Z-beta.N` 只发 NSH OTA。iOS 和 Android 客户端只有在签名包构建号高于当前运行的构建号时才显示 OTA。同一次完整发布的 APK 和签名包构建号相同，安装 APK 后已经包含本次更新。标签和版本准备见[发布手册](../../docs/RELEASING.md#仅-nsh-beta-ota)。
+兼容现有 Beta 壳的改动可通过 `nsh-beta/vX.Y.Z-beta.N` 只发 NSH OTA。签名清单的 `version` 对应原生安装入口，`package.version` 和 `package.build` 对应 OTA 包。iOS 和 Android 客户端只有在签名包构建号高于当前运行的构建号时才显示 OTA。同一次完整发布的 APK 和签名包构建号相同，安装 APK 后已经包含本次更新。标签和版本准备见[发布手册](../../docs/RELEASING.md#仅-nsh-beta-ota)。
 
 发布产物是 GitHub prerelease 下的签名 `.nshpkg`。EdgeOne 校验大小和 SHA-256 后提供静态下载及 Range 续传，客户端使用安装包中固定的公钥验证清单和包签名。发布共享现有 `mobile-ota-production` 串行锁。
 

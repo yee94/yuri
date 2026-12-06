@@ -6,6 +6,7 @@ import { headerQuotaReset, type HeaderQuotaSnapshot } from './chat-header-quota'
 import { HeaderProviderLogo } from './chat-header-provider-logo';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
+import { SettingsErrorToast } from './settings-controls';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { UsageRingGrid } from './usage-ring-grid';
 
@@ -17,12 +18,19 @@ const { formatWindowLabel, isUnlimitedOnly } = createUsageQuotaHelpers({
     ...options, hour12: preference === 'auto' ? options.hour12 : preference === '12h',
   }),
 });
-export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active: boolean; onRefresh: () => Promise<void> }) {
+
+export function ChatSessionUsage(props: {
+  snapshot: HeaderQuotaSnapshot;
+  active: boolean;
+  onRefresh: () => Promise<void>;
+  onRefreshMagpieItem?: (refreshKey: string) => Promise<boolean>;
+}) {
   const snapshot = () => props.snapshot;
   const manualRefresh = signal(false);
   const showProgress = () => snapshot().loading && (!snapshot().loaded || manualRefresh());
   const groups = computed(() => snapshot().groups.filter(group => !(group.error && !group.rows.length) && !isUnlimitedOnly(group.rows.map(row => row.window))));
   const failed = () => snapshot().errors.length > 0 || snapshot().groups.some(group => !!group.error);
+  const refreshingKeys = () => snapshot().refreshingKeys ?? [];
   const reset = (window: UsageWindow) => headerQuotaReset(window, snapshot().timeFormat, Date.now(), intlLocale(), (count, unit) =>
     t('sessions.scheduledTasks.dialog.relativeTime.inDuration', { duration: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit, unitDisplay: 'long' }).format(count) }));
 
@@ -42,18 +50,51 @@ export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active:
     <If when={snapshot().loaded && !groups().length}>
       <Text class="pb-2 text-xs text-muted-foreground">{t(failed() ? 'settings.providers.quota.loadFailed' : 'header.services.noRateLimits')}</Text>
     </If>
-    <Each of={groups()} key={group => group.id}>{group => <View class="py-2.5 gap-2">
-      <View class="flex-row items-center gap-3">
-        <HeaderProviderLogo providerID={group().id} />
-        <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{group().name}</Text>
-        <If when={!group().rows.length}><Text class="text-xs text-muted-foreground" style={{ maxWidth: '60%' }}>{t('header.services.noRateLimitsReported')}</Text></If>
-      </View>
-      <If when={group().rows.length > 0}>
-        <UsageRingGrid layout="chat-header" testIDPrefix={`chat-quota-${group().id}`} displayMode={snapshot().displayMode}
-          items={group().rows.map(row => ({ ...row, label: formatWindowLabel(row.label), stale: row.stale || !!group().error,
-            accountError: row.accountError ? t('common.unavailable') : undefined }))}
-          formatReset={reset} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('chat.questionDelegate.stale')} />
-      </If>
-    </View>}</Each>
+    <Each of={groups()} key={group => group.id}>{group => {
+      const multiAccount = () => group().rows.some(row => !!row.accountHeading);
+      const cardRefreshKey = () => (!multiAccount() && props.onRefreshMagpieItem ? group().refreshKey ?? null : null);
+      const cardBusy = () => {
+        const key = cardRefreshKey();
+        return !!key && refreshingKeys().includes(key);
+      };
+      return <View class="py-2.5 gap-2">
+        <View class="flex-row items-center gap-3">
+          <HeaderProviderLogo providerID={group().id} />
+          <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{group().name}</Text>
+          <If when={!group().rows.length}><Text class="text-xs text-muted-foreground" style={{ maxWidth: '60%' }}>{t('header.services.noRateLimitsReported')}</Text></If>
+          <If when={!!cardRefreshKey()}>
+            <Button
+              testID={`chat-quota-refresh-${group().id}`}
+              class="items-center justify-center rounded-full active:bg-accent disabled:opacity-45"
+              style={{ width: 28, height: 28, flexShrink: 0 }}
+              disabled={!props.active || cardBusy()}
+              accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: group().name })}
+              onPress={() => {
+                const key = cardRefreshKey();
+                if (key) void props.onRefreshMagpieItem?.(key);
+              }}
+            >
+              <View class={cardBusy() && !reduceMotion() ? 'animate-spin' : undefined}>
+                <Icon name={cardBusy() ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} />
+              </View>
+            </Button>
+          </If>
+        </View>
+        <If when={group().rows.length > 0}>
+          <UsageRingGrid layout="chat-header" testIDPrefix={`chat-quota-${group().id}`} displayMode={snapshot().displayMode}
+            items={group().rows.map(row => ({ ...row, label: formatWindowLabel(row.label), stale: row.stale || !!group().error,
+              accountError: row.accountError ? t('common.unavailable') : undefined }))}
+            formatReset={reset} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('chat.questionDelegate.stale')}
+            canRefreshSection={multiAccount() && props.onRefreshMagpieItem ? section => !!section.refreshKey : undefined}
+            isSectionRefreshing={section => !!section.refreshKey && (refreshingKeys().includes(section.refreshKey) || (!!group().refreshKey && refreshingKeys().includes(group().refreshKey!)))}
+            sectionRefreshLabel={section => t('usageInsights.actions.refreshAccount', { account: section.heading || group().name })}
+            onRefreshSection={multiAccount() && props.onRefreshMagpieItem ? section => {
+              if (props.active && section.refreshKey) void props.onRefreshMagpieItem?.(section.refreshKey);
+            } : undefined}
+          />
+        </If>
+      </View>;
+    }}</Each>
+    <SettingsErrorToast testID="chat-quota-item-error" title={snapshot().itemError} />
   </View>;
 }

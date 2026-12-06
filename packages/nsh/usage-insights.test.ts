@@ -10,13 +10,16 @@ import {
   formatInsightsCompact,
   formatInsightsCompactOrbCurrency,
   formatInsightsCurrency,
+  magpieRefreshKey,
   orderQuotaCards,
   publishUsageHeroSummary,
   readCachedUsageHeroSummary,
+  resolveMagpieRefreshTarget,
   resolveUsageDisplayCurrency,
   resolveUsageOrbTone,
   summarizeSeriesShares,
   summarizeUsageHero,
+  type UsageQuotaSnapshot,
 } from './usage-insights-core';
 import { usageResult, usageWindow } from './settings-usage-fixture-data';
 
@@ -103,8 +106,8 @@ describe('NSH usage-insights core & Settings entry', () => {
   it('uses the saved header order and preserves account boundaries and low quota indicators', () => {
     const results: ProviderResult[] = [
       {
-        providerId: 'openai',
-        providerName: 'OpenAI',
+        providerId: 'codex',
+        providerName: 'Codex',
         ok: true,
         configured: true,
         fetchedAt: 1,
@@ -134,11 +137,68 @@ describe('NSH usage-insights core & Settings entry', () => {
       providerId: 'magpie:host:claude', source: 'magpie',
       usage: { windows: { flattened: usageWindow() }, accounts: [account, { ...account, id: 'second', name: 'Second' }] },
     }));
-    const cards = orderQuotaCards(results, ['openai', 'magpie:host:claude', 'claude']);
-    expect(cards.map((card) => card.id)).toEqual(['openai', 'magpie:host:claude', 'claude']);
+    const cards = orderQuotaCards(results, { usageProviderOrder: ['codex', 'magpie:host:claude', 'claude'] });
+    expect(cards.map((card) => card.id)).toEqual(['codex', 'magpie:host:claude', 'claude']);
     expect(cards.map((card) => card.hasLowQuota)).toEqual([false, true, true]);
     expect(cards[1].rows.map((row) => [row.name, row.windows[0][0]])).toEqual([['First', '5h'], ['Second', '5h']]);
-    expect(orderQuotaCards(results, undefined).map((card) => card.id)).toEqual(['claude', 'magpie:host:claude', 'openai']);
+    expect(orderQuotaCards(results, {}).map((card) => card.id)).toEqual(['claude', 'codex', 'magpie:host:claude']);
+  });
+
+  it('applies Settings visibility to cached and refreshed quota cards, models and low quota alerts', async () => {
+    const window = usageWindow({ remainingPercent: 8, usedPercent: 92 });
+    const claude = usageResult({ providerId: 'claude', usage: { windows: { '5h': window } } });
+    const google = usageResult({ providerId: 'google', usage: {
+      windows: { daily: usageWindow({ remainingPercent: 60 }) },
+      models: { shown: { windows: { daily: window } }, hidden: { windows: { daily: window } } },
+    } });
+    const magpie = usageResult({ providerId: 'magpie:host:claude', source: 'magpie', sourceId: 'host', usage: claude.usage });
+    let settings = { usageDropdownProviders: ['google'], magpieHiddenProviders: [magpie.providerId], usageSelectedModels: { google: ['shown'] } };
+    let quota: UsageQuotaSnapshot = { results: [claude, google, magpie], preferences: settings };
+    const cache = {
+      readAnalytics: () => null, writeAnalytics: () => {},
+      readQuota: () => quota,
+      writeQuota: (snapshot: UsageQuotaSnapshot) => { quota = snapshot; },
+    };
+    const send = vi.fn(async (path: string) => {
+      if (path.startsWith('/api/usage/analytics')) return makeAnalytics();
+      if (path === '/api/config/settings') return settings;
+      if (path.startsWith('/api/quota/magpie')) return { sources: [{ id: 'host', identified: true, results: [magpie] }] };
+      if (path === '/api/quota/claude') return claude;
+      if (path === '/api/quota/google') return google;
+      return usageResult({ providerId: path.split('/').at(-1) as ProviderResult['providerId'], configured: false });
+    });
+    const controller = createUsageInsightsController({ send, current: () => true, cache, directory: '/fixture' });
+    const cardIds = () => controller.state().quotaCards.map(card => card.id);
+    expect(cardIds()).toEqual(['google']);
+    expect(controller.state().quotaCards[0].models.map(([id]) => id)).toEqual(['shown']);
+    controller.setActive(true);
+    await controller.refreshQuota();
+    expect(cardIds()).toEqual(['google']);
+    expect(controller.state().hasUnreadLowQuota).toBe(false);
+    expect(quota.results).toContain(claude);
+
+    settings = { usageDropdownProviders: ['google', 'claude'], magpieHiddenProviders: [], usageSelectedModels: { google: [] } };
+    send.mockClear();
+    const refresh = controller.refreshQuota();
+    expect(controller.state().usage.refreshing).toBe(true);
+    expect(cardIds()).toEqual(['google']);
+    await Promise.all([refresh, controller.refreshQuota()]);
+    expect(send.mock.calls.filter(([path]) => path === '/api/config/settings')).toHaveLength(1);
+    expect(send.mock.calls.map(([path]) => path).filter(path => path.startsWith('/api/quota/magpie'))).toEqual(['/api/quota/magpie?refresh=1&directory=%2Ffixture']);
+    expect(send.mock.calls.some(([path]) => path.startsWith('/api/usage/analytics'))).toBe(false);
+    expect(cardIds()).toEqual(['claude', 'google', magpie.providerId]);
+    expect(controller.state().quotaCards.find(card => card.id === 'google')?.models).toEqual([]);
+    expect(controller.state().hasUnreadLowQuota).toBe(true);
+    expect(controller.state().usage.refreshing).toBe(false);
+    controller.dispose();
+
+    quota = { ...quota, preferences: null };
+    const legacy = createUsageInsightsController({ send, current: () => true, cache });
+    expect(legacy.state().quotaCards).toEqual([]);
+    legacy.setActive(true);
+    await legacy.refreshQuota();
+    expect(legacy.state().quotaCards.map(card => card.id)).toEqual(['claude', 'google', magpie.providerId]);
+    legacy.dispose();
   });
 
   it('clears the unread dot on viewing Limits, keeps it read on reopen, and rearms after recovery', async () => {
@@ -252,12 +312,15 @@ describe('NSH usage-insights core & Settings entry', () => {
 
   it('paints the remembered analytics and quota first, then revalidates without a loading state', async () => {
     const analytics = new Map<string, UsageAnalyticsResponse>();
-    let quota: ProviderResult[] | null = [usageResult({ providerId: 'claude', usage: { windows: { '5h': usageWindow({ remainingPercent: 60 }) } } })];
+    let quota: UsageQuotaSnapshot | null = {
+      results: [usageResult({ providerId: 'claude', usage: { windows: { '5h': usageWindow({ remainingPercent: 60 }) } } })],
+      preferences: {},
+    };
     const cache = {
       readAnalytics: (key: string) => analytics.get(key) ?? null,
       writeAnalytics: (key: string, value: UsageAnalyticsResponse) => { analytics.set(key, value); },
       readQuota: () => quota,
-      writeQuota: (results: ProviderResult[]) => { quota = results; },
+      writeQuota: (snapshot: UsageQuotaSnapshot) => { quota = snapshot; },
     };
     const key = (range: '7d' | '30d') => buildUsageAnalyticsRequestPath({ range, groupBy: 'provider', provider: null, model: null, project: null, tzOffsetMinutes: 0 });
     analytics.set(key('7d'), makeAnalytics(3));
@@ -358,5 +421,115 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(resolveUsageOrbTone(440, true)).toBe('warm');
     expect(resolveUsageOrbTone(650, true)).toBe('peak');
     expect(resolveUsageOrbTone(1_800, true)).toBe('peak');
+  });
+
+  it('refreshes a single Magpie account on demand without refreshing siblings, handles failures and Host switches', async () => {
+    const aliceOld = usageWindow({ usedPercent: 75, remainingPercent: 25 });
+    const bobOld = usageWindow({ usedPercent: 30, remainingPercent: 70 });
+    const agyInitial = usageResult({
+      providerId: 'magpie:gw:agy-tui',
+      providerName: 'Antigravity (agy TUI) · Magpie',
+      source: 'magpie',
+      sourceId: 'gw',
+      upstreamProviderId: 'agy-tui',
+      fetchedAt: 100,
+      usage: {
+        windows: { 'Alice · 5h': aliceOld, 'Bob · 5h': bobOld },
+        accounts: [
+          { id: 'alice-id', name: 'Alice', user: 'alice@example.com', plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: 100, stale: true, manualRefresh: true, windows: { '0:5h': aliceOld } },
+          { id: 'bob-id', name: 'Bob', user: 'bob@example.com', plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: 100, stale: false, windows: { '0:5h': bobOld } },
+        ],
+      },
+    });
+    const codexInitial = usageResult({
+      providerId: 'magpie:gw:codex',
+      providerName: 'Codex · Magpie',
+      source: 'magpie',
+      sourceId: 'gw',
+      upstreamProviderId: 'codex',
+      usage: { windows: { '5h': usageWindow({ usedPercent: 10, remainingPercent: 90 }) } },
+    });
+
+    expect(resolveMagpieRefreshTarget(agyInitial, { user: '', manualRefresh: true })).toBeNull();
+    expect(resolveMagpieRefreshTarget(agyInitial, agyInitial.usage!.accounts![1])).toBeNull();
+    expect(resolveMagpieRefreshTarget(codexInitial)).toBeNull();
+    const aliceTarget = resolveMagpieRefreshTarget(agyInitial, agyInitial.usage!.accounts![0])!;
+    expect(aliceTarget).toEqual({ sourceId: 'gw', provider: 'agy-tui', user: 'alice@example.com' });
+
+    let releaseRefresh!: () => void;
+    let failNext = false;
+    const send = vi.fn(async (reqPath: string, method = 'GET', body?: unknown) => {
+      if (reqPath.startsWith('/api/usage/analytics')) return makeAnalytics();
+      if (reqPath === '/api/config/settings') return {};
+      if (reqPath === '/api/quota/magpie/refresh' && method === 'POST') {
+        await new Promise<void>((resolve) => { releaseRefresh = resolve; });
+        if (failNext) throw new Error('Magpie is unavailable');
+        const payload = body as { sourceId: string; provider: string; user?: string; directory?: string };
+        const freshWindow = usageWindow({ usedPercent: 18, remainingPercent: 82 });
+        return {
+          sourceId: payload.sourceId,
+          provider: payload.provider,
+          user: payload.user ?? '',
+          result: {
+            ...agyInitial,
+            fetchedAt: 250,
+            usage: {
+              windows: { 'Alice · 5h': freshWindow },
+              accounts: [
+                { id: 'alice-id', name: 'Alice', user: 'alice@example.com', plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: 250, stale: false, windows: { '0:5h': freshWindow } },
+              ],
+            },
+          },
+        };
+      }
+      if (reqPath.startsWith('/api/quota/magpie')) {
+        return { sources: [{ id: 'gw', identified: true, results: [agyInitial, codexInitial] }] };
+      }
+      return usageResult({ providerId: reqPath.split('/').at(-1) as ProviderResult['providerId'], configured: false });
+    });
+
+    const controller = createUsageInsightsController({ send, current: () => true, directory: '/fixture' });
+    controller.setActive(true);
+    await controller.refreshQuota();
+    send.mockClear();
+
+    const firstFlight = controller.refreshMagpieItem(aliceTarget);
+    expect(controller.state().usage.refreshingItems[magpieRefreshKey(aliceTarget)]).toBe(true);
+    // Deduplicates duplicate clicks for the same account while in flight.
+    const dupFlight = controller.refreshMagpieItem(aliceTarget);
+    await vi.waitFor(() => expect(releaseRefresh).toBeTypeOf('function'));
+    releaseRefresh();
+    const [ok1, ok2] = await Promise.all([firstFlight, dupFlight]);
+    expect([ok1, ok2]).toEqual([true, true]);
+    expect(send.mock.calls).toEqual([
+      ['/api/quota/magpie/refresh', 'POST', { sourceId: 'gw', provider: 'agy-tui', user: 'alice@example.com', directory: '/fixture' }],
+    ]);
+    expect(controller.state().usage.refreshingItems[magpieRefreshKey(aliceTarget)]).toBeUndefined();
+    const agyCard = controller.state().quotaCards.find((card) => card.id === 'magpie:gw:agy-tui');
+    expect(agyCard?.rows).toHaveLength(2);
+    expect(agyCard?.rows[0].stale).toBe(false);
+    expect(agyCard?.rows[0].windows[0][1].remainingPercent).toBe(82);
+    expect(agyCard?.rows[1].windows[0][1].remainingPercent).toBe(70);
+    expect(controller.state().quotaCards.some((card) => card.id === 'magpie:gw:codex')).toBe(true);
+
+    // Failed single-item refresh preserves existing card and account data.
+    failNext = true;
+    releaseRefresh = undefined as unknown as () => void;
+    const failedFlight = controller.refreshMagpieItem(aliceTarget);
+    await vi.waitFor(() => expect(releaseRefresh).toBeTypeOf('function'));
+    releaseRefresh();
+    expect(await failedFlight).toBe(false);
+    expect(controller.state().quotaCards.find((card) => card.id === 'magpie:gw:agy-tui')?.rows[0].windows[0][1].remainingPercent).toBe(82);
+
+    // Host lane replacement fences late single-item completions and clears refreshing state.
+    failNext = false;
+    releaseRefresh = undefined as unknown as () => void;
+    const fencedFlight = controller.refreshMagpieItem(aliceTarget);
+    await vi.waitFor(() => expect(releaseRefresh).toBeTypeOf('function'));
+    controller.replaceLane(null);
+    expect(controller.state().usage.refreshingItems).toEqual({});
+    releaseRefresh();
+    expect(await fencedFlight).toBe(false);
+    controller.dispose();
   });
 });

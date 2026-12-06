@@ -125,7 +125,7 @@ export function ChatSessionInfoSheet(props: {
         assigned = lane;
         children.set([]); worktree.set(null); remoteActive.set(null);
         childrenState.set('loading'); worktreeLoading.set(true); quota.set(emptyQuota);
-        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, read: lane.request,
+        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, read: lane.request, write: lane.request,
           current: authorized, changed: value => quota.set(value) }) : undefined;
       }
     });
@@ -244,7 +244,8 @@ export function ChatSessionInfoSheet(props: {
         <InfoRow testID="chat-info-context" icon="pie-chart" label={t('contextUsage.aria.label')} value={contextUsage()} detail={contextDetail()} />
       </View>
       <ChatSessionUsage snapshot={quota()} active={interactiveNow()}
-        onRefresh={() => interactiveNow() ? quotas?.refresh(true) ?? Promise.resolve() : Promise.resolve()} />
+        onRefresh={() => interactiveNow() ? quotas?.refresh(true) ?? Promise.resolve() : Promise.resolve()}
+        onRefreshMagpieItem={target => interactiveNow() ? quotas?.refreshMagpieItem(target) ?? Promise.resolve(false) : Promise.resolve(false)} />
     </Scroll>
   </NativeSheet>;
 }

@@ -506,4 +506,84 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
     expect(third?.querySelector(meter)).toBeNull();
     expect(container!.textContent).not.toContain('Flattened window');
   });
+
+  it('exposes per-account refresh buttons for multi-account Magpie cards and triggers only that account refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refreshMagpieItem = vi.fn(async () => true);
+    const baseWindow = {
+      label: '5h',
+      usedPercent: 40,
+      remainingPercent: 60,
+      windowSeconds: null,
+      resetAfterSeconds: null,
+      resetAt: null,
+      resetAtFormatted: null,
+      resetAfterFormatted: null,
+    };
+    const account = { plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: null, stale: false };
+    useUIStore.setState({ usageInsightsView: 'limits' });
+    useQuotaStore.setState({
+      refreshMagpieItem,
+      results: [{
+        providerId: 'magpie:gw:agy-tui',
+        providerName: 'Antigravity (agy TUI) · Magpie',
+        source: 'magpie',
+        sourceId: 'gw',
+        upstreamProviderId: 'agy-tui',
+        configured: true,
+        ok: true,
+        fetchedAt: 100,
+        usage: {
+          windows: {},
+          accounts: [
+            { ...account, id: 'a1', name: 'Alice', user: 'alice@example.com', manualRefresh: true, windows: { '0:5h': baseWindow } },
+            { ...account, id: 'a2', name: 'Bob', user: 'bob@example.com', manualRefresh: true, windows: { '0:5h': baseWindow } },
+          ],
+        },
+      }, {
+        providerId: 'magpie:gw:cursor',
+        providerName: 'Cursor · Magpie',
+        source: 'magpie',
+        sourceId: 'gw',
+        upstreamProviderId: 'cursor',
+        configured: true,
+        ok: true,
+        fetchedAt: 100,
+        usage: {
+          windows: {},
+          accounts: [
+            { ...account, id: 'c1', name: 'AutoUser', user: 'auto@example.com', windows: { '0:5h': baseWindow } },
+          ],
+        },
+      }],
+    });
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <UsageInsightsView />
+          </QueryClientProvider>
+        </I18nProvider>,
+      );
+    });
+
+    const aliceBtn = container!.querySelector('button[aria-label="Refresh Alice"]') as HTMLButtonElement | null;
+    const bobBtn = container!.querySelector('button[aria-label="Refresh Bob"]') as HTMLButtonElement | null;
+    expect(aliceBtn).not.toBeNull();
+    expect(bobBtn).not.toBeNull();
+    expect(container!.querySelector('button[aria-label="Refresh Antigravity (agy TUI) · Magpie"]')).toBeNull();
+    expect(container!.querySelector('button[aria-label="Refresh Cursor · Magpie"]')).toBeNull();
+    expect(container!.querySelector('button[aria-label="Refresh AutoUser"]')).toBeNull();
+
+    await act(async () => {
+      aliceBtn!.click();
+    });
+    expect(refreshMagpieItem).toHaveBeenCalledTimes(1);
+    expect(refreshMagpieItem).toHaveBeenCalledWith({
+      sourceId: 'gw',
+      provider: 'agy-tui',
+      user: 'alice@example.com',
+    });
+  });
 });

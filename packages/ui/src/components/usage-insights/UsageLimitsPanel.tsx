@@ -14,6 +14,12 @@ import {
   quotaProviders,
 } from '@/lib/quota';
 import { orderQuotaProviders } from '@/lib/quota/providers';
+import {
+  magpieRefreshKey,
+  resolveMagpieRefreshTarget,
+  type MagpieRefreshTarget,
+} from '@/lib/quota/magpieRefresh';
+import { formatCompactQuotaValueLabel } from '@/lib/quota/compactValueLabel';
 import { formatTimeForPreference } from '@/lib/timeFormat';
 import { useQuotaStore } from '@/stores/useQuotaStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -132,16 +138,16 @@ function QuotaWindow({
 
       {shownPercent === null ? (
         <div className="us-qw-balance">
-          <b>{win.valueLabel ?? '—'}</b>
+          <b title={win.valueLabel ?? undefined}>{win.valueLabel ? formatCompactQuotaValueLabel(win.valueLabel) : '—'}</b>
         </div>
       ) : (
         <>
           <div className="us-qw-num">
             <b><AnimatedNumber value={shownPercent} format={(n) => String(Math.round(n))} /></b>
             <i>%</i>
-            <small>
+            <small title={win.valueLabel ?? undefined}>
               {displayMode === 'remaining' ? t('usageInsights.limits.leftShort') : t('usageInsights.limits.usedShort')}
-              {win.valueLabel ? ` · ${win.valueLabel}` : ''}
+              {win.valueLabel ? ` · ${formatCompactQuotaValueLabel(win.valueLabel)}` : ''}
             </small>
           </div>
           <div className="us-dual-track">
@@ -235,9 +241,12 @@ export function UsageLimitsPanel({
   const providerOrder = useQuotaStore((state) => state.providerOrder);
   const isLoading = useQuotaStore((state) => state.isLoading);
   const error = useQuotaStore((state) => state.error);
+  const magpieError = useQuotaStore((state) => state.magpieError);
+  const isRefreshingMagpieItem = useQuotaStore((state) => state.isRefreshingMagpieItem);
   const displayMode = useQuotaStore((state) => state.displayMode);
   const setDisplayMode = useQuotaStore((state) => state.setDisplayMode);
   const fetchAllQuotas = useQuotaStore((state) => state.fetchAllQuotas);
+  const refreshMagpieItem = useQuotaStore((state) => state.refreshMagpieItem);
   const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
 
   const [filter, setFilter] = React.useState<LimitsFilter>('all');
@@ -246,6 +255,23 @@ export function UsageLimitsPanel({
   const toggleExpanded = useEvent((providerId: string) => {
     setExpandedProviders((prev) => ({ ...prev, [providerId]: !prev[providerId] }));
   });
+
+  const handleRefreshMagpieItem = useEvent((target: MagpieRefreshTarget) => {
+    void refreshMagpieItem(target);
+  });
+
+  const isTargetRefreshing = (target: MagpieRefreshTarget | null): boolean => {
+    if (!target) return false;
+    const exact = magpieRefreshKey(target);
+    if (isRefreshingMagpieItem[exact]) return true;
+    const card = magpieRefreshKey({ sourceId: target.sourceId, provider: target.provider, user: '' });
+    if (isRefreshingMagpieItem[card]) return true;
+    if (!target.user) {
+      const prefix = `${target.sourceId}\0${target.provider}\0`;
+      return Object.keys(isRefreshingMagpieItem).some((key) => key.startsWith(prefix));
+    }
+    return false;
+  };
 
   const cards = React.useMemo<QuotaProviderCard[]>(() => {
     const order = [...providerOrder, ...quotaProviders(results).map((provider) => provider.id)];
@@ -349,9 +375,9 @@ export function UsageLimitsPanel({
         </div>
       </div>
 
-      {error ? (
+      {error || magpieError ? (
         <div className="us-alert" role="alert">
-          <span>{error}</span>
+          <span>{error || magpieError}</span>
           <button type="button" onClick={() => void fetchAllQuotas()}>{t('usageInsights.actions.retry')}</button>
         </div>
       ) : null}
@@ -388,6 +414,12 @@ export function UsageLimitsPanel({
             const updatedText = result.fetchedAt
               ? formatTimeForPreference(result.fetchedAt, timeFormatPreference, { fallback: '' })
               : '';
+            const cardRefreshTarget = resolveMagpieRefreshTarget(result);
+            const hasRefreshableAccounts = isMagpie
+              && accounts.length > 1
+              && accounts.some(({ account }) => Boolean(resolveMagpieRefreshTarget(result, account)));
+            const showCardRefresh = Boolean(cardRefreshTarget) && !hasRefreshableAccounts;
+            const cardRefreshing = showCardRefresh && isTargetRefreshing(cardRefreshTarget);
 
             return (
               <section
@@ -429,6 +461,18 @@ export function UsageLimitsPanel({
                         ) : null}
                       </div>
                     </div>
+                    {showCardRefresh && cardRefreshTarget ? (
+                      <button
+                        type="button"
+                        className="us-qc-refresh-btn"
+                        disabled={cardRefreshing}
+                        aria-label={t('usageInsights.actions.refreshProvider', { provider: result.providerName })}
+                        title={t('usageInsights.actions.refreshProvider', { provider: result.providerName })}
+                        onClick={() => handleRefreshMagpieItem(cardRefreshTarget)}
+                      >
+                        <Icon name="refresh" className={`size-3.5${cardRefreshing ? ' us-spin' : ''}`} />
+                      </button>
+                    ) : null}
                   </div>
 
                   {accounts.length > 0 ? (
@@ -436,6 +480,10 @@ export function UsageLimitsPanel({
                       {accounts.map(({ account, windows }, accountIndex) => {
                         const name = account.name || account.user || account.id;
                         const user = account.user && account.user !== name ? account.user : null;
+                        const accountRefreshTarget = hasRefreshableAccounts
+                          ? resolveMagpieRefreshTarget(result, account)
+                          : null;
+                        const accountRefreshing = isTargetRefreshing(accountRefreshTarget);
                         return (
                           <section
                             key={`${account.id}:${accountIndex}`}
@@ -449,6 +497,18 @@ export function UsageLimitsPanel({
                                 <span className="us-plan-badge is-mini">{account.plan}</span>
                               ) : null}
                               {account.stale ? <span>{t('settings.usage.magpie.cached')}</span> : null}
+                              {accountRefreshTarget ? (
+                                <button
+                                  type="button"
+                                  className="us-qc-refresh-btn is-compact"
+                                  disabled={accountRefreshing}
+                                  aria-label={t('usageInsights.actions.refreshAccount', { account: name })}
+                                  title={t('usageInsights.actions.refreshAccount', { account: name })}
+                                  onClick={() => handleRefreshMagpieItem(accountRefreshTarget)}
+                                >
+                                  <Icon name="refresh" className={`size-3${accountRefreshing ? ' us-spin' : ''}`} />
+                                </button>
+                              ) : null}
                             </div>
                             {account.error ? (
                               <div className="us-qc-error">{t('usageInsights.limits.fetchFailed')}</div>

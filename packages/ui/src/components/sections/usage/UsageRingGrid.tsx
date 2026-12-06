@@ -32,6 +32,7 @@ interface UsageRingGridProps {
   layout?: 'desktop' | 'mobile';
   showPace?: boolean;
   className?: string;
+  renderSectionAction?: (section: { heading: string; items: ReadonlyArray<UsageRingItem> }) => React.ReactNode;
 }
 
 // Magpie's tray dial: 34px, a 3px ring, neutral until a window is nearly spent.
@@ -221,6 +222,7 @@ export const UsageRingGrid: React.FC<UsageRingGridProps> = ({
   layout = 'desktop',
   showPace = false,
   className,
+  renderSectionAction,
 }) => {
   const { t, locale } = useI18n();
   const sections = splitByAccount(items);
@@ -261,7 +263,10 @@ export const UsageRingGrid: React.FC<UsageRingGridProps> = ({
           >
             <div className="min-w-0 space-y-1.5">
               {section.heading ? (
-                <div className="truncate text-xs text-foreground" title={section.heading}>{section.heading}</div>
+                <div className="flex min-w-0 items-center gap-1">
+                  <div className="min-w-0 truncate text-xs text-foreground" title={section.heading}>{section.heading}</div>
+                  {renderSectionAction?.({ heading: section.heading, items: section.items })}
+                </div>
               ) : null}
               {reset || paced ? (
                 <div className="text-[0.7rem] leading-snug tabular-nums text-muted-foreground">

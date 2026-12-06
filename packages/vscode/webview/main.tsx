@@ -1205,6 +1205,22 @@ const handleLocalApiRequest = async (input: RequestInfo | URL, url: URL, init: R
     }
   }
 
+  if (pathname === '/api/quota/magpie/refresh' && method === 'POST') {
+    try {
+      const body = await extractJsonBody(input, init, method);
+      const data = await sendBridgeMessage('api:quota:magpie:refresh', {
+        directory: typeof body?.directory === 'string' ? body.directory : (url.searchParams.get('directory') || undefined),
+        sourceId: typeof body?.sourceId === 'string' ? body.sourceId : '',
+        provider: typeof body?.provider === 'string' ? body.provider : '',
+        user: typeof body?.user === 'string' ? body.user : '',
+      });
+      return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to refresh Magpie quota';
+      return new Response(JSON.stringify({ error: message }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+    }
+  }
+
   if (pathname === '/api/quota/providers') {
     try {
       const data = await sendBridgeMessage('api:quota:providers');

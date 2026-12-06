@@ -141,17 +141,23 @@ jobs:
           if [[ "$OTA_ONLY" == 1 ]]; then
             manifest="$RUNNER_TEMP/current-nsh-beta.json"
             git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/beta/latest.json" > "$manifest"
-            node --input-type=module - "$manifest" <<'NODE'
+            YURI_NSH_OTA_INSTALLER_VERSION=$(node --input-type=module - "$manifest" <<'NODE'
           import { readFileSync } from 'node:fs';
-          import { compareReleaseVersions } from './deploy/update-service/lib/semver.js';
+          import { compareReleaseVersions, parseReleaseVersion } from './deploy/update-service/lib/semver.js';
           const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-          const versionOrder = compareReleaseVersions(process.env.YURI_NSH_RELEASE_VERSION, manifest.version);
+          const versionOrder = compareReleaseVersions(process.env.YURI_NSH_RELEASE_VERSION, manifest.package?.version ?? manifest.version);
           const sameBuild = manifest.package?.build === Number(process.env.YURI_NSH_RELEASE_BUILD);
           if (!(versionOrder > 0 || (versionOrder === 0 && sameBuild))) throw new Error('NSH beta OTA must advance the active version or resume its own build');
+          // Recover the installer version from the release asset in older OTA-only manifests.
+          const installerVersion = manifest.platforms?.android?.url
+            ?.match(/\/releases\/download\/v([^/]+)\/YuriNative-\1-android\.apk$/)?.[1] ?? manifest.version;
+          if (!parseReleaseVersion(installerVersion)) throw new Error('Invalid NSH installer version');
+          console.log(installerVersion);
           NODE
+            )
             YURI_NSH_ANDROID_INSTALL_URL=$(jq -r '.platforms.android.url // empty' "$manifest")
             YURI_NSH_IOS_INSTALL_URL=$(jq -r '.platforms.ios.url // empty' "$manifest")
-            export YURI_NSH_ANDROID_INSTALL_URL YURI_NSH_IOS_INSTALL_URL
+            export YURI_NSH_OTA_INSTALLER_VERSION YURI_NSH_ANDROID_INSTALL_URL YURI_NSH_IOS_INSTALL_URL
           fi
           if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
             existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"

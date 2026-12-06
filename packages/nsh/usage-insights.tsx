@@ -15,6 +15,7 @@ import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsGroupB
 import type { UsageWindow } from '../ui/src/types/quota';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
+  SettingsErrorToast,
   SettingsPageActions,
   SettingsSheetLoading,
   settingsPageContent,
@@ -23,6 +24,7 @@ import {
 } from './settings-controls';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { usageValueLabel } from './settings-usage-core';
+import { formatCompactQuotaValueLabel } from '../ui/src/lib/quota/compactValueLabel';
 import {
   clampUsagePercent,
   createUsageInsightsController,
@@ -31,7 +33,10 @@ import {
   formatInsightsCurrency,
   formatInsightsDelta,
   formatInsightsShare,
+  magpieRefreshKey,
+  resolveMagpieRefreshTarget,
   summarizeSeriesShares,
+  type MagpieRefreshTarget,
   type UsageInsightsSegment,
   type UsageSeriesShare,
   type UsageInsightsState,
@@ -341,13 +346,15 @@ function DualTrackNativeMeter(props: {
       <View class="flex-row items-baseline" style={{ marginTop: 8, gap: 8 }}>
         <Text
           style={{
+            flexShrink: 1,
             fontSize: usageFontSize(props.wide() ? 24 : 20),
             fontWeight: '700',
             color: props.u().l1,
             fontVariant: ['tabular-nums'],
+            numberOfLines: 1,
           }}
         >
-          {usageValueLabel(win(), props.mode)}
+          {formatCompactQuotaValueLabel(usageValueLabel(win(), props.mode))}
         </Text>
       </View>
     }>
@@ -383,7 +390,7 @@ function DualTrackNativeMeter(props: {
           }}
         >
           {t(props.mode === 'remaining' ? 'usageInsights.limits.leftShort' : 'usageInsights.limits.usedShort')}
-          {win().valueLabel ? ` · ${win().valueLabel}` : ''}
+          {win().valueLabel ? ` · ${formatCompactQuotaValueLabel(win().valueLabel!)}` : ''}
         </Text>
       </View>
 
@@ -1030,7 +1037,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       readAnalytics: (key) => readCachedUsageAnalytics(lifetime.identityKey, key),
       writeAnalytics: (key, analytics) => writeCachedUsageAnalytics(lifetime.identityKey, key, analytics),
       readQuota: () => readCachedUsageQuota(lifetime.identityKey),
-      writeQuota: (results) => writeCachedUsageQuota(lifetime.identityKey, results),
+      writeQuota: (snapshot) => writeCachedUsageQuota(lifetime.identityKey, snapshot),
     },
     changed: (next) => state.set(next),
   });
@@ -1046,6 +1053,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const selectedBucketTs = signal<number | null>(null);
   const tokenDetailsOpen = signal(false);
   const filtersOpen = signal(false);
+  const quotaRefreshFailed = signal(false);
 
   let scroll!: ScrollRef;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1086,6 +1094,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const u = computed<InsightsPalette>(() => (colorScheme() === 'dark' ? INSIGHTS_DARK : INSIGHTS_LIGHT));
   const wide = computed(() => contentWidth() >= 840);
   const quotaCards = computed(() => state().quotaCards);
+  const quotaRefreshing = computed(() => state().usage.refreshing);
+  const refreshDisabled = () => !lifetime.current() || quotaRefreshing();
   const lowQuotaCount = computed(() => quotaCards().filter((card) => card.hasLowQuota).length);
   const magpieCount = computed(() => quotaCards().filter((card) => card.isMagpie).length);
 
@@ -1250,10 +1260,91 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     </If>
   </View>;
 
+  async function refreshQuota() {
+    const operation = lifetime.operation();
+    if (!operation?.current() || refreshDisabled()) return;
+    quotaRefreshFailed.set(false);
+    await owner.refreshQuota();
+    if (operation !== lifetime.operation() || !lifetime.current()) return;
+    const { usage, quotaCards } = owner.state();
+    quotaRefreshFailed.set(usage.settingsFailed || !!usage.errors.magpie || quotaCards.some(({ id, result, rows }) =>
+      usage.errors[id] || (result.sourceId && usage.errors[result.sourceId]) || !result.ok || rows.some(row => row.error || row.stale)));
+  }
+
+  function isMagpieItemRefreshing(target: MagpieRefreshTarget | null): boolean {
+    if (!target) return false;
+    const active = state().usage.refreshingItems;
+    const exact = magpieRefreshKey(target);
+    if (active[exact]) return true;
+    const card = magpieRefreshKey({ sourceId: target.sourceId, provider: target.provider, user: '' });
+    if (active[card]) return true;
+    if (!target.user) {
+      const prefix = `${target.sourceId}\0${target.provider}\0`;
+      return Object.keys(active).some((key) => key.startsWith(prefix));
+    }
+    return false;
+  }
+
+  async function refreshMagpieItem(target: MagpieRefreshTarget) {
+    const operation = lifetime.operation();
+    if (!operation?.current() || !lifetime.current() || isMagpieItemRefreshing(target)) return;
+    quotaRefreshFailed.set(false);
+    const ok = await owner.refreshMagpieItem(target);
+    if (operation !== lifetime.operation() || !lifetime.current()) return;
+    if (!ok) quotaRefreshFailed.set(true);
+  }
+
+  const refreshIcon = () => <View class={quotaRefreshing() && !reduceMotion() ? 'animate-spin' : undefined}>
+    <Icon name={quotaRefreshing() ? 'loader-4' : 'refresh'} size={18} />
+  </View>;
+
+  const itemRefreshButton = (opts: {
+    testID: () => string;
+    label: () => string;
+    target: () => MagpieRefreshTarget | null;
+    size: number;
+    iconSize: number;
+  }) => {
+    const busy = computed(() => isMagpieItemRefreshing(opts.target()));
+    const disabled = () => !lifetime.current() || !opts.target() || busy();
+    return <Button
+      testID={opts.testID()}
+      accessibilityLabel={opts.label()}
+      class="items-center justify-center disabled:opacity-45"
+      style={{
+        width: opts.size,
+        height: opts.size,
+        borderRadius: opts.size / 2,
+        backgroundColor: u().fill,
+        flexShrink: 0,
+      }}
+      disabled={disabled()}
+      onPress={() => {
+        const target = opts.target();
+        if (target) void refreshMagpieItem(target);
+      }}
+    >
+      <View class={busy() && !reduceMotion() ? 'animate-spin' : undefined}>
+        <Icon name={busy() ? 'loader-4' : 'refresh'} size={opts.iconSize} color={u().l2} />
+      </View>
+    </Button>;
+  };
+
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
     <If when={isRootTab()} else={
       <SettingsPageActions register={props.registerHeader}>
         <View class="flex-row items-center gap-2">
+          <If when={state().segment === 'limits'}>
+            <Button
+              testID="usage-insights-refresh"
+              accessibilityLabel={t('usageInsights.actions.refresh')}
+              class={`${navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')} disabled:opacity-40`}
+              disabled={refreshDisabled()}
+              onPress={refreshQuota}
+            >
+              {refreshIcon()}
+            </Button>
+          </If>
           <Button
             testID="usage-insights-filters"
             accessibilityLabel={t('usageInsights.filters.title')}
@@ -1274,6 +1365,16 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       </SettingsPageActions>
     }>
       <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage}>
+        <If when={state().segment === 'limits'}>
+          <OuterHeaderAction
+            testID="usage-insights-refresh"
+            accessibilityLabel={t('usageInsights.actions.refresh')}
+            disabled={refreshDisabled()}
+            onPress={refreshQuota}
+          >
+            {refreshIcon()}
+          </OuterHeaderAction>
+        </If>
         <OuterHeaderAction
           testID="usage-insights-filters"
           accessibilityLabel={t('usageInsights.filters.title')}
@@ -1831,13 +1932,21 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             <View class="flex-row flex-wrap justify-between items-start" style={{ rowGap: wide() ? 12 : 10 }}>
               <Each of={visibleQuotaCards()} key={card => card.id}>{(card) => {
                 const expanded = computed(() => Boolean(expandedProviders()[card().id]));
-                const models = computed(() => Object.entries(card().result.usage?.models ?? {}));
+                const models = computed(() => card().models);
                 const accountCount = computed(() => card().rows.filter((row) => row.account).length);
                 const sourceLabel = computed(() => [
                   card().isMagpie ? 'Magpie' : null,
                   accountCount() > 1 ? t('usageInsights.limits.accountCount', { count: accountCount() }) : null,
                 ].filter(Boolean).join(' · '));
                 const updated = () => formatTimeForLocale(card().result.fetchedAt, nativeTimeFormat() ?? 'auto', intlLocale(), { fallback: '' });
+                const cardRefreshTarget = computed(() => resolveMagpieRefreshTarget(card().result));
+                const hasRefreshableAccounts = computed(() => (
+                  card().isMagpie
+                  && accountCount() > 1
+                  && card().rows.some((row) => row.account && Boolean(resolveMagpieRefreshTarget(card().result, row)))
+                ));
+                const showAccountRefresh = computed(() => hasRefreshableAccounts());
+                const showCardRefresh = computed(() => Boolean(cardRefreshTarget()) && !showAccountRefresh());
 
                 return <View
                   testID={`usage-insights-limit-card-${card().id}`}
@@ -1928,6 +2037,15 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                           </If>
                         </View>
                       </View>
+                      <If when={showCardRefresh()}>
+                        {itemRefreshButton({
+                          testID: () => `usage-insights-limit-refresh-${card().id}`,
+                          label: () => t('usageInsights.actions.refreshProvider', { provider: card().result.providerName }),
+                          target: cardRefreshTarget,
+                          size: 30,
+                          iconSize: 15,
+                        })}
+                      </If>
                     </View>
 
                     {/* Empty / Error Card Body */}
@@ -1972,6 +2090,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                         <Each of={card().rows} key={(row, index) => `${row.id}:${index}`}>{(row, index) => {
                           const accountName = () => row().name || row().user || row().id;
                           const accountUser = () => (row().user && row().user !== accountName() ? row().user : '');
+                          const accountRefreshTarget = computed(() => (
+                            showAccountRefresh() ? resolveMagpieRefreshTarget(card().result, row()) : null
+                          ));
                           return <View
                             style={{
                               gap: 12,
@@ -1979,26 +2100,37 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                             }}
                           >
                             <If when={row().account}>
-                              <View class="flex-row flex-wrap items-center" style={{ columnGap: 8, rowGap: 4 }}>
-                                <Text style={{ fontSize: usageFontSize(13), fontWeight: '600', color: u().l1 }}>{accountName()}</Text>
-                                <If when={!!accountUser()}>
-                                  <Text style={{ fontSize: usageFontSize(11.5), color: u().l2 }}>{accountUser()}</Text>
-                                </If>
-                                <If when={!!row().plan && row().plan !== accountName()}>
-                                  <View
-                                    class="items-center justify-center"
-                                    style={{
-                                      height: 17,
-                                      paddingHorizontal: 7,
-                                      borderRadius: 999,
-                                      backgroundColor: u().fill2,
-                                    }}
-                                  >
-                                    <Text style={{ fontSize: usageFontSize(10), fontWeight: '600', color: u().l2 }}>{row().plan}</Text>
-                                  </View>
-                                </If>
-                                <If when={row().stale}>
-                                  <Text style={{ fontSize: usageFontSize(11.5), color: u().l2 }}>{t('settings.usage.magpie.cached')}</Text>
+                              <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
+                                <View class="flex-1 min-w-0 flex-row flex-wrap items-center" style={{ columnGap: 8, rowGap: 4 }}>
+                                  <Text style={{ fontSize: usageFontSize(13), fontWeight: '600', color: u().l1 }}>{accountName()}</Text>
+                                  <If when={!!accountUser()}>
+                                    <Text style={{ fontSize: usageFontSize(11.5), color: u().l2 }}>{accountUser()}</Text>
+                                  </If>
+                                  <If when={!!row().plan && row().plan !== accountName()}>
+                                    <View
+                                      class="items-center justify-center"
+                                      style={{
+                                        height: 17,
+                                        paddingHorizontal: 7,
+                                        borderRadius: 999,
+                                        backgroundColor: u().fill2,
+                                      }}
+                                    >
+                                      <Text style={{ fontSize: usageFontSize(10), fontWeight: '600', color: u().l2 }}>{row().plan}</Text>
+                                    </View>
+                                  </If>
+                                  <If when={row().stale}>
+                                    <Text style={{ fontSize: usageFontSize(11.5), color: u().l2 }}>{t('settings.usage.magpie.cached')}</Text>
+                                  </If>
+                                </View>
+                                <If when={!!accountRefreshTarget()}>
+                                  {itemRefreshButton({
+                                    testID: () => `usage-insights-limit-refresh-${card().id}-${row().id}`,
+                                    label: () => t('usageInsights.actions.refreshAccount', { account: accountName() }),
+                                    target: accountRefreshTarget,
+                                    size: 26,
+                                    iconSize: 13,
+                                  })}
                                 </If>
                               </View>
                             </If>
@@ -2094,5 +2226,6 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </If>
       </View>
     </Scroll>
+    <SettingsErrorToast testID="usage-insights-refresh-failed" title={quotaRefreshFailed() && t('settings.usage.page.state.refreshFailedTitle')} />
   </View>;
 }

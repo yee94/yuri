@@ -4,13 +4,20 @@ import { getAllModelFamilies, getDisplayModelName, getDefaultModels, groupModels
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 import { defaultUsageSelectedModels, toggleUsageSelectedModel } from '../ui/src/lib/quota/model-selection-core.js';
+import {
+  isMagpieRefreshConflict,
+  magpieRefreshKey,
+  mergeMagpieRefreshResult,
+  resolveMagpieRefreshTarget,
+  type MagpieRefreshTarget,
+} from '../ui/src/lib/quota/magpieRefresh';
 
 const valueHelpers = createUsageQuotaHelpers({ t: key => key, formatTimeForPreference: () => '', formatDateTimeForPreference: () => '' });
 export function usageAccountRows(result: ProviderResult) {
   const usage = result.usage;
   if (!usage) return [];
   if (usage.accounts?.length) return usage.accounts.map(account => ({ ...account, windows: Object.entries(account.windows), account: true }));
-  return Object.keys(usage.windows ?? {}).length ? [{ id: result.providerId, name: '', user: '', plan: '', kind: '', from: '', balance: '', readAt: null, stale: false, error: '', windows: Object.entries(usage.windows), account: false }] : [];
+  return Object.keys(usage.windows ?? {}).length ? [{ id: result.providerId, name: '', user: '', plan: '', kind: '', from: '', balance: '', readAt: null, stale: false, manualRefresh: false, error: '', windows: Object.entries(usage.windows), account: false }] : [];
 }
 export function usageValueLabel(window: UsageWindow, mode: 'usage' | 'remaining' = 'usage'): string {
   const raw = mode === 'remaining' ? window.remainingPercent : window.usedPercent;
@@ -75,6 +82,7 @@ export function usageResultFrom(value: unknown, expectedID?: string): ProviderRe
         for (const field of ['user', 'plan', 'from', 'error']) if (account[field] !== undefined && typeof account[field] !== 'string') throw new Error('Invalid quota account detail');
         if (account.readAt !== null && account.readAt !== undefined && (typeof account.readAt !== 'number' || !Number.isFinite(account.readAt))) throw new Error('Invalid quota read timestamp');
         if (account.stale !== undefined && typeof account.stale !== 'boolean') throw new Error('Invalid quota cache status');
+        if (account.manualRefresh !== undefined && typeof account.manualRefresh !== 'boolean') throw new Error('Invalid quota refresh mode');
         checkWindows(account.windows);
       }
     }
@@ -85,7 +93,7 @@ export function usageResultFrom(value: unknown, expectedID?: string): ProviderRe
 
 export type UsageState = {
   settings: UsageSettings | null; results: ProviderResult[]; errors: Record<string, true>;
-  refreshing: boolean; writing: boolean; settingsFailed: boolean; preferenceFailed: boolean;
+  refreshing: boolean; refreshingItems: Record<string, true>; writing: boolean; settingsFailed: boolean; preferenceFailed: boolean;
   draft: Record<string, unknown> | null; recovery: boolean;
   now: number; selectedProviderId: QuotaProviderId | null;
   magpieSources: Array<{ id: string; identified: boolean; error: boolean; resultCount: number }>;
@@ -113,9 +121,10 @@ export function createSettingsUsage(dependencies: UsageDependencies) {
     if (!lane?.current()) return Promise.reject(new Error('settings_operation_stale'));
     return lane.request(path, method, body);
   };
-  let state: UsageState = { settings: null, results: dependencies.initialResults ?? [], errors: {}, refreshing: false, writing: false, settingsFailed: false, preferenceFailed: false, draft: null, recovery: false, now: Date.now(), selectedProviderId: usageProviderChoice(dependencies.selectedProviderId ?? null, []), magpieSources: [] };
+  let state: UsageState = { settings: null, results: dependencies.initialResults ?? [], errors: {}, refreshing: false, refreshingItems: {}, writing: false, settingsFailed: false, preferenceFailed: false, draft: null, recovery: false, now: Date.now(), selectedProviderId: usageProviderChoice(dependencies.selectedProviderId ?? null, []), magpieSources: [] };
   let active = false, disposed = false, revision = 0, queued = false, pending: Promise<void> | null = null;
   let intent: UsageIntent | null = null;
+  const itemFlights = new Map<string, Promise<boolean>>();
   const defaultAttempts = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined, autoKey = '', nextAuto = Infinity, nextClock = Infinity;
   function schedule() {
@@ -277,15 +286,76 @@ export function createSettingsUsage(dependencies: UsageDependencies) {
     if (!active || disposed || !transport.capture()?.current() || pending || !state.settings || state.recovery) return;
     return start(token => commit(desired, token));
   }
+  async function refreshMagpieItem(target: MagpieRefreshTarget): Promise<boolean> {
+    if (!active || disposed) return false;
+    const lane = transport.capture();
+    if (!lane?.current()) return false;
+    const sourceId = target.sourceId.trim(), provider = target.provider.trim(), user = typeof target.user === 'string' ? target.user : '';
+    if (!sourceId || !provider) return false;
+    const normalized: MagpieRefreshTarget = { sourceId, provider, user };
+    const key = magpieRefreshKey(normalized);
+    const existing = itemFlights.get(key);
+    if (existing) return existing;
+    if (isMagpieRefreshConflict(itemFlights.keys(), normalized)) return true;
+    const capturedRevision = revision;
+    let flight!: Promise<boolean>;
+    flight = (async (): Promise<boolean> => {
+      publish({ refreshingItems: { ...state.refreshingItems, [key]: true } });
+      try {
+        const response = object(await lane.request('/api/quota/magpie/refresh', 'POST', {
+          sourceId,
+          provider,
+          ...(user ? { user } : {}),
+          ...(dependencies.directory ? { directory: dependencies.directory } : {}),
+        }));
+        if (disposed || !active || revision !== capturedRevision || !lane.current()) return false;
+        if (response.sourceId !== sourceId || response.provider !== provider) throw new Error('Invalid Magpie refresh response');
+        if (response.result !== null && response.result !== undefined) {
+          const refreshed = usageResultFrom(response.result);
+          if (refreshed.source !== 'magpie' || refreshed.sourceId !== sourceId || !refreshed.providerId.startsWith(`magpie:${sourceId}:`)) {
+            throw new Error('Invalid Magpie identity');
+          }
+          const nextErrors = { ...state.errors };
+          delete nextErrors.magpie;
+          delete nextErrors[sourceId];
+          delete nextErrors[refreshed.providerId];
+          const results = mergeMagpieRefreshResult(state.results, refreshed, normalized);
+          const merged = results.find(item => item.providerId === refreshed.providerId);
+          publish({ results, errors: nextErrors, now: Date.now() });
+          return Boolean(merged?.ok ?? refreshed.ok);
+        }
+        return true;
+      } catch (error) {
+        if (disposed || !active || revision !== capturedRevision || !lane.current()) return false;
+        const clearPrevious = (error as { body?: { clearPrevious?: boolean } } | null)?.body?.clearPrevious === true;
+        if (clearPrevious) {
+          publish({
+            results: state.results.filter(result => result.sourceId !== sourceId),
+            errors: { ...state.errors, [sourceId]: true },
+          });
+        }
+        return false;
+      } finally {
+        if (itemFlights.get(key) === flight) itemFlights.delete(key);
+        if (!disposed && revision === capturedRevision && lane.current() && state.refreshingItems[key]) {
+          const next = { ...state.refreshingItems };
+          delete next[key];
+          publish({ refreshingItems: next });
+        }
+      }
+    })();
+    itemFlights.set(key, flight);
+    return flight;
+  }
   return {
     replaceLane(next: SettingsRequestLane | null) {
-      transport.replaceLane(next); resumed = true; revision++; active = false; queued = false; pending = null;
-      state = { ...state, refreshing: false, writing: false }; dependencies.changed?.(state); schedule();
+      transport.replaceLane(next); resumed = true; revision++; active = false; queued = false; pending = null; itemFlights.clear();
+      state = { ...state, refreshing: false, refreshingItems: {}, writing: false }; dependencies.changed?.(state); schedule();
     },
-    state: () => state, refresh,
+    state: () => state, refresh, refreshMagpieItem,
     /** A cached snapshot fills only an empty display; any Host answer already shown wins. */
     seedResults(results: ProviderResult[]) { if (disposed || state.results.length > 0 || results.length === 0) return; state = { ...state, results }; dependencies.changed?.(state); },
-    setActive(next: boolean) { if (disposed || active === next) return; active = next; revision++; if (active) publish({ now: Date.now() }); else schedule(); if (!active) { queued = false; return; } if (pending) queued = true; else void refresh(); },
+    setActive(next: boolean) { if (disposed || active === next) return; active = next; revision++; if (active) publish({ now: Date.now() }); else { itemFlights.clear(); if (Object.keys(state.refreshingItems).length) { state = { ...state, refreshingItems: {} }; dependencies.changed?.(state); } schedule(); } if (!active) { queued = false; return; } if (pending) queued = true; else void refresh(); },
     selectProvider(provider: QuotaProviderId) { if (!QUOTA_PROVIDERS.some(item => item.id === provider) && !state.results.some(result => result.providerId === provider)) return; publish({ selectedProviderId: provider }); dependencies.onSelectedProvider?.(provider); },
     selectModel(provider: QuotaProviderId, model: string, enabled: boolean) { const result = state.results.find(result => result.providerId === provider); if (!result || !Object.prototype.hasOwnProperty.call(result.usage?.models ?? {}, model)) return Promise.resolve(); return write({ provider, model, enabled }); },
     selectHeader(header: QuotaProviderId, enabled: boolean) { if (!state.results.some(result => result.providerId === header)) return Promise.resolve(); return write({ header, enabled }); },
@@ -298,6 +368,8 @@ export function createSettingsUsage(dependencies: UsageDependencies) {
       }
       return write({ preference: normalized });
     },
-    dispose() { disposed = true; active = false; queued = false; revision++; schedule(); },
+    dispose() { disposed = true; active = false; queued = false; revision++; itemFlights.clear(); schedule(); },
   };
 }
+
+export { magpieRefreshKey, resolveMagpieRefreshTarget, type MagpieRefreshTarget };

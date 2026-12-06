@@ -4,7 +4,12 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { UsageWindow } from '@/types/quota';
+import type { ProviderResult, UsageWindow } from '@/types/quota';
+import {
+  hasMultipleAccountSections,
+  resolveMagpieAccountTargetForWindows,
+} from '@/lib/quota/magpieRefresh';
+import { formatCompactQuotaValueLabel } from '@/lib/quota/compactValueLabel';
 
 vi.mock('@/components/icon/Icon', () => ({ Icon: () => null }));
 vi.mock('@/components/ui/ProviderLogo', () => ({
@@ -193,5 +198,65 @@ describe('UsageRingGrid', () => {
     expect(mobileCss).toMatch(
       /button\[data-usage-drag-handle="true"\],\s*:root\.mobile-pointer:not\(\.desktop-runtime\)\s*\[data-usage-drag-handle="true"\]\[role="button"\]\s*\{\s*min-height:\s*0\s*!important;\s*min-width:\s*0\s*!important;/,
     );
+    expect(mobileCss).toMatch(
+      /button\[data-usage-refresh-btn="true"\]\s*\{\s*min-height:\s*0\s*!important;\s*min-width:\s*0\s*!important;/,
+    );
+  });
+
+  it('renders inline section actions for multi-account headings and resolves exact Magpie account targets', () => {
+    const items = [
+      item('a1', win({ accountName: 'Alice', accountIndex: 0 }), '5h'),
+      item('b1', win({ accountName: 'Bob', accountIndex: 1 }), '5h'),
+    ];
+    const html = renderToStaticMarkup(
+      <UsageRingGrid
+        items={items}
+        displayMode="usage"
+        timeFormatPreference="24h"
+        renderSectionAction={(section) => (
+          <button type="button" data-refresh-account={section.heading}>refresh</button>
+        )}
+      />,
+    );
+    expect(html).toContain('data-refresh-account="Alice"');
+    expect(html).toContain('data-refresh-account="Bob"');
+    expect(hasMultipleAccountSections(items.map((entry) => entry.window))).toBe(true);
+    expect(hasMultipleAccountSections([win({ accountName: 'Alice' })])).toBe(false);
+
+    const result: ProviderResult = {
+      providerId: 'magpie:gw:agy-tui',
+      providerName: 'Antigravity (agy TUI) · Magpie',
+      source: 'magpie',
+      sourceId: 'gw',
+      upstreamProviderId: 'agy-tui',
+      ok: true,
+      configured: true,
+      fetchedAt: 1000,
+      usage: {
+        windows: {},
+        accounts: [
+          { id: 'acc-1', name: 'Alice', user: 'alice@example.com', plan: '', kind: 'subscription', from: '', balance: '', readAt: 1000, stale: false, manualRefresh: true, windows: {} },
+          { id: 'acc-2', name: 'Bob', user: 'bob@example.com', plan: '', kind: 'subscription', from: '', balance: '', readAt: 1000, stale: false, windows: {} },
+          { id: 'acc-3', name: 'EmptyUser', user: '', plan: '', kind: 'subscription', from: '', balance: '', readAt: 1000, stale: false, manualRefresh: true, windows: {} },
+        ],
+      },
+    };
+    expect(resolveMagpieAccountTargetForWindows(result, [items[0].window])).toEqual({
+      target: { sourceId: 'gw', provider: 'agy-tui', user: 'alice@example.com' },
+      label: 'Alice',
+    });
+    // Auto-refreshed accounts (manualRefresh not set) and empty-user accounts must not expose manual refresh.
+    expect(resolveMagpieAccountTargetForWindows(result, [items[1].window])).toBeNull();
+    expect(resolveMagpieAccountTargetForWindows(result, [win({ accountName: 'EmptyUser', accountIndex: 2 })])).toBeNull();
+  });
+
+  it('compacts large numeric quota/credit labels without altering small values or dates', () => {
+    expect(formatCompactQuotaValueLabel('44077.55 credits')).toBe('44.1K credits');
+    expect(formatCompactQuotaValueLabel('5440.18 / 200000')).toBe('5.4K / 200K');
+    expect(formatCompactQuotaValueLabel('1551.94 / 100000')).toBe('1.6K / 100K');
+    expect(formatCompactQuotaValueLabel('$12,500.50')).toBe('$12.5K');
+    expect(formatCompactQuotaValueLabel('12.5 USD')).toBe('12.5 USD');
+    expect(formatCompactQuotaValueLabel('2026-12-10')).toBe('2026-12-10');
+    expect(formatCompactQuotaValueLabel('∞')).toBe('∞');
   });
 });

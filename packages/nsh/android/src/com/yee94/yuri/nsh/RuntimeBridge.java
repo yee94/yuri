@@ -2700,6 +2700,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         request.path = parts.path;
         request.query = parts.query;
         request.method = method;
+        if ("POST".equals(method) && "/api/quota/magpie/refresh".equals(decoded)) {
+            request.timeoutMs = 40000;
+        }
         StringBuilder url = new StringBuilder();
         url.append(origin.scheme).append("://").append(origin.host);
         if (origin.port != null) url.append(':').append(origin.port);
