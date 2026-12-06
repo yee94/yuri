@@ -15,7 +15,7 @@ import { hasConfirmedTerminalStop } from '../ui/src/components/chat/lib/turns/as
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createParsedStatus, type AssistantRetryInfo } from '../ui/src/components/chat/lib/assistantStatusLabel';
 
-export type NativeTurnPresentation = { header: boolean; footer: boolean; tps: string; duration: string; changes?: true };
+export type NativeTurnPresentation = { header: boolean; footer: boolean; tps: string; duration: string; startedAt?: number; changes?: true };
 
 function turnPresentation(turn: TurnRecord | undefined, working: boolean) {
   if (!turn) return undefined;
@@ -31,14 +31,14 @@ function turnPresentation(turn: TurnRecord | undefined, working: boolean) {
     : hasConfirmedTerminalStop(last.info.finish, last.parts) && !last.info.error);
   return {
     firstID: assistants[0]!.info.id, lastID: last.info.id, header: !(turn.userMessage && isUserShellMessage(turn.userMessage)),
-    footer, tps: rate ? formatAssistantTps(rate) : '', duration, changes,
+    footer, tps: rate ? formatAssistantTps(rate) : '', duration, startedAt: duration ? turn.startedAt : undefined, changes,
   };
 }
 
 export function nativeRowTurnPresentation(row: NativeBodyRow, working: boolean) {
   const turn = turnPresentation(row.turn, working);
   const tail = turn?.lastID === row.tail.id ? turn : undefined;
-  return { header: turn?.firstID === row.head.id && turn.header, footer: tail?.footer, tps: tail?.tps, duration: tail?.duration, changes: tail?.changes };
+  return { header: turn?.firstID === row.head.id && turn.header, footer: tail?.footer, tps: tail?.tps, duration: tail?.duration, startedAt: tail?.startedAt, changes: tail?.changes };
 }
 
 /** Sequence is authoritative. Never consult mutable composer/session selections. */
@@ -51,7 +51,7 @@ export function nativeTurnPresentation(messages: readonly Message[], live = fals
     for (const id of turn.assistantMessageIds) {
       const last = id === presentation.lastID;
       result.set(id, { header: id === presentation.firstID && presentation.header, footer: last && presentation.footer,
-        tps: last ? presentation.tps : '', duration: last ? presentation.duration : '', ...(last && presentation.changes ? { changes: true } : {}) });
+        tps: last ? presentation.tps : '', duration: last ? presentation.duration : '', startedAt: last ? presentation.startedAt : undefined, ...(last && presentation.changes ? { changes: true } : {}) });
     }
   }
   return result;

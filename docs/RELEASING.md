@@ -121,7 +121,7 @@ gh workflow run release.yml --repo yee94/yuri --ref <release-branch> \
   -f version="$VERSION" -f dry_run=false -f skip_ota=true
 ```
 
-此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过整个 `mobile-native-targets` job（包括 OTA bundle、nativeTargets 与部署）。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
+此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过 `build-shared-ota` 和 `mobile-native-targets`。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
 
 ### OTA 源站不可用时自动跳过
 
@@ -147,7 +147,7 @@ git push origin main
 git push origin "v$VERSION"
 ```
 
-`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。同版本 web bundle 由 `mobile-native-targets` 写入 OTA。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
+`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。`build-shared-ota` 与安装包并行构建同版本的桌面及移动 OTA ZIP。Release 公开且 EdgeOne 探活通过后，`mobile-native-targets` 取回 ZIP，在生产发布锁内读取线上清单、上传 ZIP 并切换更新清单。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
 
 npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。Linux 的 `scripts/install.sh` 和新建 SSH 连接默认使用自包含 CLI 发行包；显式保存的 npm/bun 安装选择保持原行为。完整 `v*` 仍会同时发布 `@yuriai/web` 与 `@yuriai/relay-server` 以及 Relay Docker；只发 Relay 时改用 `relay/v*`（见下文）。
 

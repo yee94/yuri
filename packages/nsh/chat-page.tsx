@@ -1148,6 +1148,7 @@ export function Chat(props: ChatPageProps) {
                     speech={remote ? undefined : voice.messageSpeech}
                     tps={presentation()?.tps}
                     duration={presentation()?.duration}
+                    startedAt={presentation()?.startedAt}
                     provisional={provisionalActions()}
                     concealed={concealedActions()}
                     class={footer ? (footer.followsChanges ? 'pt-1.5 pb-2 justify-center' : 'pt-0.5 pb-2 justify-center') : undefined}

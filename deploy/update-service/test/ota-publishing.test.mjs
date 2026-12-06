@@ -154,6 +154,30 @@ test('every OTA publication requires complete local EdgeOne downloads, including
   }
 });
 
+test('a full release builds shared OTA alongside installers and publishes it after finalization', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
+  const build = workflow.jobs['build-shared-ota'];
+  const publish = workflow.jobs['mobile-native-targets'];
+  assert.equal(build.needs, 'create-release');
+  assert.match(build.if, /!inputs\.dry_run && !inputs\.skip_ota/);
+  assert.equal(build.permissions.contents, 'read');
+  assert.ok(build.steps.some(step => step.run?.includes('desktop-ota-assets.mjs')));
+  assert.ok(build.steps.some(step => step.run?.includes('bundle zip')));
+  assert.doesNotMatch(JSON.stringify(build.steps), /CAPGO_PRIVATE_KEY_V2|commit-edgeone-manifests/);
+
+  const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  const restore = publish.steps.findIndex(step => step.uses?.startsWith('actions/download-artifact@'));
+  const prepare = publish.steps.findIndex(step => step.id === 'prepare');
+  assert.ok(restore >= 0 && restore < prepare);
+  assert.equal(publish.steps[restore].with.name, upload.with.name);
+  for (const job of ['build-shared-ota', 'finalize-release', 'ota-origin-check']) {
+    assert.ok(publish.needs.includes(job));
+  }
+  assert.match(publish.if, /needs\.build-shared-ota\.result == 'success'/);
+  assert.match(publish.if, /needs\.finalize-release\.result == 'success'/);
+  assert.equal(publish.concurrency.group, 'mobile-ota-production');
+});
+
 test('service changes automatically refresh both origins without publishing a new App or recursively deploying manifests', async () => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/update-service.yml'), 'utf8'));
   assert.deepEqual(workflow.on.push.branches, ['main']);
