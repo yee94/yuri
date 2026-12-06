@@ -56,6 +56,7 @@ function fixture(kind: 'git' | 'providers') {
     '../ui/src/lib/theme/themes': { getDefaultTheme },
     nsh: { signal, effect, untracked, cleanup() {}, Keyboard: { dismiss() {} }, colorScheme: () => 'light', token: () => 'synthetic-color', lifecycle: () => foreground() ? 'active' : 'inactive', Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button', Input: 'Input', Switch: 'Switch', AlertDialog: { show: async () => ({ action: 'delete' }) } },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'delete' }) },
     './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './native-sheet': { NativeSheet: 'Sheet' },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
     './state': { captureHostOperation, captureHostRequest: () => request, epoch: generation, app: { connection, runtimeScope: () => null } },

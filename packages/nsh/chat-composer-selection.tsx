@@ -2,6 +2,7 @@ import { cleanup, computed, effect, host, platform, signal, Text, token, untrack
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { androidFloatingSurface } from './glass-surface';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
@@ -54,10 +55,10 @@ export function NativeComposerSelectionControls(props: {
       </Button>
     </View>
     <Button testID={props.modelID} class="flex-row items-center gap-1 rounded-lg" style={{ height: controlHeight, maxWidth: 192, flexShrink: 1, minWidth: 0 }} hitSlop={android ? verticalHitSlop : { left: 3, right: 3 }} disabled={props.modelDisabled}
-      accessibilityLabel={props.modelLoading || props.modelUnavailable ? t(props.modelLoading ? 'common.loading' : 'common.unavailable') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
+      accessibilityLabel={props.modelLoading ? t('common.loading') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
       <If when={props.modelLoading}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
       <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logoSize * nativeControlScale} /></If>
-      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 144, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? props.modelLabel : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
+      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 144, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLabel}</Text>
       <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
     </Button>
     {props.children}
@@ -75,9 +76,14 @@ export function NativeComposerSelection(props: {
   onSelection?: (authority: Row) => void;
   onModelWrite?: (pending: Promise<boolean> | undefined) => void;
   onOpenProviders?: () => void;
+  onNotify?: (message: ToastMessage) => void;
 }) {
   const operations = createPageOperations(() => props.active, props.target.remote);
-  const selected = signal<Row>({}), agents = signal<Row[]>([]), error = signal('');
+  const selected = signal<Row>({}), agents = signal<Row[]>([]), notice = signal<ToastMessage | null>(null);
+  const notify = (message: ToastMessage) => {
+    if (props.onNotify) props.onNotify(message);
+    else notice.set(message);
+  };
   const catalog = signal<ReturnType<typeof createNewSessionCatalog> | null>(null);
   const optimisticModel = signal<Row | null>(null);
   const selectionLoading = signal(true);
@@ -121,13 +127,12 @@ export function NativeComposerSelection(props: {
       const value = await request(`/api/session/${encodeURIComponent(scope.id)}?${query(scope.directory)}`);
       if (!current(ticket) || attempt !== serial) return false;
       const authority = record(unwrap(value));
-      if (authority.id !== props.target.id) throw new Error(t('common.unavailable'));
+      if (authority.id !== props.target.id) throw new Error(t('native.feedback.operation'));
       applyAuthority(authority);
       ready.set(true);
-      if (!preserveError) error.set('');
+      if (!preserveError) notice.set(null);
       return true;
     } catch {
-      if (current(ticket) && attempt === serial && !preserveError && !ready()) error.set(t('common.unavailable'));
       return false;
     } finally { if (current(ticket) && attempt === serial) selectionLoading.set(false); }
   }
@@ -142,7 +147,7 @@ export function NativeComposerSelection(props: {
       const nextScope = JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
       if (nextScope !== catalogScope) {
         modelWrite = undefined; preferencesWrites = Promise.resolve();
-        optimisticModel.set(null); props.onModelWrite?.(undefined); error.set(''); agents.set([]);
+        optimisticModel.set(null); props.onModelWrite?.(undefined); notice.set(null); agents.set([]);
         catalogScope = nextScope;
         selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]);
         const cached = nativeCatalogCache.peek<Row>(selectionKey);
@@ -193,7 +198,7 @@ export function NativeComposerSelection(props: {
     if (!current() || !ready() || !modelCatalog || !hostOperation.current()) return;
     const next = { providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) };
     const agentName = agent();
-    serial++; optimisticModel.set(next); error.set('');
+    serial++; optimisticModel.set(next); notice.set(null);
     // The write starts at once; only the latest one is awaited by send and may settle the display.
     const write = hostOperation.request(`${sessionPath(scope.id, 'model')}?${query(scope.directory)}`, 'POST', { model: next }).then(() => true, () => false);
     modelWrite = write;
@@ -225,7 +230,7 @@ export function NativeComposerSelection(props: {
     const next = getCycledPrimaryAgentName(primaryAgents(), agent());
     if (!next) return;
     const ticket = page, operation = ++mutation;
-    pending.set(true); error.set('');
+    pending.set(true); notice.set(null);
     try {
       await request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: next });
       if (!current(ticket) || operation !== mutation) return;
@@ -233,7 +238,7 @@ export function NativeComposerSelection(props: {
       if (!await load()) throw new Error(t('assistants.composer.selectionSaveFailed'));
     } catch {
       if (current(ticket) && operation === mutation) {
-        error.set(t('common.unavailable'));
+        notify({ kind: 'error', title: t('assistants.composer.selectionSaveFailed') });
         await load(true);
       }
     } finally { if (current(ticket) && operation === mutation) pending.set(false); }
@@ -242,7 +247,8 @@ export function NativeComposerSelection(props: {
     agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')} agentLabelVisible={labelVisible()}
     agentDisabled={pending() || !!optimisticModel() || !ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
-    modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
+    modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()}>
+    <NativeToast testID="composer-selection-toast" active={props.active && !props.onNotify} message={notice()} />
     <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
       onDismissing={event => {
         if (event.interactive && props.open !== null) { leaving.set(props.open); props.onOpenChange(null); }

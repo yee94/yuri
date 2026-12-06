@@ -1,5 +1,8 @@
 import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal, type ViewStyle } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
+import { feedbackErrorKey } from './error-feedback';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
 import { query, type request } from './runtime';
@@ -29,7 +32,7 @@ export type NativeMessageActionOptions = {
   onOpenChat?: (target: ChatTarget) => void;
   onRevert?: (revert: NativeRevert | null) => void;
   onChanged?: () => void | Promise<void>;
-  onError?: (failure: unknown) => void;
+  onError?: (failure: unknown, kind?: HistoryNoticeAction) => void;
   revert?: () => NativeRevert | null;
   tps?: string;
   duration?: string;
@@ -37,10 +40,20 @@ export type NativeMessageActionOptions = {
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50';
 
+export type HistoryNoticeAction = 'edit' | 'revert' | 'fork' | 'redo' | 'copy' | 'recover' | 'discard' | 'history';
+
+function historyActionNotice(failure: unknown, kind: HistoryNoticeAction = 'history'): ToastMessage {
+  const message = failure instanceof Error ? failure.message : '';
+  if (message === 'Session is running') return { kind: 'warning', title: t('chat.revert.toast.busy') };
+  if (kind === 'fork') return { kind: 'error', title: t('chat.fork.toast.failed') };
+  if (kind === 'revert' || kind === 'redo') return { kind: 'error', title: t('chat.revert.toast.failed') };
+  return { kind: 'error', title: t(feedbackErrorKey(failure)) };
+}
+
 export async function confirmNativeHistoryRevert() {
-  const result = await AlertDialog.show({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
-    { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
+  const result = await showNativeConfirm({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
     { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+    { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
   ] });
   return result.action === 'revert';
 }
@@ -83,7 +96,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const options = () => binding().options;
   const message = () => props.message();
   const canCopyReply = () => hasVisibleText(message().text);
-  const pending = signal(false), error = signal(''), copied = signal(false);
+  const pending = signal(false), copied = signal(false);
   const footerColor = () => token('muted-foreground');
   const iconSize = platform.os === 'android' ? 14 : 16;
   let alive = true;
@@ -91,19 +104,19 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   // Virtualization/revert may remove this row while the page-owned operation settles.
   const disabled = () => pending() || !binding().actions.current() || binding().actions.pending();
   effect(() => { binding(); pending.set(false); });
-  effect(() => { message().id; copied.set(false); error.set(''); });
-  async function perform(work: (captured: ReturnType<typeof binding>) => Promise<void>, captured = binding()) {
+  effect(() => { message().id; copied.set(false); });
+  async function perform(kind: HistoryNoticeAction, work: (captured: ReturnType<typeof binding>) => Promise<void>, captured = binding()) {
     if (disabled()) return;
     if (!captured.scope.current()) return;
-    pending.set(true); error.set('');
+    pending.set(true);
     try { await work(captured); }
-    catch (failure) { if (captured.scope.current()) { captured.options.onError(failure); if (alive) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); } }
+    catch (failure) { if (captured.scope.current()) captured.options.onError(failure, kind); }
     finally { if (alive && captured === binding()) pending.set(false); }
   }
   async function confirmRevert() {
     const captured = binding();
     const selectedID = message().id;
-    if (await confirmNativeHistoryRevert() && captured.scope.current() && message().id === selectedID && message().role === 'user') await perform(() => captured.actions.revert(true), captured);
+    if (await confirmNativeHistoryRevert() && captured.scope.current() && message().id === selectedID && message().role === 'user') await perform('revert', () => captured.actions.revert(true), captured);
   }
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'}
     accessibilityElementsHidden={props.provisional}
@@ -114,7 +127,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
          <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled() || !canCopyReply()} onPress={() => {
            const reply = message().text;
            if (!hasVisibleText(reply)) return;
-           void perform(async captured => { await Clipboard.writeText(reply); if (captured.scope.current()) copied.set(true); });
+           void perform('copy', async captured => { await Clipboard.writeText(reply); if (captured.scope.current()) copied.set(true); });
          }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
       </If>
       <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
@@ -123,18 +136,17 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
           <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={iconSize} color={footerColor()} /></Button>
         </If>
         <If when={message().role === 'user' && !!options().onEditDraft}>
-          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform(captured => captured.actions.edit()); }}><Icon name="edit" size={iconSize} color={footerColor()} /></Button>
+          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform('edit', captured => captured.actions.edit()); }}><Icon name="edit" size={iconSize} color={footerColor()} /></Button>
         </If>
         <If when={!!options().onOpenChat}>
-          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={iconSize} color={footerColor()} /></Button>
+          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform('fork', captured => captured.actions.fork()); }}><Icon name="git-branch" size={iconSize} color={footerColor()} /></Button>
         </If>
       </If>
       <If when={message().role === 'user' && !!(message().text || message().error)}>
-        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
+        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform('copy', async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
       </If>
       <If when={message().role !== 'user'}><NativeTurnMetrics tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} /></If>
     </View>
-    <If when={!!error()}><Text role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
   </View>;
 }
 
@@ -160,12 +172,17 @@ type HistoryChat = {
 };
 
 /** Page-owned recovery survives row removal/virtualization, never owns server history. */
-export function createNativeTranscriptHistory(input: { chat: HistoryChat; target: ChatTarget; current: () => boolean; key: string; storageKey: string; onOpenChat: (target: ChatTarget) => void; onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void; operation?: () => PageOperation | null }) {
+export function createNativeTranscriptHistory(input: { chat: HistoryChat; target: ChatTarget; current: () => boolean; key: string; storageKey: string; onOpenChat: (target: ChatTarget) => void; onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void; onNotify?: (message: ToastMessage) => void; operation?: () => PageOperation | null }) {
   const initialRequest = captureHostRequest();
   const { chat, target } = input;
   const revert = chat.revert ?? signal<NativeRevert | null>(null);
   const saved = signal<HistoryDraftSnapshot[]>([]);
-  const error = signal(''), pending = signal(false);
+  const notice = signal<ToastMessage | null>(null), pending = signal(false);
+  const reportFailure = (failure: unknown, kind: HistoryNoticeAction = 'history') => {
+    const message = historyActionNotice(failure, kind);
+    if (input.onNotify) input.onNotify(message);
+    else notice.set(message);
+  };
   const uncertain = signal(false);
   const sessionReceipt = signal<NativeSessionHistoryReceipt | null>(null);
   const ready = signal(false);
@@ -195,7 +212,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     sessionReceipt.set({ action: value.action as NativeSessionHistoryReceipt['action'], status: 'unknown' });
   });
   // Keep a failed receipt read observable without creating an unhandled rejection.
-  void receiptReady.catch(failure => { if (input.current()) error.set(String(failure)); });
+  void receiptReady.catch(failure => { if (input.current()) reportFailure(failure); });
   let receiptWrite = 0;
   async function saveSessionReceipt(value: NativeSessionHistoryReceipt | null) {
     const write = ++receiptWrite, previous = sessionReceipt();
@@ -215,7 +232,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     if (!input.current()) return;
     saved.set(historyDraftBackupFrom(raw, chat.referenceScope));
     ready.set(true);
-  }).catch(failure => { if (input.current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); });
+  }).catch(failure => { if (input.current()) reportFailure(failure); });
   async function refresh(lane = capture()) {
     const { current, request } = lane;
     if (!current()) return;
@@ -230,7 +247,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
   }
   effect(() => {
     if (!current() || target.kind !== 'session' || chat.revert) return;
-    void refresh().catch(failure => { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); });
+    void refresh().catch(failure => { if (current()) reportFailure(failure); });
   });
   function props(message: () => Message | undefined) {
     const lane = capture(), { current, request } = lane;
@@ -265,15 +282,15 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
       onOpenChat: (target: ChatTarget) => { if (current()) input.onOpenChat(target); },
       onForkStage: (stage: 'preparing' | 'copying' | 'opening' | null) => { if (stage === null || current()) input.onForkStage?.(stage); },
       onRevert: (value: NativeRevert | null) => { if (current()) revert.set(value); }, onChanged, onPending, onUncertain,
-      onError: (failure: unknown) => { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); },
+      onError: (failure: unknown, kind: HistoryNoticeAction = 'history') => { if (current()) reportFailure(failure, kind); },
     };
   }
   async function redo() {
     const lane = capture(), { current } = lane;
     if (!current() || pending()) return;
-    pending.set(true); error.set('');
+    pending.set(true);
     try { await createTranscriptActions(props(() => undefined as unknown as Message)).redo(); }
-    catch (failure) { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); }
+    catch (failure) { if (current()) reportFailure(failure, 'redo'); }
     finally { if (current()) pending.set(false); }
   }
   async function recover() {
@@ -283,7 +300,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     if (!previous) return;
     // Swap, do not overwrite edits made since the historical transfer.
     const replacement = historyDraftSnapshot(chat);
-    pending.set(true); error.set('');
+    pending.set(true);
     let acquired = false;
     try {
       chat.historyBusy?.set(true); acquired = true;
@@ -299,20 +316,20 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
       const next = [...journal.slice(1, -1), replacement];
       await Storage.setItem(backupKey, historyDraftBackupJSON(next));
       if (current()) saved.set(next);
-    } catch (failure) { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); }
+    } catch (failure) { if (current()) reportFailure(failure, 'recover'); }
     finally { if (current()) { if (acquired) { acquired = false; chat.historyBusy?.set(false); releaseHistory = undefined; } pending.set(false); } }
   }
   async function discard() {
     const lane = capture(), { current } = lane;
     if (!current() || pending()) return;
-    const answer = await AlertDialog.show({ title: t('filesView.unsaved.discard'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
-      { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
+    const answer = await showNativeConfirm({ title: t('filesView.unsaved.discard'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
       { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+      { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
     ] });
     if (!current() || answer.action !== 'discard' || pending()) return;
     pending.set(true);
     try { await Storage.setItem(backupKey, 'null'); if (current()) saved.set([]); }
-    catch (failure) { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); }
+    catch (failure) { if (current()) reportFailure(failure, 'discard'); }
     finally { if (current()) pending.set(false); }
   }
   function Indicator() {
@@ -326,7 +343,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
         <Button testID="history-draft-recover" class={action} disabled={pending() || chat.draftStatus() !== 'ready' || chat.sending() || !!chat.pendingSend() || !!chat.queueEdit()} onPress={() => { void recover(); }}><Text class="text-foreground">{t('chat.revertPopover.restore')}</Text></Button>
         <Button testID="history-draft-discard" class={action} disabled={pending()} onPress={() => { void discard(); }}><Text class="text-foreground">{t('filesView.unsaved.discard')}</Text></Button>
       </View></If>
-      <If when={!!error()}><Text role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
+      <If when={!input.onNotify}><NativeToast testID="history-action-toast" active={current()} message={notice()} /></If>
     </View>;
   }
   // Capture the page-operation at invocation, never manufacture a selected tail row.

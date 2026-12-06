@@ -30,6 +30,7 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
       lifecycle: () => 'active', platform: { os }, host: { on: () => () => {} }, Keyboard: { dismiss: () => {} }, Clipboard: { writeText: vi.fn(async () => {}) },
       Storage: { getItem: async () => null, setItem: async () => {} }, View: 'View', Text: 'Text', Scroll: 'Scroll', List: 'List', Overlay: 'Overlay', Image: 'Image' },
     'nsh/base': { Button: 'Button', DiffView: 'DiffView' }, './native-sheet': { NativeSheet: 'Sheet' },
+    './error-notice': { NativeToast: 'NativeToast' },
     '../ui/src/components/chat/changedFiles': { extractGitChangedFiles: () => [], summarizeGitChangedFiles: () => ({ count: 1, insertions: 1, deletions: 1 }) },
     '../ui/src/components/chat/lib/turns/workspaceTurnChanges': {},
     './chat-haptics': { chatPressFeedback: () => {} }, './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
@@ -216,7 +217,7 @@ test('historical diff failures render the shared unavailable banner without raw 
   } finally { f.dispose(); }
 });
 
-test('a retained diff keeps a localized inline notice instead of the banner when its refresh fails', async () => {
+test('a retained diff reports refresh failure through NativeToast instead of an inline banner', async () => {
   let fail = false;
   const reader = model.createChangesReader({ kind: 'workspace', directory: '/fixture' }, async path => {
     if (path.startsWith('/api/git/status?')) return { isClean: false, files: [{ path: 'a.ts', index: 'M', working_dir: 'M' }] };
@@ -229,9 +230,8 @@ test('a retained diff keeps a localized inline notice instead of the banner when
     const nodes = f.nodes(f.sheet('inline', () => {}));
     expect(nodes.some(node => node.type === 'NativeFilePreviewUnavailable')).toBe(false);
     expect(nodes.some(node => node.type === 'DiffView')).toBe(true);
-    const alerts = nodes.filter(node => node.type === 'Text' && node.props.role === 'alert').map(node => node.children.join(''));
-    expect(alerts).toEqual(['diffView.state.failedToLoadDiff']);
-    expect(nodes.some(node => node.type === 'Button' && node.props.testID === 'changes-diff-refresh')).toBe(true);
+    const toast = nodes.find(node => node.type === 'NativeToast' && node.props.testID === 'changes-diff-error')!;
+    expect(toast.props.message).toMatchObject({ kind: 'error', title: 'diffView.state.failedToLoadDiff', action: { label: 'diffView.actions.retry' } });
   } finally { f.dispose(); }
 });
 

@@ -1,5 +1,6 @@
 import { effect, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef, type ScrollRef } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
 import { nativeEditorTextStyle } from './native-editor-style';
@@ -82,7 +83,7 @@ export function SettingsCollection(props: Props) {
     if (state.busy() || pluginBusy()) return;
     const operation = state.operation(); if (!operation?.current()) return;
     if (!dirty()) { props.onBack(); return; }
-    const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t(writePending() ? 'settings.yuri.sessionRetention.result.uncertain' : 'sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' }] });
+    const answer = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t(writePending() ? 'settings.yuri.sessionRetention.result.uncertain' : 'sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' }] });
     if (answer.action === 'discard' && operation.current()) props.onBack();
   };
   effect(() => { const blocked = state.busy() || pluginBusy() || dirty(); untracked(() => props.onCollectionNavigation?.({ blocked, back: () => { void back(); } })); });
@@ -271,7 +272,7 @@ export function SettingsCollection(props: Props) {
   async function changeDirectory(next: string | undefined) {
     const operation = state.operation(); if (!operation?.current() || state.busy() || writePending()) return;
     if (dirty()) {
-      const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' }] });
+      const answer = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' }] });
       if (!operation.current() || answer.action !== 'discard') return;
     }
     const route: SettingsCollectionRoute = { page: props.page, entity: props.entity, create: props.create, target: props.target, collectionDraft: props.collectionDraft, directory: next };
@@ -327,7 +328,7 @@ export function SettingsCollection(props: Props) {
       const deleteDisplayName = domain === 'plugins'
         ? (text(original().fileName) || text(original().filename) || text(original().spec) || name())
         : name();
-      const choice = await AlertDialog.show({
+      const choice = await showNativeConfirm({
         title: domain === 'plugins' ? t('settings.plugins.sidebar.deleteDialog.title') : t('settings.mcp.page.deleteDialog.title', { name: deleteDisplayName }),
         description: domain === 'plugins' ? t('settings.plugins.sidebar.deleteDialog.description', { name: deleteDisplayName }) : undefined,
         actions: [{ id: 'cancel', label: t('settings.plugins.dialog.add.action.cancel'), role: 'cancel' }, { id: 'delete', label: t('mobile.instances.delete'), role: 'destructive' }],

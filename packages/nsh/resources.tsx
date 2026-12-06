@@ -746,7 +746,7 @@ function ResourceSourceEditor(props: { value: string; name: string; targetLine?:
   };
 
   return <>
-    <If when={props.targetLine !== undefined && !target()}><Text class="text-muted-foreground">{t('diffView.actions.openFileAtFirstChangedLine')} · {t('common.unavailable')}</Text></If>
+    <NativeToast testID="resource-target-line-toast" message={props.targetLine !== undefined && !target() ? { kind: 'info', title: t('diffView.actions.openFileAtFirstChangedLine') } : null} />
     <Editor testID="resource-source-editor" class="flex-1 bg-background"
       ref={value => { editor = value; }} onScroll={props.targetLine === undefined ? undefined : revealTarget}
       value={props.value} language={props.name} readOnly lineNumbers softWrap decorations={decorations()}

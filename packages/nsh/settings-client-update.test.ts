@@ -100,6 +100,7 @@ function loadReactiveClientUpdate(options: {
       untracked: reactive.untracked,
     },
     'nsh/base': { AlertDialog: { show: async () => ({ action: 'confirm' }) } },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
     'nsh/updater': {
       checkForPackage,
       checkForUpdate: vi.fn(async () => null),

@@ -120,6 +120,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     '../ui/src/lib/worktrees/branchSearch': await import('../ui/src/lib/worktrees/branchSearch'),
     '../ui/src/lib/worktrees/worktreeNames': await import('../ui/src/lib/worktrees/worktreeNames'),
     '../ui/src/lib/workspacePaths': await import('../ui/src/lib/workspacePaths'),
+    './confirm-dialog': { NativeConfirmDialogHost: 'NativeConfirmDialogHost', showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
   };
   const sourceFile = readFileSync(fileURLToPath(new URL('./new-session-page.tsx', import.meta.url)), 'utf8');
   // Observe the actual production expressions lazily, as NSH's signal-bound

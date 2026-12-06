@@ -2,7 +2,7 @@ import { computed, effect, lifecycle, signal, Text, untracked } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { native } from './runtime';
-import { SettingsField, SettingsSelect, settingsAction, type SettingsOperation } from './settings-controls';
+import { SettingsErrorToast, SettingsField, SettingsSelect, settingsAction, type SettingsOperation } from './settings-controls';
 import { parseNativeVoiceCatalog, readSayVoiceCatalog } from './settings-voice-catalog-core';
 
 export function SettingsVoiceCatalog(props: { provider: () => unknown; value: () => string; active: () => boolean; operation: () => SettingsOperation | null; disabled: () => boolean; onChange: (key: 'sayVoice' | 'browserVoice', value: string) => void }) {
@@ -34,7 +34,8 @@ export function SettingsVoiceCatalog(props: { provider: () => unknown; value: ()
   effect(() => { provider(); props.active(); props.operation(); lifecycle(); untracked(() => { void load(); }); });
   const label = () => t('settings.voice.page.field.voice');
   return <If when={items().length > 0 || failed()}>
-    <SettingsField label={label()} description={failed() ? t('common.unavailable') : undefined}>
+    <SettingsErrorToast testID="settings-voice-catalog-error" title={failed() ? t('native.feedback.operation') : ''} />
+    <SettingsField label={label()}>
       <If when={items().length > 0}>
         <SettingsSelect testID="settings-voice-catalog" label={label()} value={props.value()} items={items()} searchable
           disabled={props.disabled() || busy()} onChange={value => {

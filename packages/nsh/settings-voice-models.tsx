@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, signal, Text, untracked, View, type ViewRef } from 'nsh';
-import { AlertDialog, Button, Progress, Radio, RadioGroup } from 'nsh/base';
+import { Button, Progress, Radio, RadioGroup } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import type { request } from './runtime';
@@ -23,7 +24,7 @@ export function SettingsVoiceModels(props: {
   const manager = createVoiceModelManager({ send, current: props.send ? props.current : initial?.current ?? (() => false), changed: () => revision.set(revision() + 1) });
   lifetime.observeOperation(operation => { if (!props.send) manager.replaceLane(operation); });
   const snapshot = () => { revision(); return manager.snapshot(); };
-  const failureText = (message?: string) => message?.startsWith('voice-model-') ? t('common.unavailable') : message ?? '';
+  const failureText = (message?: string) => message?.startsWith('voice-model-') ? t('native.feedback.operation') : message ?? '';
   effect(() => {
     const active = (props.active ?? true) && lifecycle() === 'active' && (props.stt || props.tts) && props.current() && (props.send ? true : lifetime.current());
     untracked(() => manager.activate(active));
@@ -35,7 +36,7 @@ export function SettingsVoiceModels(props: {
     const operation = manager.captureLane();
     if (!operation?.current()) return;
     if (blocked(status(id))) return;
-    const choice = await AlertDialog.show({ title: t('settings.voice.page.stt.modelDelete'), description: id,
+    const choice = await showNativeConfirm({ title: t('settings.voice.page.stt.modelDelete'), description: id,
       actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' }] });
     if (choice.action === 'delete' && operation.current() && !blocked(status(id))) await manager.mutate(id, 'DELETE');
   }
@@ -52,7 +53,6 @@ export function SettingsVoiceModels(props: {
       <If when={status(entry.id)?.downloading}><Progress testID={`voice-local-progress-${entry.id}`} value={status(entry.id)?.downloadProgress ?? undefined} indeterminate={status(entry.id)?.downloadProgress === null} accessibilityLabel={t('settings.voice.page.stt.modelDownloading')} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={status(entry.id)?.downloadProgress === null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'}><If when={typeof status(entry.id)?.downloadProgress === 'number'}><Text class="text-xs text-muted-foreground">{t('settings.voice.page.stt.modelDownloadingProgress', { percent: status(entry.id)?.downloadProgress ?? 0 })}</Text></If></Progress></If>
       <If when={!status(entry.id)?.downloading}><Button testID={`voice-local-${status(entry.id)?.installed ? 'delete' : 'download'}-${entry.id}`} class={settingsAction} disabled={blocked(status(entry.id))} onPress={() => { if (status(entry.id)?.installed) void remove(entry.id); else void manager.mutate(entry.id, 'POST'); }}><Text class={status(entry.id)?.installed ? 'text-sm font-medium text-destructive' : 'text-sm font-medium text-foreground'}>{t(status(entry.id)?.installed ? 'settings.voice.page.stt.modelDelete' : 'settings.voice.page.stt.modelDownload')}</Text></Button></If>
     </If>
-    <If when={!status(entry.id) && !snapshot().loading}><Text class="text-xs text-muted-foreground">{t('common.unavailable')}</Text></If>
   </SettingsRow>;
   const failure = () => {
     if (snapshot().error) return { id: 'voice-local-status-error', title: failureText(snapshot().error) };

@@ -1,5 +1,7 @@
 import { cleanup, computed, signal, Storage, Text, untracked, View, windowSize, List } from 'nsh';
-import { AlertDialog, Button, Input } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { buildChangesTree, flattenChangesTree, type ChangesTreeDirectoryNode, type FlattenedTreeRow } from './chat-changes-tree.js';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -84,9 +86,9 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
   async function revert(selected: string[], directory?: string) {
     if (disabled() || !current()) return;
     const count = selected.length;
-    const result = await AlertDialog.show({ title: t(directory ? 'gitView.changes.revertDirectoryDialogTitle' : 'gitView.changes.revertAllDialogTitle'), description: directory ? t(count === 1 ? 'gitView.changes.revertDirectoryDescriptionSingle' : 'gitView.changes.revertDirectoryDescriptionPlural', { count, path: directory }) : t(count === 1 ? 'gitView.changes.revertAllDescriptionSingle' : 'gitView.changes.revertAllDescriptionPlural', { count }), actions: [
-      { id: 'revert', label: t('gitView.changes.revertAll'), role: 'destructive' },
+    const result = await showNativeConfirm({ title: t(directory ? 'gitView.changes.revertDirectoryDialogTitle' : 'gitView.changes.revertAllDialogTitle'), description: directory ? t(count === 1 ? 'gitView.changes.revertDirectoryDescriptionSingle' : 'gitView.changes.revertDirectoryDescriptionPlural', { count, path: directory }) : t(count === 1 ? 'gitView.changes.revertAllDescriptionSingle' : 'gitView.changes.revertAllDescriptionPlural', { count }), actions: [
       { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+      { id: 'revert', label: t('gitView.changes.revertAll'), role: 'destructive' },
     ] });
     if (current() && result.action === 'revert') await actions.revert(selected, true);
   }
@@ -96,16 +98,20 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
     // A sync failure must never invite re-committing a confirmed successful commit.
     if (current() && actions.state().committed && message() === draft) generation.clear();
   }
-  const actionError = () => t(status().error === 'mobile.changes.noRemote' ? 'mobile.changes.noRemote' : status().error === 'gitView.toast.commitOrStashBeforeSync' ? 'gitView.toast.commitOrStashBeforeSync' : 'common.unavailable');
+  const actionError = () => t(status().error === 'mobile.changes.noRemote' ? 'mobile.changes.noRemote' : status().error === 'gitView.toast.commitOrStashBeforeSync' ? 'gitView.toast.commitOrStashBeforeSync' : 'native.feedback.operation');
+  const workspaceNotice = (): ToastMessage | null => {
+    if (status().unknown) return { kind: 'warning', title: t('chat.questionDelegate.uncertain') };
+    if (status().error) return { kind: 'error', title: actionError() };
+    if (generated().error) return { kind: 'error', title: t('gitView.toast.generateCommitMessageFailed') };
+    if (state().error || remoteError()) return { kind: 'error', title: t('gitView.toast.refreshRepositoryFailed') };
+    return null;
+  };
   const dirtyBehind = () => (snapshot()?.behind ?? 0) > 0 && (snapshot()?.files.length ?? 0) > 0;
   const syncLabel = () => dirtyBehind() ? t('gitView.sync.commitOrStashTooltip') : !remotes()?.length ? t('gitView.sync.noRemoteTooltip') : (snapshot()?.ahead ?? 0) > 0 || (snapshot()?.behind ?? 0) > 0 ? t('gitView.sync.syncChangesTooltip', { ahead: snapshot()?.ahead ?? 0, behind: snapshot()?.behind ?? 0 }) : t('gitView.sync.syncChanges');
   return <View class="flex-1">
+    <NativeToast testID="changes-workspace-error" active={props.active !== false} message={workspaceNotice()} />
     <View class="px-4 py-2 gap-2">
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{state().snapshot?.current || reader.source.directory}</Text><Button testID="changes-sync" class={iconAction} disabled={disabled() || dirtyBehind() || !remotes()?.length || !!remoteError()} accessibilityLabel={syncLabel()} onPress={() => { void actions.sync(); }}><Icon name={status().pending ? 'loader-4' : 'refresh'} size={16} /></Button><Button testID="changes-refresh" class={iconAction} disabled={state().loading || status().pending} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => { void reader.refresh(); void refreshRemotes(); }}><Icon name="refresh" size={18} /></Button></View>
-      <If when={!!state().error || !!remoteError()}><Text role="alert" class="text-sm text-muted-foreground">{t('gitView.toast.refreshRepositoryFailed')}</Text></If>
-      <If when={!!status().error && !status().unknown}><Text role="alert" class="text-sm text-muted-foreground">{actionError()}</Text></If>
-      <If when={status().unknown}><Text testID="changes-write-unknown" role="alert" class="text-sm text-muted-foreground">{t('chat.questionDelegate.uncertain')}</Text></If>
-      <If when={!!generated().error}><Text testID="changes-generation-error" role="alert" class="text-sm text-muted-foreground">{t('gitView.toast.generateCommitMessageFailed')}</Text></If>
       <If when={status().failedPaths.length > 0}><Button testID="changes-retry-failed" class={action} disabled={disabled()} onPress={() => { void revert(status().failedPaths); }}><Text>{t('diffView.actions.retry')}</Text></Button></If>
     </View>
     <If when={deferred()}><View testID="changes-deferred" class="flex-1 px-6 gap-3 items-center justify-center"><Text class="text-sm text-muted-foreground">{t('gitView.changes.deferredStagedCount', { count: deferredCounts().staged })} · {t('gitView.changes.deferredUnstagedCount', { count: deferredCounts().working })}</Text><Text class="text-sm text-muted-foreground">{t('gitView.changes.deferredHint')}</Text><Button testID="changes-load-deferred" class={action} onPress={() => deferredLoaded.set(true)}><Text class="text-sm text-foreground">{t('gitView.changes.deferredLoadAction')}</Text></Button></View></If>

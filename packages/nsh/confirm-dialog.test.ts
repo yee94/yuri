@@ -1,0 +1,276 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import theme from './theme.json';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+function transpile(filename: string) {
+  return ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), {
+    fileName: filename,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2023,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'jsx',
+      jsxFragmentFactory: 'Fragment',
+    },
+  }).outputText;
+}
+
+const errorNoticeCode = transpile('error-notice.tsx');
+const confirmDialogCode = transpile('confirm-dialog.tsx');
+
+function loadConfirm(options: { os?: string; version?: string; scheme?: 'light' | 'dark'; reduced?: boolean } = {}) {
+  const platform = { os: options.os ?? 'ios', version: options.version ?? '26.0' };
+  const scheme = options.scheme ?? 'light';
+  const reduced = options.reduced ?? false;
+  const animations: Array<{ to: number; duration: number }> = [];
+  const keyBindings = new Map<string, () => void>();
+  const cleanups: Array<() => void> = [];
+  const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
+
+  const createAnimatedValue = (initial: number) => {
+    let current = initial;
+    return {
+      set(next: number) { current = next; },
+      timing(to: number, cfg: { duration: number }) {
+        animations.push({ to, duration: cfg.duration });
+        current = to;
+        return Promise.resolve();
+      },
+      stop() { return Promise.resolve(); },
+      interpolate() { return `${current}deg`; },
+    };
+  };
+
+  const nsh = {
+    cleanup: (fn: () => void) => { cleanups.push(fn); },
+    colorScheme: () => scheme,
+    createAnimatedValue,
+    effect: (fn: () => void | (() => void)) => {
+      const dispose = fn();
+      if (typeof dispose === 'function') cleanups.push(dispose);
+    },
+    Image: 'Image',
+    keymap: {
+      bind: (key: string, fn: () => void) => {
+        keyBindings.set(key, fn);
+        return () => { if (keyBindings.get(key) === fn) keyBindings.delete(key); };
+      },
+    },
+    Overlay: 'Overlay',
+    platform,
+    reduceMotion: () => reduced,
+    safeArea: () => ({ top: 59, bottom: 34, left: 0, right: 0 }),
+    Scroll: 'Scroll',
+    signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }),
+    Text: 'Text',
+    token: (name: string) => `token:${name}`,
+    untracked: <T>(fn: () => T) => fn(),
+    View: 'View',
+    windowSize: () => ({ width: 393, height: 852 }),
+  };
+
+  const baseRequire = (id: string): unknown => {
+    if (id === 'nsh') return nsh;
+    if (id === 'nsh/base') return { Button: 'Button' };
+    if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 75, left: 16, right: 16, maxHeight: 400 }) };
+    if (id === './glass-surface') {
+      return {
+        androidMenuSurface: () => platform.os === 'android'
+          ? { backgroundColor: '#1e1e1e', borderWidth: 0.5, glassEffect: 'none', backdropFilter: 'none' }
+          : {},
+      };
+    }
+    if (id === './Icon') return { Icon: 'Icon' };
+    if (id === './i18n') return { t: (key: string) => key };
+    if (id === './runtime') return { native: async () => ({ top: 59 }) };
+    if (id === './theme.json') return { default: theme, ...theme };
+    throw new Error(`Unexpected import: ${id}`);
+  };
+
+  const errorNoticeExports = {} as typeof import('./error-notice');
+  vm.runInNewContext(errorNoticeCode, {
+    exports: errorNoticeExports,
+    jsx,
+    Fragment: 'Fragment',
+    If: 'If',
+    Each: 'Each',
+    setTimeout,
+    clearTimeout,
+    require: baseRequire,
+  });
+
+  const confirmExports = {} as typeof import('./confirm-dialog');
+  vm.runInNewContext(confirmDialogCode, {
+    exports: confirmExports,
+    jsx,
+    Fragment: 'Fragment',
+    If: 'If',
+    Each: 'Each',
+    Symbol,
+    Promise,
+    require: (id: string) => (id === './error-notice' ? errorNoticeExports : baseRequire(id)),
+  });
+
+  return { ...confirmExports, animations, keyBindings, cleanups };
+}
+
+function nodes(value: unknown): Node[] {
+  if (Array.isArray(value)) return value.flatMap(nodes);
+  if (!value || typeof value !== 'object' || !('props' in value)) return [];
+  const node = value as Node;
+  if (node.type === 'If') {
+    if (!node.props.when) return [];
+    const whenValue = node.props.when;
+    return node.children.flatMap(child => nodes(typeof child === 'function' ? child(() => whenValue) : child));
+  }
+  if (node.type === 'Each') {
+    const items = Array.isArray(node.props.of) ? node.props.of : [];
+    const render = node.children[0] as ((item: () => unknown) => unknown) | undefined;
+    return render ? items.flatMap(item => nodes(render(() => item))) : [];
+  }
+  if (node.type === 'Fragment') return node.children.flatMap(nodes);
+  if (typeof node.type === 'function') return nodes((node.type as (p: Record<string, unknown>) => unknown)(node.props));
+  return [node, ...node.children.flatMap(nodes)];
+}
+
+describe('Liquid Glass confirm dialog', () => {
+  it('always places Cancel on the left and Confirm on the right regardless of caller input order', () => {
+    const mod = loadConfirm();
+    const reversed = mod.orderConfirmActions([
+      { id: 'revert', label: 'Revert', role: 'destructive' },
+      { id: 'cancel', label: 'Cancel', role: 'cancel' },
+    ]);
+    expect(reversed.layout).toBe('row');
+    expect(reversed.ordered.map(a => a.id)).toEqual(['cancel', 'revert']);
+
+    const forward = mod.orderConfirmActions([
+      { id: 'cancel', label: 'Cancel', role: 'cancel' },
+      { id: 'confirm', label: 'Confirm', role: 'default' },
+    ]);
+    expect(forward.layout).toBe('row');
+    expect(forward.ordered.map(a => a.id)).toEqual(['cancel', 'confirm']);
+
+    const multi = mod.orderConfirmActions([
+      { id: 'cancel', label: 'Cancel', role: 'cancel' },
+      { id: 'discard', label: 'Discard', role: 'destructive' },
+      { id: 'save', label: 'Save' },
+    ]);
+    expect(multi.layout).toBe('stack');
+    expect(multi.ordered.map(a => a.id)).toEqual(['discard', 'save', 'cancel']);
+  });
+
+  it('renders Liquid Glass surface matching Notification on iOS 26 with right-aligned destructive Confirm button', async () => {
+    const mod = loadConfirm({ os: 'ios', version: '26.0', scheme: 'dark' });
+    const pending = mod.showNativeConfirm({
+      title: 'Revert from here',
+      description: 'Modified files will be restored.',
+      actions: [
+        { id: 'revert', label: 'Revert', role: 'destructive' },
+        { id: 'cancel', label: 'Cancel', role: 'cancel' },
+      ],
+    });
+    const tree = nodes(mod.NativeConfirmDialogHost());
+    const dialog = tree.find(n => n.props.testID === 'native-confirm-dialog')!;
+    const icon = tree.find(n => n.type === 'Icon')!;
+    const actionButtons = tree.filter(n => n.type === 'Button');
+
+    expect(dialog.props.role).toBe('alertdialog');
+    expect(dialog.props.style).toMatchObject({ borderRadius: 26, glassEffect: 'regular', borderCurve: 'continuous' });
+    expect(icon.props.name).toBe('error-warning');
+    expect(actionButtons.map(b => b.props.testID)).toEqual([
+      'native-confirm-action-cancel',
+      'native-confirm-action-revert',
+    ]);
+    expect(String(actionButtons[0].props.class)).toContain('rounded-full');
+    expect(String(actionButtons[0].props.class)).toContain('bg-secondary');
+    expect(String(actionButtons[1].props.class)).toContain('rounded-full');
+    expect(String(actionButtons[1].props.class)).toContain('bg-destructive');
+
+    (actionButtons[1].props.onPress as () => void)();
+    expect(await pending).toEqual({ action: 'revert' });
+  });
+
+  it('uses frosted blur fallback on older iOS and androidMenuSurface on Android with primary Confirm on right', async () => {
+    const legacy = loadConfirm({ os: 'ios', version: '18.5', scheme: 'light' });
+    const p1 = legacy.showNativeConfirm({
+      title: 'Switch channel',
+      actions: [
+        { id: 'confirm', label: 'Confirm' },
+        { id: 'cancel', label: 'Cancel', role: 'cancel' },
+      ],
+    });
+    const legacyTree = nodes(legacy.NativeConfirmDialogHost());
+    const legacyDialog = legacyTree.find(n => n.props.testID === 'native-confirm-dialog')!;
+    const legacyButtons = legacyTree.filter(n => n.type === 'Button');
+    expect(legacyDialog.props.style).toMatchObject({
+      borderRadius: 26,
+      backgroundColor: 'token:toast-fill',
+      backdropFilter: 'blur(26px) saturate(190%)',
+      borderCurve: 'continuous',
+    });
+    expect(legacyButtons.map(b => b.props.testID)).toEqual([
+      'native-confirm-action-cancel',
+      'native-confirm-action-confirm',
+    ]);
+    expect(String(legacyButtons[1].props.class)).toContain('bg-primary');
+    (legacyButtons[0].props.onPress as () => void)();
+    expect(await p1).toEqual({ action: 'cancel' });
+
+    const android = loadConfirm({ os: 'android', version: '15', scheme: 'dark', reduced: true });
+    const p2 = android.showNativeConfirm({
+      title: 'Delete',
+      actions: [
+        { id: 'delete', label: 'Delete', role: 'destructive' },
+        { id: 'cancel', label: 'Cancel', role: 'cancel' },
+      ],
+    });
+    const androidTree = nodes(android.NativeConfirmDialogHost());
+    const androidDialog = androidTree.find(n => n.props.testID === 'native-confirm-dialog')!;
+    expect(androidDialog.props.style).toMatchObject({
+      borderRadius: 26,
+      glassEffect: 'none',
+      backdropFilter: 'none',
+    });
+    expect(android.animations).toHaveLength(0);
+    const backdrop = androidTree.find(n => n.props.testID === 'native-confirm-backdrop')!;
+    (backdrop.props.onPress as () => void)();
+    expect(await p2).toEqual({ action: null });
+  });
+
+  it('renders only in the topmost mounted host (sheet over root) and supports FIFO queueing', async () => {
+    const mod = loadConfirm({ os: 'ios', version: '26.0' });
+    const first = mod.showNativeConfirm({
+      title: 'First',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    });
+    const second = mod.showNativeConfirm({
+      title: 'Second',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    });
+
+    // Mount root host first, then sheet host on top; re-evaluate active host visibility.
+    mod.NativeConfirmDialogHost();
+    const sheetHost = mod.NativeConfirmDialogHost();
+
+    // Only the topmost host renders the active dialog.
+    const sheetTree = nodes(sheetHost);
+    expect(sheetTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('First');
+
+    const okBtn = sheetTree.find(n => n.props.testID === 'native-confirm-action-ok')!;
+    (okBtn.props.onPress as () => void)();
+    expect(await first).toEqual({ action: 'ok' });
+
+    // Re-mounting/re-evaluating shows the next queued confirm immediately.
+    const nextTree = nodes(mod.NativeConfirmDialogHost());
+    expect(nextTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Second');
+    (nextTree.find(n => n.props.testID === 'native-confirm-action-cancel')!.props.onPress as () => void)();
+    expect(await second).toEqual({ action: 'cancel' });
+  });
+});

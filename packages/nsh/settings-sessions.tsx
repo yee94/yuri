@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, locale, signal, Text, untracked, View, type ViewRef } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { language, t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { NativeToast, type ToastMessage } from './error-notice';
@@ -104,7 +105,7 @@ export function SettingsSessions(props: { operation: () => SettingsOperation | n
       <SettingsRow layout="stacked" label={t('settings.yuri.passkeys.field.currentDevice')}>
         <View class="flex-row flex-wrap justify-end gap-2">
           <Button testID="settings-sessions-passkey-add" class={settingsAction} disabled={snapshot().enabled !== true || (!!busy() && !snapshot().registering)} onPress={() => { if (snapshot().registering) void cancelRegistration(); else void run('passkeys', owner.register, 'settings.yuri.passkeys.toast.addFailed'); }}><Text class="text-sm font-medium text-foreground">{t(snapshot().registering ? 'settings.yuri.passkeys.actions.cancelSetup' : 'settings.yuri.passkeys.actions.add')}</Text></Button>
-          <Button testID="settings-sessions-auth-reset" class={settingsAction} disabled={!!busy() || snapshot().enabled === null} onPress={() => { void run('passkeys', async () => { const result = await AlertDialog.show({ title: t('settings.yuri.passkeys.actions.signOutEverywhere'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'reset', role: 'destructive', label: t('settings.yuri.passkeys.actions.signOutEverywhere') }] }); if (result.action === 'reset' && current()) await owner.resetAuth(); }, 'settings.yuri.passkeys.toast.clearAuthFailed'); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.passkeys.actions.signOutEverywhere')}</Text></Button>
+          <Button testID="settings-sessions-auth-reset" class={settingsAction} disabled={!!busy() || snapshot().enabled === null} onPress={() => { void run('passkeys', async () => { const result = await showNativeConfirm({ title: t('settings.yuri.passkeys.actions.signOutEverywhere'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'reset', role: 'destructive', label: t('settings.yuri.passkeys.actions.signOutEverywhere') }] }); if (result.action === 'reset' && current()) await owner.resetAuth(); }, 'settings.yuri.passkeys.toast.clearAuthFailed'); }}><Text class="text-sm font-medium text-foreground">{t('settings.yuri.passkeys.actions.signOutEverywhere')}</Text></Button>
         </View>
       </SettingsRow>
       <If when={passkeysFailed()}><SettingsRow testID="settings-sessions-passkeys-reload" separated label={t('settings.yuri.passkeys.toast.loadFailed')}

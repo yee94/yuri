@@ -7,8 +7,8 @@ import { t } from './i18n';
 import { native } from './runtime';
 import theme from './theme.json';
 
-type NoticeIcon = Parameters<typeof Icon>[0]['name'];
-type NoticeKind = 'success' | 'error' | 'warning' | 'info';
+export type NoticeIcon = Parameters<typeof Icon>[0]['name'];
+export type NoticeKind = 'success' | 'error' | 'warning' | 'info';
 
 /** A message with `dismiss` stays until the user acts on it. */
 export type ToastMessage = { title: string; kind: NoticeKind; icon?: NoticeIcon; description?: string; action?: ToastAction; dismiss?: ToastAction };
@@ -39,7 +39,7 @@ function noticeTone(kind: NoticeKind, dark: boolean): { fg: string; tint: string
   };
 }
 
-function noticeSurfaceStyle(radius: number): ViewStyle {
+export function noticeSurfaceStyle(radius: number): ViewStyle {
   const dark = colorScheme() === 'dark';
   const ios26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return {
@@ -62,7 +62,7 @@ function noticeSurfaceStyle(radius: number): ViewStyle {
   };
 }
 
-function NoticeBadge(props: { kind: NoticeKind; icon?: NoticeIcon; compact?: boolean }) {
+export function NoticeBadge(props: { kind: NoticeKind; icon?: NoticeIcon; compact?: boolean }) {
   const tone = () => noticeTone(props.kind, colorScheme() === 'dark');
   const size = () => props.compact ? 24 : 30;
   const iconSize = () => props.compact ? 14 : 16;

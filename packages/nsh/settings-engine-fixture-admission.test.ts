@@ -194,6 +194,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     './navigation-page': { NavPage: 'NavPage' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './assistants-avatar-live': { AssistantAvatar: 'Avatar' }, './assistants-swipe': { AssistantSwipeRow: 'Swipe' }, './assistants-details': {}, './assistants-settings': {},
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   function evaluate<T>(filename: string): T {
     const exports = {};

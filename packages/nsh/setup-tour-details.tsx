@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { NavPage } from './navigation-page';
 import { VOLCENGINE_TTS_RESOURCES, VOLCENGINE_TTS_VOICES } from '../ui/src/lib/voice/volcengine-catalog';
 import { t } from './i18n';
@@ -69,7 +70,7 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
   async function back() {
     if (!active() || life.busy()) return;
     if (!Object.keys(state().changes).length) { props.onBack(); return; }
-    const result = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('filesView.unsaved.description'), actions: [
+    const result = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t('filesView.unsaved.description'), actions: [
       { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
       { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
       { id: 'save', label: t('filesView.unsaved.saveChanges') },

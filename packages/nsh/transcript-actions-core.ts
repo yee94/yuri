@@ -64,11 +64,25 @@ const mutations = new Set<string>();
 /** Only durable Host references can round-trip through the native composer. */
 export function nativeEditFiles(files: Row[]): Attachment[] {
   return files.map(file => {
+    if (file.slim === true) throw new Error('此附件缺少可恢复的文件引用，不能安全编辑消息');
     const source = record(file.source);
-    const uri = text(file.uri) || (source.type === 'uri' ? text(source.uri) : '');
-    if (!uri || /^data:/i.test(uri)) throw new Error('此附件缺少可恢复的文件引用，不能安全编辑消息');
+    const uri = text(file.uri) || (source.type === 'uri' ? text(source.uri) : '') || text(file.url);
+    if (!uri || /^(?:data|local-attachment):/i.test(uri)) throw new Error('此附件缺少可恢复的文件引用，不能安全编辑消息');
     return { uri, name: text(file.name) || text(file.filename), mime: text(file.mime) || 'application/octet-stream' };
   });
+}
+
+function unwrapExactMessage(payload: Row): Row {
+  if (payload.info && typeof payload.info === 'object' && !Array.isArray(payload.info)) {
+    return { ...record(payload.info), ...(Array.isArray(payload.parts) ? { parts: payload.parts } : {}) };
+  }
+  return payload;
+}
+
+function isAuthoredUserMessage(raw: Row): boolean {
+  const rawType = text(raw.type);
+  if (rawType) return rawType === 'user';
+  return text(raw.role) === 'user' && text(raw.clientRole) !== 'system';
 }
 
 export function nativeRevertFrom(payload: unknown): NativeRevert {
@@ -99,7 +113,7 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
     if (!message?.id) throw new Error('Selected message is unavailable');
     const response = record(await request(path(`message/${encodeURIComponent(message.id)}`)));
     assertCurrent();
-    const value = record(response.data ?? response);
+    const value = unwrapExactMessage(record(response.data ?? response));
     if (value.id !== message.id || scope.message()?.id !== message.id) throw new Error('Selected message is unavailable');
     return { message, raw: value };
   }
@@ -206,7 +220,7 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
         if (!options.onEditDraft || options.canEditDraft?.() === false) throw new Error('当前草稿尚未就绪或有待恢复操作，不能编辑历史消息');
         await idle();
         const { message, raw } = await selected();
-        if (raw.type !== 'user' || message.role !== 'user') throw new Error('Only user messages can be edited');
+        if (!isAuthoredUserMessage(raw) || message.role !== 'user') throw new Error('Only user messages can be edited');
         const authoritative = messageFrom(raw);
         if (!authoritative) throw new Error('Selected message is unavailable');
         if (authoritative.content?.some(part => !['text', 'file'].includes(text(part.type)))) throw new Error('此消息包含尚不支持编辑的结构化内容，不能安全编辑');
@@ -224,7 +238,7 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
       await mutation(async () => {
         await idle();
         const { message, raw } = await selected();
-        if (raw.type !== 'user') throw new Error('Revert requires a user message');
+        if (!isAuthoredUserMessage(raw)) throw new Error('Revert requires a user message');
         await idle();
         if (scope.message()?.id !== message.id) throw new Error('Selected message is unavailable');
         const value = await stage(message.id, files);

@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, token } from 'nsh';
-import { AlertDialog, Button, TextView } from 'nsh/base';
+import { Button, TextView } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
@@ -69,7 +70,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
           accessibilityLabel={t('settings.common.actions.delete')} disabled={state.busy() || props.disabled} onPress={() => { void state.perform(async (operation) => {
         if (props.readOnly || props.disabled) return;
         const filePath = text(file().path);
-        const choice = await AlertDialog.show({ title: t('settings.skills.page.deleteFileDialog.title'), description: t('settings.skills.page.deleteFileDialog.description', { path: filePath }), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' }] });
+        const choice = await showNativeConfirm({ title: t('settings.skills.page.deleteFileDialog.title'), description: t('settings.skills.page.deleteFileDialog.description', { path: filePath }), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' }] });
         if (choice.action !== 'delete' || !operation.current()) return;
         if (props.create) { const next = pending().filter(item => item.path !== filePath); pending.set(next); props.onDraft(next); }
         else await operation.transaction(endpoint(filePath), 'DELETE');

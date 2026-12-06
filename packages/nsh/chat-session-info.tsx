@@ -13,6 +13,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { nameOf, record, text, unwrap, type ChatTarget, type Message, type Project } from './model';
 import { NativeSheet } from './native-sheet';
+import { NativeToast } from './error-notice';
 import type { PageOperation } from './page-operations';
 import { createReadSWR } from './read-swr';
 import { sessionWork } from './state';
@@ -93,9 +94,9 @@ export function ChatSessionInfoSheet(props: {
   const contextRatio = () => chatHeaderContextRatio(metadata());
   const contextUsage = () => {
     const { pending, tokens, limit, contextStale } = metadata();
-    if (contextStale) return t('common.unavailable');
+    if (contextStale) return '—';
     if (pending) return t('contextUsage.pending');
-    if (tokens === undefined) return t('common.unavailable');
+    if (tokens === undefined) return '—';
     const used = formatContextTokens(tokens);
     return limit === undefined ? t('contextUsage.tooltip.usedTokens', { tokens: used }) :
       t('contextUsage.tooltip.usedOfLimit', { used, limit: formatContextTokens(limit) });
@@ -196,13 +197,14 @@ export function ChatSessionInfoSheet(props: {
       <Text role="header" class="flex-1 min-w-0 text-base font-semibold text-foreground" style={{ numberOfLines: 2 }}>{props.title}</Text>
       <Button testID="chat-metadata-close" class="size-10 items-center justify-center rounded-full bg-secondary active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={close}><Icon name="close" size={18} /></Button>
     </View>
+    <NativeToast testID="chat-info-error" active={interactiveNow()} message={childrenState() === 'error' ? { kind: 'error', title: t('native.feedback.operation') } : null} />
     <Scroll class="flex-1" contentClass="gap-3" contentStyle={{ paddingHorizontal: 20, paddingBottom: 20 + safeArea().bottom }}>
       <View class="rounded-2xl bg-muted px-3">
         <InfoRow icon="folder" label={t('chat.workStatus.section.project')} value={props.project?.name || nameOf(normalizeDirectoryKey(props.target.directory))} detail={props.project?.path ?? props.target.directory} />
-        <If when={!!props.target.remote}><InfoRow icon="computer" label={t('layout.services.instance')} value={props.target.remoteProject?.hostLabel || props.target.remote?.hostId || t('common.unavailable')} /></If>
-        <InfoRow icon="git-branch" label={t('mobile.header.metadata.branch')} value={metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : metadata().loading ? 'common.loading' : 'common.unavailable')} />
+        <If when={!!props.target.remote}><InfoRow icon="computer" label={t('layout.services.instance')} value={props.target.remoteProject?.hostLabel || props.target.remote?.hostId || '—'} /></If>
+        <InfoRow icon="git-branch" label={t('mobile.header.metadata.branch')} value={metadata().branch || (metadata().repository ? t('gitView.branch.detachedHead') : metadata().loading ? t('common.loading') : '—')} />
         <If when={!!worktree() || !!props.target.remoteProject}>
-          <InfoRow icon="node-tree" label={t('sessions.sidebar.sessionDialogs.worktree.label')} value={worktree()?.name || t(worktreeLoading() ? 'common.loading' : 'common.unavailable')} detail={worktree()?.path} />
+          <InfoRow icon="node-tree" label={t('sessions.sidebar.sessionDialogs.worktree.label')} value={worktree()?.name || (worktreeLoading() ? t('common.loading') : '—')} detail={worktree()?.path} />
         </If>
         <If when={(metadata().changedFiles ?? 0) > 0}><InfoRow icon="changes" label={t('chat.workStatus.compact.changes')}
           value={t(metadata().changedFiles === 1 ? 'chat.workStatus.git.changedFileSingle' : 'chat.workStatus.git.changedFilePlural', { count: metadata().changedFiles! })} /></If>
@@ -216,7 +218,7 @@ export function ChatSessionInfoSheet(props: {
           </View>}</Each>
         </View>
       </If>
-      <If when={subagents().length > 0 || childrenState() !== 'ready'}>
+      <If when={subagents().length > 0 || childrenState() === 'loading'}>
         <View class="rounded-2xl bg-muted px-3 py-2">
           <Text class="pb-1 text-sm font-semibold text-foreground">{t('chat.workStatus.section.subagents')}</Text>
           <Each of={subagents()} key={agent => agent.key}>{agent => {
@@ -236,7 +238,7 @@ export function ChatSessionInfoSheet(props: {
               <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
             </Button>;
           }}</Each>
-          <If when={childrenState() !== 'ready'}><Text class="py-2 text-xs text-muted-foreground">{t(childrenState() === 'loading' ? 'common.loading' : 'common.unavailable')}</Text></If>
+          <If when={childrenState() === 'loading'}><Text class="py-2 text-xs text-muted-foreground">{t('common.loading')}</Text></If>
         </View>
       </If>
       <View class="rounded-2xl bg-muted px-3">

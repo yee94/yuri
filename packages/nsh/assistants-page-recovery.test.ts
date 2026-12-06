@@ -33,7 +33,8 @@ function harness() {
   const ports = { ...model, ...core, signal, lifecycle, app, epoch: generation, captureHostOperation, captureHostRequest: () => captureHostOperation().request,
     cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(),
     host: { on: () => () => {} }, t: (key: string) => key, setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(), wireLanguage: () => 'en', assistantQRSvg: () => '',
-    AlertDialog: { show: async () => ({ action: 'clear' }) } };
+    AlertDialog: { show: async () => ({ action: 'clear' }) },
+    showNativeConfirm: (...args: unknown[]) => (ports.AlertDialog as { show: (...a: unknown[]) => unknown }).show(...args) };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
   return { ...ports, createPageOperations, calls, visible, tick, respond(work: typeof respond) { respond = work; },
     suspend() { generation.set(generation() + 1); lifecycle.set('background'); tick(); },

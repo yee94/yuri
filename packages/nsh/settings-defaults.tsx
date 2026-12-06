@@ -61,7 +61,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
   const modelOptions = () => [
     { value: '', title: t(summary ? 'settings.yuri.defaults.summary.providerModelDefault' : 'settings.agents.modelSelector.notSelected') },
     ...models().map(entry => ({ value: settingsModelValue(entry), title: `${text(entry.provider.name) || entry.providerID} / ${modelLabel(entry)}` })),
-    ...(modelValue() && !models().some(entry => settingsModelValue(entry) === modelValue()) ? [{ value: modelValue(), title: `${modelValue()} · ${t('common.unavailable')}` }] : []),
+    ...(modelValue() && !models().some(entry => settingsModelValue(entry) === modelValue()) ? [{ value: modelValue(), title: modelValue() }] : []),
   ];
   const variants = () => {
     const selected = models().find(entry => settingsModelValue(entry) === modelValue());
@@ -110,14 +110,14 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
         <SettingsTarget id="sessions.default-thinking" target={props.target} onReveal={props.onReveal}>
           <SettingsRow separated label={t('settings.yuri.defaults.field.defaultThinking')}>
             <SettingsSelect testID="settings-defaults-variant" label={t('settings.yuri.defaults.field.defaultThinking')} value={text(settings().defaultVariant)}
-              items={[{ value: '', title: t('chat.modelControls.default') }, ...variants().map(value => ({ value, title: value })), ...(text(settings().defaultVariant) && !variants().includes(text(settings().defaultVariant)) ? [{ value: text(settings().defaultVariant), title: `${text(settings().defaultVariant)} · ${t('common.unavailable')}` }] : [])]}
+              items={[{ value: '', title: t('chat.modelControls.default') }, ...variants().map(value => ({ value, title: value })), ...(text(settings().defaultVariant) && !variants().includes(text(settings().defaultVariant)) ? [{ value: text(settings().defaultVariant), title: text(settings().defaultVariant) }] : [])]}
               disabled={busy() || !catalogReady() || catalogBusy() || (!variants().length && !text(settings().defaultVariant))} onChange={chooseVariant} />
           </SettingsRow>
         </SettingsTarget>
         <SettingsTarget id="sessions.default-agent" target={props.target} onReveal={props.onReveal}>
           <SettingsRow separated label={t('settings.yuri.defaults.field.defaultAgent')}>
             <SettingsSelect testID="settings-defaults-agent" label={t('settings.yuri.defaults.field.defaultAgent')} value={text(settings().defaultAgent)}
-              items={[{ value: '', title: t('chat.modelControls.default') }, ...agents().map(agent => ({ value: text(agent.name), title: text(agent.name) })), ...(text(settings().defaultAgent) && !agents().some(agent => agent.name === settings().defaultAgent) ? [{ value: text(settings().defaultAgent), title: `${text(settings().defaultAgent)} · ${t('common.unavailable')}` }] : [])]}
+              items={[{ value: '', title: t('chat.modelControls.default') }, ...agents().map(agent => ({ value: text(agent.name), title: text(agent.name) })), ...(text(settings().defaultAgent) && !agents().some(agent => agent.name === settings().defaultAgent) ? [{ value: text(settings().defaultAgent), title: text(settings().defaultAgent) }] : [])]}
               searchable disabled={busy() || !agentsReady() || catalogBusy()} onChange={value => { if (!value || agents().some(agent => agent.name === value)) void savePatch({ defaultAgent: value }); }} />
           </SettingsRow>
         </SettingsTarget>

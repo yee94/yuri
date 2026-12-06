@@ -187,6 +187,49 @@ describe('production transcript actions with fixture-only Host requests', () => 
     await expect(setup().actions.fork()).rejects.toThrow('still running');
     expect(requests().some(input => input.method === 'POST')).toBe(false);
   });
+  it('supports Yuri Host projected { info, parts } exact-message responses for both edit and revert', async () => {
+    const original = handle;
+    handle = (path, method, body) => {
+      if (path.startsWith(`${root}message/message%2Fone?`)) {
+        return {
+          info: { id: raw.id, sessionID: target.id, role: 'user', time: { created: 1000 } },
+          parts: [
+            { id: 'p1', type: 'text', text: 'Projected authoritative text' },
+            { id: 'p2', type: 'file', url: 'file:///host/projected.txt', filename: 'projected.txt', mime: 'text/plain' },
+          ],
+        };
+      }
+      return original(path, method, body);
+    };
+    const { actions, onEditDraft, onRevert } = setup();
+    await actions.edit();
+    expect(onEditDraft).toHaveBeenCalledWith({
+      target,
+      messageID: raw.id,
+      text: 'Projected authoritative text',
+      files: [{ uri: 'file:///host/projected.txt', name: 'projected.txt', mime: 'text/plain' }],
+    });
+    expect(onRevert).toHaveBeenCalledWith({ messageID: raw.id, files: [] });
+
+    await actions.revert(true);
+    const stageCalls = requests().filter(input => input.path.includes('/revert/stage?'));
+    expect(stageCalls).toHaveLength(2);
+    expect(stageCalls[1]?.body).toEqual({ messageID: raw.id, files: true });
+  });
+  it('rejects projected synthetic/assistant rows and slim file parts for edit and revert', async () => {
+    const original = handle;
+    handle = (path, method, body) => path.startsWith(`${root}message/message%2Fone?`)
+      ? { info: { id: raw.id, role: 'user', clientRole: 'system' }, parts: [{ type: 'text', text: 'Synthetic' }] }
+      : original(path, method, body);
+    await expect(setup().actions.edit()).rejects.toThrow('Only user messages can be edited');
+    await expect(setup().actions.revert()).rejects.toThrow('Revert requires a user message');
+
+    handle = (path, method, body) => path.startsWith(`${root}message/message%2Fone?`)
+      ? { info: { id: raw.id, role: 'user' }, parts: [{ type: 'file', slim: true, url: 'file:///host/stub.txt', filename: 'stub.txt', mime: 'text/plain' }] }
+      : original(path, method, body);
+    await expect(setup().actions.edit()).rejects.toThrow('附件');
+    expect(requests().some(input => input.method !== 'GET')).toBe(false);
+  });
 });
 
 it('validates revert file payloads and losslessly adapts durable file references', () => {
@@ -194,4 +237,6 @@ it('validates revert file payloads and losslessly adapts durable file references
   expect(nativeRevertFrom({ data: { messageID: 'm', files: [file] } })).toEqual({ messageID: 'm', files: [file] } satisfies NativeRevert);
   expect(() => nativeRevertFrom({ messageID: 'm', files: [{}] })).toThrow('file diff');
   expect(nativeEditFiles([{ uri: 'file:///host/a', name: 'a' }])).toEqual([{ uri: 'file:///host/a', name: 'a', mime: 'application/octet-stream' }]);
+  expect(nativeEditFiles([{ url: 'file:///host/b', filename: 'b.txt', mime: 'text/plain' }])).toEqual([{ uri: 'file:///host/b', name: 'b.txt', mime: 'text/plain' }]);
+  expect(() => nativeEditFiles([{ slim: true, url: 'file:///host/b', filename: 'b.txt' }])).toThrow('附件');
 });

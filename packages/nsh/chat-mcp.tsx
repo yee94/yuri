@@ -2,6 +2,7 @@ import { cleanup, colorScheme, effect, safeArea, Scroll, signal, Text, token, un
 import { Button } from 'nsh/base';
 import { NativeSwitch as Switch } from './native-switch';
 import { NativeSheet } from './native-sheet';
+import { NativeToast } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createPageOperations } from './page-operations';
@@ -46,7 +47,7 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
       <Button testID="chat-mcp-refresh" class="size-11 items-center justify-center disabled:opacity-40" disabled={!operations.current() || state().loading} accessibilityLabel={t('mcpDropdown.actions.refreshAria')} onPress={() => { void model.refresh(); }}><Icon name="refresh" size={20} /></Button>
       <Button testID="chat-mcp-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={20} /></Button>
     </View>
-    <If when={!!state().errors.length && !state().unconfirmed.length}><Text role="alert" class="text-sm text-muted-foreground px-4">{t('common.unavailable')}</Text></If>
+    <NativeToast testID="chat-mcp-error" active={props.open && props.active} message={state().errors.length && !state().unconfirmed.length ? { kind: 'error', title: t('native.feedback.operation') } : null} />
     <If when={state().unconfirmed.length > 0}><Text testID="chat-mcp-unconfirmed" role="alert" class="text-sm text-muted-foreground px-4">{t('mcpDropdown.status.unconfirmed')}</Text></If>
     <Scroll class="flex-1" contentClass="gap-1 pt-3" contentStyle={{ paddingBottom: Math.max(safeArea().bottom, 12 + 16 * nativeDensity().scale) }}>
       <Each of={state().names}>{name => <View testID={`chat-mcp-row-${name()}`} class="flex-row items-center gap-2 px-4 py-3 rounded-lg">

@@ -1,5 +1,6 @@
 import { effect, Scroll, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
@@ -60,7 +61,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       const providers = await readSettingsCollection(operation.request, 'providers', directory);
       if (!current()) return;
       models.set(providers.flatMap(provider => Object.entries(record(provider.models)).map(([id, model]) => ({ value: `${text(provider.id)}/${id}`, title: `${text(provider.name) || text(provider.id)} / ${text(record(model).name) || id}` }))));
-    } catch { if (current()) modelError.set(t('common.unavailable')); }
+    } catch { if (current()) modelError.set(t('native.feedback.operation')); }
   }
   async function loadRepository(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
@@ -71,7 +72,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       const result = settingsObject(await operation.request(`/api/git/check?directory=${encodeURIComponent(directory)}`));
       if (typeof result.isGitRepository !== 'boolean') throw new Error(t('common.unavailable'));
       if (current()) git.set(result.isGitRepository);
-    } catch (error) { if (current()) gitError.set(error instanceof Error ? error.message : t('common.unavailable')); }
+    } catch (error) { if (current()) gitError.set(error instanceof Error ? error.message : t('native.feedback.operation')); }
   }
   function loadProjectResources(selected: Row, operation: SettingsOperation) {
     editor?.replaceLane(null);
@@ -115,7 +116,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
     if (!(inWorkspace ? workspaceDirty() : dirty())) { leave(); return; }
     confirming.set(true);
     try {
-      const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
+      const answer = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
         { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
         { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
       ] });
@@ -257,7 +258,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
     if (editor?.dirty(section) || auxiliary().pending === section) {
       confirming.set(true);
       try {
-        const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
+        const answer = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
           { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
           { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
         ] });

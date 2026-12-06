@@ -1,5 +1,6 @@
 import { cleanup, effect, host, lifecycle, reduceMotion, Scroll, signal, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { nativeChatTextStyle } from './appearance';
 import { pendingPasswordTarget, scanWelcomeConnection, welcomeSharedProps } from './connection-surface';
 import { Icon } from './Icon';
@@ -126,7 +127,7 @@ function SettingsConnections(props: SettingsCallbacks & {
   }
 
   const removeConnection = (id: string, label: string) => state.perform(async operation => {
-    const choice = await AlertDialog.show({
+    const choice = await showNativeConfirm({
       title: t('mobile.instances.confirmDeleteAria', { label }),
       actions: [
         { id: 'cancel', label: t('mobile.instances.cancelEdit'), role: 'cancel' },
@@ -504,7 +505,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
           active={voiceCurrent} operation={state.operation} disabled={state.busy} onChange={update} />
       </SettingsTarget>
       <If when={recognitionError()}>
-        <SettingsField label={t('settings.voice.volcengine.asrTest')} description={t('common.unavailable')}>
+        <SettingsField label={t('settings.voice.volcengine.asrTest')}>
           <Button testID="settings-voice-recognition-retry" class={settingsAction} disabled={!voiceCurrent()}
             onPress={() => { void retryRecognition(); }}><Text class="text-sm font-medium text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
         </SettingsField>

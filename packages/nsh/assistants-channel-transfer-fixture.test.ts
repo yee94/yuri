@@ -41,6 +41,7 @@ it('production Feishu transfer adopts authoritative client/owner fields after a 
     t: (key: string) => key, wireLanguage: () => 'en', assistantQRSvg: () => '',
     setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(),
     AlertDialog: { show: async () => ({ action: 'transfer' }) },
+    showNativeConfirm: async () => ({ action: 'transfer' }),
   };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
   try {

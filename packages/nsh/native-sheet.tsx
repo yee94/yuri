@@ -4,6 +4,7 @@ import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDet
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import { t } from './i18n';
 
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
@@ -109,6 +110,7 @@ export function NativeSheet(props: NativeSheetProps) {
         onCancel={() => props.onCancel?.()} />
       <View testID={props.testID} class={`flex-1 ${(props.popupClass ?? '').split(/\s+/).filter(name => !/^rounded(?:-|$)/.test(name)).join(' ')}`}
         style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}>{props.children}</View>
+      <NativeConfirmDialogHost />
     </Dialog>;
   }}</Each>;
 }
@@ -149,6 +151,7 @@ function NativeBaseSheet(props: NativeSheetProps) {
       android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
     <If when={android}><SheetLayoutProbe onLayout={revealPanel} onDispose={resetPanel} /></If>
     {android ? <AndroidNavigationSheetProvider value={true}><AndroidNavigationHeaderInsetProvider value={() => 0}>{props.children}</AndroidNavigationHeaderInsetProvider></AndroidNavigationSheetProvider> : props.children}
+    <If when={!!props.open}><NativeConfirmDialogHost /></If>
   </Sheet>;
 }
 

@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { Haptics } from 'nsh/mobile';
 import { Icon } from './Icon';
 import { nativeAppearance, nativeDensity } from './appearance';
@@ -448,8 +449,8 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     }
     if (result.action === 'move-up' || result.action === 'move-down') props.projectMove?.move(result.action === 'move-up' ? -1 : 1);
     if (result.action === 'close') {
-      const confirmation = await AlertDialog.show({ title: t('sessions.sidebar.project.actions.closeProject'), description: t('mobile.projects.closeConfirmMessage', { title: label() }), actions: [
-        { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+      const confirmation = await showNativeConfirm({ title: t('sessions.sidebar.project.actions.closeProject'), description: t('mobile.projects.closeConfirmMessage', { title: label() }), actions: [
+        { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' },
       ] });
       if (confirmation.action !== 'close' || entry.key !== props.entry.key || !props.list.current() || pending()) return;
       pending.set(true); notice.set(null);
@@ -495,8 +496,8 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     const current = () => sameTarget(props.list.draft(props.entry.key)?.remote, draft.remote);
     const count = selected.length;
     if (action === 'delete') {
-      const confirmation = await AlertDialog.show({ title: t('sessions.sidebar.dialogs.deleteSessions.title'), description: t(count === 1 ? 'sessions.sidebar.dialogs.deleteSessions.singleDescription' : 'sessions.sidebar.dialogs.deleteSessions.pluralDescription', { count }), actions: [
-        { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSessions.titleAction'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+      const confirmation = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSessions.title'), description: t(count === 1 ? 'sessions.sidebar.dialogs.deleteSessions.singleDescription' : 'sessions.sidebar.dialogs.deleteSessions.pluralDescription', { count }), actions: [
+        { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSessions.titleAction'), role: 'destructive' },
       ] });
       if (confirmation.action !== 'delete' || !current()) return;
     }
@@ -580,8 +581,8 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     if (result.action === 'unread') runTaskAction(row, 'read', target);
     if (result.action === 'archive') runTaskAction(row, row.archived ? 'restore' : 'settle', target);
     if (result.action === 'delete') {
-      const confirmation = await AlertDialog.show({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: target.title }), actions: [
-        { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+      const confirmation = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: target.title }), actions: [
+        { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' },
       ] });
       if (confirmation.action === 'delete' && current()) void mutate(target, path, 'DELETE');
     }
@@ -982,7 +983,7 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
       const directory = await listWorkspaceDirectory(lane, path);
       if (add && !paths().includes(directory.path)) paths.set([...paths(), directory.path]);
       return directory;
-    } catch { if (current()) error.set(t('common.unavailable')); }
+    } catch { if (current()) error.set(t('native.feedback.operation')); }
   }
   async function save() {
     if (!canSave()) return;
@@ -1002,7 +1003,7 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
       if (!current()) return;
       props.onClose();
       void props.list.refresh();
-    } catch { if (current()) error.set(t(editingPaths ? 'workspace.paths.toast.updateFailed' : 'common.unavailable')); }
+    } catch { if (current()) error.set(t(editingPaths ? 'workspace.paths.toast.updateFailed' : 'native.feedback.operation')); }
     finally { pending.set(false); }
   }
   async function changeImage(action: 'upload' | 'discover' | 'remove') {
@@ -1027,7 +1028,7 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
       iconWrite.set(write);
       await publishIcon(write);
     } catch {
-      if (current()) error.set(t(action === 'upload' ? 'settings.projects.page.toast.uploadIconFailed' : action === 'discover' ? 'settings.projects.page.toast.discoverIconFailed' : 'common.unavailable'));
+      if (current()) error.set(t(action === 'upload' ? 'settings.projects.page.toast.uploadIconFailed' : action === 'discover' ? 'settings.projects.page.toast.discoverIconFailed' : 'native.feedback.operation'));
     } finally { pending.set(false); }
   }
   async function pickProjectIcon() {
@@ -1071,8 +1072,8 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
           onPrimary={path => paths.set([path, ...paths().filter(value => value !== path)])} />
       </If>
     </Scroll>
+    <NativeToast testID="remote-project-edit-error" active={operation.current()} message={error() ? { kind: 'error', title: error() } : null} />
     <View class="shrink-0 border-t border-border/50 px-4 pt-3 gap-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
-      <If when={error()}><Text class="text-destructive">{error()}</Text></If>
       <View class="flex-row justify-end gap-2">
         <If when={editingPaths}><Button testID="remote-project-edit-cancel" class="min-h-11 px-4 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40"
           disabled={disabled()} onPress={props.onClose}><Text class="text-foreground">{t('projectEditDialog.actions.cancel')}</Text></Button></If>
@@ -1104,7 +1105,7 @@ function RemoteWorktreeSheet(props: { list: RemoteList; draft: RemoteProjectDraf
   const form = createWorktreeForm({ directory, hostKey, active: operation.current, current: operation.current, capture: () => operation, worktrees: trees });
   void operation.request(`/api/git/worktrees?${query(directory)}`).then(value => {
     if (Array.isArray(value) && operation.current()) trees.set(value.map(item => ({ name: text(record(item).name), branch: text(record(item).branch) })));
-  }).catch(() => { if (operation.current()) error.set(t('common.unavailable')); });
+  }).catch(() => { if (operation.current()) error.set(t('native.feedback.operation')); });
   const close = () => { if (!form.submitting()) props.onClose(); };
   return <NativeSheet open={operation.current()} detents={[.85]} viewportDetents closeOnSwipe={!form.submitting()} onOpenChange={event => { if (!event.open) close(); }} popupClass="bg-background">
     <NativeWorktreeFields form={form} pending={form.submitting} error={error} title fieldClass="bg-secondary rounded-xl px-3 text-foreground" quietClass="min-h-10 rounded-xl items-center justify-center"

@@ -2,6 +2,7 @@ import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, L
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
+import { NativeToast } from './error-notice';
 import { extractGitChangedFiles, summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
 import { buildWorkspaceRepoLabels, prefixWorkspaceFilePath } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { t } from './i18n';
@@ -154,7 +155,7 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     </If>
     <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, owner]) => owner.state().loading)} onPress={() => {
       for (const [, owner] of failed()) if (!owner.state().loading) void owner.reader.refresh();
-    }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
+    }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
     <If when={openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: openedDirectory()!, workspaceDirectories: directories }} workspace={workspace} open active={props.active} onClose={() => openedDirectory.set(null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
 }
@@ -313,8 +314,8 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
     void wrapPreferenceSave.catch(cause => { if (wrapAlive) wrapError.set(String(cause)); });
   }
   const image = () => isImageFile(state().path);
-  // Raw failure text stays diagnostic state; a retained diff keeps only a localized inline notice.
-  const inlineError = () => (state().diffError && state().diff) || viewError() ? t('diffView.state.failedToLoadDiff') : wrapError() ? t('common.unavailable') : '';
+  // Raw failure text stays diagnostic state; a retained diff reports failure through NativeToast.
+  const inlineError = () => (state().diffError && state().diff) || viewError() ? t('diffView.state.failedToLoadDiff') : wrapError() ? t('native.feedback.operation') : '';
   const textDiff = () => !!state().diff && !state().diff?.isBinary && !image();
   const isNew = computed(() => nativeDiffIsNew(reader.source, state().snapshot, state().path, state().diff));
   const layoutChoice = signal(diffLayoutOverride);
@@ -340,7 +341,7 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
         message={t(state().diffUnavailable ? 'mobile.changes.diffDetail.historyUnavailable' : 'diffView.state.failedToLoadDiff')}
         retry={state().diffUnavailable ? undefined : () => { void reader.retryDiff(); }} retryTestID="changes-diff-refresh" retryLabel={t('diffView.actions.retry')} />
     </If>
-    <If when={!!inlineError()}><Text role="alert" class="px-4 text-sm text-muted-foreground">{inlineError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
+    <NativeToast testID="changes-diff-error" message={inlineError() ? { kind: 'error', title: inlineError(), action: state().diffLoading ? undefined : { label: t('diffView.actions.retry'), onPress: () => { void reader.retryDiff(); } } } : null} />
     <If when={state().diff?.isBinary}><Text class="p-4 text-muted-foreground">{t('diffView.binary.unavailable')}</Text></If>
     <If when={!!state().diff && !state().diff?.isBinary && image()}>
       <If when={reader.source.kind === 'turn' && [state().diff?.before, state().diff?.after].some(value => typeof value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value))} else={<Text testID="changes-image-unavailable" class="p-4 text-muted-foreground">{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>

@@ -8,6 +8,7 @@ import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { UsageRingGrid } from './usage-ring-grid';
+import { NativeToast } from './error-notice';
 
 const intlLocale = () => language() === 'system' ? locale() : language();
 const { formatWindowLabel, isUnlimitedOnly } = createUsageQuotaHelpers({
@@ -23,10 +24,12 @@ export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active:
   const showProgress = () => snapshot().loading && (!snapshot().loaded || manualRefresh());
   const groups = computed(() => snapshot().groups.filter(group => !(group.error && !group.rows.length) && !isUnlimitedOnly(group.rows.map(row => row.window))));
   const failed = () => snapshot().errors.length > 0 || snapshot().groups.some(group => !!group.error);
+  const hasAccountError = () => groups().some(group => group.rows.some(row => !!row.accountError));
   const reset = (window: UsageWindow) => headerQuotaReset(window, snapshot().timeFormat, Date.now(), intlLocale(), (count, unit) =>
     t('sessions.scheduledTasks.dialog.relativeTime.inDuration', { duration: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit, unitDisplay: 'long' }).format(count) }));
 
   return <View testID="chat-quota-panel" class="rounded-2xl bg-muted px-3">
+    <NativeToast testID="chat-quota-error" active={props.active} message={hasAccountError() ? { kind: 'error', title: t('settings.providers.quota.loadFailed') } : null} />
     <View class="min-h-11 flex-row items-center gap-3">
       <Icon name="timer" size={17} color={token('muted-foreground')} />
       <Text role="header" class="flex-1 text-sm text-muted-foreground">{t('mobile.header.metadata.usage')}</Text>
@@ -50,8 +53,7 @@ export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active:
       </View>
       <If when={group().rows.length > 0}>
         <UsageRingGrid layout="chat-header" testIDPrefix={`chat-quota-${group().id}`} displayMode={snapshot().displayMode}
-          items={group().rows.map(row => ({ ...row, label: formatWindowLabel(row.label), stale: row.stale || !!group().error,
-            accountError: row.accountError ? t('common.unavailable') : undefined }))}
+          items={group().rows.map(row => ({ ...row, label: formatWindowLabel(row.label), stale: row.stale || !!group().error || !!row.accountError }))}
           formatReset={reset} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('chat.questionDelegate.stale')} />
       </If>
     </View>}</Each>

@@ -39,7 +39,7 @@ export function NativeCommandSuggestions(props: {
     if (state.id && list && !visible.has(state.id)) untracked(() => list.scrollToIndex({ index: state.index, animated: false, viewPosition: .5 }));
   });
   return <View testID="command-suggestions" style={{ ...nativeAutocompleteSurface, ...androidFloatingSurface(), paddingVertical: 4 }}>
-    <If when={failure()}><Button testID="command-retry" class="min-h-8 px-3 py-1" onPress={() => { if (!flight) { attempted = false; retry.set(retry() + 1); } }}><Text class="text-xs text-destructive">{t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
+    <If when={failure()}><Button testID="command-retry" class="min-h-8 px-3 py-1" onPress={() => { if (!flight) { attempted = false; retry.set(retry() + 1); } }}><Text class="text-xs text-muted-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
     <List testID="command-list" ref={node => ref.set(node)} keyboardDismissMode="none" keyboardShouldPersistTaps="always" each={rows()} keyExtractor={row => row.presentation.id}
       style={{ height: referencePanelMetrics(rows(), windowSize().height, props.maxHeight).listHeight }}
       viewabilityConfig={{ itemVisibleThreshold: 1 }} onViewableItemsChange={info => { visible = new Set(info.viewableItems.filter(item => item.isViewable).map(item => item.key)); }}>{row => {

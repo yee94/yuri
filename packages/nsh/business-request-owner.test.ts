@@ -82,7 +82,7 @@ describe('business production request owners: immutable Host lease (pure, no nat
     };
     b.respond((path, method) => method === 'GET' && path.startsWith('/api/git/remotes?') ? [] : { success: true });
     const confirmation = deferred<{ action: string }>();
-    const make = owner('chat-changes-workspace.tsx', 'NativeWorkspaceChanges', 'actions, revert', { ...base, cleanup: (work: () => void) => cleanups.push(work), Storage, app: { runtimeScope: b.runtimeScope }, captureHostRequest: b.captureHostRequest, changesWriteJournal, createChangesActions, createChangesGeneration, changeGroups, AlertDialog: { show: () => confirmation.promise } });
+    const make = owner('chat-changes-workspace.tsx', 'NativeWorkspaceChanges', 'actions, revert', { ...base, cleanup: (work: () => void) => cleanups.push(work), Storage, app: { runtimeScope: b.runtimeScope }, captureHostRequest: b.captureHostRequest, changesWriteJournal, createChangesActions, createChangesGeneration, changeGroups, AlertDialog: { show: () => confirmation.promise }, showNativeConfirm: () => confirmation.promise });
     const writes = () => b.accepted.filter(request => request.method !== 'GET');
     try {
       const initial = await newOwner(), old = make({ owner: initial });

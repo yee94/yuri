@@ -77,6 +77,7 @@ function fixture(instrument = false) {
       host: { on: () => () => {} }, lifecycle: () => 'active', List: 'List', Text: 'Text', View: 'View',
       PanResponder: { create: (handlers: Pan) => ({ panHandlers: handlers }) } },
     'nsh/base': { Button: 'Button', Input: 'Input', AlertDialog: { show: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } } },
+    './confirm-dialog': { showNativeConfirm: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } },
     './appearance': { nativeDensity: () => ({ scale: 1, pages: { assistantCatalog: {} } }) },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './model': model,
     './state': { app, epoch: generation }, './assistants-core': core,

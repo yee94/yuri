@@ -1,5 +1,6 @@
 import { cleanup, Clipboard, effect, lifecycle, openUrl, signal, Text, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
 import { SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
@@ -98,7 +99,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
       const answer = formAnswer(method);
       if (method.type === 'command') {
         const command = Array.isArray(method.command) ? method.command.map(String).join(' ') : '';
-        const choice = await AlertDialog.show({ title: text(method.label) || t('settings.providers.page.actions.connect'), description: command, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'connect', label: t('settings.providers.page.actions.connect') }] });
+        const choice = await showNativeConfirm({ title: text(method.label) || t('settings.providers.page.actions.connect'), description: command, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'connect', label: t('settings.providers.page.actions.connect') }] });
         if (choice.action !== 'connect' || !operation.current()) return;
       }
       const kind = method.type === 'command' ? 'command' : method.type === 'external' ? 'external' : 'oauth';

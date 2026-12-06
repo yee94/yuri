@@ -183,6 +183,7 @@ describe('real NativeSheet decoration and presentation', () => {
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
       if (id === './native-density') return { nativeSheetSpacing };
       if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children };
+      if (id === './confirm-dialog') return { NativeConfirmDialogHost: 'NativeConfirmDialogHost' };
       if (id === './i18n') return { t: (key: string) => key };
       throw new Error(id);
     } });
@@ -223,6 +224,7 @@ describe('real NativeSheet decoration and presentation', () => {
         if (id === './native-density') return { nativeSheetSpacing };
         if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: 'InsetProvider', AndroidNavigationSheetProvider: 'SheetProvider' };
         if (id === './sheet-presentation') return {};
+        if (id === './confirm-dialog') return { NativeConfirmDialogHost: 'NativeConfirmDialogHost' };
         if (id === './i18n') return { t: (key: string) => key };
         throw new Error(id);
       },

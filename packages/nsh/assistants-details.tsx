@@ -1,5 +1,5 @@
 import { cleanup, effect, lifecycle, signal, untracked } from 'nsh';
-import { AlertDialog } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { BotEditor } from './features';
 import { AssistantChannels } from './assistants-channels';
 import { assistantRequest, assistantScheduledFallback, assistantScheduledTasks, assistantURL, clearAssistantHistory, type AssistantFence } from './assistants-core';
@@ -59,7 +59,7 @@ export function AssistantDetails(props: AssistantDetailsProps) {
         if (captured.current()) historyError.set(t('assistants.state.unavailable'));
         return;
       }
-      const answer = await AlertDialog.show({ title: copy.clearLabel, description: copy.confirmDescription, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'clear', label: copy.clearLabel, role: 'destructive' }] });
+      const answer = await showNativeConfirm({ title: copy.clearLabel, description: copy.confirmDescription, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'clear', label: copy.clearLabel, role: 'destructive' }] });
       if (!captured.current() || answer.action !== 'clear') return;
       const result = await clearAssistantHistory({ current: captured.current, request: (path, method, body) => {
         if (method === 'POST') historyPending = true;

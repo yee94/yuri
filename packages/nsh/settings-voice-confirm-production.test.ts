@@ -122,6 +122,7 @@ async function productionFixture(initialActive = true) {
     './mobile-init-model': { connectErrorKey: () => 'error' }, './mobile-welcome': { createWelcomeUiController: () => { throw new Error('Voice settings must not create the instance welcome controller'); }, WelcomeOptionsSheet: 'WelcomeOptionsSheet' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './appearance': { nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {

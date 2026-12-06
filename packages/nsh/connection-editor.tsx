@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import { connectionSnapshotFrom, native } from './runtime';
@@ -28,7 +29,7 @@ export function NativeConnectionEditor(props: NativeConnectionEditorProps) {
   const leave = createConnectionEditorLeaveGuard({ dirty, busy, current, onLeave: props.onCancel,
     onConfirming: value => { if (alive) confirming.set(value); },
     confirmDiscard: async () => {
-      const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
+      const answer = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
         { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
         { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
       ] });

@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, List, locale, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
+import { NativeToast } from './error-notice';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheetSearch } from './sheet-search';
 import { createNewSessionCatalog } from './new-session-selection';
@@ -76,7 +77,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const search = signal(''), expandedModel = signal('');
   const readingSelection = signal(false), pending = signal(false), error = signal('');
   const loading = () => catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection());
-  const loadError = () => error() || (!loading() && !selectionReady() ? t('common.unavailable') : '');
+  const loadError = () => error() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
   const variantTarget = signal<PickerModel | null>(null), memory = signal<Row>({});
   const variantMemory = openModelVariantMemory(target?.kind === 'session' && app.runtimeScope() ? { hostID: remote ? JSON.stringify([app.runtimeScope()!.hostID, remote.hubId, remote.hostId, remote.instanceId]) : app.runtimeScope()!.hostID, directory, sessionID: target.id } : null);
   const selectedModel = (): ModelRef => {
@@ -306,8 +307,9 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       {providerID === null ? <Icon name="list-unordered" size={16} /> : <NativeProviderLogo providerID={providerID} size={16} />}
     </Button>;
   };
-  const showTopBar = () => (!variantTarget() && !blockingEmpty()) || inlineError() || (partial() && tab === 'model');
+  const showTopBar = () => (!variantTarget() && !blockingEmpty()) || (partial() && tab === 'model');
   const content = <View class={tab === 'model' ? 'flex-1 gap-3' : 'flex-1 gap-2'} style={props.sheet?.native ? { paddingTop: tab === 'model' ? 12 : 8 } : undefined}>
+    <NativeToast testID="model-picker-error" active={current()} message={inlineError() ? { kind: 'error', title: t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed'), action: loading() || pending() ? undefined : { label: t('chat.questionDelegate.retry'), onPress: () => { void retry(); } } } : null} />
     <If when={props.embedded}><NativeModelPickerHandle sheet={props.sheet} /></If>
     <If when={variantTarget()}><NativeModelVariantHeader entry={variantTarget()!} onBack={() => variantTarget.set(null)} onClose={props.onDone} /></If>
     <If when={showTopBar()}><View class={`${modelInset} gap-2${usesSystemGrabber && !variantTarget() ? ' pt-3' : ''}`}>
@@ -317,11 +319,6 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         accessibilityLabel={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')}
         registration={draft ? <NativeNewSessionInputAX field="selection" label={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')} /> : undefined}
         clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} /></If>
-      <If when={inlineError()}><View class="flex-row items-center gap-2 rounded-xl bg-secondary/70 px-3 py-2">
-        <Icon name="alert" size={15} color={token('muted-foreground')} />
-        <Text testID="model-picker-error" role="alert" class="flex-1 text-sm text-muted-foreground">{t('common.unavailable')}</Text>
-        <Button testID="model-picker-retry" class="min-h-8 px-3 rounded-full bg-card border border-border/50 items-center justify-center active:bg-accent disabled:opacity-40" disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-xs font-medium text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
-      </View></If>
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
     <View class={`flex-1 flex-row gap-1 ${modelInset}`}>

@@ -250,6 +250,7 @@ export function Chat(props: ChatPageProps) {
     storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, props.target.directory, props.target.kind, props.target.id])),
     onOpenChat: target => { if (current() && chat.active()) openChat(scopedChatTarget(target), { forked: true }); },
     onForkStage: forkStage.set,
+    onNotify: message => { if (operations.current()) chatToast.set(message); },
   });
   effect(() => { if (forkStage() === 'opening' && !isRouteOnTop()) forkStage.set(null); });
   operations.onRetire(() => forkStage.set(null));
@@ -724,7 +725,7 @@ export function Chat(props: ChatPageProps) {
     const actions = createTranscriptActions(options);
     if (!message() || actions.pending() || !await confirmNativeHistoryRevert() || !lane.current() || readOnlyPrompt() || !message()) return;
     try { await actions.revert(true); }
-    catch (failure) { options.onError(failure); }
+    catch (failure) { options.onError(failure, 'revert'); }
   }
 
   function previewAttachment(file: ContactAttachment) {
@@ -735,7 +736,7 @@ export function Chat(props: ChatPageProps) {
       const snapshot = attachmentFrom(file, { hostID: lane.scope.hostID, target: props.target });
       if (snapshot.kind !== 'contact') return;
       nav.push({ kind: 'contact-attachment-preview', file: Object.freeze(snapshot), expectedHost: Object.freeze({ ...lane.scope }) });
-    } catch { showChatError('common.unavailable'); }
+    } catch { showChatError('native.feedback.operation'); }
   }
   function previewMessageAttachment(file: Row) {
     const lane = operations.operation();
@@ -809,7 +810,7 @@ export function Chat(props: ChatPageProps) {
     if (mode.isAssistant) {
       const bot = app.bots().find(item => item.id === props.target.id);
       if (bot) nav.push({ kind: 'assistant-details', bot });
-      else report(new Error(t('common.unavailable')));
+      else report(new Error(t('native.feedback.operation')));
     } else if (!readOnlyPrompt()) setComposerSelectionPicker('model');
   }
   function openNewSessionDraft() {
@@ -1523,6 +1524,7 @@ export function Chat(props: ChatPageProps) {
                     onDismissing={restoreModelKeyboard}
                     onClosed={restoreModelKeyboard}
                     onOpenProviders={remote ? undefined : () => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }}
+                    onNotify={message => chatToast.set(message)}
                     onModelWrite={pending => { pendingModelWrite = pending; }}
                     onSelection={authority => {
                       headerSelection.set(authority);

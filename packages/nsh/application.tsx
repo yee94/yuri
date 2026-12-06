@@ -62,6 +62,7 @@ import {
 } from './connection-surface';
 import { ContextUsageRoute } from './context-usage-route';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
 import { observeAndroidGlassMotion } from './glass-surface';
@@ -549,6 +550,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
         return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />;
       }}</Each>
       <NativeToast testID="app-direct-resource-toast" active={lifecycle() === 'active'} message={appResourceNotice()} />
+      <NativeConfirmDialogHost />
       <Each of={appDirectResource() ? [appDirectResource()!] : []} key={item => item}>{preview => {
         const file = preview();
         return (

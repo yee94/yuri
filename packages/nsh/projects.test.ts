@@ -89,6 +89,7 @@ beforeEach(() => {
         './projects-icon': {},
         './navigation-actions': {},
        './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+       './confirm-dialog': { showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
   };

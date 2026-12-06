@@ -185,6 +185,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     './settings-providers': { SettingsProviders: 'SettingsProviders' }, './settings-skill-files': { SettingsSkillFiles: 'SettingsSkillFiles' },
     './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
     './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' }, './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' }, './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {

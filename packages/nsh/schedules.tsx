@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
@@ -82,7 +83,7 @@ function scheduleSummary(task: Row, timezone = false) {
 function statusLabel(status: unknown) {
   return t(status === 'success' ? 'sessions.scheduledTasks.dialog.status.success' : status === 'error' ? 'sessions.scheduledTasks.dialog.status.error' : status === 'running' ? 'sessions.scheduledTasks.dialog.status.running' : 'sessions.scheduledTasks.dialog.status.idle');
 }
-function StatusIcon(props: { task: Row }) {
+function StatusIcon(props: { task: Row; active: boolean }) {
   const status = () => record(props.task.state).lastStatus;
   const presentation = () => {
     const value = status();
@@ -92,8 +93,11 @@ function StatusIcon(props: { task: Row }) {
     const value = presentation();
     return value ? runStatusColor(value) : token('muted-foreground');
   };
+  const spinning = () => props.active && presentation() === runStatus.running && !reduceMotion();
   return <View class="size-9 rounded-full bg-secondary border border-border/40 items-center justify-center" accessibilityLabel={statusLabel(status())}>
-    <Icon size={17} name={presentation()?.icon ?? (props.task.enabled ? 'calendar-schedule' : 'pause')} color={color()} />
+    <View class={spinning() ? 'animate-spin' : ''}>
+      <Icon size={17} name={presentation()?.icon ?? (props.task.enabled ? 'calendar-schedule' : 'pause')} color={color()} />
+    </View>
   </View>;
 }
 
@@ -119,7 +123,7 @@ function observeRuns(current: () => boolean, refresh: () => void, invalidate?: (
 async function confirmRemove(catalog: Catalog, item: Row) {
   if (!catalog.current() || catalog.busy(item)) return;
   const operation = catalog.capture();
-  const answer = await AlertDialog.show({
+  const answer = await showNativeConfirm({
     title: t('sessions.scheduledTasks.dialog.actions.delete'),
     description: t('sessions.scheduledTasks.dialog.confirm.deleteTask', { taskName: text(record(item.task).name) }),
     actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), role: 'destructive' }],
@@ -374,7 +378,7 @@ function ScopedHome(props: ScheduledHomeProps) {
       <If when={filtered().length === 0 && catalog.loaded()}><View class="rounded-xl border border-dashed border-border p-4"><Text class="text-sm text-muted-foreground">{t(sorted().length ? 'sessions.scheduledTasks.workspace.search.noResults' : 'sessions.scheduledTasks.dialog.empty.noTasks')}</Text></View></If>
       <Each of={filtered()} key={taskKey}>{item => <View class="flex-row items-center px-2" style={settingsCardStyle()}>
         <Button class="flex-1 min-h-[64px] py-3 pl-1 flex-row items-center gap-2 active:opacity-70" style={{ opacity: record(item().task).enabled ? 1 : 0.65 }} accessibilityLabel={`${text(record(item().task).name)}, ${statusLabel(record(record(item().task).state).lastStatus)}, ${t('sessions.scheduledTasks.dialog.lastRun.label')} ${dateTime(record(record(item().task).state).lastRunAt)}`} onPress={() => { if (catalog.current()) (props.onOpenTask ?? props.onEdit)(item()); }}>
-          <StatusIcon task={record(item().task)} />
+          <StatusIcon task={record(item().task)} active={active() && view() === 'tasks'} />
           <View class="flex-1 gap-1"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{text(record(item().task).name)}</Text><View class="flex-row items-center gap-1"><Text class="text-xs text-muted-foreground shrink" style={{ numberOfLines: 1 }}>{scheduleSummary(record(item().task))}</Text><Text class="text-xs text-muted-foreground/50">·</Text><Text class="text-xs text-muted-foreground">{relative(record(record(item().task).state).nextRunAt)}</Text></View></View>
         </Button>
         <Button class={quiet} accessibilityLabel={t('sessions.scheduledTasks.history.filter.aria', { name: text(record(item().task).name) })} onPress={() => openHistory(item())}><Icon name="history" size={16} /></Button>
@@ -413,7 +417,7 @@ export function ScheduledTaskDetail(props: ScheduledTaskDetailProps) {
         <SettingsGroup>
           <SettingsRow layout="stacked">
             <View class="flex-row items-center" style={nativeDensity().settings.rowColumns}>
-              <StatusIcon task={task()} />
+              <StatusIcon task={task()} active={active()} />
               <View class="flex-1 min-w-0" style={nativeDensity().settings.rowCopy}>
                 <Text style={settingsType('label')}>{t(task().enabled ? 'sessions.scheduledTasks.dialog.taskToggle.enabled' : 'sessions.scheduledTasks.dialog.taskToggle.paused')} · {statusLabel(state().lastStatus)}</Text>
                 <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{scheduleSummary(task(), true)}</Text>

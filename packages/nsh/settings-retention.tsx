@@ -1,5 +1,6 @@
 import { cleanup, effect, signal, Storage, Text, untracked, View, type ViewRef } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageLifetime } from './settings-controls';
@@ -74,7 +75,7 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
     if (operation.current() && controller.snapshot().preferences.autoDeleteAfterDays === number && controller.snapshot().preferences.sessionRetentionAction === action() && controller.snapshot().preferences.autoDeleteEnabled === enabled()) dirty.set(false);
   }
   async function confirmAction(selected: RetentionAction, count: number, operation: NonNullable<ReturnType<RetentionController['captureLane']>>) {
-    const result = await AlertDialog.show({
+    const result = await showNativeConfirm({
       title: t('settings.yuri.sessionRetention.manualCleanup.title'), description: t(selected === 'archive' ? 'settings.yuri.sessionRetention.confirm.archive' : 'settings.yuri.sessionRetention.confirm.delete', { count }),
       actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'clean', label: t(selected === 'archive' ? 'settings.yuri.sessionRetention.action.archive' : 'settings.yuri.sessionRetention.action.delete'), role: selected === 'delete' ? 'destructive' : 'default' }],
     });

@@ -1,5 +1,5 @@
 import { cleanup, effect, host, locale, openUrl, signal, Storage, untracked } from 'nsh';
-import { AlertDialog } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { checkForPackage, checkForUpdate, downloadPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
@@ -111,7 +111,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       if (rollback) {
         let accepted = false;
         try {
-          if (active()) accepted = (await AlertDialog.show({ title: t('settings.yuri.about.betaUpdates.rollback.title'),
+          if (active()) accepted = (await showNativeConfirm({ title: t('settings.yuri.about.betaUpdates.rollback.title'),
           description: t('settings.yuri.about.betaUpdates.rollback.description', { version: found.update.version }),
           actions: [{ id: 'cancel', label: t('settings.yuri.about.betaUpdates.rollback.actions.cancel'), role: 'cancel' },
             { id: 'confirm', label: t('settings.yuri.about.betaUpdates.rollback.actions.confirm') }] })).action === 'confirm';

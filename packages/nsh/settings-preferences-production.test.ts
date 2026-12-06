@@ -111,7 +111,7 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   const navigationScroll = vi.fn();
   const modules: Record<string, unknown> = {
     nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, platform: { os: 'ios', version: '26' }, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
-    'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
+    'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './confirm-dialog': { showNativeConfirm: alert }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
     './model': model, './settings-protocol': protocol, './settings-preferences-core': core,
     './settings-preferences-device': { deviceChatPreferences: preference, deviceChatPreferenceStore: store },
     './settings-preferences-device-core': await import('./settings-preferences-device-core'),

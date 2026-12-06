@@ -1,5 +1,6 @@
 import { effect, Keyboard, safeArea, Scroll, signal, Text, token, untracked, View, type ScrollRef } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { text, type Row } from './model';
@@ -99,7 +100,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
     if (!editorOpen() || readOnly || props.create) return;
     await state.perform(async operation => {
       if (pending() || completed()) return;
-      const answer = await AlertDialog.show({ title: t('settings.common.actions.delete'), actions: [
+      const answer = await showNativeConfirm({ title: t('settings.common.actions.delete'), actions: [
         { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
         { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' },
       ] });

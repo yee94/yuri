@@ -4,6 +4,7 @@ import {
   Button,
   TimeField,
 } from "nsh/base";
+import { showNativeConfirm } from './confirm-dialog';
 import { NavPage } from './navigation-page';
 import { NativeDatePicker as DatePicker } from './native-date-picker';
 import { language, t } from "./i18n";
@@ -158,7 +159,7 @@ function editorNavigation(state: EditorState, onDone: () => void, snapshot: () =
     if (!dirty()) { if (state.current()) afterLeave(); return; }
     confirming.set(true);
     try {
-      const answer = await AlertDialog.show({
+      const answer = await showNativeConfirm({
         title: t("filesView.unsaved.title"),
         description: t("sessions.scheduledTasks.workspace.confirm.discardChanges"),
         actions: [
@@ -304,7 +305,7 @@ function CatalogFields(props: {
 }
 
 async function confirmDelete(title: string, description: string) {
-  const result = await AlertDialog.show({
+  const result = await showNativeConfirm({
     title,
     description,
     actions: [
@@ -400,7 +401,7 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
     if (!operation.resourceID) {
       const candidates = bots.filter(item => !operation.beforeIDs?.includes(text(item.id)) && matchesSubmitted(item, operation.body));
       if (!candidates.length) throw new Error(t('chat.questionDelegate.uncertain'));
-      const answer = await AlertDialog.show({ title: t('chat.questionDelegate.refreshStatus'), description: t('chat.questionDelegate.uncertain'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, ...candidates.map(item => ({ id: text(item.id), label: `${text(item.name)} · ${text(item.id)} · ${text(item.providerID)}/${text(item.modelID)}` }))] });
+      const answer = await showNativeConfirm({ title: t('chat.questionDelegate.refreshStatus'), description: t('chat.questionDelegate.uncertain'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, ...candidates.map(item => ({ id: text(item.id), label: `${text(item.name)} · ${text(item.id)} · ${text(item.providerID)}/${text(item.modelID)}` }))] });
       state.assertCurrent(); live = candidates.find(item => item.id === answer.action);
       if (live) { const verified = completeEditorRows(await request('/api/yuri/assistants/snapshot'), 'assistants'); state.assertCurrent(); live = verified.find(item => item.id === answer.action); }
     }
@@ -518,7 +519,7 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       );
       if (!live || typeof live.revision !== "number")
         throw new Error(t("assistants.settings.toast.saveFailed"));
-      const answer = await AlertDialog.show({
+      const answer = await showNativeConfirm({
         title: t("assistants.settings.name"),
         description: [
           t("assistants.composer.selectionConflict"),
@@ -664,7 +665,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     calendarError.set('');
     if (record(appearance()).weekStartPreference !== undefined) return;
     try { const value = editorWeekPreference(await request('/api/config/settings')); if (state.current()) weekPreference.set(value); }
-    catch { if (state.current()) calendarError.set(t('common.unavailable')); }
+    catch { if (state.current()) calendarError.set(t('native.feedback.operation')); }
   }
   const projectID = signal(
     taskEditorProject(props.item, creationContext, app.projects()),
@@ -768,7 +769,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     if (operation.action === 'run') {
       const after = record(live?.state), before = record(operation.body);
       if (!live || typeof after.lastRunAt !== 'number' || after.lastRunAt <= Number(before.lastRunAt ?? 0) || !text(after.lastSessionId)) throw new Error(t('chat.questionDelegate.uncertain'));
-      const answer = await AlertDialog.show({ title: t('chat.questionDelegate.refreshStatus'), description: `${t('chat.questionDelegate.uncertain')}\n${text(after.lastSessionId)}\n${new Date(after.lastRunAt).toLocaleString()}`, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'confirm', label: t('gitView.common.done') }] });
+      const answer = await showNativeConfirm({ title: t('chat.questionDelegate.refreshStatus'), description: `${t('chat.questionDelegate.uncertain')}\n${text(after.lastSessionId)}\n${new Date(after.lastRunAt).toLocaleString()}`, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'confirm', label: t('gitView.common.done') }] });
       state.assertCurrent(); if (answer.action !== 'confirm') return;
       await acceptAction(live, 'run'); return;
     }
@@ -1157,7 +1158,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
       </Scroll>
       <Feedback state={state} />
       <SettingsErrorToast testID="features-calendar-error" title={calendarError()} />
-      <SettingsErrorToast testID="features-cron-preview-error" title={nextPreview()?.ok === false && t('common.unavailable')}
+      <SettingsErrorToast testID="features-cron-preview-error" title={nextPreview()?.ok === false && t('native.feedback.operation')}
         description={t('sessions.scheduledTasks.editor.cronExpression.nextRuns')} />
       <NativeSheet open={historyOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupStyle={settingsCanvasStyle()} onOpenChange={event => historyOpen.set(event.open)} onClose={() => historyMounted.set(false)}><If when={historyMounted()}><FeaturesTaskHistory identity={{ projectId: projectID(), taskId: taskID() }} active={historyOpen() && props.active !== false} close={() => historyOpen.set(false)} onOpenSession={props.onOpenSession ? target => { historyOpen.set(false); void navigation.cancel(() => props.onOpenSession?.(target)); } : undefined} /></If></NativeSheet>
     </NavPage>

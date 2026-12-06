@@ -7,6 +7,7 @@ import { native } from './runtime';
 import { SettingsField, settingsAction, settingsActionCompact, settingsCanvasStyle, settingsPalette } from './settings-controls';
 import { Icon } from './Icon';
 import { NativeSheet } from './native-sheet';
+import { NativeToast } from './error-notice';
 import { createSettingsVoiceTestController, type VoiceTestAsrAdapter, type VoiceTestConfirmation, type VoiceTestKind, type VoiceTestState } from './settings-voice-test-core';
 import { voiceTestAsrAction, voiceTestErrorLabels } from './settings-voice-test-labels';
 import { voiceTestTranscriptDocument } from './settings-voice-test-presentation';
@@ -82,7 +83,7 @@ function SettingsVoiceAsrTestDialog(props: {
               <Icon name={asrBusy() || state().asr === 'failed' ? 'refresh' : state().asr === 'recording' ? 'stop' : 'mic'} size={48} />
             </Button>
             <Text class="text-sm text-muted-foreground">{t(voiceTestAsrAction(state()))}</Text>
-            <If when={state().asr === 'unsupported'}><Text testID="settings-voice-asr-unsupported" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
+            <NativeToast testID="settings-voice-asr-unsupported" message={state().asr === 'unsupported' ? { kind: 'info', title: t('settings.voice.volcengine.asrTest') } : null} />
             <If when={state().asr === 'finished' && !state().transcript}><Text testID="settings-voice-asr-silence" class="text-sm text-muted-foreground">{t('settings.voice.volcengine.silence')}</Text></If>
             <If when={!!(state().partial || state().transcript)}><TextView testID="settings-voice-asr-transcript" class="w-full text-foreground" classes={{ paragraph: 'text-base text-foreground' }} document={voiceTestTranscriptDocument(state().partial || state().transcript)} selectable links="report" /></If>
             <If when={!!state().asrError}><Text testID="settings-voice-asr-dialog-error" class="text-sm text-destructive">{props.error()}</Text></If>

@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { language, t } from './i18n';
 import { text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
@@ -230,7 +231,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     const clear = props.clearHistoryCache ?? clearHistoryCache;
     cacheConfirming.set(true);
     try {
-      const answer = await AlertDialog.show({ title: t('settings.yuri.visual.transcriptCache.dialog.title'), description: t('settings.yuri.visual.transcriptCache.dialog.description'), actions: [
+      const answer = await showNativeConfirm({ title: t('settings.yuri.visual.transcriptCache.dialog.title'), description: t('settings.yuri.visual.transcriptCache.dialog.description'), actions: [
         { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
         { id: 'clear', label: t('settings.yuri.visual.transcriptCache.action'), role: 'destructive' },
       ] });
@@ -283,7 +284,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
       if (!operation.current()) return;
       const unsent = Object.keys(changes()).some(key => !receipt || edits[key] !== receipt.edits[key]);
       if (!unsent) { props.onBack(); return; }
-      const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
+      const answer = await showNativeConfirm({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
         { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
         { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
       ] });
@@ -653,7 +654,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
       <SettingsGroup testID={`settings-preferences-group-${group().key}`} label={group().label ? t(group().label!) : undefined} description={groupDescription(group())}
         actions={group().key === 'theme' ? <>
           <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} class="size-9 items-center justify-center rounded-full active:bg-accent"
-            onPress={() => { void AlertDialog.show({
+            onPress={() => { void showNativeConfirm({
               title: t('settings.yuri.visual.field.themeImportInfoAria'),
               description: t('settings.yuri.visual.field.themeImportInfoTooltip'),
               actions: [{ id: 'close', label: t('dialog.common.actions.close'), role: 'cancel' }],
@@ -699,11 +700,11 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                       accessibilityDescription={field().kind === 'number' ? `${field().min}–${field().max}` : undefined}
                       keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined}
                       autoCapitalize="none" autoCorrect={false} value={value(field().key) === undefined ? '' : String(value(field().key))}
-                       placeholder={isDeviceFontSize(field().key) && !deviceAppearance() && !codeReadBusy() ? t('common.unavailable') : undefined}
+                       placeholder={isDeviceFontSize(field().key) && !deviceAppearance() && !codeReadBusy() ? '—' : undefined}
                        disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
                    </If>
                    <If when={field().key === 'sidebarBrandName' && !brandPreference() && !brandReadBusy() || field().key === 'iosNativeUiEnabled' && !iosPreference() && !iosReadBusy()}>
-                     <SettingsValue>{t('common.unavailable')}</SettingsValue>
+                     <SettingsValue>—</SettingsValue>
                    </If>
                   <If when={field().kind !== 'boolean' && !!resetLabels[field().key]}>
                     <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')}

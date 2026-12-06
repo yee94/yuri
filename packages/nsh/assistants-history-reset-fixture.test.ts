@@ -36,7 +36,7 @@ function fixture() {
     app: { connection: () => connection, runtimeScope: currentScope }, lifecycle: () => 'active',
     effect: (work: () => unknown) => { const dispose = work(); if (typeof dispose === 'function') cleanups.push(dispose as () => void); },
     cleanup: (work: () => void) => cleanups.push(work), untracked: (work: () => unknown) => work(),
-    t: (key: string) => key, AlertDialog: { show: dialog },
+    t: (key: string) => key, AlertDialog: { show: dialog }, showNativeConfirm: dialog,
   };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports), cleared = vi.fn();
   const owner = production('assistants-details.tsx', 'AssistantDetails', { ...ports, createPageOperations }, 'clearHistory, clearing, historyNotice, historyError')({

@@ -1,6 +1,8 @@
 import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type Signal } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
+import { feedbackErrorKey } from './error-feedback';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { query } from './runtime';
@@ -79,7 +81,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const disclosure = computed(() => props.disclosure ?? localExpanded);
   const expanded = () => disclosure()();
   const setExpanded = (value: boolean) => disclosure().set(value);
-  const failure = signal(''), pendingOpen = signal(false);
+  const failure = signal<ToastMessage | null>(null), pendingOpen = signal(false);
   const skillPreview = signal<{ title: string; markdown: string } | null>(null), skillOpen = signal(false);
   const shellInspectorOpen = signal(false), shellInspectorMounted = signal(false);
   const readPreview = signal<{ src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null>(null);
@@ -103,7 +105,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
     previousToolID = id;
     untracked(() => {
       localExpanded.set(false);
-      failure.set('');
+      failure.set(null);
       pendingOpen.set(false);
       skillPreview.set(null);
       skillOpen.set(false);
@@ -195,8 +197,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const title = () => details().agent ? details().agent!.charAt(0).toUpperCase() + details().agent!.slice(1) : (details().task && !details().sessionID && !['completed', 'error'].includes(details().status) ? t('chat.assistantStatus.delegatingTask') : toolDisplayName(details().name));
   function navigate(work: () => void) {
     if (props.target.remote || !current()) return;
-    failure.set('');
-    try { work(); } catch (error) { if (current()) failure.set(error instanceof Error ? error.message : t('miniChat.actions.failed')); }
+    failure.set(null);
+    try { work(); } catch (error) { if (current()) failure.set({ kind: 'error', title: t(feedbackErrorKey(error)) }); }
   }
   async function openChild() {
     if (props.target.remote || !request || !current()) return;
@@ -208,7 +210,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       const session = record(response.data ?? response);
       if (session.id !== sessionID) throw new Error(t('common.unavailable'));
       props.onOpenChat?.({ kind: 'session', id: sessionID, title: text(session.title) || details().title || sessionID, directory: text(session.directory) || props.target.directory });
-    } catch (error) { if (current()) failure.set(error instanceof Error ? error.message : t('miniChat.actions.failed')); }
+    } catch (error) { if (current()) failure.set({ kind: 'error', title: t(feedbackErrorKey(error)) }); }
   }
   effect(() => {
     if (!pendingOpen() || !details().sessionID || !current()) return;
@@ -396,7 +398,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       </Scroll>
       </If>
     </If>
-    <If when={!!failure()}><Text role="alert" class="text-sm text-muted-foreground">{t('common.unavailable')}</Text></If>
+    <NativeToast testID="tool-action-toast" active={current()} message={failure()} />
     <If when={readPreview()}>{preview => {
       const value = preview();
       const active = () => readCurrent(value.scope, value.toolID, value.path);

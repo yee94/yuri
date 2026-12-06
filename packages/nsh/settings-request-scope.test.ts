@@ -65,6 +65,7 @@ function productionPages() {
     './settings-collection-plugins': { SettingsCollectionPlugins: 'SettingsCollectionPlugins' }, './settings-collection-directory': { SettingsCollectionDirectory: 'SettingsCollectionDirectory' },
     './settings-plugin-runtime-core': pluginRuntime,
     './native-sheet': { NativeSheet: 'NativeSheet' },
+    './confirm-dialog': { showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
     './settings-defaults-core': defaults, './chat-models-helpers': models,
     './settings-integration-form': integrationForm, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },
     './settings-target': { SettingsTarget: 'SettingsTarget' },

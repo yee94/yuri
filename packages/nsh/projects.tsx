@@ -1,5 +1,6 @@
 import { batch, cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { Haptics } from 'nsh/mobile';
@@ -1268,7 +1269,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
     const stop = () => { if (executing()) void props.controller.mutate(props.row, 'stop'); };
     const sync = () => { if (!running()) void props.controller.syncMessages(props.row); };
     const remove = async () => {
-      const confirmed = await AlertDialog.show({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: props.row.title }), actions: [{ id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] });
+      const confirmed = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: props.row.title }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }] });
       if (confirmed.action === 'delete' && current()) void props.controller.mutate(props.row, 'delete');
     };
     if (props.showRowOptions) {
@@ -1809,7 +1810,7 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       onDelete: !archived ? () => { void (async () => {
         const next = targetRow(target);
         if (!next) return;
-        const result = await AlertDialog.show({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: next.title }), actions: [{ id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] });
+        const result = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: next.title }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }] });
         const latest = targetRow(target);
         if (latest && result.action === 'delete') void controller.mutate(latest, 'delete');
       })(); } : undefined,
@@ -1995,7 +1996,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       onSyncSessions: () => { void controller.syncProject(project); },
       onEditProject: () => props.onEditProject(project),
       onCloseProject: () => { void (async () => {
-        const result = await AlertDialog.show({ title: t('sessions.sidebar.project.actions.closeProject'), description: t('mobile.projects.closeConfirmMessage', { title: project.name }), actions: [{ id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] });
+        const result = await showNativeConfirm({ title: t('sessions.sidebar.project.actions.closeProject'), description: t('mobile.projects.closeConfirmMessage', { title: project.name }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' }] });
         if (result.action === 'close' && current()) void controller.updateProjectCatalog('close', project.id);
       })(); },
       extraItems: [

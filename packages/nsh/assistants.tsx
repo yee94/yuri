@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, host, lifecycle, List, signal, Text, token, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -104,7 +105,7 @@ export function AssistantHome(props: AssistantHomeProps) {
   }
   async function remove(bot: Row) {
     const fence = capture();
-    const answer = await AlertDialog.show({ title: t('assistants.settings.delete'), description: t('assistants.settings.deleteConfirm', { name: text(bot.name) }), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('assistants.settings.delete'), role: 'destructive' }] });
+    const answer = await showNativeConfirm({ title: t('assistants.settings.delete'), description: t('assistants.settings.deleteConfirm', { name: text(bot.name) }), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('assistants.settings.delete'), role: 'destructive' }] });
     if (!fence.current() || answer.action !== 'delete') return;
     await mutateAssistant(fence, bot, null);
     if (!fence.current()) return;

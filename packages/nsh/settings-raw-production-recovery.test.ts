@@ -78,6 +78,7 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
     nsh: { signal, effect, untracked, token: () => '#000000ff', computed: <T>(work: (previous: T | undefined) => T) => { let previous: T | undefined; return () => (previous = work(previous)); }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), reduceMotion: () => false, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native }, openUrl, Scroll: 'Scroll', Text: 'Text', View: 'View', Image: 'Image' },
     'nsh/base': { ...Object.fromEntries(['Button', 'Input', 'Select', 'Switch', 'Progress'].map(key => [key, key])), AlertDialog: { show: answer } },
+    './confirm-dialog': { showNativeConfirm: answer },
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './native-switch': { NativeSwitch: 'Switch' },

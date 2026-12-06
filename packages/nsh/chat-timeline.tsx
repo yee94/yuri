@@ -1,5 +1,7 @@
 import { cleanup, computed, effect, keyboardFrame, keymap, List, locale, safeArea, signal, Text, untracked, View, type ListRef } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
 import { Icon } from './Icon';
@@ -94,9 +96,9 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
       const scopeCurrent = options.scope.current;
       const current = () => valid() && scopeCurrent() && props.messages().some(item => item.id === id);
       if (type === 'revert') {
-        const result = await AlertDialog.show({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
-          { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
+        const result = await showNativeConfirm({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
           { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+          { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
         ] });
         if (result.action !== 'revert' || !current()) return false;
       }
@@ -127,7 +129,7 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
     <NativeSheetSearch testID="chat-timeline-search" value={search()} disabled={disabled()} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')}
       onChange={event => { if (!disabled()) { search.set(event.value); selected.set(null); } }} onClear={() => { if (!disabled()) { search.set(''); selected.set(null); } }} onCompositionChange={event => { if (presentation.interactive()) composing.set(event.composing); }} />
     <If when={props.more() || !!props.historyError()}><Button testID="chat-timeline-older" disabled={disabled() || props.olderLoading()} class="min-h-11 items-center justify-center bg-secondary rounded-xl" style={nativeDensity().forms.quiet} onPress={() => { void older(); }}><Text class="text-foreground">{t(props.historyError() ? 'chat.questionDelegate.retry' : 'chat.history.loadOlder')}</Text></Button></If>
-    <If when={!!props.historyError() || !!state().error}><Text testID="chat-timeline-error" role="alert" class="text-muted-foreground" style={nativeTextStyle('micro')}>{t(props.historyError() ? 'chat.history.loadOlderFailed' : 'common.unavailable')}</Text></If>
+    <NativeToast testID="chat-timeline-error" active={presentation.interactive()} message={props.historyError() ? { kind: 'error', title: t('chat.history.loadOlderFailed') } as ToastMessage : state().error ? { kind: 'error', title: t('native.feedback.operation') } as ToastMessage : null} />
     <List testID="chat-timeline-list" class="flex-1" each={ids()} keyExtractor={id => id} ref={node => list.set(node)} keyboardDismissMode="interactive" maintainVisibleContentPosition={{}}>
       {id => <If when={byID().has(id())}>{() => {
         const entry = () => byID().get(id())!;

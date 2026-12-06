@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { NativeModelLogo } from './chat-identity';
 import { NativeProviderLogo } from './provider-logo';
 import { NativeSheet } from './native-sheet';
+import { NativeToast } from './error-notice';
 import { createModelPickerSheet, NativeModelPickerEmpty, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader } from './model-picker-presentation';
 import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, rankedPickerGroups, resolvedVariant, sameModel, variantLabel, type ModelRef, type PickerModel } from './chat-models-helpers';
 import { language, t } from './i18n';
@@ -100,13 +101,7 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
   return <View class="flex-1 gap-2" style={props.sheet.native ? { paddingTop: 8 } : undefined}><NativeModelPickerHandle sheet={props.sheet} />
     <If when={target()}><NativeModelVariantHeader entry={target()!} onBack={() => target.set(null)} onClose={props.close} /></If>
     <If when={!target()}><View class="px-3 gap-2 flex-row items-center"><View class="flex-1"><If when={!blockingError() && !(blockingEmpty() && !searchEmpty())}><NativeSheetSearch testID="features-model-search" value={search()} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} onChange={event => { search.set(event.value); effort.set(''); }} clearTestID="features-model-search-clear" onClear={() => { search.set(''); effort.set(''); }} /></If></View><Button testID="features-model-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={18} /></Button></View></If>
-    <If when={hasError() && !blockingError()}>
-      <View class="mx-3 flex-row items-center gap-2 rounded-xl bg-secondary/70 px-3 py-2">
-        <Icon name="alert" size={15} />
-        <Text class={props.botSettings ? 'flex-1 text-sm text-muted-foreground' : 'flex-1 text-sm text-destructive'}>{props.botSettings ? t('common.unavailable') : props.error || read().error()}</Text>
-        <If when={canRetry()}><Button testID="features-model-retry" class="min-h-8 px-3 rounded-full bg-card border border-border/50 items-center justify-center active:bg-accent disabled:opacity-40" disabled={read().busy()} onPress={retryAction}><Text class="text-xs font-medium text-foreground">{t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry')}</Text></Button></If>
-      </View>
-    </If>
+    <NativeToast testID="features-model-error" active={props.current()} message={hasError() && !blockingError() ? { kind: 'error', title: props.botSettings ? t('chat.modelControls.loadFailed') : props.error || read().error() || t('chat.modelControls.loadFailed'), action: canRetry() && !read().busy() ? { label: t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry'), onPress: retryAction } : undefined } : null} />
     <If when={props.partial}><Text class="px-3 text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     <Scroll class="flex-1" contentClass={blockingError() || blockingEmpty() ? 'grow justify-center px-2 pb-6' : 'px-2 pb-6 gap-2'} contentStyle={{ ...nativeDensity().pages.modelPicker, paddingBottom: nativeDensity().pages.modelPicker.paddingBottom + safeArea().bottom + props.sheet.clippedBottom() }}>
       <If when={target()}><NativeModelVariants entry={target()!} selected={sameModel(target()!, props.selected) ? props.selected.variant : target()!.variant} full disabled={blocked()} id="features-variant-option" onSelect={value => choose(target()!, value)} /></If>

@@ -1,5 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, token, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -88,7 +89,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
           removalSnapshot.set(consent); removalMetadataFailed.set(false);
           const block = providerRemovalBlock(consent);
           if (block) throw new ProviderRemovalError(block);
-          const choice = await AlertDialog.show({ title: t('mobile.instances.delete'), description: t('settings.providers.delete.description'), actions: [
+          const choice = await showNativeConfirm({ title: t('mobile.instances.delete'), description: t('settings.providers.delete.description'), actions: [
             { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
             { id: 'remove', label: t('settings.common.actions.delete'), role: 'destructive' },
           ] });

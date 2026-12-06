@@ -1,5 +1,6 @@
 import { cleanup, effect, Image, lifecycle, locale, openUrl, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { showNativeConfirm } from './confirm-dialog';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { admitAssistantMutation, assistantRequest, assistantURL, type AssistantFence } from './assistants-core';
@@ -154,7 +155,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
   async function disconnect() {
     if (!fence.current()) return;
     const captured = operations.capture();
-    const answer = await AlertDialog.show({ title: t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect'), description: t('assistants.channels.disconnectWarning'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'remove', role: 'destructive', label: t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect') }] });
+    const answer = await showNativeConfirm({ title: t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect'), description: t('assistants.channels.disconnectWarning'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'remove', role: 'destructive', label: t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect') }] });
     if (!captured.current() || answer.action !== 'remove') return;
     await perform('', 'DELETE');
     if (!fence.current()) return;
@@ -178,7 +179,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
     if (!fence.current()) return;
     const captured = operations.capture();
     const revision = text(source.revision), sourceID = text(source.assistantID);
-    const answer = await AlertDialog.show({ title: t('assistants.weixin.transfer'), description: t('assistants.weixin.transferWarning'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'transfer', label: t('assistants.weixin.transferConfirm') }] });
+    const answer = await showNativeConfirm({ title: t('assistants.weixin.transfer'), description: t('assistants.weixin.transferWarning'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'transfer', label: t('assistants.weixin.transferConfirm') }] });
     if (!captured.current() || answer.action !== 'transfer' || discovering()) return;
     if (!list(state()?.transferSources).some(item => item.assistantID === sourceID && item.revision === revision)) { error.set('binding_changed'); return; }
     await perform('/transfer', 'POST', { sourceAssistantID: sourceID, revision, ...(weixin ? { language: wireLanguage() } : {}) });
