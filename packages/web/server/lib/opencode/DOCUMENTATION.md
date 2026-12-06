@@ -384,6 +384,8 @@ is cancelled, but obsolete results do not update the draft.
 - `bootstrap-runtime.js` forwards managed bridge authorization to the API auth gate. The reserved bridge path accepts only the current managed-child capability and returns HTTP 403 before UI, tunnel, or client authentication for every other request. `feature-routes-runtime.js` registers the managed scheduled-task bridge before generic OpenCode proxy composition.
 - Capability resources use an application-version and source-content SHA-256 fingerprint directory. The bridge token is a managed OpenCode process capability: every plugin loaded into that process belongs to the trusted-code boundary. External OpenCode receives no managed capability injection or bridge authorization.
 
+Private managed OpenCode receives `automations: false` in its child-process configuration so the Yuri scheduled-task bridge provides scheduling. On the official shared service, OpenCode's native scheduler is controlled by the service's own OpenCode configuration. Set top-level `automations: false` there to disable native automations for the applicable projects, including when those projects are opened in OpenCode Desktop or TUI. Yuri's scheduler uses its own task store and runtime.
+
 ### Shared-service new-session skill
 
 `scheduled-tasks/session-skill.js` adds the built-in scheduling entry only to

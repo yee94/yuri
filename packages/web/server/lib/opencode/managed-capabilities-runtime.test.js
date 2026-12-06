@@ -8,9 +8,9 @@ import { MANAGED_SCHEDULED_TASK_TOKEN_HEADER, MANAGED_SCHEDULED_TASK_TOOL_PATH }
 import { createManagedCapabilitiesRuntime, mergeManagedOpenCodeConfig } from './managed-capabilities-runtime.js';
 
 describe('managed OpenCode capabilities runtime', () => {
-  it('merges config while retaining unknown fields and stable plugin tuples', () => {
-    const content = mergeManagedOpenCodeConfig({ configContent: JSON.stringify({ unknown: true, plugin: [['existing', { mode: 'safe' }]] }), pluginUrl: 'file:///scheduled-task.js', instructionsUrl: 'file:///instructions.md' });
-    expect(JSON.parse(content)).toEqual({ unknown: true, plugin: [['existing', { mode: 'safe' }], 'file:///scheduled-task.js'], instructions: ['file:///instructions.md'] });
+  it('disables native automations while retaining unrelated fields and plugin tuples', () => {
+    const content = mergeManagedOpenCodeConfig({ configContent: JSON.stringify({ unknown: true, automations: true, plugin: [['existing', { mode: 'safe' }]] }), pluginUrl: 'file:///scheduled-task.js', instructionsUrl: 'file:///instructions.md' });
+    expect(JSON.parse(content)).toEqual({ unknown: true, automations: false, plugin: [['existing', { mode: 'safe' }], 'file:///scheduled-task.js'], instructions: ['file:///instructions.md'] });
     expect(() => mergeManagedOpenCodeConfig({ configContent: '{', pluginUrl: 'file:///plugin.js', instructionsUrl: 'file:///instructions.md' })).toThrow('Invalid OPENCODE_CONFIG_CONTENT JSON');
   });
 
@@ -24,6 +24,7 @@ describe('managed OpenCode capabilities runtime', () => {
       runtime.recordManagedChildPid(44);
       const identity = runtime.getCapabilityIdentity();
       expect(childEnv.OPENCODE_CONFIG_CONTENT).toContain('scheduled-task.mjs');
+      expect(JSON.parse(childEnv.OPENCODE_CONFIG_CONTENT).automations).toBe(false);
       expect(JSON.parse(childEnv.OPENCODE_CONFIG_CONTENT).plugin).toContain(path.join(dataDir, 'managed-opencode-capabilities', 'v2-plugin-host-shim'));
       expect(JSON.parse(childEnv.OPENCODE_CONFIG_CONTENT).instructions[0]).toMatch(/^\//);
       expect(childEnv.YURI_SCHEDULED_TASK_BRIDGE_PATH).toBe(MANAGED_SCHEDULED_TASK_TOOL_PATH);
