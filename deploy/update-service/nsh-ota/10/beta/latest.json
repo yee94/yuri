@@ -1,18 +1,9 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.20",
-  "notes": "## [0.4.0-beta.20] - 2026-12-06\n\n- 调整 Yuri Native 设置页的操作按钮、项目图标选择和听写测试按钮样式。\n- 修复旧版 Android 客户端的更新入口，beta.17 可直接获取兼容的 beta.19 安装包，安装后即可在应用内更新到 beta.20。\n",
+  "version": "0.4.0-beta.24",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.19/YuriNative-0.4.0-beta.19-android.apk"
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.24/YuriNative-0.4.0-beta.24-android.apk"
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.20",
-    "build": 1119,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/10/bundles/yuri-nsh-beta-1119.nshpkg",
-    "sha256": "69b8fa9182c7d274e2723fd021ce86d4f56a116ec3f86b45b394bc09b67b7634",
-    "size": 21513130,
-    "minRuntime": "0.8.0"
   }
 }
