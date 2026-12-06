@@ -30,6 +30,7 @@ bun run --cwd packages/nsh android:build
 - `Mounter` 不再为任何 View 创建 `Backdrop`（`backdropFilter` 不生效），且强制 `decor.continuous = false`（禁用 `borderCurve: 'continuous'`，统一走硬件 `ViewOutlineProvider` 避免 `Box.drawInCorners()` 多遍离屏角区裁剪）；`Effects.read` 在完整读取协议字节后过滤所有 `blur > 0` 的模糊 `boxShadow`（保留 `blur <= 0` 的硬边焦点环如 `focus-visible:ring-*`）并清零 `filter: blur(...)` / `drop-shadow(...)`（保留色彩 `matrix`）。
 - `ScrollBox` 在 `setContentSize` 尺寸未变时跳过冗余 `layout()`，且惯性滚动不再使用逐帧重绘的 `Glide` 循环。
 - 多档底部 `Sheet` 与其纵向 `ScrollBox` 在原生触摸处理中交接。上滑先展开面板，再滚正文。下滑先滚回正文顶部，再收起面板。同一次拖动可跨过边界，停靠和关闭仍由 `Sheet` 处理。
+- `StackBox` 支持对标 iOS 26 的全内容区跟手右滑返回：任意二级页在允许侧滑（`popOnSwipe !== false` 且 `popOnBack !== false`）且无弹窗、无文本选区、无 JS responder / 向右 `panActivation` / 聚焦输入框 / 滑块 / 未到最左端的横向滚动容器拦截时，可在页面内容区任意位置单指水平右滑 1:1 拖动上层页面（下层视差滑入，并用纯色矩形绘制随进度淡出的轻量分层遮罩与左边界细线，无模糊与离屏缓冲）；松手按位移（≥ 30% 屏宽且无明显左向反甩）或向右轻甩速度（≥ 600 dp/s）完成原生退栈，否则平滑回弹，且与系统边缘 Predictive Back 和左滑会话切换器互斥无冲突。
 - `nsh-engine` 在 Android 适度提高引擎线程优先级（`nice -4`），`nsh-core` `List` 在快速滚动时优先补齐视口缺口并限制前瞻挂载上限（急迫 3 行/帧、平稳 1 行/帧），降低长对话向上惯性滚动（fling）掉帧。
 - `nsh-base` `Sheet` 在非最大停靠档位（如 72%）落位后为 body 设置 `settled_bottom_inset`，拖动与弹簧期间以及最大档位（98%）保持为 `0`，使多档半浮层（有无 `footer` 均适用）在低档可滚到末尾、高档滚到底无额外空白，且拖动过程零重排。
 - 全仓静态守卫：`android-surface-cost.test.ts` 拦截未对 Android 排除的模糊效果、连续圆角、内联 `boxShadow` 与 Tailwind `shadow-*` 模糊阴影类；`list-perf-guard.test.ts` 守卫全部生产 `<List>` 禁止在 cell 内使用破坏复用的单元素 `<Each of={[...]}>` 且要求带 `onScroll` 的 `<List>` 显式声明 `scrollEventThrottle`。

@@ -1215,6 +1215,541 @@ impl Detents {
                     if (v instanceof Box) ((Box) v).syncWillNotDraw();
                     v.invalidate();
                 }`);
+  // Support iOS 26-style interactive content-wide swipe-back on Android NavStacks:
+  // right-swiping anywhere on a poppable screen follows the finger 1:1 with hardware layers,
+  // yields to horizontal scrollable content / focused editors / active text selection / JS responders
+  // / right-accepting panActivation views / system predictive back, and commits or springs back cleanly.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `    private void clearJsResponder() {
+        for (ScrollBox s : blockedScrolls) s.jsBlocked = false;
+        blockedScrolls.clear();
+    }`, `    private boolean jsResponderActive;
+
+    boolean hasJsResponder() {
+        return jsResponderActive;
+    }
+
+    private void clearJsResponder() {
+        jsResponderActive = false;
+        for (ScrollBox s : blockedScrolls) s.jsBlocked = false;
+        blockedScrolls.clear();
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `            case 14: {
+                boolean block = b.getInt() != 0;
+                clearJsResponder();
+                if (block && v != null) {`, `            case 14: {
+                boolean block = b.getInt() != 0;
+                clearJsResponder();
+                if (block && v != null) {
+                    jsResponderActive = true;`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `import android.graphics.Canvas;
+import android.graphics.ColorFilter;`, `import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.animation.DecelerateInterpolator;`, `import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.animation.DecelerateInterpolator;`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        // Under a sibling that takes touches there, the touch is that one's (Box.covered).
+        if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && Box.covered(this)) return false;
+        if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && decor.clipsOut(this, e.getX(), e.getY())) {
+            return false;
+        }
+        return super.dispatchTouchEvent(e);
+    }`, `    private static final int SWIPE_IDLE = 0;
+    private static final int SWIPE_TRACKING = 1;
+    private static final int SWIPE_DRAGGING = 2;
+    private static final int SWIPE_REJECTED = 3;
+    private static final float SWIPE_SLOPE_RATIO = 1.25f;
+    private static final float SWIPE_COMMIT_PROGRESS = 0.30f;
+    private static final float SWIPE_FLING_DP_PER_SEC = 600f;
+    private static final float SWIPE_CANCEL_FLING_DP_PER_SEC = -400f;
+
+    private int swipeState = SWIPE_IDLE;
+    private int swipePointerId = MotionEvent.INVALID_POINTER_ID;
+    private float swipeDownX, swipeDownY, swipeStartX, swipeDragX;
+    private boolean swipeDownBlocked;
+    private VelocityTracker swipeVelocity;
+    private final Paint swipeScrimPaint = new Paint();
+    private final Paint swipeEdgePaint = new Paint();
+
+    private boolean canContentSwipe() {
+        if (!canSwipe() || transition != null || navTransition != null || navPending != null
+                || backProgress >= 0 || getWidth() <= 0) {
+            return false;
+        }
+        View topModal = mounter.topModalWindow();
+        if (topModal != null && getRootView() != topModal) return false;
+        return !mounter.hasSelection() && !mounter.listensToBack() && !mounter.followsBack()
+                && !mounter.hasJsResponder() && mounter.activeGate() == null;
+    }
+
+    @Override
+    public boolean canScrollHorizontally(int direction) {
+        if (direction < 0 && !swipeDownBlocked && swipeState != SWIPE_REJECTED
+                && (swipeState == SWIPE_DRAGGING || canContentSwipe())) {
+            return true;
+        }
+        return super.canScrollHorizontally(direction);
+    }
+
+    private void onContentSwipeDown(MotionEvent e) {
+        resetSwipeTracker();
+        ScreenBox top = top();
+        if (top == null || !canContentSwipe()) {
+            swipeState = SWIPE_REJECTED;
+            return;
+        }
+        float x = e.getX(), y = e.getY();
+        swipeDownBlocked = blocksContentSwipe(top, x - top.getLeft() - top.getTranslationX(),
+                y - top.getTop() - top.getTranslationY(), e.getRawX(), e.getRawY());
+        if (swipeDownBlocked) {
+            swipeState = SWIPE_REJECTED;
+            return;
+        }
+        swipeState = SWIPE_TRACKING;
+        swipePointerId = e.getPointerId(0);
+        swipeDownX = x;
+        swipeDownY = y;
+        swipeStartX = x;
+        swipeDragX = 0f;
+        swipeVelocity = VelocityTracker.obtain();
+        swipeVelocity.addMovement(e);
+    }
+
+    private boolean blocksContentSwipe(View view, float x, float y, float rawX, float rawY) {
+        if (view == null || view.getVisibility() != VISIBLE || view.getAlpha() <= 0f) return false;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            float sx = x + group.getScrollX();
+            float sy = y + group.getScrollY();
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != VISIBLE || child.getAlpha() <= 0f) continue;
+                float cx = sx - child.getLeft() - child.getTranslationX();
+                float cy = sy - child.getTop() - child.getTranslationY();
+                if (cx < 0 || cx >= child.getWidth() || cy < 0 || cy >= child.getHeight()) continue;
+                if (blocksContentSwipe(child, cx, cy, rawX, rawY)) return true;
+            }
+        }
+        if (view != this && !(view instanceof ScreenBox)) {
+            if (view.canScrollHorizontally(-1)) return true;
+            if (view instanceof android.widget.AbsSeekBar) return true;
+            if (view instanceof android.widget.EditText && view.hasFocus()) return true;
+            if (view instanceof android.widget.TextView && ((android.widget.TextView) view).hasSelection()) return true;
+            if (view instanceof Box) {
+                Box box = (Box) view;
+                float[] a = mounter.panActivation(box.id);
+                if (a != null) {
+                    float probe = Float.isNaN(a[0]) ? 12f : a[0] + 1f;
+                    if (TouchTracker.startsAt(a, box, rawX, rawY, mounter.density)
+                            && TouchTracker.mayActivate(a, probe, 0f)) {
+                        return true;
+                    }
+                } else if (box.takesPan(100f, 0f)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void resetSwipeTracker() {
+        swipeState = SWIPE_IDLE;
+        swipePointerId = MotionEvent.INVALID_POINTER_ID;
+        swipeDownBlocked = false;
+        swipeDragX = 0f;
+        if (swipeVelocity != null) {
+            swipeVelocity.recycle();
+            swipeVelocity = null;
+        }
+    }
+
+    private void abortContentSwipe() {
+        resetSwipeTracker();
+    }
+
+    private void ensureLowerSized(ScreenBox lower) {
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        if (lower.getWidth() != w || lower.getHeight() != h) {
+            lower.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            lower.layout(0, 0, w, h);
+        }
+    }
+
+    private void startContentSwipe(MotionEvent e, int index) {
+        swipeState = SWIPE_DRAGGING;
+        swipeStartX = e.getX(index);
+        swipeDragX = 0f;
+        mounter.cancelTouches();
+        ScreenBox lower = shown.get(shown.size() - 2);
+        ScreenBox upper = top();
+        lower.setVisibility(VISIBLE);
+        lower.setAlpha(1);
+        ensureLowerSized(lower);
+        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
+        upper.setLayerType(LAYER_TYPE_HARDWARE, null);
+        place(lower, upper, 0f, getWidth(), false);
+        invalidate();
+    }
+
+    private void updateContentSwipe(float dragX) {
+        if (swipeState != SWIPE_DRAGGING || shown.size() < 2) return;
+        int w = getWidth();
+        if (w <= 0) return;
+        swipeDragX = Math.max(0f, Math.min(w, dragX));
+        place(shown.get(shown.size() - 2), top(), swipeDragX / w, w, false);
+        invalidate();
+    }
+
+    static boolean shouldCommitContentSwipe(float width, float dragX, float velocityX, float slop, float density) {
+        if (width <= 0f || dragX <= 0f) return false;
+        float progress = dragX / width;
+        float flingThreshold = SWIPE_FLING_DP_PER_SEC * density;
+        float cancelFlingThreshold = SWIPE_CANCEL_FLING_DP_PER_SEC * density;
+        if (velocityX >= flingThreshold && dragX > slop) return true;
+        return velocityX > cancelFlingThreshold && progress >= SWIPE_COMMIT_PROGRESS;
+    }
+
+    static int swipePopDuration(float width, float progress, float velocityX) {
+        float clamped = Math.max(0f, Math.min(1f, progress));
+        float remaining = (1f - clamped) * Math.max(1f, width);
+        int base = Math.round(280f * (1f - clamped));
+        if (velocityX > 0f) {
+            int byVelocity = Math.round((remaining / velocityX) * 1000f * 1.35f);
+            base = Math.min(base, byVelocity);
+        }
+        return Math.max(110, Math.min(280, base));
+    }
+
+    private void commitContentSwipe(float velocityX) {
+        int w = getWidth();
+        float progress = w > 0 ? Math.max(0f, Math.min(1f, swipeDragX / w)) : 0f;
+        resetSwipeTracker();
+        ScreenBox upper = top();
+        if (upper == null || !isVisibleStack()) {
+            settle(new ArrayList<>());
+            return;
+        }
+        if (mounter.wants(upper.id, Native.BACK_REQUEST)) mounter.event(upper.id, Native.BACK_REQUEST);
+        if (upper.preventBack || shown.size() < 2) {
+            cancelContentSwipeFrom(progress);
+            return;
+        }
+        finishNav();
+        ScreenBox lower = shown.get(shown.size() - 2);
+        mounter.hideKeyboardIn(upper);
+        shown.remove(shown.size() - 1);
+        popped.add(upper.id);
+        List<ScreenBox> leaving = new ArrayList<>();
+        leaving.add(upper);
+        int duration = swipePopDuration(w, progress, velocityX);
+        animate(lower, upper, false, false, progress, leaving, duration);
+        syncBottomBar(true);
+        mounter.event(upper.id, Native.DISMISS);
+    }
+
+    private void cancelContentSwipe() {
+        int w = getWidth();
+        float progress = w > 0 ? Math.max(0f, Math.min(1f, swipeDragX / w)) : 0f;
+        resetSwipeTracker();
+        cancelContentSwipeFrom(progress);
+    }
+
+    private void cancelContentSwipeFrom(float progress) {
+        if (shown.size() < 2) {
+            settle(new ArrayList<>());
+            return;
+        }
+        List<ScreenBox> none = new ArrayList<>();
+        if (progress <= 0.001f) {
+            settle(none);
+            return;
+        }
+        if (transition != null) transition.cancel();
+        ScreenBox lower = shown.get(shown.size() - 2), upper = top();
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(progress, 0f);
+        a.setDuration(Math.max(130, Math.min(220, Math.round(220f * progress))));
+        a.setInterpolator(new DecelerateInterpolator(1.8f));
+        a.addUpdateListener(x -> {
+            place(lower, upper, (float) x.getAnimatedValue(), getWidth(), false);
+            invalidate();
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (!cancelled) settle(none);
+            }
+        });
+        transition = a;
+        a.start();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        abortContentSwipe();
+        if (transition != null) {
+            transition.cancel();
+            transition = null;
+        }
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+        int w = getWidth();
+        if (w > 0 && getChildCount() >= 2 && child == getChildAt(getChildCount() - 1)) {
+            float edge = child.getTranslationX();
+            if (edge > 0.5f && edge < w) {
+                float remaining = 1f - Math.max(0f, Math.min(1f, edge / w));
+                int scrimAlpha = Math.round(0x22 * remaining);
+                if (scrimAlpha > 0) {
+                    swipeScrimPaint.setColor(Color.argb(scrimAlpha, 0, 0, 0));
+                    canvas.drawRect(0, 0, edge, getHeight(), swipeScrimPaint);
+                }
+                int edgeAlpha = Math.round(0x24 * remaining);
+                if (edgeAlpha > 0) {
+                    float stroke = Math.max(1f, mounter.density);
+                    swipeEdgePaint.setColor(Color.argb(edgeAlpha, 0, 0, 0));
+                    canvas.drawRect(Math.max(0f, edge - stroke), 0, edge, getHeight(), swipeEdgePaint);
+                }
+            }
+        }
+        return super.drawChild(canvas, child, drawingTime);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        int action = e.getActionMasked();
+        // Under a sibling that takes touches there, the touch is that one's (Box.covered).
+        if (action == MotionEvent.ACTION_DOWN && Box.covered(this)) return false;
+        if (action == MotionEvent.ACTION_DOWN && decor.clipsOut(this, e.getX(), e.getY())) {
+            return false;
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            onContentSwipeDown(e);
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (swipeState == SWIPE_TRACKING) swipeState = SWIPE_REJECTED;
+        } else if (action == MotionEvent.ACTION_MOVE && swipeState == SWIPE_TRACKING) {
+            if (swipeVelocity != null) swipeVelocity.addMovement(e);
+            int index = e.findPointerIndex(swipePointerId);
+            if (index < 0 || !canContentSwipe()) {
+                swipeState = SWIPE_REJECTED;
+            } else {
+                float dx = e.getX(index) - swipeDownX;
+                float dy = e.getY(index) - swipeDownY;
+                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (dx < -slop || (Math.abs(dy) > slop && dx <= Math.abs(dy) * SWIPE_SLOPE_RATIO)) {
+                    swipeState = SWIPE_REJECTED;
+                }
+            }
+        }
+        boolean handled = super.dispatchTouchEvent(e);
+        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && swipeState != SWIPE_DRAGGING) {
+            resetSwipeTracker();
+        }
+        return handled;
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent e) {
+        if (swipeState == SWIPE_DRAGGING) return true;
+        if (e.getActionMasked() == MotionEvent.ACTION_MOVE && swipeState == SWIPE_TRACKING) {
+            int index = e.findPointerIndex(swipePointerId);
+            if (index < 0 || !canContentSwipe()) {
+                swipeState = SWIPE_REJECTED;
+                return false;
+            }
+            float dx = e.getX(index) - swipeDownX;
+            float dy = e.getY(index) - swipeDownY;
+            int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            if (dx > slop && dx > Math.abs(dy) * SWIPE_SLOPE_RATIO) {
+                startContentSwipe(e, index);
+                return true;
+            }
+            if (dx < -slop || Math.abs(dy) > slop) {
+                swipeState = SWIPE_REJECTED;
+            }
+        }
+        return super.onInterceptTouchEvent(e);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (swipeState != SWIPE_DRAGGING) return super.onTouchEvent(e);
+        if (swipeVelocity != null) swipeVelocity.addMovement(e);
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE: {
+                int index = e.findPointerIndex(swipePointerId);
+                if (index >= 0) updateContentSwipe(e.getX(index) - swipeStartX);
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                int actionIndex = e.getActionIndex();
+                if (e.getPointerId(actionIndex) == swipePointerId) {
+                    int nextIndex = actionIndex == 0 ? 1 : 0;
+                    if (nextIndex < e.getPointerCount()) {
+                        swipePointerId = e.getPointerId(nextIndex);
+                        swipeStartX = e.getX(nextIndex) - swipeDragX;
+                    }
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                float vx = 0f;
+                ViewConfiguration config = ViewConfiguration.get(getContext());
+                if (swipeVelocity != null) {
+                    swipeVelocity.computeCurrentVelocity(1000, config.getScaledMaximumFlingVelocity());
+                    vx = swipeVelocity.getXVelocity(swipePointerId);
+                }
+                if (shouldCommitContentSwipe(getWidth(), swipeDragX, vx, config.getScaledTouchSlop(), mounter.density)) {
+                    commitContentSwipe(vx);
+                } else {
+                    cancelContentSwipe();
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                cancelContentSwipe();
+                return true;
+            default:
+                return true;
+        }
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `        if (desired.equals(shown)) return;
+        // A change through a shader still running ends first: its screens`, `        if (desired.equals(shown)) return;
+        abortContentSwipe();
+        // A change through a shader still running ends first: its screens`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    private void animate(ScreenBox lower, ScreenBox upper, boolean push, boolean fade, float progress,
+                         List<ScreenBox> leaving) {
+        float w = getWidth();
+        lower.setVisibility(VISIBLE);
+        upper.setVisibility(VISIBLE);
+        lower.setAlpha(1);
+        upper.setAlpha(1);
+        // Each screen is drawn into a layer once, then the slide only moves
+        // the layers: drawing both pages every frame (their paths, shadows
+        // and text) takes the RenderThread longer than a frame.
+        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
+        upper.setLayerType(LAYER_TYPE_HARDWARE, null);
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(push ? 1 : progress, push ? 0 : 1);
+        a.setDuration(push ? 300 : Math.round(300 * (1 - progress)));
+        a.setInterpolator(new DecelerateInterpolator(1.5f));
+        a.addUpdateListener(x -> place(lower, upper, (float) x.getAnimatedValue(), w, fade));`, `    private void animate(ScreenBox lower, ScreenBox upper, boolean push, boolean fade, float progress,
+                         List<ScreenBox> leaving) {
+        animate(lower, upper, push, fade, progress, leaving, push ? 300 : Math.round(300 * (1 - progress)));
+    }
+
+    private void animate(ScreenBox lower, ScreenBox upper, boolean push, boolean fade, float progress,
+                         List<ScreenBox> leaving, int duration) {
+        float w = getWidth();
+        lower.setVisibility(VISIBLE);
+        upper.setVisibility(VISIBLE);
+        lower.setAlpha(1);
+        upper.setAlpha(1);
+        ensureLowerSized(lower);
+        // Each screen is drawn into a layer once, then the slide only moves
+        // the layers: drawing both pages every frame (their paths, shadows
+        // and text) takes the RenderThread longer than a frame.
+        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
+        upper.setLayerType(LAYER_TYPE_HARDWARE, null);
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(push ? 1 : progress, push ? 0 : 1);
+        a.setDuration(Math.max(0, duration));
+        a.setInterpolator(new DecelerateInterpolator(1.5f));
+        a.addUpdateListener(x -> {
+            place(lower, upper, (float) x.getAnimatedValue(), w, fade);
+            invalidate();
+        });`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    /** Predictive back: the gesture started. */
+    void backStarted() {
+        if (!canSwipe() || transition != null || navTransition != null || navPending != null) return;
+        backProgress = 0;
+        ScreenBox lower = shown.get(shown.size() - 2);
+        lower.setVisibility(VISIBLE);
+        lower.setAlpha(1);
+        // As in \`animate\`: the screens follow the finger as layers.
+        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
+        top().setLayerType(LAYER_TYPE_HARDWARE, null);
+        place(lower, top(), 0, getWidth(), false);
+    }
+
+    /** Predictive back: the finger moved (\`progress\` 0..1). */
+    void backProgressed(float progress) {
+        if (backProgress < 0) return;
+        backProgress = progress;
+        // Follow the finger part of the way, like the system animation.
+        place(shown.get(shown.size() - 2), top(), progress * 0.4f, getWidth(), false);
+    }
+
+    /** Predictive back: the gesture was abandoned. */
+    void backCancelled() {
+        if (backProgress < 0) return;
+        backProgress = -1;
+        List<ScreenBox> none = new ArrayList<>();
+        ScreenBox lower = shown.get(shown.size() - 2), upper = top();
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(upper.getTranslationX() / Math.max(1, getWidth()), 0);
+        a.setDuration(200);
+        a.addUpdateListener(x -> place(lower, upper, (float) x.getAnimatedValue(), getWidth(), false));
+        a.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                settle(none);
+            }
+        });
+        a.start();
+    }`, `    /** Predictive back: the gesture started. */
+    void backStarted() {
+        abortContentSwipe();
+        if (transition != null) {
+            transition.cancel();
+            transition = null;
+        }
+        if (!canSwipe() || transition != null || navTransition != null || navPending != null) return;
+        backProgress = 0;
+        ScreenBox lower = shown.get(shown.size() - 2);
+        lower.setVisibility(VISIBLE);
+        lower.setAlpha(1);
+        ensureLowerSized(lower);
+        // As in \`animate\`: the screens follow the finger as layers.
+        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
+        top().setLayerType(LAYER_TYPE_HARDWARE, null);
+        place(lower, top(), 0, getWidth(), false);
+        invalidate();
+    }
+
+    /** Predictive back: the finger moved (\`progress\` 0..1). */
+    void backProgressed(float progress) {
+        if (backProgress < 0) return;
+        backProgress = progress;
+        // Follow the finger part of the way, like the system animation.
+        place(shown.get(shown.size() - 2), top(), progress * 0.4f, getWidth(), false);
+        invalidate();
+    }
+
+    /** Predictive back: the gesture was abandoned. */
+    void backCancelled() {
+        if (backProgress < 0) return;
+        backProgress = -1;
+        ScreenBox upper = top();
+        float progress = upper != null ? upper.getTranslationX() / Math.max(1, getWidth()) : 0f;
+        cancelContentSwipeFrom(progress);
+    }`);
 }
 
 // xtask embeds its checkout path and reads build products directly from it.
