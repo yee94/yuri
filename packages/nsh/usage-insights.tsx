@@ -1,4 +1,4 @@
-import { Canvas, cleanup, colorScheme, computed, effect, lifecycle, locale, PanResponder, platform, reduceMotion, Scroll, signal, Text, untracked, View, type JSX, type ScrollRef } from 'nsh';
+import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, lifecycle, locale, PanResponder, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeTimeFormat } from './appearance';
@@ -9,8 +9,9 @@ import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurre
 import { loadUsageInsightsCache, readCachedUsageAnalytics, readCachedUsageQuota, writeCachedUsageAnalytics, writeCachedUsageQuota } from './usage-insights-cache';
 import { NativeSheet } from './native-sheet';
 import { navigationIconActionClass } from './navigation-actions';
-import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, outerHeaderOverlap } from './outer-header';
-import { outerHeaderContentTop } from './outer-header-core';
+import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction } from './outer-header';
+import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
+import { mobileTabHeader, mobileTabHeaderMotion } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsGroupBy, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
 import type { UsageWindow } from '../ui/src/types/quota';
@@ -34,12 +35,15 @@ import {
   formatInsightsCurrency,
   formatInsightsDelta,
   formatInsightsShare,
+  interpolateUsageHeaderScrollY,
   magpieRefreshKey,
   resolveHeatmapGridCell,
   resolveHeatmapWeekDay,
   resolveMagpieRefreshTarget,
   resolveScrubSlotIndex,
+  resolveUsageSegmentFromOffset,
   summarizeSeriesShares,
+  usageSegmentOffsetX,
   type MagpieRefreshTarget,
   type UsageInsightsSegment,
   type UsageSeriesShare,
@@ -572,6 +576,7 @@ function SpendBarPlot(props: {
 
   let originLocalX = 0;
   let originPageX = 0;
+  let touchStarted = false;
   let scrubbed = false;
   let suppressPressUntil = 0;
 
@@ -597,6 +602,7 @@ function SpendBarPlot(props: {
     onStartShouldSetPanResponder: (event) => {
       originLocalX = event.locationX;
       originPageX = event.pageX;
+      touchStarted = true;
       scrubbed = false;
       return false;
     },
@@ -608,16 +614,20 @@ function SpendBarPlot(props: {
     ),
     onPanResponderGrant: (event) => {
       scrubbed = true;
-      selectAtX(originLocalX + (event.pageX - originPageX), false);
+      const x = touchStarted ? originLocalX + (event.pageX - originPageX) : event.locationX;
+      selectAtX(x, false);
     },
     onPanResponderMove: (event, gesture) => {
       if (gesture.numberActiveTouches !== 1) return;
-      selectAtX(originLocalX + (event.pageX - originPageX), false);
+      const x = touchStarted ? originLocalX + (event.pageX - originPageX) : event.locationX;
+      selectAtX(x, false);
     },
     onPanResponderRelease: () => {
+      touchStarted = false;
       suppressPressUntil = performance.now() + 80;
     },
     onPanResponderTerminate: () => {
+      touchStarted = false;
       suppressPressUntil = performance.now() + 80;
     },
     onPanResponderTerminationRequest: () => false,
@@ -637,6 +647,13 @@ function SpendBarPlot(props: {
         <View
           testID="usage-insights-spend-plot"
           accessibilityLabel={t('usageInsights.cards.spendAndTokens')}
+          panActivation={visibleBuckets().length > 0 ? { activeOffsetX: 6, failOffsetY: 10 } : undefined}
+          onTouchStart={(event) => {
+            originLocalX = event.locationX;
+            originPageX = event.pageX;
+            touchStarted = true;
+            scrubbed = false;
+          }}
           {...pan.panHandlers}
           onLayout={(event) => plotWidth.set(event.bounds.size.width)}
           onPress={(event) => {
@@ -812,6 +829,7 @@ function YearHeatmap(props: {
   let originLocalY = 0;
   let originPageX = 0;
   let originPageY = 0;
+  let touchStarted = false;
   let scrubbed = false;
   let suppressPressUntil = 0;
 
@@ -838,6 +856,7 @@ function YearHeatmap(props: {
       originLocalY = event.locationY;
       originPageX = event.pageX;
       originPageY = event.pageY;
+      touchStarted = true;
       scrubbed = false;
       return false;
     },
@@ -849,17 +868,23 @@ function YearHeatmap(props: {
     onPanResponderGrant: (event) => {
       scrubbed = true;
       const { start, count } = yearWindow();
-      selectCell(originLocalX + (event.pageX - originPageX), originLocalY + (event.pageY - originPageY), yearCell(), YEAR_GAP, start, count, false);
+      const x = touchStarted ? originLocalX + (event.pageX - originPageX) : event.locationX;
+      const y = touchStarted ? originLocalY + (event.pageY - originPageY) : event.locationY;
+      selectCell(x, y, yearCell(), YEAR_GAP, start, count, false);
     },
     onPanResponderMove: (event, gesture) => {
       if (gesture.numberActiveTouches !== 1) return;
       const { start, count } = yearWindow();
-      selectCell(originLocalX + (event.pageX - originPageX), originLocalY + (event.pageY - originPageY), yearCell(), YEAR_GAP, start, count, false);
+      const x = touchStarted ? originLocalX + (event.pageX - originPageX) : event.locationX;
+      const y = touchStarted ? originLocalY + (event.pageY - originPageY) : event.locationY;
+      selectCell(x, y, yearCell(), YEAR_GAP, start, count, false);
     },
     onPanResponderRelease: () => {
+      touchStarted = false;
       suppressPressUntil = performance.now() + 80;
     },
     onPanResponderTerminate: () => {
+      touchStarted = false;
       suppressPressUntil = performance.now() + 80;
     },
     onPanResponderTerminationRequest: () => false,
@@ -898,6 +923,7 @@ function YearHeatmap(props: {
           <Scroll
             horizontal
             scrollbar={false}
+            scrollsToTop={false}
             ref={(node) => { zoomScroll = node; }}
             onLayout={() => zoomScroll?.scrollTo({ x: Math.max(0, zoomWidth() - width()), animated: false })}
           >
@@ -920,6 +946,15 @@ function YearHeatmap(props: {
           <Canvas
             testID="usage-insights-heatmap-year-grid"
             accessibilityLabel={t('usageInsights.heatmap.title')}
+            panActivation={{ activeOffsetX: 6, failOffsetY: 10 }}
+            onTouchStart={(event) => {
+              originLocalX = event.locationX;
+              originLocalY = event.locationY;
+              originPageX = event.pageX;
+              originPageY = event.pageY;
+              touchStarted = true;
+              scrubbed = false;
+            }}
             {...yearPan.panHandlers}
             style={{ width: '100%', height: yearHeight() }}
             draw={(cx) => paint(cx, yearCell(), YEAR_GAP, yearWindow().start, yearWindow().count)}
@@ -959,9 +994,6 @@ function YearHeatmap(props: {
             <Text style={{ color: props.u().l1, fontWeight: '600' }}>{dayFormatter().format(new Date(`${cell().date}T00:00:00Z`))}</Text>
             {' · '}{props.formatCost(cell().costUsd)}{' · '}{cell().sessions} {t('usageInsights.units.sessions')}
           </Text>
-          <Button style={{ flexShrink: 0 }} onPress={() => selectedDate.set(null)}>
-            <Text style={{ fontSize: usageFontSize(11.5), fontWeight: '600', color: props.u().accentText }}>{t('usageInsights.filters.reset')}</Text>
-          </Button>
         </>}
       </If>
     </View>
@@ -1193,14 +1225,23 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     untracked(() => owner.setCurrency(currency));
   });
   const expandedProviders = signal<Record<string, boolean>>({});
-  const contentWidth = signal(0);
+  const initialWindowWidth = typeof windowSize === 'function' ? windowSize().width : 0;
+  const pagerWidth = signal(initialWindowWidth);
+  const pagerHeight = signal(0);
+  const segTrackWidth = signal(0);
+  const visualSegment = signal<UsageInsightsSegment>(owner.state().segment);
+  const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(owner.state().segment, initialWindowWidth));
   const entranceProgress = signal(reduceMotion() ? 1 : 0.15);
   const selectedBucketTs = signal<number | null>(null);
   const tokenDetailsOpen = signal(false);
   const filtersOpen = signal(false);
   const quotaRefreshFailed = signal(false);
 
-  let scroll!: ScrollRef;
+  let pagerScroll: ScrollRef | undefined;
+  let overviewScrollY = 0;
+  let limitsScrollY = 0;
+  let lastPagerX = usageSegmentOffsetX(owner.state().segment, initialWindowWidth);
+  let programmaticTarget: UsageInsightsSegment | null = null;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
 
   function triggerEntrance() {
@@ -1214,6 +1255,87 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       entranceProgress.set(1);
       revealTimer = undefined;
     }, 36);
+  }
+
+  function syncHeaderCollapse(offsetX = lastPagerX) {
+    const blendedY = interpolateUsageHeaderScrollY(overviewScrollY, limitsScrollY, offsetX, pagerWidth());
+    headerCollapse.onScroll({ offset: { x: 0, y: blendedY } } as ScrollEvent);
+  }
+
+  function handleOverviewScroll(event: ScrollEvent) {
+    overviewScrollY = Math.max(0, event.offset.y);
+    syncHeaderCollapse();
+  }
+
+  function handleLimitsScroll(event: ScrollEvent) {
+    limitsScrollY = Math.max(0, event.offset.y);
+    syncHeaderCollapse();
+  }
+
+  function handlePagerLayout(nextWidth: number, nextHeight: number) {
+    if (nextHeight > 0 && nextHeight !== pagerHeight()) pagerHeight.set(nextHeight);
+    if (nextWidth <= 0 || nextWidth === pagerWidth()) return;
+    pagerWidth.set(nextWidth);
+    const targetX = usageSegmentOffsetX(state().segment, nextWidth);
+    programmaticTarget = null;
+    lastPagerX = targetX;
+    pagerScroll?.scrollTo({ x: targetX, animated: false });
+    pagerScrollX.set(targetX);
+    syncHeaderCollapse(targetX);
+  }
+
+  function handlePagerDragStart() {
+    programmaticTarget = null;
+  }
+
+  function handlePagerScroll(event: ScrollEvent) {
+    const x = event.offset.x;
+    lastPagerX = x;
+    syncHeaderCollapse(x);
+    const width = pagerWidth();
+    if (programmaticTarget === null && width > 0) {
+      const nextVisual = resolveUsageSegmentFromOffset(x, width);
+      if (nextVisual !== visualSegment()) visualSegment.set(nextVisual);
+    }
+  }
+
+  function handlePagerScrollEnd(event: { offset: { x: number; y: number } }) {
+    const x = event.offset.x;
+    lastPagerX = x;
+    programmaticTarget = null;
+    syncHeaderCollapse(x);
+    const width = pagerWidth();
+    if (width <= 0) return;
+    const settled = resolveUsageSegmentFromOffset(x, width);
+    if (settled !== visualSegment()) visualSegment.set(settled);
+    if (settled !== state().segment) {
+      chatPressFeedback();
+      owner.setSegment(settled);
+    }
+  }
+
+  function selectSegment(next: UsageInsightsSegment) {
+    const width = pagerWidth();
+    const targetX = usageSegmentOffsetX(next, width);
+    if (next !== visualSegment()) visualSegment.set(next);
+    if (next !== state().segment) owner.setSegment(next);
+    if (width <= 0 || !pagerScroll) {
+      programmaticTarget = null;
+      lastPagerX = targetX;
+      pagerScrollX.set(targetX);
+      syncHeaderCollapse(targetX);
+      return;
+    }
+    const shouldAnimate = !reduceMotion() && Math.abs(targetX - lastPagerX) >= 1;
+    if (shouldAnimate) {
+      programmaticTarget = next;
+    } else {
+      programmaticTarget = null;
+      lastPagerX = targetX;
+      pagerScrollX.set(targetX);
+      syncHeaderCollapse(targetX);
+    }
+    pagerScroll.scrollTo({ x: targetX, animated: shouldAnimate });
   }
 
   lifetime.observeOperation((operation) => owner.replaceLane(operation));
@@ -1237,7 +1359,20 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   });
 
   const u = computed<InsightsPalette>(() => (colorScheme() === 'dark' ? INSIGHTS_DARK : INSIGHTS_LIGHT));
-  const wide = computed(() => contentWidth() >= 840);
+  const wide = computed(() => Math.max(0, pagerWidth() - 28) >= 840);
+  const segThumbWidth = computed(() => Math.max(0, (segTrackWidth() - 6) / 2));
+  const thumbTranslateX = computed(() => {
+    const width = pagerWidth();
+    const thumb = segThumbWidth();
+    if (width <= 0 || thumb <= 0) return visualSegment() === 'limits' ? thumb : 0;
+    return pagerScrollX.interpolate({
+      inputRange: [0, width],
+      outputRange: [0, thumb],
+      extrapolate: 'clamp',
+    });
+  });
+  const headerMotion = computed(() => mobileTabHeaderMotion(headerCollapse.progress(), reduceMotion()));
+  const segShiftY = computed(() => (isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0));
   const quotaCards = computed(() => state().quotaCards);
   const quotaRefreshing = computed(() => state().usage.refreshing);
   const refreshDisabled = () => !lifetime.current() || quotaRefreshing();
@@ -1295,15 +1430,32 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       }),
   });
 
+  const segTopPadding = () => (
+    isRootTab() ? Math.max(0, outerHeaderContentTop(props.topInset) - outerHeaderHeight(props.topInset)) : Math.max(8, settingsPageContent().paddingTop)
+  );
+  const segBottomPadding = () => (wide() ? 16 : 12);
+  const topChromeHeight = () => (isRootTab() ? outerHeaderHeight(props.topInset) : 0) + segTopPadding() + 38 + segBottomPadding();
+
   const scrollPadding = () => {
     const base = settingsPageContent();
     return {
-      paddingTop: isRootTab() ? outerHeaderContentTop(props.topInset) : Math.max(8, base.paddingTop),
+      paddingTop: topChromeHeight(),
       paddingBottom: isRootTab() ? Math.max(32, (props.bottomInset ?? 0) + 40) : Math.max(32, base.paddingBottom),
       paddingHorizontal: wide() ? 26 : 14,
       gap: wide() ? 16 : 12,
     };
   };
+
+  const entranceStyle = (): ViewStyle => ({
+    opacity: entranceProgress() >= 1 ? 1 : 0.45,
+    transform: [{ translateY: entranceProgress() >= 1 ? 0 : 14 }],
+    ...(reduceMotion()
+      ? {}
+      : {
+        transitionProperty: 'opacity, transform',
+        transitionTimingFunction: 'spring(320, 26)',
+      }),
+  });
 
   const formatCost = (usd: number) => formatInsightsCurrency(usd, state().currency);
   const formatAxis = (usd: number) => formatInsightsCompactOrbCurrency(usd, state().currency);
@@ -1412,8 +1564,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     await owner.refreshQuota();
     if (operation !== lifetime.operation() || !lifetime.current()) return;
     const { usage, quotaCards } = owner.state();
-    quotaRefreshFailed.set(usage.settingsFailed || !!usage.errors.magpie || quotaCards.some(({ id, result, rows }) =>
-      usage.errors[id] || (result.sourceId && usage.errors[result.sourceId]) || !result.ok || rows.some(row => row.error || row.stale)));
+    // 只统计刷新请求本身的失败；缓存读数（stale）与单账号读取错误已在卡片内逐行展示，不应让整次刷新报错。
+    quotaRefreshFailed.set(usage.settingsFailed || !!usage.errors.magpie || quotaCards.some(({ id, result }) =>
+      usage.errors[id] || (result.sourceId && usage.errors[result.sourceId])));
   }
 
   function isMagpieItemRefreshing(target: MagpieRefreshTarget | null): boolean {
@@ -1470,7 +1623,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         if (target) void refreshMagpieItem(target);
       }}
     >
-      <View class={busy() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}>
+      <View class={busy() && pageActive() && state().segment === 'limits' && !reduceMotion() ? 'animate-spin' : undefined}>
         <Icon name={busy() ? 'loader-4' : 'refresh'} size={opts.iconSize} color={u().l2} />
       </View>
     </Button>;
@@ -1552,42 +1705,42 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       u={u}
     />
 
-    <Scroll
-      testID="usage-insights-scroll"
-      ref={scroll}
-      scrollbar={androidUsage ? false : undefined}
-      scrollsToTop={props.active !== false}
-      class="flex-1"
-      style={isRootTab() ? outerHeaderOverlap(props.topInset) : undefined}
-      onScroll={isRootTab() ? headerCollapse.onScroll : undefined}
-      scrollEventThrottle={16}
-      contentStyle={scrollPadding()}
-      onScrollDragEnd={settingsPullToRefresh(() => {
-        triggerEntrance();
-        void owner.refreshAll();
-      })}
+    {/* Floating iOS 26 Liquid Glass Segmented Control (.us-seg.us-seg-ios) */}
+    <View
+      style={{
+        zIndex: 2,
+        paddingTop: segTopPadding(),
+        paddingBottom: segBottomPadding(),
+        paddingHorizontal: wide() ? 26 : 14,
+        pointerEvents: 'box-none',
+      }}
     >
+      <View
+        accessible={false}
+        style={{
+          position: 'absolute',
+          top: isRootTab() ? -16 : 0,
+          left: 0,
+          right: 0,
+          bottom: -10,
+          opacity: headerMotion().progress,
+          backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`,
+          pointerEvents: 'none',
+        }}
+      />
       <View
         style={{
           width: '100%',
           maxWidth: 1180,
           alignSelf: 'center',
-          gap: wide() ? 16 : 12,
-          opacity: entranceProgress() >= 1 ? 1 : 0.45,
-          transform: [{ translateY: entranceProgress() >= 1 ? 0 : 14 }],
-          ...(reduceMotion()
-            ? {}
-            : {
-              transitionProperty: 'opacity, transform',
-              transitionTimingFunction: 'spring(320, 26)',
-            }),
+          transform: [{ translateY: segShiftY() }],
         }}
-        onLayout={(event) => contentWidth.set(event.bounds.size.width)}
       >
-        {/* iOS 26 Liquid Glass Segmented Control (.us-seg.us-seg-ios) */}
         <View
+          onLayout={(event) => segTrackWidth.set(event.bounds.size.width)}
           class="flex-row"
           style={{
+            position: 'relative',
             height: 38,
             borderRadius: 19,
             padding: 3,
@@ -1595,8 +1748,30 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             ...(hasIos26Glass ? { glassEffect: 'regular' as const } : {}),
           }}
         >
+          <If when={segThumbWidth() > 0}>
+            <View
+              testID="usage-insights-tab-thumb"
+              accessible={false}
+              style={{
+                position: 'absolute',
+                left: 3,
+                top: 3,
+                width: segThumbWidth(),
+                height: 32,
+                borderRadius: 16,
+                backgroundColor: u().segThumb,
+                borderWidth: 0.5,
+                borderColor: u().segThumbBd,
+                ...(platform.os === 'android' ? {} : { boxShadow: u().segThumbShadow }),
+                transform: [{ translateX: thumbTranslateX() }],
+                pointerEvents: 'none',
+              }}
+            />
+          </If>
           <Each of={segments} key={seg => seg}>{(seg) => {
             const active = computed(() => state().segment === seg());
+            const highlighted = computed(() => visualSegment() === seg());
+            const fallbackThumb = computed(() => segThumbWidth() <= 0 && active());
             return <Button
               testID={`usage-insights-tab-${seg()}`}
               class="flex-1 flex-row items-center justify-center"
@@ -1604,19 +1779,19 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 height: 32,
                 borderRadius: 16,
                 gap: 5,
-                backgroundColor: active() ? u().segThumb : 'transparent',
-                borderWidth: active() ? 0.5 : 0,
-                borderColor: active() ? u().segThumbBd : 'transparent',
-                ...(platform.os === 'android' ? {} : { boxShadow: active() ? u().segThumbShadow : undefined }),
+                backgroundColor: fallbackThumb() ? u().segThumb : 'transparent',
+                borderWidth: fallbackThumb() ? 0.5 : 0,
+                borderColor: fallbackThumb() ? u().segThumbBd : 'transparent',
+                ...(platform.os === 'android' ? {} : { boxShadow: fallbackThumb() ? u().segThumbShadow : undefined }),
               }}
               accessibilityState={{ selected: active() }}
-              onPress={() => owner.setSegment(seg())}
+              onPress={() => selectSegment(seg())}
             >
               <Text
                 style={{
                   fontSize: usageFontSize(14),
-                  fontWeight: active() ? '600' : '500',
-                  color: active() ? u().l1 : u().l2,
+                  fontWeight: highlighted() ? '600' : '500',
+                  color: highlighted() ? u().l1 : u().l2,
                 }}
               >
                 {t(seg() === 'overview' ? 'usageInsights.tabs.overview' : 'usageInsights.tabs.limits')}
@@ -1631,12 +1806,55 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </Button>;
           }}</Each>
         </View>
+      </View>
+    </View>
 
+    <Scroll
+      testID="usage-insights-pager"
+      ref={(node) => { pagerScroll = node; }}
+      horizontal
+      pagingEnabled
+      bounces={isRootTab()}
+      scrollbar={false}
+      scrollsToTop={false}
+      contentOffset={{ x: usageSegmentOffsetX(owner.state().segment, initialWindowWidth), y: 0 }}
+      scrollValue={pagerScrollX}
+      scrollEventThrottle={16}
+      class="flex-1"
+      style={{ marginTop: -topChromeHeight() }}
+      onLayout={(event) => handlePagerLayout(event.bounds.size.width, event.bounds.size.height)}
+      onScrollDragStart={handlePagerDragStart}
+      onScroll={handlePagerScroll}
+      onScrollEnd={handlePagerScrollEnd}
+    >
+      <View class="flex-row" style={{ height: pagerHeight() > 0 ? pagerHeight() : '100%' }}>
         {/* TAB 1: USAGE OVERVIEW */}
-        <If when={state().segment === 'overview'}>
-          <View style={{ gap: wide() ? 16 : 12 }}>
-            <If when={activeFilters().length > 0}>
-              <Scroll horizontal scrollbar={false}>
+        <View style={{ width: pagerWidth() > 0 ? pagerWidth() : undefined, flex: pagerWidth() > 0 ? undefined : 1, height: '100%' }}>
+          <Scroll
+            testID="usage-insights-scroll"
+            scrollbar={androidUsage ? false : undefined}
+            scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }}
+            scrollsToTop={props.active !== false && state().segment === 'overview'}
+            class="flex-1"
+            onScroll={handleOverviewScroll}
+            scrollEventThrottle={16}
+            contentStyle={scrollPadding()}
+            onScrollDragEnd={settingsPullToRefresh(() => {
+              triggerEntrance();
+              void owner.refreshAll();
+            })}
+          >
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 1180,
+                alignSelf: 'center',
+                gap: wide() ? 16 : 12,
+                ...entranceStyle(),
+              }}
+            >
+              <If when={activeFilters().length > 0}>
+                <Scroll horizontal bounces={false} scrollbar={false} scrollsToTop={false}>
                 <View class="flex-row items-center" style={{ gap: 6, paddingHorizontal: 2 }}>
                   <Each of={activeFilters()} key={chip => chip.key}>{(chip) =>
                     <Button
@@ -1681,7 +1899,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </If>
 
             <If when={state().analyticsLoading && !state().analytics}>
-              <SettingsSheetLoading active={pageActive()} />
+              <SettingsSheetLoading active={pageActive() && state().segment === 'overview'} />
             </If>
 
             <If when={state().analytics?.meta.emptyReason === 'no_opencode_db'}>
@@ -1901,15 +2119,38 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 </If>
               </View>
             </If>
-          </View>
-        </If>
+            </View>
+          </Scroll>
+        </View>
 
         {/* TAB 2: SUBSCRIPTION LIMITS */}
-        <If when={state().segment === 'limits'}>
-          <View style={{ gap: wide() ? 14 : 10 }}>
+        <View style={{ width: pagerWidth() > 0 ? pagerWidth() : undefined, flex: pagerWidth() > 0 ? undefined : 1, height: '100%' }}>
+          <Scroll
+            testID="usage-insights-limits-scroll"
+            scrollbar={androidUsage ? false : undefined}
+            scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }}
+            scrollsToTop={props.active !== false && state().segment === 'limits'}
+            class="flex-1"
+            onScroll={handleLimitsScroll}
+            scrollEventThrottle={16}
+            contentStyle={scrollPadding()}
+            onScrollDragEnd={settingsPullToRefresh(() => {
+              triggerEntrance();
+              void owner.refreshAll();
+            })}
+          >
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 1180,
+                alignSelf: 'center',
+                gap: wide() ? 14 : 10,
+                ...entranceStyle(),
+              }}
+            >
             {/* Controls Strip (.us-controls in .is-ios + desktop) */}
             <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-              <Scroll horizontal scrollbar={false} style={{ flexShrink: 1 }}>
+              <Scroll horizontal bounces={false} scrollbar={false} scrollsToTop={false} style={{ flexShrink: 1 }}>
                 <View class="flex-row items-center" style={{ gap: 6 }}>
                   <If when={wide()}>
                     <View
@@ -2028,7 +2269,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </View>
 
             <If when={state().usage.refreshing && quotaCards().length === 0}>
-              <SettingsSheetLoading active={pageActive()} />
+              <SettingsSheetLoading active={pageActive() && state().segment === 'limits'} />
             </If>
 
             <If when={!state().usage.refreshing && quotaCards().length === 0}>
@@ -2368,8 +2609,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 {t('usageInsights.limits.footnoteMarker')}
               </Text>
             </View>
-          </View>
-        </If>
+            </View>
+          </Scroll>
+        </View>
       </View>
     </Scroll>
     <SettingsErrorToast testID="usage-insights-refresh-failed" title={quotaRefreshFailed() && t('settings.usage.page.state.refreshFailedTitle')} />

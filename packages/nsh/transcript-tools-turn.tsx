@@ -3,6 +3,7 @@ import { Button } from 'nsh/base';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
+import { catalogHydrationRevision } from './catalog-persistence';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { formatEffortLabel } from '../ui/src/components/chat/mobileControlsUtils';
 import { Icon } from './Icon';
@@ -20,22 +21,40 @@ import { formatNativeTimeForLocale } from './transcript-time-core';
  * With `awaitCatalog`, an unseeded page returns an empty label until that read settles, so the header never
  * paints an ID-derived guess that the catalog name then replaces. A failed read still falls back to the ID label.
  */
-export function createNativeTurnModelNames(current: () => boolean, directory: string, seed: ReturnType<typeof list> = [], options: { awaitCatalog?: boolean; remember?: (body: ReturnType<typeof record>) => void } = {}) {
+export function createNativeTurnModelNames(current: () => boolean, directory: string, seed: ReturnType<typeof list> = [], options: { awaitCatalog?: boolean; remember?: (body: ReturnType<typeof record>) => void; peek?: () => ReturnType<typeof list> } = {}) {
   const operations = createPageOperations(current);
   const catalog = signal<ReturnType<typeof list>>(seed);
   const settled = signal(seed.length > 0 || !options.awaitCatalog);
+  let loadedFromHost = false;
+  if (options.peek) {
+    effect(() => {
+      catalogHydrationRevision();
+      untracked(() => {
+        if (catalog().length > 0) return;
+        const hydrated = options.peek!();
+        if (hydrated.length > 0) {
+          batch(() => { catalog.set(hydrated); settled.set(true); });
+        }
+      });
+    });
+  }
   effect(() => {
     const lane = operations.operation();
     if (!lane?.current()) return;
+    // Skip re-fetching on every foreground resume when a persisted or confirmed catalog is already present.
+    if (untracked(catalog).length > 0 || loadedFromHost) return;
     let cancelled = false;
     void lane.request(`/api/config/catalog/providers?${query(directory)}`).then(value => {
       if (cancelled || !lane.current()) return;
       const body = record(value);
+      loadedFromHost = true;
       batch(() => {
         if (Array.isArray(body.providers)) { catalog.set(list(body.providers)); options.remember?.(body); }
         settled.set(true);
       });
-    }).catch(() => { if (!cancelled && lane.current()) settled.set(true); /* A missing catalog label never replaces historical identity. */ });
+    }).catch(() => {
+      if (!cancelled && lane.current()) settled.set(true);
+    });
     return () => { cancelled = true; };
   });
   return (message: Pick<Message, 'modelID' | 'providerID'>) => settled() ? nativeTurnModelName(message, catalog()) : '';

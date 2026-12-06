@@ -17,6 +17,7 @@ import { query, sessionPath } from './runtime';
 import { eventSessionID, list, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Row } from './model';
 import { app, captureHostOperation } from './state';
 import { nativeCatalogCache } from './catalog-cache';
+import { catalogHydrationRevision, persistCatalogAgents, persistSessionSelection, stableCatalogScope } from './catalog-persistence';
 import { createNewSessionCatalog } from './new-session-selection';
 import { openModelVariantMemory } from './model-variant-memory';
 import { Icon } from './Icon';
@@ -97,7 +98,7 @@ export function NativeComposerSelection(props: {
   let openProvidersAfterClose = false;
   const shown = () => props.active ? props.open ?? leaving() : null;
   effect(() => { if (!sheet.native && props.open === null) sheet.reset(); });
-  let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false;
+  let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false, needsAuthoritySync = false;
   let timer: ReturnType<typeof setTimeout> | undefined, labelTimer: ReturnType<typeof setTimeout> | undefined;
   const current = (ticket = page) => alive && operations.current() && ticket === page && props.target.kind === scope.kind && props.target.id === scope.id && props.target.directory === scope.directory;
   const clearLabel = () => { if (labelTimer) clearTimeout(labelTimer); labelTimer = undefined; labelVisible.set(false); };
@@ -106,7 +107,9 @@ export function NativeComposerSelection(props: {
     selected.set(authority);
     if (selectionKey) {
       const model = record(authority.model);
-      nativeCatalogCache.write(selectionKey, { id: scope.id, agent: next, model: { providerID: text(model.providerID), id: text(model.id), variant: text(model.variant) } });
+      const snapshot = { id: scope.id, agent: next, model: { providerID: text(model.providerID), id: text(model.id), variant: text(model.variant) } };
+      nativeCatalogCache.write(selectionKey, snapshot);
+      persistSessionSelection(catalogScope, selectionKey, snapshot);
     }
     props.onSelection?.(authority);
     if (!hydrated) { hydrated = true; clearLabel(); return; }
@@ -136,42 +139,93 @@ export function NativeComposerSelection(props: {
       return false;
     } finally { if (current(ticket) && attempt === serial) selectionLoading.set(false); }
   }
+  function seedFromCache() {
+    if (!catalogScope) return;
+    catalog()?.syncFromCache?.();
+    if (selectionKey && !ready()) {
+      const cached = nativeCatalogCache.peek<Row>(selectionKey);
+      if (cached) {
+        selected.set(cached);
+        ready.set(true);
+        selectionLoading.set(false);
+        props.onSelection?.(cached);
+      }
+    }
+    if (agents().length === 0) {
+      const cachedAgents = nativeCatalogCache.peek<Row[]>(JSON.stringify([catalogScope, scope.directory, 'agents']));
+      if (cachedAgents?.length) agents.set(cachedAgents);
+    }
+  }
+  effect(() => {
+    catalogHydrationRevision();
+    untracked(seedFromCache);
+  });
+  async function loadAgents(lane: ReturnType<typeof operations.capture>) {
+    try {
+      const value = await lane.request(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(scope.directory)}`);
+      if (!lane.current() || !Array.isArray(unwrap(value))) return;
+      const next = list(unwrap(value)).filter(agent => agent.hidden !== true && isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined) && text(agent.name)).map(projectDraftAgent);
+      agents.set(next);
+      if (catalogScope) {
+        nativeCatalogCache.write(JSON.stringify([catalogScope, scope.directory, 'agents']), next);
+        persistCatalogAgents(catalogScope, scope.directory, next);
+      }
+    } catch { /* preserve existing cached agents */ }
+  }
   effect(() => {
     const active = props.active && operations.current();
     untracked(() => {
-      page++; serial++; mutation++; hydrated = false; pending.set(false); clearLabel();
+      if (!active && (pending() || !!optimisticModel())) needsAuthoritySync = true;
+      page++; serial++; mutation++; pending.set(false); clearLabel();
       if (timer) clearTimeout(timer); timer = undefined;
       catalog()?.dispose();
       if (!active) { props.onOpenChange(null); return; }
       const lane = operations.capture();
-      const nextScope = JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
-      if (nextScope !== catalogScope) {
+      const nextScope = stableCatalogScope(app.connection(), scope.remote)
+        ?? JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
+      const scopeChanged = nextScope !== catalogScope;
+      if (scopeChanged) {
+        hydrated = false; needsAuthoritySync = false;
         modelWrite = undefined; preferencesWrites = Promise.resolve();
-        optimisticModel.set(null); props.onModelWrite?.(undefined); notice.set(null); agents.set([]);
+        optimisticModel.set(null); props.onModelWrite?.(undefined); notice.set(null);
         catalogScope = nextScope;
         selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]);
         const cached = nativeCatalogCache.peek<Row>(selectionKey);
         selected.set(cached ?? {}); ready.set(!!cached);
         if (cached) props.onSelection?.(cached);
+        const cachedAgents = nativeCatalogCache.peek<Row[]>(JSON.stringify([catalogScope, scope.directory, 'agents']));
+        agents.set(cachedAgents ?? []);
       }
       selectionLoading.set(!ready());
       const modelCatalog = createNewSessionCatalog(scope.directory, lane.current, lane.request, catalogScope, !!scope.remote);
       catalog.set(modelCatalog);
-      void modelCatalog.load('model');
-      void lane.request(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(scope.directory)}`).then(value => {
-        if (!lane.current() || !Array.isArray(unwrap(value))) return;
-        agents.set(list(unwrap(value)).filter(agent => agent.hidden !== true && isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined) && text(agent.name)).map(projectDraftAgent));
-      }).catch(() => {});
-      void load();
+      // Only fetch cold metadata automatically; warm/persisted catalogs refresh via SWR when the user opens the sheet.
+      if (!modelCatalog.providersReady()) void modelCatalog.load('model');
+      if (agents().length === 0) void loadAgents(lane);
+      if (!ready() || needsAuthoritySync) {
+        needsAuthoritySync = false;
+        hydrated = false;
+        void load();
+      }
     });
   });
   const unsubscribe = host.on('runtime.event', payload => {
     const event = runtimeEventFrom(payload);
     if (!current() || timer || !event || event.directory && event.directory !== props.target.directory) return;
-    if (event.type !== 'reconnected' && (!/^session\.(updated|model\.|agent\.)/.test(event.type) || eventSessionID(event) !== props.target.id)) return;
+    if (event.type === 'reconnected') {
+      if (ready() && catalog()?.providersReady() && agents().length > 0) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!current()) return;
+        if (!catalog()?.providersReady()) void catalog()?.load('model');
+        if (agents().length === 0) void loadAgents(operations.capture());
+        if (!ready()) void load();
+      }, 120);
+      return;
+    }
+    if (!/^session\.(updated|model\.|agent\.)/.test(event.type) || eventSessionID(event) !== props.target.id) return;
     timer = setTimeout(() => {
       timer = undefined;
-      if (event.type === 'reconnected') void catalog()?.load('model');
       void load();
     }, 120);
   });
@@ -185,7 +239,7 @@ export function NativeComposerSelection(props: {
   const providerID = () => text(model().providerID);
   const displayName = () => getProviderModelDisplayName(catalog()?.providers().find(provider => provider.id === providerID()), modelID());
   const modelLoading = () => selectionLoading() || catalog()?.busy() !== false;
-  const modelUnavailable = () => !ready() || !catalog()?.providersReady() || !catalog()?.preferencesReady();
+  const modelUnavailable = () => !ready() || !catalog()?.providersReady();
   function open(mode: 'model' | 'agent') {
     if (!current()) return;
     if (sheet.native) sheet.reset();
@@ -227,9 +281,14 @@ export function NativeComposerSelection(props: {
     chatPressFeedback();
     const lane = operations.capture(), request = lane.request;
     const current = (ticket = page) => alive && lane.current() && ticket === page;
+    const ticket = page, operation = ++mutation;
+    if (primaryAgents().length === 0) {
+      pending.set(true);
+      try { await loadAgents(lane); } finally { if (current(ticket) && operation === mutation) pending.set(false); }
+      if (!current(ticket) || operation !== mutation) return;
+    }
     const next = getCycledPrimaryAgentName(primaryAgents(), agent());
     if (!next) return;
-    const ticket = page, operation = ++mutation;
     pending.set(true); notice.set(null);
     try {
       await request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: next });

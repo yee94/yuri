@@ -10,6 +10,7 @@ import {
   formatInsightsCompact,
   formatInsightsCompactOrbCurrency,
   formatInsightsCurrency,
+  interpolateUsageHeaderScrollY,
   magpieRefreshKey,
   orderQuotaCards,
   publishUsageHeroSummary,
@@ -20,8 +21,10 @@ import {
   resolveScrubSlotIndex,
   resolveUsageDisplayCurrency,
   resolveUsageOrbTone,
+  resolveUsageSegmentFromOffset,
   summarizeSeriesShares,
   summarizeUsageHero,
+  usageSegmentOffsetX,
   type UsageQuotaSnapshot,
 } from './usage-insights-core';
 import { usageResult, usageWindow } from './settings-usage-fixture-data';
@@ -577,5 +580,33 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(source).toContain('testID="usage-insights-spend-plot"');
     expect(source).toContain('...pan.panHandlers');
     expect(source).toContain('...yearPan.panHandlers');
+    expect(source).toContain('panActivation={visibleBuckets().length > 0 ? { activeOffsetX: 6, failOffsetY: 10 } : undefined}');
+    expect(source).toContain('panActivation={{ activeOffsetX: 6, failOffsetY: 10 }}');
+    expect(source).toContain('testID="usage-insights-pager"');
+    expect(source).toContain('pagingEnabled');
+    expect(source).toContain('scrollValue={pagerScrollX}');
+    expect(source).toContain('testID="usage-insights-tab-thumb"');
+  });
+
+  it('maps horizontal pager offsets, segment targets, and blended header scroll collapse cleanly', () => {
+    expect(resolveUsageSegmentFromOffset(0, 390)).toBe('overview');
+    expect(resolveUsageSegmentFromOffset(-40, 390)).toBe('overview');
+    expect(resolveUsageSegmentFromOffset(194.9, 390)).toBe('overview');
+    expect(resolveUsageSegmentFromOffset(195, 390)).toBe('limits');
+    expect(resolveUsageSegmentFromOffset(390, 390)).toBe('limits');
+    expect(resolveUsageSegmentFromOffset(450, 390)).toBe('limits');
+    expect(resolveUsageSegmentFromOffset(200, 0)).toBe('overview');
+    expect(resolveUsageSegmentFromOffset(Number.NaN, 390)).toBe('overview');
+
+    expect(usageSegmentOffsetX('overview', 390)).toBe(0);
+    expect(usageSegmentOffsetX('limits', 390)).toBe(390);
+    expect(usageSegmentOffsetX('limits', 0)).toBe(0);
+
+    expect(interpolateUsageHeaderScrollY(120, 0, 0, 400)).toBe(120);
+    expect(interpolateUsageHeaderScrollY(120, 0, 200, 400)).toBe(60);
+    expect(interpolateUsageHeaderScrollY(120, 0, 400, 400)).toBe(0);
+    expect(interpolateUsageHeaderScrollY(120, 0, -50, 400)).toBe(120);
+    expect(interpolateUsageHeaderScrollY(120, 0, 500, 400)).toBe(0);
+    expect(interpolateUsageHeaderScrollY(-20, 80, 200, 400)).toBe(40);
   });
 });

@@ -6,6 +6,8 @@ export type ActivityFillOptions = { automatic?: boolean; retryErrorsOnly?: boole
 export type ActivityMaterialization = {
   state: (ids: readonly string[]) => { loading: boolean; failed: boolean; empty: boolean };
   request: (ids: readonly string[], options?: ActivityFillOptions) => Promise<void>;
+  hasFailed?: () => boolean;
+  retryFailed?: () => Promise<void>;
 };
 const slim = (part: Row) => isSlimActivityPart({ type: String(part.type || ''), slim: part.slim });
 export const hasSlimActivity = (message: Message) => message.content?.some(slim) === true;
@@ -101,7 +103,34 @@ export function createActivityMaterializer(deps: {
     if (clear) states.clear();
     deps.changed();
   }
-  return { request, cancel, state(ids: readonly string[]) {
+  function failedIDs(): string[] {
+    const result: string[] = [];
+    for (const [id, value] of states) {
+      if (value.status !== 'error') continue;
+      const source = deps.message(id);
+      if (!source || !hasSlimActivity(source)) {
+        states.delete(id);
+        continue;
+      }
+      result.push(id);
+    }
+    return result;
+  }
+  function hasFailed(): boolean {
+    for (const [id, value] of states) {
+      if (value.status !== 'error') continue;
+      const source = deps.message(id);
+      if (source && hasSlimActivity(source)) return true;
+    }
+    return false;
+  }
+  function retryFailed(): Promise<void> {
+    if (!deps.current()) return Promise.resolve();
+    const ids = failedIDs();
+    if (!ids.length) return Promise.resolve();
+    return request(ids, { retryErrorsOnly: true });
+  }
+  return { request, cancel, hasFailed, retryFailed, state(ids: readonly string[]) {
     const values = ids.map(id => states.get(id));
     return { loading: values.some(value => value?.status === 'loading'), failed: values.some(value => value?.status === 'error'), empty: values.length > 0 && values.every(value => value?.status === 'ready' && value.empty) };
   } };

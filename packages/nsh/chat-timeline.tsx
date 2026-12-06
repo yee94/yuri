@@ -1,6 +1,5 @@
 import { cleanup, computed, effect, keyboardFrame, keymap, List, locale, safeArea, signal, Text, untracked, View, type ListRef } from 'nsh';
 import { Button } from 'nsh/base';
-import { showNativeConfirm } from './confirm-dialog';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
@@ -95,13 +94,6 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
       const options = props.messageOptions(() => props.messages().find(item => item.id === id) ?? message);
       const scopeCurrent = options.scope.current;
       const current = () => valid() && scopeCurrent() && props.messages().some(item => item.id === id);
-      if (type === 'revert') {
-        const result = await showNativeConfirm({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
-          { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-          { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
-        ] });
-        if (result.action !== 'revert' || !current()) return false;
-      }
       let navigation: (() => void) | undefined;
       const actions = createTranscriptActions({ ...options, scope: { ...options.scope, current }, onOpenChat: target => {
         if (current()) navigation = () => { if (scopeCurrent()) options.onOpenChat?.(target); };

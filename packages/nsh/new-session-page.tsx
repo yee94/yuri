@@ -45,6 +45,7 @@ import { NativeAttachmentCard } from './attachment-card';
 import { pickedAttachmentsFrom } from './attachments';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNewSessionCatalog } from './new-session-selection';
+import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
 import { getWorkspacePaths, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
@@ -182,7 +183,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const branches = createDraftBranchCatalog(owner, branchRoot, current);
   const pickerLabelStyle = { fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 } as const;
   const pickerChip = 'h-[26px] px-1.5 flex-row items-center gap-1.5 rounded-lg active:bg-accent disabled:opacity-40';
-  const catalog = createNewSessionCatalog(owner.directory, () => alive && owner.current(), request, remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined, !!remote);
+  const catalogScope = stableCatalogScope(app.connection?.(), remote) ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
+  const catalog = createNewSessionCatalog(owner.directory, () => alive && owner.current(), request, catalogScope, !!remote);
   let publishedSelection: string | undefined;
   effect(() => {
     if (remote || !props.onSelection || !current()) { publishedSelection = undefined; return; }
@@ -193,6 +195,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     publishedSelection = signature;
     untracked(() => props.onSelection?.(owner.directory, selection, draftSelection.agent));
   });
+  effect(() => { catalogHydrationRevision(); untracked(() => catalog.syncFromCache?.()); });
   const commandContext = { hasSession: false, hasMessages: false, hasNewDraft: true };
   const commandRouter = createNativeComposerCommandRouter({
     read: () => {
@@ -456,7 +459,7 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
     const selection = props.owner.selection();
     // Selections saved before agent projection hold the display label ("Plan"); the server needs the id.
     const stored = selection.agent ? findDraftAgent(catalog.agents(), selection.agent) : undefined, canonical = stored && text(stored.name) !== selection.agent ? text(stored.name) : undefined;
-    if (!current() || (selection.agent && selection.model && !canonical) || props.owner.phase() !== 'draft' || props.owner.submitting() || catalog.error() || !catalog.agents().length) return;
+    if (!current() || (selection.agent && selection.model && !canonical) || props.owner.phase() !== 'draft' || props.owner.submitting() || (!catalog.agents().length && !catalog.providers().length)) return;
     const defaults = defaultDraftSelection(catalog.agents(), catalog.providers(), catalog.preferences(), catalog.opencode());
     // Fill only what is missing; a remembered/explicit pick always wins.
     const agent = canonical ?? selection.agent ?? defaults.agent, model = selection.model ?? defaults.model;
@@ -464,14 +467,27 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
     if (!next.agent && !next.model) return;
     try { await props.owner.select(next); } catch { /* A concurrent explicit pick wins; the next load retries. */ }
   }
-  async function load() { await catalog.load('agent'); if (current() && !catalog.error()) await catalog.load('model'); if (current() && !catalog.error()) await catalog.loadOpencode(); await applyDefaults(); }
+  async function load(force = false) {
+    const needsAgent = force || !catalog.agentsReady();
+    const needsModel = force || !catalog.providersReady();
+    const jobs: Promise<void>[] = [];
+    if (needsAgent) jobs.push(catalog.load('agent'));
+    if (needsModel) jobs.push(catalog.load('model'));
+    if (jobs.length) await Promise.allSettled(jobs);
+    if (!current()) return;
+    const selection = props.owner.selection();
+    if (!selection.agent || !selection.model) {
+      if (force || (!catalog.opencode().defaultAgent && !catalog.opencode().defaultModel)) await catalog.loadOpencode();
+      if (current()) await applyDefaults();
+    }
+  }
   async function cycle() {
     if (!current() || pending()) return;
     pending.set(true);
     try {
-      if (!catalog.resolved() || catalog.error()) await load();
+      if (!catalog.agents().length) await load(true);
       if (!current()) return;
-      if (catalog.error()) throw new Error('catalog-unavailable');
+      if (!catalog.agents().length) throw new Error('catalog-unavailable');
       const previous = props.owner.selection().agent, next = getCycledPrimaryAgentName(primaryAgents(), previous);
       if (!next) return;
       await props.owner.select(agentDraftSelection(props.owner.selection(), next, catalog.agents(), catalog.providers()));
@@ -483,7 +499,15 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   }
   effect(() => {
     if (!current()) { wasActive = false; labelVisible.set(false); if (labelTimer) clearTimeout(labelTimer); labelTimer = undefined; }
-    else if (!wasActive) { wasActive = true; untracked(() => { void load(); }); }
+    else if (!wasActive) {
+      wasActive = true;
+      untracked(() => {
+        catalog.syncFromCache?.();
+        const selection = props.owner.selection();
+        if (catalog.agentsReady() && catalog.providersReady() && selection.agent && selection.model) return;
+        void load(false);
+      });
+    }
   });
   cleanup(() => { alive = false; if (labelTimer) clearTimeout(labelTimer); });
   const agent = () => props.owner.selection().agent ?? '';

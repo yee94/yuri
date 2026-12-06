@@ -91,8 +91,22 @@ function mapAttachmentCitations(text: string, files: Attachment[], restore: bool
     if (path) byName.set(filenameKey(path), file);
   }
   let delivered = text;
-  for (const range of findAttachmentCitationRanges(text, [...byName.keys()]).reverse()) {
-    const token = text.slice(range.start, range.end);
+  if (restore) {
+    // Messages projected via data: URLs carry sent temp paths like `[/tmp/yuri-prompt-.../shot.jpg]`;
+    // collapse path citations whose basename uniquely matches a restored attachment back to `[ shot.jpg]`.
+    delivered = delivered.replace(/\[([^\[\]\r\n]+)\]/g, (match, rawInner: string) => {
+      const inner = stripComposerTriggerIconSlot(rawInner).trim();
+      if (!inner || byName.has(filenameKey(inner))) return match;
+      const slash = Math.max(inner.lastIndexOf('/'), inner.lastIndexOf('\\'));
+      if (slash < 0) return match;
+      const base = inner.slice(slash + 1);
+      const file = base ? byName.get(filenameKey(base)) : undefined;
+      if (!file || /[\[\]\r\n]/.test(file.name)) return match;
+      return attachmentCitationDisplay(file.name);
+    });
+  }
+  for (const range of findAttachmentCitationRanges(delivered, [...byName.keys()]).reverse()) {
+    const token = delivered.slice(range.start, range.end);
     const file = byName.get(filenameKey(stripComposerTriggerIconSlot(token.slice(1, -1))));
     if (!file || /[\[\]\r\n]/.test(file.name)) continue;
     const path = !restore && nativeAttachmentImage(file) ? attachmentFilePath(file.uri) : undefined;

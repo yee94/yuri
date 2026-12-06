@@ -5,8 +5,10 @@ import { NativeToast } from './error-notice';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheetSearch } from './sheet-search';
 import { createNewSessionCatalog } from './new-session-selection';
+import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
+import { createPageOperations } from './page-operations';
 import { language, t } from './i18n';
-import { app, captureHostOperation, captureHostRequest, epoch } from './state';
+import { app, captureHostOperation, captureHostRequest } from './state';
 import { assistantPath, query, sessionPath } from './runtime';
 import { list, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
@@ -26,7 +28,7 @@ type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?:
 
 /** The picker renders the same controls for a draft, a session, and an assistant. */
 export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
-  const generation = epoch(), tab = props.initialTab ?? 'model';
+  const tab = props.initialTab ?? 'model';
   const compactModelPicker = platform.os === 'android' && tab === 'model';
   const modelRowLayout = compactModelPicker ? {
     minHeight: 48,
@@ -61,15 +63,22 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   };
   const draft = props.draft, target = props.target;
   const remote = draft?.remoteProject?.remote ?? target?.remote;
-  const remoteOperation = remote ? draft?.captureOperation?.() ?? captureHostOperation(remote) : undefined;
-  const request = remoteOperation?.request ?? captureHostRequest();
-  const directory = draft?.directory ?? target!.directory;
   let alive = true, attempt = 0;
   cleanup(() => { alive = false; attempt++; });
-  const current = () => alive && epoch() === generation && (!remoteOperation || remoteOperation.current()) && (!props.draft || props.active() && props.draft.current());
+  const operations = !draft ? createPageOperations(() => alive, remote) : undefined;
+  const fallbackRequest = draft && !draft.captureOperation ? (remote ? captureHostOperation(remote).request : captureHostRequest()) : undefined;
+  const request: ReturnType<typeof captureHostRequest> = (path, method, body) => {
+    if (draft?.captureOperation) return draft.captureOperation().request(path, method, body);
+    if (operations) return operations.capture().request(path, method, body);
+    return fallbackRequest!(path, method, body);
+  };
+  const directory = draft?.directory ?? target!.directory;
+  const current = () => alive && (draft ? props.active() && draft.current() : operations!.current());
   const sessionSelection = props.sessionSelection;
-  const catalog = createNewSessionCatalog(directory, current, request, sessionSelection?.catalogScope ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined), !!remote);
+  const resolvedScope = sessionSelection?.catalogScope ?? stableCatalogScope(app.connection?.(), remote) ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
+  const catalog = createNewSessionCatalog(directory, current, request, resolvedScope, !!remote);
   cleanup(catalog.dispose);
+  effect(() => { catalogHydrationRevision(); untracked(() => catalog.syncFromCache?.()); });
   const { providers, agents, preferences, preferencesReady, partial } = catalog;
   const localSelection = signal<Row>({}), localSelectionReady = signal(false);
   const selection = draft?.selection ?? sessionSelection?.value ?? localSelection;
@@ -79,7 +88,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const loading = () => catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection());
   const loadError = () => error() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
   const variantTarget = signal<PickerModel | null>(null), memory = signal<Row>({});
-  const variantMemory = openModelVariantMemory(target?.kind === 'session' && app.runtimeScope() ? { hostID: remote ? JSON.stringify([app.runtimeScope()!.hostID, remote.hubId, remote.hostId, remote.instanceId]) : app.runtimeScope()!.hostID, directory, sessionID: target.id } : null);
+  const hostID = app.connection?.()?.id ?? app.runtimeScope()?.hostID;
+  const variantMemory = openModelVariantMemory(target?.kind === 'session' && hostID ? { hostID: remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID, directory, sessionID: target.id } : null);
   const selectedModel = (): ModelRef => {
     const value = record(selection());
     const model = target?.kind === 'assistant' ? { providerID: value.providerID, id: value.modelID, variant: value.variant } : record(value.model);
@@ -108,7 +118,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       applySelection(),
       tab === 'model' ? variantMemory.read().then(value => { if (current() && serial === attempt) memory.set(record(value)); }) : Promise.resolve(),
     ]);
-    if (!current() || serial !== attempt) return;
+    if (!current() || serial !== attempt) { if (alive && serial === attempt) readingSelection.set(false); return; }
     const failures: string[] = [];
     for (const result of results) {
       if (result.status === 'rejected') { failures.push(String(result.reason instanceof Error ? result.reason.message : result.reason)); continue; }
@@ -117,7 +127,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     if (failures.length) error.set([preserveError ? error() : '', ...failures].filter(Boolean).join('\n'));
     readingSelection.set(false);
   }
-  const entries = computed(() => tab === 'model' && preferencesReady() ? pickerModels(providers(), preferences()) : []);
+  const hasModels = computed(() => providers().some(provider => Object.keys(record(provider.models)).length > 0));
+  const entries = computed(() => tab === 'model' && (preferencesReady() || hasModels()) ? pickerModels(providers(), preferences()) : []);
   const lists = computed(() => pickerLists(entries(), preferences(), selectedModel()));
   const groups = computed(() => rankedPickerGroups(entries(), '', preferences(), selectedModel()));
   const hasQuery = computed(() => search().trim().length > 0);
@@ -181,13 +192,20 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     finally { if (current()) pending.set(false); }
   }
   // Recents are bookkeeping: they outlive the sheet, never hold it open and never surface an error.
-  const detached = () => epoch() === generation && (!remoteOperation || remoteOperation.current());
   function rememberRecent(model: { providerID: string; id: string; variant?: string }) {
     const ref: ModelRef = { providerID: text(model.providerID), modelID: text(model.id), ...(text(model.variant) ? { variant: text(model.variant) } : {}) };
     const agent = text(selection().agent);
+    let captured: { current: () => boolean; request: typeof request } | undefined;
+    try {
+      captured = draft?.captureOperation ? draft.captureOperation() : operations ? operations.capture() : captureHostOperation(remote);
+    } catch {
+      if (fallbackRequest) captured = { current: () => true, request: fallbackRequest };
+    }
+    if (!captured) return;
+    const valid = captured.current, sendRecent = captured.request;
     void (async () => {
-      if (!draft) memory.set(await variantMemory.save(agent, ref, detached));
-      await persistPreference('recent', ref, detached, request);
+      if (!draft) memory.set(await variantMemory.save(agent, ref, valid));
+      await persistPreference('recent', ref, valid, sendRecent);
     })().catch(() => {});
   }
   async function save(body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) {
@@ -233,7 +251,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     await load();
   }
   const selectModel = (entry: PickerModel, variant?: string) => {
-    if (!current() || pending() || loading() || !selectionReady() || !preferencesReady()) return;
+    if (!current() || pending() || loading() || !selectionReady() || !(preferencesReady() || hasModels())) return;
     chatPressFeedback();
     if (sessionSelection) sessionSelection.choose({ providerID: entry.providerID, modelID: entry.modelID, variant });
     else void save({ model: { providerID: entry.providerID, id: entry.modelID, ...(variant ? { variant } : {}) } });
@@ -277,16 +295,13 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     </View>;
   };
   const sectionID = (row: PickerRow) => row.section === 'favorite' ? 'model-favorites' : row.section === 'recent' ? 'model-recents' : row.section === 'provider' ? `model-provider-group-${row.providerID}` : undefined;
-  if (draft) {
-    let wasActive = false;
-    effect(() => {
-      const active = current();
-      if (active === wasActive) return;
-      wasActive = active;
-      if (active) untracked(() => { void load(); });
-    });
-  }
-  else void load();
+  let wasActive = false;
+  effect(() => {
+    const active = current();
+    if (active === wasActive) return;
+    wasActive = active;
+    if (active) untracked(() => { void load(); });
+  });
   const modelInset = compactModelPicker ? 'px-3' : tab === 'model' ? 'px-4' : 'px-2';
   const usesSystemGrabber = props.embedded && platform.os === 'ios';
   const scrollBottomPadding = () => 24 + (props.embedded ? safeArea().bottom : 0) + (props.sheet?.clippedBottom() ?? 0);

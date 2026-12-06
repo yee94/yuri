@@ -1680,16 +1680,8 @@ public final class GuiPluginPreviewBridge {
             loading.setVisibility(android.view.View.VISIBLE);
             failureLabel.setVisibility(android.view.View.GONE);
             retry.setVisibility(android.view.View.GONE);
-            WebView created = new WebView(getContext()) {
-                @Override public boolean dispatchTouchEvent(MotionEvent event) {
-                    // WebView can scroll an inner document even when its native scroll offset stays zero.
-                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                    return super.dispatchTouchEvent(event);
-                }
-            };
-            created.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            float headerHeightDp = intent.kind == Intent.Kind.FILE ? 56f : 0f;
+            WebView created = new SheetWebView(getContext(), headerHeightDp);
             WebSettings settings = created.getSettings();
             settings.setJavaScriptEnabled(true);
             settings.setAllowFileAccess(false);

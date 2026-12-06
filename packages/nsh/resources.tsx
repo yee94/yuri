@@ -105,7 +105,7 @@ function UnavailableResourceSheet(props: { close: () => void }) {
 
 function SuspendedResourceSheet(props: { close: () => void; name?: string; gui?: boolean }) {
   return <View class="flex-1">
-    <View class="min-h-14 px-3 flex-row items-center border-b border-border/50">
+    <View class="min-h-14 px-3 flex-row items-center">
       <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{props.name ?? ''}</Text>
       <Button testID="session-resource-close" class="size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={20} color={browserIconColor()} /></Button>
     </View>
@@ -290,7 +290,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
       </View>}><SubviewNavigation barOnly title={resourceName(directory())} backID="resource-parent"
         backLabel={t('mobile.files.backToParentAria', { name: resourceName(parent() ?? root) })} onBack={openParent}
         actions={<View class="flex-row">{refreshButton()}{closeButton(true)}</View>} /></If>
-      {props.rootChoices ? <View class="border-b border-border/30" style={{ height: 52 }}>
+      {props.rootChoices ? <View style={{ height: 52 }}>
         <Scroll horizontal contentClass="px-3 py-1 flex-row gap-2 items-center" keyboardShouldPersistTaps="handled">
           <Each of={props.rootChoices}>{choice => <Button testID={`resource-root-${choice().root}`} accessibilityLabel={choice().root} selected={choice().root === root}
             class="min-h-11 max-w-full rounded-lg px-3 justify-center active:bg-accent selected:bg-secondary"
@@ -679,7 +679,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const iconAction = 'size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
   const readAloud = () => <If when={!!speech && canReadAloud()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} file current={canReadAloud} /> : null}</If>;
   const closePreviewSheet = () => sheetClose ? <Button testID="session-resource-close" class={iconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={sheetClose}><Icon name="close" size={20} color={browserIconColor()} /></Button> : null;
-  const previewHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center border-b border-border/50">
+  const previewHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center">
     {props.onClose ? <Button testID="session-resource-back" class={iconAction} accessibilityLabel={t(fs() ? 'header.actions.backAria' : 'mobile.surface.closeAria')} onPress={() => { void back(); }}><Icon name={fs() ? 'arrow-left' : 'close'} size={20} color={browserIconColor()} /></Button> : null}
     <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
     {controls}

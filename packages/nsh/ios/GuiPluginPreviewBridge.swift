@@ -1277,6 +1277,7 @@ import Network
     private var owner: String
     private var documentGeneration = UUID()
     private var web: WKWebView?
+    private var sheetHandoff: SheetWebViewHandoff?
     private weak var entryNavigation: WKNavigation?
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var revalidations: [GuiPluginResponseCache.Key: Task<Void, Never>] = [:]
@@ -1329,6 +1330,8 @@ import Network
         let web = WKWebView(frame: .zero, configuration: configuration); self.web = web
         edgesForExtendedLayout = [.bottom]
         web.scrollView.contentInsetAdjustmentBehavior = .never
+        let headerHeight: CGFloat = !intent.isCatalog && !intent.isPage ? 56 : 0
+        sheetHandoff = SheetWebViewHandoff(webView: web, headerHeight: headerHeight)
         web.navigationDelegate = self; web.uiDelegate = self; view = web
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(back))
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
@@ -1425,6 +1428,7 @@ import Network
         retryTask?.cancel(); retryTask = nil
         network?.onPortChanged = nil
         match.finish(.failure(CancellationError()))
+        sheetHandoff?.detach(); sheetHandoff = nil
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "guiPluginPreview", contentWorld: .page)
         web?.navigationDelegate = nil; web?.uiDelegate = nil; web?.removeFromSuperview(); web = nil
         if isViewLoaded { view = UIView(frame: .zero) }

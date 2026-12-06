@@ -1,4 +1,5 @@
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import { nameOf, record, text, unwrap, type Project } from './model';
 
 export type ProjectSearchCommand = { id: string; title: string; keywords?: string; group: 'commands' | 'settings'; onSelect: () => void };
@@ -14,7 +15,7 @@ export function searchSessionsFrom(payload: unknown): SearchSession[] {
   const rows: SearchSession[] = [];
   for (const raw of value.data) {
     const row = record(raw);
-    if (text(row.parentID)) continue;
+    if (!isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata: record(row.metadata) })) continue;
     const id = text(row.id), directory = text(record(row.location).directory) || text(row.directory);
     if (!id || !directory) throw new Error('Invalid session search identity');
     rows.push({ id, directory, title: text(row.title), updated: Number(record(row.time).updated) || Number(record(row.time).created) || 0 });

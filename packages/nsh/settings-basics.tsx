@@ -20,7 +20,7 @@ import { settingsObject } from './settings-protocol';
 import { SettingsDefaults } from './settings-defaults';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
-import { settingsBasicFields, settingsBasicTarget, settingsVoiceGroups } from './settings-basics-core';
+import { settingsBasicFields, settingsBasicFieldVisible, settingsBasicTarget, settingsVoiceGroups } from './settings-basics-core';
 import { SettingsTarget } from './settings-target';
 import { SettingsPreferences } from './settings-preferences';
 import { SettingsAbout } from './settings-about';
@@ -417,15 +417,12 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
       state.notice.set(t('filesView.editor.saved'));
     });
   }
-  const fields = (definitions: ReturnType<typeof settingsBasicFields>) => <Each of={definitions.filter(field => !field.managed)} key={field => field.key}>{(field, index) => {
+  const visibleFields = (definitions: ReturnType<typeof settingsBasicFields>) => definitions.filter(field => !field.managed && settingsBasicFieldVisible(field, data()));
+  const fields = (definitions: ReturnType<typeof settingsBasicFields>) => <Each of={visibleFields(definitions)} key={field => field.key}>{(field, index) => {
     const label = () => t(field().label ?? field().title);
     const fieldAX = () => t(field().title);
     const stacked = () => field().kind === 'multiline';
-    const description = () => {
-      if (field().local) return t('settings.view.unavailable.description');
-      const provider = field().playbackProvider;
-      return provider ? optionTitle('voiceProvider', provider) : undefined;
-    };
+    const description = () => field().local ? t('settings.view.unavailable.description') : undefined;
     return <SettingsTarget id={settingsBasicTarget(props.page, field())} target={props.target} onReveal={reveal}>
       <If when={field().kind === 'boolean'}>
         <SettingsToggleRow testID={`settings-basics-${field().key}`} label={label()} accessibilityLabel={fieldAX()}
@@ -490,7 +487,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     </If>
     <If when={props.page === 'voice' && state.ready()}>
       <Each of={settingsVoiceGroups} key={group => group.label}>{group =>
-        <SettingsGroup label={t(group().label)}>{fields(group().fields)}</SettingsGroup>
+        <If when={visibleFields(group().fields).length > 0}><SettingsGroup label={t(group().label)}>{fields(group().fields)}</SettingsGroup></If>
       }</Each>
       <If when={(data().sttProvider ?? speechDefaults.sttProvider) === 'local' || (data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.sttLocalModel' || props.target === 'voice.localTtsVoiceId'}>
         <SettingsVoiceModels stt={(data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'}

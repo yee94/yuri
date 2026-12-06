@@ -1,6 +1,5 @@
 import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
-import { showNativeConfirm } from './confirm-dialog';
 import { feedbackErrorKey } from './error-feedback';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
@@ -12,7 +11,7 @@ import { Icon } from './Icon';
 import { NativeTurnMetrics } from './transcript-tools-turn';
 import { NativeUserTimestamp } from './transcript-time';
 import { createTranscriptActions, nativeRevertFrom, type NativeEditDraft, type NativeRevert, type TranscriptScope, type NativeSessionHistorySnapshot, type NativeSessionHistoryReceipt } from './transcript-actions-core';
-import { historyDraftBackupFrom, historyDraftBackupJSON, historyDraftSnapshot, replaceHistoryDraft, type HistoryDraftSnapshot } from './transcript-actions-backup';
+import { historyDraftSnapshot, replaceHistoryDraft } from './transcript-actions-backup';
 import type { ReferenceScope, ScopedReferenceDocument } from './composer-references';
 import { NativeSpeechAction, type NativeSpeech } from './speech';
 import { nativeAppearance } from './appearance';
@@ -37,10 +36,10 @@ export type NativeMessageActionOptions = {
   tps?: string;
   duration?: string;
 };
-const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+const compactAction = 'px-2 py-1 rounded-md bg-secondary active:bg-accent disabled:opacity-40 flex-row items-center justify-center gap-1';
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50';
 
-export type HistoryNoticeAction = 'edit' | 'revert' | 'fork' | 'redo' | 'copy' | 'recover' | 'discard' | 'history';
+export type HistoryNoticeAction = 'edit' | 'revert' | 'fork' | 'redo' | 'copy' | 'history';
 
 function historyActionNotice(failure: unknown, kind: HistoryNoticeAction = 'history'): ToastMessage {
   const message = failure instanceof Error ? failure.message : '';
@@ -48,14 +47,6 @@ function historyActionNotice(failure: unknown, kind: HistoryNoticeAction = 'hist
   if (kind === 'fork') return { kind: 'error', title: t('chat.fork.toast.failed') };
   if (kind === 'revert' || kind === 'redo') return { kind: 'error', title: t('chat.revert.toast.failed') };
   return { kind: 'error', title: t(feedbackErrorKey(failure)) };
-}
-
-export async function confirmNativeHistoryRevert() {
-  const result = await showNativeConfirm({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
-    { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-    { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
-  ] });
-  return result.action === 'revert';
 }
 
 /** Inert copy of a session user footer for a message whose session does not exist yet; same geometry as `NativeMessageActions`. */
@@ -113,39 +104,48 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
     catch (failure) { if (captured.scope.current()) captured.options.onError(failure, kind); }
     finally { if (alive && captured === binding()) pending.set(false); }
   }
-  async function confirmRevert() {
-    const captured = binding();
-    const selectedID = message().id;
-    if (await confirmNativeHistoryRevert() && captured.scope.current() && message().id === selectedID && message().role === 'user') await perform('revert', () => captured.actions.revert(true), captured);
-  }
+  const isEditCommitting = () => options().target.kind === 'session' && message().role === 'user' && props.history.committingEdit?.() === message().id;
+  const isEditStaged = () => options().target.kind === 'session' && message().role === 'user' && !isEditCommitting() && props.history.stagedEdit?.() === message().id;
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'}
     accessibilityElementsHidden={props.provisional}
     style={props.provisional || props.concealed || props.style ? { ...props.style, ...(props.provisional ? { pointerEvents: 'none' as const } : undefined), ...(props.concealed ? { opacity: 0 } : undefined) } : undefined}>
     <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
-      <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
-      <If when={message().role !== 'user' && !!(message().text || message().error)}>
-         <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled() || !canCopyReply()} onPress={() => {
-           const reply = message().text;
-           if (!hasVisibleText(reply)) return;
-           void perform('copy', async captured => { await Clipboard.writeText(reply); if (captured.scope.current()) copied.set(true); });
-         }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
+      <If when={isEditCommitting()}>
+        <Text testID={`history-editing-${message().id}`} class="text-xs text-primary">{t('chat.messageBody.actions.editing')}</Text>
       </If>
-      <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
-      <If when={options().target.kind === 'session'}>
-        <If when={message().role === 'user'}>
-          <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={iconSize} color={footerColor()} /></Button>
-        </If>
-        <If when={message().role === 'user' && !!options().onEditDraft}>
-          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform('edit', captured => captured.actions.edit()); }}><Icon name="edit" size={iconSize} color={footerColor()} /></Button>
-        </If>
-        <If when={!!options().onOpenChat}>
-          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform('fork', captured => captured.actions.fork()); }}><Icon name="git-branch" size={iconSize} color={footerColor()} /></Button>
-        </If>
+      <If when={isEditStaged()}>
+        <View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5">
+          <Icon name="edit" size={iconSize} color={token('primary')} />
+          <Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text>
+          <Button testID={`history-edit-cancel-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }}><Icon name="close" size={iconSize} color={footerColor()} /></Button>
+        </View>
       </If>
-      <If when={message().role === 'user' && !!(message().text || message().error)}>
-        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform('copy', async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
+      <If when={!isEditCommitting() && !isEditStaged()}>
+        <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
+        <If when={message().role !== 'user' && !!(message().text || message().error)}>
+           <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled() || !canCopyReply()} onPress={() => {
+             const reply = message().text;
+             if (!hasVisibleText(reply)) return;
+             void perform('copy', async captured => { await Clipboard.writeText(reply); if (captured.scope.current()) copied.set(true); });
+           }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
+        </If>
+        <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
+        <If when={options().target.kind === 'session'}>
+          <If when={message().role === 'user'}>
+            <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void perform('revert', captured => captured.actions.revert(true)); }}><Icon name="arrow-go-back" size={iconSize} color={footerColor()} /></Button>
+          </If>
+          <If when={message().role === 'user' && !!options().onEditDraft}>
+            <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().canEditDraft?.() === false} onPress={() => { void perform('edit', captured => captured.actions.edit()); }}><Icon name="edit" size={iconSize} color={footerColor()} /></Button>
+          </If>
+          <If when={!!options().onOpenChat}>
+            <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform('fork', captured => captured.actions.fork()); }}><Icon name="git-branch" size={iconSize} color={footerColor()} /></Button>
+          </If>
+        </If>
+        <If when={message().role === 'user' && !!(message().text || message().error)}>
+          <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform('copy', async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
+        </If>
+        <If when={message().role !== 'user'}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} /></If>
       </If>
-      <If when={message().role !== 'user'}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} /></If>
     </View>
   </View>;
 }
@@ -157,6 +157,9 @@ type HistoryChat = {
   load: () => Promise<void>;
   /** Owned/synchronized by createChat when available. */
   revert?: Signal<NativeRevert | null>;
+  stagedEdit?: Signal<string | null>;
+  committingEdit?: () => string | null;
+  clearStagedEdit?: () => void;
   historyBusy?: Signal<boolean>;
   referenceDocument: () => ScopedReferenceDocument;
   referenceScope: ReferenceScope;
@@ -172,12 +175,15 @@ type HistoryChat = {
 };
 
 /** Page-owned recovery survives row removal/virtualization, never owns server history. */
-export function createNativeTranscriptHistory(input: { chat: HistoryChat; target: ChatTarget; current: () => boolean; key: string; storageKey: string; onOpenChat: (target: ChatTarget) => void; onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void; onNotify?: (message: ToastMessage) => void; operation?: () => PageOperation | null }) {
+export function createNativeTranscriptHistory(input: { chat: HistoryChat; target: ChatTarget; current: () => boolean; key: string; storageKey: string; onOpenChat: (target: ChatTarget) => void; onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void; onFocusComposer?: () => void; onNotify?: (message: ToastMessage) => void; operation?: () => PageOperation | null }) {
   const initialRequest = captureHostRequest();
   const { chat, target } = input;
   const revert = chat.revert ?? signal<NativeRevert | null>(null);
-  const saved = signal<HistoryDraftSnapshot[]>([]);
+  const stagedEdit = chat.stagedEdit ?? signal<string | null>(null);
+  const committingEdit = chat.committingEdit ?? (() => null);
+  const cancelEdit = () => { if (chat.clearStagedEdit) chat.clearStagedEdit(); else stagedEdit.set(null); };
   const notice = signal<ToastMessage | null>(null), pending = signal(false);
+  const dockCollapsed = signal(true);
   const reportFailure = (failure: unknown, kind: HistoryNoticeAction = 'history') => {
     const message = historyActionNotice(failure, kind);
     if (input.onNotify) input.onNotify(message);
@@ -185,7 +191,6 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
   };
   const uncertain = signal(false);
   const sessionReceipt = signal<NativeSessionHistoryReceipt | null>(null);
-  const ready = signal(false);
   let alive = true;
   const current = () => alive && input.current() && chat.active() && lifecycle() === 'active';
   const initial = { current, request: initialRequest, generation: 0 };
@@ -202,8 +207,11 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     releaseHistory?.(); releaseHistory = undefined;
     pending.set(false); revision++;
   });
+  effect(() => {
+    revert()?.messageID;
+    dockCollapsed.set(true);
+  });
   cleanup(() => { alive = false; releaseHistory?.(); releaseHistory = undefined; });
-  const backupKey = `nsh:history-draft:v1:${input.storageKey}`;
   const receiptKey = `nsh:history-action:v1:${chat.historyActionStorageKey ?? input.storageKey}`;
   const receiptReady = inNativeSessionActionStorageLane(receiptKey, () => Storage.getItem(receiptKey)).then(raw => {
     if (!raw || raw === 'null') return;
@@ -228,11 +236,6 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
       throw failure;
     }
   }
-  void Storage.getItem(backupKey).then(raw => {
-    if (!input.current()) return;
-    saved.set(historyDraftBackupFrom(raw, chat.referenceScope));
-    ready.set(true);
-  }).catch(failure => { if (input.current()) reportFailure(failure); });
   async function refresh(lane = capture()) {
     const { current, request } = lane;
     if (!current()) return;
@@ -267,24 +270,42 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
         refresh: async () => { await receiptReady; if (!current()) throw new Error('history_operation_stale'); await chat.prepareHistoryAction!(current); }, snapshot: chat.historyActionSnapshot,
         loadOlder: chat.loadOlder, receipt: sessionReceipt, setReceipt: saveSessionReceipt,
       } : undefined,
-      canEditDraft: () => ready() && chat.draftStatus() === 'ready' && !chat.pendingSend() && !chat.queueEdit() && !saved().length,
+      canEditDraft: () => chat.draftStatus() === 'ready' && !chat.pendingSend() && !chat.queueEdit(),
       onEditDraft: async (draft: NativeEditDraft) => {
         if (chat.sending() || chat.pendingSend() || chat.queueEdit()) throw new Error('消息正在发送或有待恢复操作，未覆盖草稿');
         const previous = historyDraftSnapshot(chat);
-        await Storage.setItem(backupKey, historyDraftBackupJSON([previous]));
-        if (!current()) return;
-        saved.set([previous]);
-        if (chat.sending() || chat.pendingSend() || chat.queueEdit()) throw new Error('消息正在发送或有待恢复操作，未覆盖草稿');
         const next = { text: draft.text, files: draft.files, references: { text: draft.text, references: [], scope: { ...chat.referenceScope } } };
-        if (!replaceHistoryDraft(chat, next, previous)) throw new Error('草稿已变化，已保留当前输入；请恢复回退后重试编辑');
+        if (!replaceHistoryDraft(chat, next, previous)) throw new Error('草稿已变化，已保留当前输入');
         await chat.flushDraft();
+        if (!current()) return;
+        stagedEdit.set(draft.messageID);
+        input.onFocusComposer?.();
+      },
+      onRevertDraft: async (draft: NativeEditDraft) => {
+        if (chat.draftStatus() !== 'ready' || chat.sending() || chat.pendingSend() || chat.queueEdit()) return;
+        const previous = historyDraftSnapshot(chat);
+        const next = { text: draft.text, files: draft.files, references: { text: draft.text, references: [], scope: { ...chat.referenceScope } } };
+        if (!replaceHistoryDraft(chat, next, previous)) return;
+        await chat.flushDraft();
+        if (current()) stagedEdit.set(null);
       },
       onOpenChat: (target: ChatTarget) => { if (current()) input.onOpenChat(target); },
       onForkStage: (stage: 'preparing' | 'copying' | 'opening' | null) => { if (stage === null || current()) input.onForkStage?.(stage); },
-      onRevert: (value: NativeRevert | null) => { if (current()) revert.set(value); }, onChanged, onPending, onUncertain,
+      onRevert: (value: NativeRevert | null) => { if (current()) { if (value) stagedEdit.set(null); revert.set(value); } }, onChanged, onPending, onUncertain,
       onError: (failure: unknown, kind: HistoryNoticeAction = 'history') => { if (current()) reportFailure(failure, kind); },
     };
   }
+  const revertedItems = () => {
+    const marker = revert()?.messageID;
+    if (!marker) return [];
+    const rows = chat.messages();
+    const start = rows.findIndex(message => message.id === marker);
+    if (start < 0) return [];
+    return rows.slice(start)
+      .filter(message => message.role === 'user' && (!message.projectionInfo?.nativeType || message.projectionInfo.nativeType === 'user'))
+      .map(message => ({ id: message.id, message, text: message.text.trim() || t('chat.revertPopover.noTextContent') }));
+  };
+  const revertFileSummary = () => (revert()?.files ?? []).map(file => String(file.file || file.path || '')).filter(Boolean).join(', ');
   async function redo() {
     const lane = capture(), { current } = lane;
     if (!current() || pending()) return;
@@ -293,58 +314,63 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     catch (failure) { if (current()) reportFailure(failure, 'redo'); }
     finally { if (current()) pending.set(false); }
   }
-  async function recover() {
-    const lane = capture(), { current } = lane;
-    if (!current() || pending() || chat.draftStatus() !== 'ready' || chat.sending() || chat.pendingSend() || chat.queueEdit()) return;
-    const previous = saved()[0];
-    if (!previous) return;
-    // Swap, do not overwrite edits made since the historical transfer.
-    const replacement = historyDraftSnapshot(chat);
-    pending.set(true);
-    let acquired = false;
-    try {
-      chat.historyBusy?.set(true); acquired = true;
-      const release = () => { if (acquired) { acquired = false; if (!chat.messageScope || chat.messageScope.generation === lane.generation) chat.historyBusy?.set(false); } if (releaseHistory === release) releaseHistory = undefined; };
-      releaseHistory = release;
-      const journal = [...saved(), replacement];
-      await Storage.setItem(backupKey, historyDraftBackupJSON(journal));
-      if (!current()) return;
-      saved.set(journal);
-      if (chat.sending() || chat.pendingSend() || chat.queueEdit() || !replaceHistoryDraft(chat, previous, replacement)) throw new Error('草稿已变化，未覆盖当前输入');
-      await chat.flushDraft();
-      if (!current()) return;
-      const next = [...journal.slice(1, -1), replacement];
-      await Storage.setItem(backupKey, historyDraftBackupJSON(next));
-      if (current()) saved.set(next);
-    } catch (failure) { if (current()) reportFailure(failure, 'recover'); }
-    finally { if (current()) { if (acquired) { acquired = false; chat.historyBusy?.set(false); releaseHistory = undefined; } pending.set(false); } }
-  }
-  async function discard() {
+  async function restoreReverted(messageID: string) {
     const lane = capture(), { current } = lane;
     if (!current() || pending()) return;
-    const answer = await showNativeConfirm({ title: t('filesView.unsaved.discard'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
-      { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-      { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
-    ] });
-    if (!current() || answer.action !== 'discard' || pending()) return;
+    const items = revertedItems();
+    const index = items.findIndex(item => item.id === messageID);
+    const next = index >= 0 ? items[index + 1] : undefined;
     pending.set(true);
-    try { await Storage.setItem(backupKey, 'null'); if (current()) saved.set([]); }
-    catch (failure) { if (current()) reportFailure(failure, 'discard'); }
+    try {
+      const actions = createTranscriptActions(props(() => undefined as unknown as Message));
+      if (next) await actions.revertTo(next.id, true);
+      else await actions.redo();
+    } catch (failure) { if (current()) reportFailure(failure, 'redo'); }
+    finally { if (current()) pending.set(false); }
+  }
+  async function forkReverted(item: { id: string; message: Message }) {
+    const lane = capture(), { current } = lane;
+    if (!current() || pending()) return;
+    pending.set(true);
+    try { await createTranscriptActions(props(() => item.message)).fork(); }
+    catch (failure) { if (current()) reportFailure(failure, 'fork'); }
     finally { if (current()) pending.set(false); }
   }
   function Indicator() {
-    return <View class="gap-2 px-4">
-      <If when={!!revert() || uncertain()}><View testID="history-revert-indicator" class="bg-card rounded-xl p-3 gap-2">
-        <Text class="text-sm text-muted-foreground">{t('chat.revertPopover.title')}</Text>
-        <Each of={revert()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{String(file().file || file().path || '')}</Text>}</Each>
-        <Button testID="history-redo" class={action} disabled={pending() || chat.busy() || chat.sending()} onPress={() => { void redo(); }}><Text class="text-foreground">{t('chat.revertIndicator.redo')}</Text></Button>
-      </View></If>
-      <If when={saved().length > 0}><View class="flex-row gap-2">
-        <Button testID="history-draft-recover" class={action} disabled={pending() || chat.draftStatus() !== 'ready' || chat.sending() || !!chat.pendingSend() || !!chat.queueEdit()} onPress={() => { void recover(); }}><Text class="text-foreground">{t('chat.revertPopover.restore')}</Text></Button>
-        <Button testID="history-draft-discard" class={action} disabled={pending()} onPress={() => { void discard(); }}><Text class="text-foreground">{t('filesView.unsaved.discard')}</Text></Button>
-      </View></If>
+    const busyOrSending = () => pending() || chat.busy() || chat.sending();
+    return <>
+      <If when={!!revert() || uncertain()}>
+        <View class="px-3 pb-1">
+          <If when={revertedItems().length > 0} else={
+            <View testID="history-revert-indicator" class="bg-card rounded-lg border border-border px-2.5 py-1.5 flex-row items-center gap-2">
+              <Text class="flex-1 text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>{t('chat.revertPopover.title')}</Text>
+              <Button testID="history-redo" class={compactAction} disabled={busyOrSending()} onPress={() => { void redo(); }}><Icon name="arrow-go-forward" size={12} color={token('foreground')} /><Text class="text-xs text-foreground">{t('chat.revertIndicator.redo')}</Text></Button>
+            </View>
+          }>
+            <View testID="history-revert-indicator" class="bg-card rounded-lg border border-border overflow-hidden">
+              <Button testID="history-revert-toggle" class="flex-row items-center gap-1.5 px-2.5 py-1.5 active:bg-accent" onPress={() => dockCollapsed.set(!dockCollapsed())}>
+                <Text class="text-xs font-medium text-foreground">{`${t('chat.revertPopover.title')} · ${revertedItems().length}`}</Text>
+                <If when={!!revertFileSummary()}><Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{`${t('chat.revertPopover.files')}: ${revertFileSummary()}`}</Text></If>
+                <View class="flex-1" />
+                <Icon name={dockCollapsed() ? 'arrow-down-s' : 'arrow-up-s'} size={14} color={token('muted-foreground')} />
+              </Button>
+              <If when={!dockCollapsed()}>
+                <View class="px-2.5 pb-2 gap-1.5">
+                  <Each of={revertedItems()}>{item => (
+                    <View class="flex-row items-center gap-1.5">
+                      <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>{item().text}</Text>
+                      <Button testID={`history-revert-fork-${item().id}`} class={compactAction} disabled={busyOrSending()} onPress={() => { void forkReverted(item()); }}><Icon name="git-branch" size={12} color={token('foreground')} /><Text class="text-xs text-foreground">{t('chat.revertPopover.fork')}</Text></Button>
+                      <Button testID={`history-revert-restore-${item().id}`} class={compactAction} disabled={busyOrSending()} onPress={() => { void restoreReverted(item().id); }}><Icon name="arrow-go-forward" size={12} color={token('foreground')} /><Text class="text-xs text-foreground">{t('chat.revertPopover.restore')}</Text></Button>
+                    </View>
+                  )}</Each>
+                </View>
+              </If>
+            </View>
+          </If>
+        </View>
+      </If>
       <If when={!input.onNotify}><NativeToast testID="history-action-toast" active={current()} message={notice()} /></If>
-    </View>;
+    </>;
   }
   // Capture the page-operation at invocation, never manufacture a selected tail row.
   const sessionActions = {
@@ -352,5 +378,5 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     redo: () => createTranscriptActions(props(() => undefined as unknown as Message)).redoTurn(),
     fork: () => createTranscriptActions(props(() => undefined as unknown as Message)).forkSession(),
   };
-  return { props, Indicator, sessionActions, sessionReceipt };
+  return { props, Indicator, sessionActions, sessionReceipt, stagedEdit, committingEdit, cancelEdit };
 }

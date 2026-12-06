@@ -272,3 +272,149 @@ test.each([
     expect(view.children).toEqual([]);
   } finally { f.dispose(); }
 });
+
+test('workspace changes view avoids duplicate refresh icons, commit resize bar, zero diff counts, and heavy dividers', async () => {
+  const buildWorkspace = async (status: Record<string, unknown>, remotes: Array<{ name: string }>) => {
+    const cleanups: Array<() => void> = [];
+    const signal = <T>(initial: T) => {
+      let value = initial;
+      return Object.assign(() => value, { set: (next: T) => { value = next; } });
+    };
+    const h = (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
+    const request = async (requestPath: string) => {
+      if (requestPath.startsWith('/api/git/status?')) return status;
+      if (requestPath.startsWith('/api/git/remotes?')) return remotes;
+      return {};
+    };
+    const reader = model.createChangesReader({ kind: 'workspace', directory: '/fixture' }, request);
+    await reader.refresh();
+    const imports: Record<string, unknown> = {
+      nsh: {
+        cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read,
+        lifecycle: () => 'active', reduceMotion: () => false,
+        untracked: (work: () => unknown) => work(), token: (name: string) => `var(--${name})`,
+        Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+        View: 'View', Text: 'Text', List: 'List',
+      },
+      'nsh/base': { Button: 'Button', Input: 'Input' },
+      './confirm-dialog': { showNativeConfirm: async () => ({ action: 'cancel' }) },
+      './error-notice': { NativeToast: 'NativeToast' },
+      './chat-changes-tree.js': await import('./chat-changes-tree.js'),
+      './i18n': { t: (key: string) => key },
+      './Icon': { Icon: 'Icon' },
+      './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
+      './appearance': { nativeAgentPaletteTokens: () => ({ '--status-warning': '#f59e0b', '--status-info': '#38bdf8' }) },
+      './state': { app: { runtimeScope: () => ({ hostID: 'fixture-host', lease: 'l1' }) }, captureHostRequest: () => request },
+      './runtime': { bindRemoteRequest: () => request },
+      './chat-changes-model': model,
+      './chat-changes-actions': await import('./chat-changes-actions'),
+      './chat-changes-generation': await import('./chat-changes-generation'),
+    };
+    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes-workspace.tsx');
+    const lazyIf: ts.TransformerFactory<ts.SourceFile> = context => sourceFile => {
+      const visit = (node: ts.Node): ts.Node => {
+        if (ts.isJsxElement(node) && ts.isIdentifier(node.openingElement.tagName) && node.openingElement.tagName.text === 'If') {
+          const props = node.openingElement.attributes.properties.map(attr => {
+            if (ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) && attr.name.text === 'when' && attr.initializer && ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+              const body = ts.visitNode(attr.initializer.expression, visit) as ts.Expression;
+              return context.factory.updateJsxAttribute(attr, attr.name, context.factory.createJsxExpression(undefined, context.factory.createArrowFunction(undefined, undefined, [], undefined, undefined, body)));
+            }
+            return ts.visitNode(attr, visit) as ts.JsxAttributeLike;
+          });
+          const opening = context.factory.updateJsxOpeningElement(node.openingElement, node.openingElement.tagName, node.openingElement.typeArguments, context.factory.createJsxAttributes(props));
+          return context.factory.updateJsxElement(node, opening, ts.visitNodes(node.children, visit) as ts.NodeArray<ts.JsxChild>, node.closingElement);
+        }
+        return ts.visitEachChild(node, visit, context);
+      };
+      return ts.visitNode(sourceFile, visit) as ts.SourceFile;
+    };
+    const javascript = ts.transpileModule(readFileSync(file, 'utf8'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' },
+      transformers: { before: [lazyIf] },
+    }).outputText;
+    const exports: { NativeWorkspaceChanges?: (props: Record<string, unknown>) => Element } = {};
+    const expand = (value: unknown): Element[] => {
+      if (!value || typeof value !== 'object') return [];
+      const element = value as Element;
+      if (element.type === 'If') {
+        const when = typeof element.props.when === 'function' ? (element.props.when as () => unknown)() : element.props.when;
+        return when ? element.children.flatMap(expand) : expand(element.props.else);
+      }
+      if (element.type === 'Each') {
+        const list = Array.isArray(element.props.of) ? element.props.of : [];
+        const render = element.children[0] as ((item: () => unknown) => unknown) | undefined;
+        return render ? list.flatMap(item => expand(render(() => item))) : [];
+      }
+      if (element.type === 'List') {
+        const list = Array.isArray(element.props.each) ? element.props.each : [];
+        const render = element.children[0] as ((item: () => unknown) => unknown) | undefined;
+        return [element, ...(render ? list.flatMap(item => expand(render(() => item))) : [])];
+      }
+      return [element, ...element.children.flatMap(expand)];
+    };
+    vm.runInNewContext(javascript, {
+      exports,
+      require: (name: string) => { if (!(name in imports)) throw new Error('Unbound workspace import: ' + name); return imports[name]; },
+      h, Fragment: 'Fragment', If: 'If', Each: 'Each',
+    });
+    const tree = exports.NativeWorkspaceChanges!({
+      owner: { reader, state: reader.state, draft: createChangesDraft() },
+      active: true, bottomInset: 0,
+    });
+    await settle();
+    return {
+      nodes: expand(tree),
+      dispose: () => cleanups.splice(0).reverse().forEach(work => work()),
+    };
+  };
+
+  const idle = await buildWorkspace({
+    isClean: false, current: 'release/0.4.0-integration', ahead: 0, behind: 0,
+    files: [{ path: 'src/app.ts', index: ' ', working_dir: 'M' }],
+    diffStats: { 'src/app.ts': { insertions: 26, deletions: 0 } },
+  }, [{ name: 'origin' }]);
+  try {
+    const refreshIcons = idle.nodes.filter(node => node.type === 'Icon' && node.props.name === 'refresh');
+    expect(refreshIcons).toHaveLength(1);
+    expect(idle.nodes.some(node => node.props.testID === 'changes-sync')).toBe(false);
+    expect(idle.nodes.some(node => node.props.testID === 'changes-commit-resize')).toBe(false);
+
+    const texts = idle.nodes.filter(node => node.type === 'Text').map(node => node.children.join(''));
+    expect(texts).toContain('+26');
+    expect(texts).not.toContain('−0');
+
+    const stageButton = idle.nodes.find(node => node.props.testID === 'changes-stage-src/app.ts')!;
+    expect((stageButton.children[0] as Element).type).toBe('Icon');
+    expect((stageButton.children[0] as Element).props.name).toBe('add');
+
+    const generateButton = idle.nodes.find(node => node.props.testID === 'changes-generate')!;
+    const commitButton = idle.nodes.find(node => node.props.testID === 'changes-commit')!;
+    const pushButton = idle.nodes.find(node => node.props.testID === 'changes-commit-sync')!;
+    expect(String(generateButton.props.class)).toContain('flex-row');
+    expect(String(generateButton.props.class)).toContain('h-10');
+    expect(String(commitButton.props.class)).toContain('flex-row');
+    expect(String(commitButton.props.class)).toContain('h-10');
+    expect(String(pushButton.props.class)).toContain('size-10');
+
+    const commitFooter = idle.nodes.find(node => node.type === 'View' && (node.props.style as Record<string, unknown> | undefined)?.borderTopWidth === 0.5);
+    expect(commitFooter).toBeDefined();
+    expect(idle.nodes.some(node => typeof node.props.class === 'string' && node.props.class.includes('border-t'))).toBe(false);
+  } finally { idle.dispose(); }
+
+  const ahead = await buildWorkspace({
+    isClean: false, current: 'release/0.4.0-integration', ahead: 2, behind: 1,
+    files: [{ path: 'src/app.ts', index: 'M', working_dir: ' ' }],
+    diffStats: { 'src/app.ts': { insertions: 0, deletions: 4 } },
+  }, [{ name: 'origin' }]);
+  try {
+    expect(ahead.nodes.filter(node => node.type === 'Icon' && node.props.name === 'refresh')).toHaveLength(1);
+    const syncButton = ahead.nodes.find(node => node.props.testID === 'changes-sync')!;
+    expect(syncButton).toBeDefined();
+    expect(ahead.nodes.some(node => node.type === 'Icon' && node.props.name === 'arrow-left-right')).toBe(true);
+    const texts = ahead.nodes.filter(node => node.type === 'Text').map(node => node.children.join(''));
+    expect(texts).toContain('↑2');
+    expect(texts).toContain('↓1');
+    expect(texts).toContain('−4');
+    expect(texts).not.toContain('+0');
+  } finally { ahead.dispose(); }
+});

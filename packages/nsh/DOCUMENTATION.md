@@ -82,7 +82,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `chat-changes-owner.ts` | Changes page-operation 对应的 reader 生命周期、首次读取与历史目标选择；只保留展示快照，不沿用退役读写 authority |
 | `chat-changes-model.ts` / `chat-changes.tsx` 历史单文件 diff | 工具行打开的 diff 与轮次卡片一样，以所属轮次的用户消息作为 Host `session.diff` 的 `from`。没有可显示的 diff 时，读取失败改用共用的 `NativeFilePreviewUnavailable` 横幅，不展示异常正文。轮次没有记录差异（缺少完整正文、Host 400/404，如快照之外的临时目录文件）属于无法恢复的情况，不提供重试；其他失败提供重试。已显示的 diff 刷新失败时只保留本地化的行内提示 |
 | `chat-goal*.ts*` / `chat-tasks*.ts*` | Goal 原生命令/状态呈现、任务窄投影与 Tasks/Changes 的唯一浮层 owner；实时生命周期仍归 state |
-| `transcript-actions*.ts*` / `transcript-tools*.ts*` / `shell-output-inspector.tsx` / `search-output-inspector.tsx` | 消息操作、历史恢复、session 级 slash undo/redo/fork 与 compact admission/receipt、工具详情、Shell 与文件搜索/查找/列目录（`bash`/`shell`/`cmd`/`terminal`/`grep`/`glob`/`search`/`find`/`ripgrep`/`list`/`ls`/`dir`/`list_files`）直接打开 `NativeSheet` 检视半浮层（不再内联展开，点击匹配文件在 Sheet 关闭完成后再跳转文件预览）及历史模型身份/耗时投影；窄回调与装配边界见 `tests/transcript-session-actions-contract.md` |
+| `transcript-actions*.ts*` / `transcript-tools*.ts*` / `shell-output-inspector.tsx` / `search-output-inspector.tsx` | 消息操作（编辑仅本地回填草稿与附件并在消息行显示待发送/取消，真正发送时才 `files:false` 撤回并提交；撤回不弹确认框直接执行、回填草稿并在输入框上方用默认折叠的单行已撤回条对齐 Web View）、历史恢复、session 级 slash undo/redo/fork 与 compact admission/receipt、工具详情、Shell 与文件搜索/查找/列目录（`bash`/`shell`/`cmd`/`terminal`/`grep`/`glob`/`search`/`find`/`ripgrep`/`list`/`ls`/`dir`/`list_files`）直接打开 `NativeSheet` 检视半浮层（不再内联展开，点击匹配文件在 Sheet 关闭完成后再跳转文件预览）及历史模型身份/耗时投影；窄回调与装配边界见 `tests/transcript-session-actions-contract.md` |
 | `fork-progress.tsx` | fork 期间的整页三步进度。源会话显示准备、复制、打开三步，失败或离开页面时清除；不显示历史加载步骤 |
 | `project-directory-sheet.tsx` | 新建聊天页项目面板里的“新建项目”：现有 `ProjectDirectoryPage` 装进单个系统 Sheet，关闭完成后才把新项目交给调用方切换草稿 |
 | `transcript-body*.ts*` / `transcript-time.tsx` | 原始 content 顺序、Activity/工具组折叠及共享消息时间格式 |
@@ -92,12 +92,13 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `native-image-preview.tsx` / `native-image-preview-model.ts` | 输入附件、消息图片和 Files 图片共用的全屏预览、缩放/平移/下滑关闭与来源矩形过渡；不读取 Host 或凭据 |
 | `resource-raster.tsx` / `resource-raster-presentation.tsx` / `ios/ResourceRasterImage*.swift` / `android/ResourceRasterImageComponent.java` | opaque 原件 lease 的原生图片解码、像素预算、尺寸事件与退役；展示层提供本地 decode 重试，同一个 ResourceBridge 拥有原件和读取授权 |
 | `native-image-preview*.ts*` | iOS/Android 共用固定尺寸缩略图与全屏预览。一个原生触摸面复用 WebView 的双指缩放、按点双击、平移、越界下拉及切图计算。按消息登记图集及来源矩形，保留 lease、来源换代和页面退役约束。见 `NATIVE-IMAGE-PREVIEW-VALIDATION.md` |
-| `transcript-materialization.ts` | Chat 所有的精简 Activity 双并发 exact-fill、失败状态与显式重试；虚拟行不拥有请求队列 |
+| `transcript-materialization.ts` | Chat 所有的精简 Activity 双并发 exact-fill、失败状态与连接恢复自动重试；正文不渲染内联加载失败/重试行，待恢复状态由顶栏副标题「同步中…」承载 |
+| `chat-sync-hint.ts` | 会话顶栏副标题同步提示状态机及平滑滞后器（250ms 显示延迟 / 800ms 隐藏宽限期），复用 `mobile.chat.syncingMessages` 在断线重连、离线或输出待补齐时展示「同步中…」 |
 | `speech*.ts*` / `ios/SpeechPlaybackBridge.swift` | Chat 单一朗读生命周期、消息操作、Host provider 路由及原生播放 |
 | `voice-settings.ts` | 按 Host lease 复用公开语音配置，独立确认听写和朗读入口所需字段 |
 | `native-auto-read*.ts*` | 设备偏好、权威正文完成 admission 与同一个 Chat 音频 owner 的自动串行朗读 |
 | `history-*.ts` | 分页数据合并、唯一行投影、手势请求预算及显式消息定位；不补偿滚动 offset |
-| `catalog-cache.ts` / `new-session-selection.ts` | 有界 runtime/目录目录快照、同域 single-flight、每次打开强制刷新及独立就绪发布；Chat 与新会话共用 |
+| `catalog-cache.ts` / `catalog-persistence.ts` / `new-session-selection.ts` | 按稳定 Host/授权身份（脱离前台短租约）分区的有界目录内存与持久化缓存（providers/agents/preferences/会话选择，单分区 384 KiB 上限、仅存白名单字段、授权退役物理擦除）、同域 single-flight 与按需展开半浮层 SWR 刷新；Chat 与新会话共用 |
 | `history-cache.ts` | 原生 Storage 的历史展示 seed（完整展示窗口，含 provisional 标记与 settled 轮次 Changes 结果）、内存/持久化 LRU、写入/垃圾 journal 和 exact 授权物理擦除；不拥有消息、stream 或实时状态 authority |
 | `sheet-search.tsx` | Sheet 搜索输入的统一留白与字号；编辑、选区、IME、ref 和键盘仍由真实 NSH Input 所有 |
 | `native-input-metadata.tsx` / `ios/NativeInputMetadataBinding.swift` / `ios/NativeInputMetadataOwner.swift` | Chat/新会话多行输入、欢迎页单行连接链接的原 UIKit 编辑器 AX metadata；严格两级 wrapper、唯一直接容器/编辑器、逐字段让权及回滚，不拥有 spellcheck/编辑/布局；安装清单与 UIKit 未验边界见 `tests/native-input-metadata/README.md` |
@@ -162,12 +163,13 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - `session-work.ts` 按前台 Host 租约维护 OpenCode 活跃会话、子会话归属和 Agent shell 清单。项目与任务行显示自身和后代的运行状态，执行、停止与发送仍读当前会话自己的状态。先读取活跃集合与已启动 Location 的 shell 清单，再在现有产品事件流上合并生命周期，断线后重新读取。运行状态按原始事件序号或时间拒绝旧帧。活跃集合尚未确认时，项目页也用同一生命周期事件更新已有运行标记。父子关系仅在有活跃工作的会话上补读，shell 列表刷新失败时保留原 Location 快照。
 - 产品事件流就绪或重连时，若活跃集合已在读取，合并同一在途期间的刷新请求，随后读取新快照。被取代的请求结果不发布，最新快照继续合并读期间收到的执行事件。任务未读逻辑也接收产品事件流转发的会话生命周期。
 - 打开会话时先展示导航带入的标题。Chat 从已有会话详情读取及同一 Host 的 `session.updated` 完整记录、`session.renamed` 事件采用权威标题。异步总结完成后直接更新顶栏，旧事件和事件之前发起的详情读取不能覆盖已采用的更新。标题更新不触发历史或目录重读，连接恢复后的会话详情读取补齐错过的更新。
-- Chat 轮次头的模型名由 provider 目录标注，消息自带的名字不被信任。进入会话时先用模型选择器已确认的目录作种子；没有种子的本机会话在目录读取完成前只显示模型图标，不画由模型 ID 推出的临时名字，避免名字随目录到达而变化。读取成功后会把完整目录回写共享目录缓存，同一目录、同一授权的后续会话直接带名字打开；读取失败才退回 ID 推导的名字。远程会话不读取目录，沿用 ID 推导的名字。
+- Chat 轮次头的模型名由 provider 目录标注，消息自带的名字不被信任。进入会话时先用按稳定 Host/授权分区的内存及持久化目录作种子；没有种子的本机会话在目录读取完成前只显示模型图标，不画由模型 ID 推出的临时名字，避免名字随目录到达而变化。读取成功后会把完整目录回写共享缓存并落盘，同一目录、同一授权的前后台恢复与重启后续会话直接带名字打开且不再每次回前台自动重拉；读取失败才退回 ID 推导的名字。远程会话不读取目录，沿用 ID 推导的名字。
 - 首页列表的标题来自会话索引快照。目录处于同步中或失败状态时，快照不能删除已有会话或改变任务归档状态，但同一会话中不早于现有行的记录仍会刷新标题等内容。
 - iOS 会话标题胶囊以屏幕中线对齐，与左侧返回键及右侧三点菜单留出间隔。点击标题或内嵌圆环都会打开会话信息半浮层。完整上下文详情继续由「显示上下文用量」命令打开。
 - `chat-background-work.tsx` 位于展开输入区顶部。已脱离前台工具调用的子 Agent 与 shell 才进入胶囊和分组半浮层，子 Agent 头像和文案与移动 Web 共用来源。胶囊预览最多四项，有后台命令时末尾一位显示终端图标。头像与终端图标采用相同的尺寸、贴边轮廓和叠放几何，相邻项横向重叠约 5pt 并交错偏移 1pt。整颗胶囊打开完整任务列表。shell 按最新用户轮次过滤，打开半浮层后才按需读取缺失的命令标签。会话里的子 Agent 工具行在子会话忙碌期间继续显示闪动，即使父工具已经返回。
 - 新会话模型/Agent 目录在 Sheet 进入 interactive 后开始读取，关闭或原生呈现准备阶段不读取；同一 active 状态的草稿更新不重复加载。fork 使用原生有序分页历史核验选中消息并计算 exclusive boundary，不再要求重复读取单条消息正文；编辑/回退仍保留正文核验和 idle 准入。
 - 新会话欢迎区展示已保存的快捷提示词，支持点按、拖拽排序和拖到垃圾桶移除。垃圾桶只在拖拽时出现。某一来源读取失败时保留已确认的提示词，欢迎区不会插入通用错误行或 Retry 按钮。主动操作失败使用短时通知，创建结果未知仍由原会话核对流程处理。
+- 会话返回规则：`openChat`/`showChat` 打开会话时把栈收敛为 `[root, chat]`，返回回首页；会话内新建对话（顶栏、`/new`、会话切换器）经 `showNewSession` 同样收敛为 `[root, 草稿]`，返回回首页。子 Agent 会话（转录行、后台工作胶囊、会话信息半浮层）经 `openChildChat` 压在父会话之上，返回回到父会话。BTW 是压在来源会话之上的 `kind: 'btw'` 路由，返回回到该会话。
 - 新会话首次发送原地换成 Chat，保留首发与键盘 handoff。iOS 带 handoff 的 Chat 首帧使用 `animation="none"`，下一帧恢复默认动画，之后返回仍是正常 pop。
 - Tasks 浮层的窗口高度由输入框 owner 派生并作为数值传入任务列表；任务列表保留实际行高测量，不在嵌套弹层列表内另读窗口环境。相关 UIKit、headless 及构建验证边界见 `NATIVE-INTERACTIONS-VALIDATION.md`。
 
@@ -560,7 +562,7 @@ Android 与 iOS 的有意差异：
 | 模块 | 职责 |
 | --- | --- |
 | `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。每次打开弹层时按会话目录请求 Host 刷新 Magpie 用量，同一在途刷新合并处理。刷新期间显示进度并保留已有账号和用量。部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
-| `usage-insights-core.ts` / `usage-insights.tsx` | 「用量与套餐」位于「切换实例」下方，视觉 1:1 沿用 `docs/mockups/usage-insights.eficy` 与 `usage-insights.css` 移动端 WebView 的专用色板、边框、圆角、分段胶囊、双轨刻度条与节奏标签（有意不走共享语义主题 token）。`createUsageInsightsController` 持有用量统计和套餐额度；套餐卡片沿用 `usageProviderOrder`，宽屏双列摆放，手机单列，卡内按账号分组并以双列显示额度刻度、时间轨和重置时间。套餐页复用用量设置里的供应商和模型显示规则，筛选计数和未读黄点也基于可见卡片。缓存随额度存储显示偏好，旧缓存等 Host 设置回读后再展示。进入额度页会清除当前实例的未读黄点，成功恢复额度后再次偏低才会为同一套餐重新提醒。右上角刷新按钮只读取额度及其设置，复用同一在途请求。刷新失败保留上一份快照。 |
+| `usage-insights-core.ts` / `usage-insights.tsx` | 「用量与套餐」位于「切换实例」下方，视觉 1:1 沿用 `docs/mockups/usage-insights.eficy` 与 `usage-insights.css` 移动端 WebView 的专用色板、边框、圆角、分段胶囊、双轨刻度条与节奏标签（有意不走共享语义主题 token）。顶部分段胶囊固定浮于双栏横向分页 `<Scroll horizontal pagingEnabled>` 之上，支持左右跟手滑动切换「用量统计」与「套餐额度」，分段滑块通过 `scrollValue` 原生跟手插值并在停稳后提交选中与触觉反馈（避免半途取消误清未读黄点），两页各自保有独立纵向滚动位置并与 `OuterHeader` 折叠进度平滑联动；柱状图与热力图全览画布通过 `panActivation`（`activeOffsetX: 6, failOffsetY: 10`）优先接管图表横向滑选、纵向让渡滚页，其余区域横向拖动直接切 Tab。`createUsageInsightsController` 持有用量统计和套餐额度；套餐卡片沿用 `usageProviderOrder`，宽屏双列摆放，手机单列，卡内按账号分组并以双列显示额度刻度、时间轨和重置时间。套餐页复用用量设置里的供应商和模型显示规则，筛选计数和未读黄点也基于可见卡片。缓存随额度存储显示偏好，旧缓存等 Host 设置回读后再展示。进入额度页会清除当前实例的未读黄点，成功恢复额度后再次偏低才会为同一套餐重新提醒。右上角刷新按钮只读取额度及其设置，复用同一在途请求。刷新失败保留上一份快照。 |
 | `chat-models-helpers.ts` | 在保留三导入隔离的前提下，通过 `pickerModels` 过滤已屏蔽的 `'opencode'`（保留 `'opencode-go'`），并对齐 `liftSelectedProvider`、`rankPickerSearchEntries` 与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
 | `projects-worktree-branches.ts` / `projects-worktree-form.ts` | 复用共享 `rankBranchesForQuery`，补齐多词、子序列缩写、`currentBranch` 与 `branchRecency` 排序 |
 | `transcript-search.ts` / `transcript-search-bar.tsx` | 对话内搜索（`chat-header.tsx` 菜单 `search` 与 `mod+f`/`escape` 快捷键）：按时间顺序遍历已加载消息、保持倒序 `<List>` `scrollToIndex` 行映射、聚焦高亮与循环上下条导航 |

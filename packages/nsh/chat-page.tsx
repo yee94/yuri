@@ -36,8 +36,10 @@ import {
   nav,
   openAppResourceFile,
   openChat,
+  openChildChat,
   openResourceFile,
   resourceConnectionClear,
+  showNewSession,
   type Route,
 } from './app-navigation';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
@@ -95,6 +97,8 @@ import { hasFixedNavigationBack, NavPage } from './navigation-page';
 import { NativeImagePreview } from './native-image-preview';
 import type { NativeNewSessionPageHandoff } from './new-session';
 import { peekNewSessionProviders, rememberNewSessionProviders } from './new-session-selection';
+import { stableCatalogScope } from './catalog-persistence';
+import { createChatSyncHintSmoother, shouldShowChatSyncHint } from './chat-sync-hint';
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { createPageOperations } from './page-operations';
@@ -108,7 +112,7 @@ import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './sessio
 import { NativeSpeechFollowButton } from './speech';
 import { app, createChat, epoch, report, reportOwnedError, run, sessionWork } from './state';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
-import { confirmNativeHistoryRevert, createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageActions } from './transcript-actions';
+import { createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageActions } from './transcript-actions';
 import { createTranscriptActions } from './transcript-actions-core';
 import { createNativeCompactionDisclosure, createNativeRetainedState, NativeTranscriptBody } from './transcript-body';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
@@ -250,6 +254,7 @@ export function Chat(props: ChatPageProps) {
     storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, props.target.directory, props.target.kind, props.target.id])),
     onOpenChat: target => { if (current() && chat.active()) openChat(scopedChatTarget(target), { forked: true }); },
     onForkStage: forkStage.set,
+    onFocusComposer: () => { if (canEditDraft()) editCompactDraft(); },
     onNotify: message => { if (operations.current()) chatToast.set(message); },
   });
   effect(() => { if (forkStage() === 'opening' && !isRouteOnTop()) forkStage.set(null); });
@@ -268,11 +273,15 @@ export function Chat(props: ChatPageProps) {
   const contactBranches = mode.isAssistant ? createContactCardBranches(operations.operation) : undefined;
 
   const headerSelection = signal<Row>({});
-  // Seed from the picker catalog so a new session's first header keeps the name its draft painted.
-  const catalogScope = app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined;
+  // Seed from the persisted/picker catalog keyed by stable Host identity so names survive foreground leases.
+  const catalogScope = stableCatalogScope(app.connection(), props.target.remote) ?? (app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
   const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory,
     remote ? [] : peekNewSessionProviders(props.target.directory, catalogScope),
-    { awaitCatalog: !remote, remember: body => rememberNewSessionProviders(props.target.directory, catalogScope, body) });
+    {
+      awaitCatalog: !remote,
+      peek: remote ? undefined : () => peekNewSessionProviders(props.target.directory, catalogScope),
+      remember: body => rememberNewSessionProviders(props.target.directory, catalogScope, body),
+    });
   const changesGenerationContext = () => {
     const selected = headerSelection(), model = record(selected.model);
     return {
@@ -728,7 +737,7 @@ export function Chat(props: ChatPageProps) {
     const message = () => stillVisible() ? chat.visibleMessages().find(item => item.id === messageID) : undefined;
     const options = history.props(message);
     const actions = createTranscriptActions(options);
-    if (!message() || actions.pending() || !await confirmNativeHistoryRevert() || !lane.current() || readOnlyPrompt() || !message()) return;
+    if (!message() || actions.pending() || !lane.current() || readOnlyPrompt() || !message()) return;
     try { await actions.revert(true); }
     catch (failure) { options.onError(failure, 'revert'); }
   }
@@ -827,10 +836,10 @@ export function Chat(props: ChatPageProps) {
   }
   function openNewSessionDraft() {
     if (remote) {
-      if (props.target.remoteProject) nav.push({ kind: 'new-session', remote: props.target.remoteProject });
+      if (props.target.remoteProject) showNewSession({ kind: 'new-session', remote: props.target.remoteProject });
       return;
     }
-    nav.push({ kind: 'new-session', project: sessionProject(), directory: props.target.directory });
+    showNewSession({ kind: 'new-session', project: sessionProject(), directory: props.target.directory });
   }
   const contactBot = computed(() => app.bots().find(bot => bot.id === props.target.id) ?? { ...headerSelection(), id: props.target.id, name: props.target.title });
   async function openOptions(action: ChatHeaderOption) {
@@ -846,7 +855,29 @@ export function Chat(props: ChatPageProps) {
 
   const openingHistory = () => session && !dispatch.sendDispatch() && !props.route.firstSend && !chat.historyDisplayable() && chat.active() && lifecycle() === 'active' && chat.initialHistoryPending();
   const firstAdmissionPending = () => Boolean(props.handoff && ['idle', 'sending'].includes(dispatch.admissionState()));
-  const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading();
+  const syncHintVisible = signal(false);
+  const syncHintSmoother = createChatSyncHintSmoother(visible => syncHintVisible.set(visible));
+  cleanup(() => syncHintSmoother.cancel());
+  effect(() => {
+    const raw = shouldShowChatSyncHint({
+      session,
+      remote,
+      active: current() && chat.active() && lifecycle() === 'active',
+      operationReady: operations.current(),
+      online: app.online?.() ?? true,
+      streamState: chat.streamState(),
+      loading: chat.loading(),
+      hasTranscript: hasTranscript(),
+      messageReadError: chat.messageReadError(),
+      activityFailed: chat.activityMaterialization?.hasFailed?.() === true,
+      authExpired: app.authExpired?.() ?? false,
+      relayAuthFailed: app.relayAuthFailed?.() ?? false,
+    });
+    untracked(() => syncHintSmoother.setRaw(raw));
+  });
+  const reconnectingOrOffline = () => session && !(app.authExpired?.() ?? false) && !(app.relayAuthFailed?.() ?? false)
+    && (!operations.current() || (!remote && !(app.online?.() ?? true)) || chat.streamState() === 'connecting' || chat.streamState() === 'disconnected');
+  const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading() && !reconnectingOrOffline();
   const transcriptListReady = () => !coldHistoryError() && !openingHistory()
     && (hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending());
 
@@ -867,6 +898,7 @@ export function Chat(props: ChatPageProps) {
   const headerProject = () => props.target.remoteProject?.project ?? sessionProject();
   const headerTitle = () => chat.title().trim() || t('mobile.sessions.untitled');
   const headerSubtitle = () => {
+    if (syncHintVisible()) return t('mobile.chat.syncingMessages');
     const project = headerProject()?.name || nameOf(props.target.directory.replace(/\\/g, '/'));
     const host = props.target.remoteProject?.hostLabel;
     return host && project ? `${host}/${project}` : project;
@@ -1224,7 +1256,7 @@ export function Chat(props: ChatPageProps) {
                           activityChoices.set({ ...Object.fromEntries(Object.entries(activityChoices()).filter(([k]) => present.has(k))), [turnID]: expanded });
                         }}
                         childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
-                        onOpenChat={target => openChat(scopedChatTarget(target))}
+                        onOpenChat={target => openChildChat(scopedChatTarget(target))}
                         onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatToolFile(path, target.directory, line); }); }}
                         onOpenReadImageFile={(path, directory) => { void run(async () => { if (statusCurrent()) openChatLinkedFile(path, directory); }); }}
                         onOpenLink={openChatMarkdownLink}
@@ -1431,7 +1463,7 @@ export function Chat(props: ChatPageProps) {
                   active={current() && chat.active()}
                   expanded={scroll.chromeState().dock === 0}
                   historyReady={chat.messagesResolved()}
-                  onOpenChat={target => { if (current() && chat.active()) openChat(target); }}
+                  onOpenChat={target => { if (current() && chat.active()) openChildChat(target); }}
                 />
                 <View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={nativeDensity().chat.status}>
                   <View class="flex-1 min-w-0">
@@ -1605,7 +1637,7 @@ export function Chat(props: ChatPageProps) {
           current={statusCurrent} operation={operations.operation} header={headerDisplay} messages={chat.visibleMessages} tasks={chat.tasks} busy={chat.busy()}
           onRequestClose={overlays.closeSessionInfo} onClosed={child => {
             overlays.sessionInfo.set('closed');
-            if (child && statusCurrent() && isRouteOnTop()) openChat(scopedChatTarget(child));
+            if (child && statusCurrent() && isRouteOnTop()) openChildChat(scopedChatTarget(child));
           }} />
       </If>
       <If when={session}>
@@ -1641,7 +1673,7 @@ export function Chat(props: ChatPageProps) {
       )}</If>
       <If when={overlays.voiceOverlayVisible()}><NativeHoldToTalkOverlay owner={voice.holdToTalk} /></If>
       <If when={session && (ios || androidSession)}>
-        <NativeSessionSwitcherSheet sheet={sessionSheet} currentTarget={props.target} onOpenChat={openChat} onNewSession={(project, directory, remote) => nav.push({ kind: 'new-session', project, directory, remote })} />
+        <NativeSessionSwitcherSheet sheet={sessionSheet} currentTarget={props.target} onOpenChat={openChat} onNewSession={(project, directory, remote) => showNewSession({ kind: 'new-session', project, directory, remote })} />
       </If>
     </>
   );

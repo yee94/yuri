@@ -250,7 +250,12 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
         if (saved.revision !== storedRevision) throw new Error('草稿已由另一页面更新');
         const ordinaryText = writtenPersistence === true ? untracked(draft) : writtenPersistence === false ? '' : saved.draft;
         const ordinaryReferences = writtenPersistence === true ? referencesFrom(untracked(references), ordinaryText) : writtenPersistence === false ? [] : saved.references;
-        const snapshot: DraftRecord = { version: 1, revision: storedRevision + 1, draft: ordinaryText, references: ordinaryReferences, attachments: filesFrom(untracked(attachments), attachmentOwner), pendingSend: submissionFrom(untracked(pendingSend), scope, attachmentOwner), queueEdit: queueEditFrom(untracked(queueEdit), attachmentOwner) };
+        const liveAttachments = untracked(attachments);
+        const persistableAttachments = liveAttachments.filter(file => file.kind === 'contact' || !/^data:/i.test(file.uri));
+        const livePending = untracked(pendingSend);
+        const persistablePending = livePending && (livePending.files.some(file => file.kind !== 'contact' && /^data:/i.test(file.uri))
+          || livePending.compiled?.files?.some(file => file.kind !== 'contact' && /^data:/i.test(file.uri))) ? null : livePending;
+        const snapshot: DraftRecord = { version: 1, revision: storedRevision + 1, draft: ordinaryText, references: ordinaryReferences, attachments: filesFrom(persistableAttachments, attachmentOwner), pendingSend: submissionFrom(persistablePending, scope, attachmentOwner), queueEdit: queueEditFrom(untracked(queueEdit), attachmentOwner) };
         const json = JSON.stringify(snapshot);
         if (json.length > 750_000) throw new Error('草稿超过本机存储容量限制');
         await draftStorage.setItem(key, json);

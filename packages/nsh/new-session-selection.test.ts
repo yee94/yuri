@@ -71,4 +71,19 @@ describe('new-session local picker catalog', () => {
     first.setPreferences({ favoriteModels: [{ providerID: 'p', modelID: 'm' }] }); gate.resolve({ favoriteModels: [] }); await work;
     expect(first.preferences().favoriteModels).toHaveLength(1);
   });
+  it('resets busy and refreshing when a background transition retires current() mid-flight', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    let current = true;
+    const gate = deferred<unknown>();
+    const send = vi.fn(async () => gate.promise);
+    const catalog = createNewSessionCatalog('/repo', () => current, send);
+    const pending = catalog.load('agent');
+    expect(catalog.busy()).toBe(true);
+    expect(catalog.refreshing()).toBe(true);
+    current = false;
+    gate.resolve({ data: [{ name: 'build', mode: 'primary' }] });
+    await pending;
+    expect(catalog.busy()).toBe(false);
+    expect(catalog.refreshing()).toBe(false);
+  });
 });

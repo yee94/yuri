@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Network
 import NativeShell
 
 /// Pure in-memory tests can replace only Host JSON I/O. Admission, request/auth
@@ -77,6 +78,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var streamTokens: [String: UUID] = [:]
     private var streamScopes: [String: RuntimeHostScope] = [:]
     private var chatStreamOwner: String?
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "yuri.nsh.runtime.network-monitor")
+    private var lastNetworkSignature: String?
+    private var retryWakeups: [UUID: () -> Void] = [:]
     private var generation = 0
     private var connectionAttempt = 0
     private var tunnels: [String: RelayTunnel] = [:]
@@ -128,6 +133,20 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         probeConfiguration.timeoutIntervalForResource = 4
         if let httpsProbeProtocol { probeConfiguration.protocolClasses = [httpsProbeProtocol] }
         httpsProbeSession = URLSession(configuration: probeConfiguration, delegate: NoRedirect(), delegateQueue: nil)
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces.map { "\($0.type):\($0.name)" }.sorted().joined(separator: ",")
+            let signature = "\(path.status):\(interfaces)"
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.lastNetworkSignature
+                self.lastNetworkSignature = signature
+                if satisfied, let previous, previous != signature {
+                    self.wakeRetryWaiters()
+                }
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
         app.handle("connection.list") { [weak self] _ async throws -> Any? in self?.snapshot }
         app.handle("connection.editor") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
@@ -243,7 +262,33 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         hostAuthority.rotate(hostID: store.selected?.id)
         retireResources()
     }
+    deinit {
+        pathMonitor.cancel()
+    }
+    private func wakeRetryWaiters() {
+        let waiters = Array(retryWakeups.values)
+        retryWakeups.removeAll()
+        waiters.forEach { $0() }
+    }
+    /// Waits for reconnect backoff, returning early when network connectivity recovers.
+    /// Still propagates Task cancellation so retired streams stop promptly.
+    private func sleepUntilRetry(seconds: TimeInterval) async throws {
+        guard seconds > 0 else { try Task.checkCancellation(); return }
+        let id = UUID()
+        let sleepTask = Task {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+        retryWakeups[id] = { sleepTask.cancel() }
+        defer { retryWakeups.removeValue(forKey: id) }
+        await withTaskCancellationHandler(operation: {
+            _ = try? await sleepTask.value
+        }, onCancel: {
+            sleepTask.cancel()
+        })
+        try Task.checkCancellation()
+    }
     private func retireResources(preserveAppearance: Bool = false) {
+        wakeRetryWaiters()
         guiNetworkLeases.revoke()
         remoteGuiNetworkLeases.revoke()
         remoteGuiNetworkTarget = nil
@@ -2143,10 +2188,27 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     guard http.statusCode == 200, http.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true else { throw NativeFailure.message("事件连接失败") }
                     backoff.openedAt = ProcessInfo.processInfo.systemUptime
                     self.app?.send("runtime.event", ["type": "reconnected", "key": key, "expectedHost": expected.publicValue])
+                    // Direct SSE receives server heartbeats every 25s; a 60s idle watchdog breaks
+                    // half-open sockets instead of hanging for the 3600s URLRequest timeout.
+                    @MainActor final class DirectSSEActivity {
+                        var last = ProcessInfo.processInfo.systemUptime
+                    }
+                    let activity = DirectSSEActivity()
+                    let watchdog = Task { @MainActor in
+                        while !Task.isCancelled {
+                            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                            if ProcessInfo.processInfo.systemUptime - activity.last > 60 {
+                                bytes.task.cancel()
+                                return
+                            }
+                        }
+                    }
+                    defer { watchdog.cancel() }
                     // AsyncBytes.lines omits empty lines on some Foundation releases; SSE needs them.
                     for try await byte in bytes {
                         try Task.checkCancellation()
                         guard current() else { return }
+                        activity.last = ProcessInfo.processInfo.systemUptime
                         try parser.consume(byte)
                     }
                     }
@@ -2164,7 +2226,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     self.app?.send("runtime.disconnected", ["key": key, "expectedHost": expected.publicValue])
                 }
                 let wait = backoff.nextDelay()
-                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+                do { try await self.sleepUntilRetry(seconds: TimeInterval(wait)) } catch { return }
             }
         }
     }
@@ -2271,7 +2333,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 for try await byte in bytes { try Task.checkCancellation(); guard current() else { throw CancellationError() }; try parser.consume(byte) }
             }
         })
-        let controller = SessionMessageStream(transport: transport) { [weak self] output in
+        let controller = SessionMessageStream(transport: transport, wait: { [weak self] seconds in
+            guard let self else { throw CancellationError() }
+            try await self.sleepUntilRetry(seconds: seconds)
+        }) { [weak self] output in
             guard let self, current() else { return }
             var envelope: [String: Any] = ["key": "chat", "ownerID": ownerID, "expectedHost": expected.publicValue]
             switch output {

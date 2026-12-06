@@ -42,7 +42,7 @@ async function productionFixture(initialActive = true) {
     const run = () => { if (!alive) return; const previous = observer; observer = run; try { work(); } finally { observer = previous; } };
     cleanups.push(() => { alive = false; }); run();
   };
-  const settings = { ...speech.speechDefaults, configured: true, voiceProvider: 'say' as const, sayVoice: 'Authority not in page fields' };
+  const settings = { ...speech.speechDefaults, configured: true, voiceProvider: 'volcengine' as const, sayVoice: 'Authority not in page fields' };
   const wire: Array<{ method: string; body?: unknown }> = [], nativeCalls: Array<{ name: string; input: Record<string, unknown> }> = [];
   const runtimeWire: Array<Record<string, unknown>> = [], rejectedAdmissions: string[] = [];
   const originalScope = Object.freeze({ hostID: 'fixture-host', lease: '22222222-2222-4222-8222-222222222222' });

@@ -645,7 +645,7 @@ function SessionBody(props: BodyProps) {
   const activityHeader = () => plan().hasActivity && (!plan().locked || plan().compaction);
   const activityNodes = () => plan().hasActivity && expanded() ? plan().activity : [];
   const inlineVisible = () => !plan().foldInline || expanded();
-  const fillVisible = () => plan().hasActivity && expanded() && (fill()?.loading || fill()?.failed || fill()?.empty);
+  const fillVisible = () => plan().hasActivity && expanded() && (fill()?.loading || fill()?.empty);
   const isMarkdown = (node: NativeBodyNode | undefined) => node?.kind === 'part' && (
     node.part.source.type === 'text' || node.part.source.type === 'reasoning' && nativeAppearance.current()?.collapsibleThinkingBlocks === false
   );
@@ -678,11 +678,8 @@ function SessionBody(props: BodyProps) {
         <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button></If>
       <If when={activityNodes().length > 0}><View><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
-      <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} role={fill()?.failed ? 'alert' : undefined} class="min-h-9 ml-5 flex-row items-center gap-2">
-        <If when={fill()?.loading} else={<If when={fill()?.failed} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}>
-          <Text class="text-muted-foreground flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>
-          <Button testID={`activity-fill-retry-${props.row.key}`} class="min-h-9 px-2 rounded-lg active:bg-accent" onPress={() => requestOutput(false, true)}><Text class="text-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputRetry')}</Text></Button>
-        </If>}><NativeToolOrb current={props.current} /></If>
+      <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} class="min-h-9 ml-5 flex-row items-center gap-2">
+        <If when={fill()?.loading} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}><NativeToolOrb current={props.current} /></If>
       </View></If>
     </If>
     <If when={inlineVisible()}>

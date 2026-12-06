@@ -149,6 +149,16 @@ export function openChat(target: ChatTarget, options?: { messageID?: string; for
   showChat({ kind: 'chat', target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
 }
 
+/** Sub-agent sessions stack over their parent, so Back returns to the parent conversation. */
+export function openChildChat(target: ChatTarget) {
+  nav.push({ kind: 'chat', target });
+}
+
+/** A draft started from a conversation replaces it like `showChat`, so Back returns to Home. */
+export function showNewSession(route: DraftRoute) {
+  nav.setRoutes([...nav.routes().slice(0, 1), route]);
+}
+
 export function openResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
   if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));

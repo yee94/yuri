@@ -530,6 +530,9 @@ describe('application stable display and replaceable operation owners (no engine
       createSessionSwitcherSheet: () => ({ modal: () => false, tracking: () => false, close: () => {}, transcript: {} }),
       Haptics: { impact: () => {} }, NavPage: 'NavPage', hasFixedNavigationBack: () => false,
       peekNewSessionProviders: () => [], rememberNewSessionProviders: () => {},
+      stableCatalogScope: (connection: { id?: string; authorizationID?: string } | null | undefined) => connection?.id ? JSON.stringify(['host', connection.id, connection.authorizationID ?? null]) : undefined,
+      shouldShowChatSyncHint: () => false,
+      createChatSyncHintSmoother: () => ({ setRaw: () => {}, cancel: () => {} }),
       createChatHeaderDisplay: () => ({ metadata: () => null, opened: () => {} }),
     }, 'chat, operations, current, scroll, bodyRows, dispatch, activityChoices, headerSelection, voice, previewAttachment');
     const mounted = make({ route, target: route.target });

@@ -415,3 +415,71 @@ it('applies authoritative commit SSE and rejects late content from the retired t
   expect(c.messages().map(message => message.id)).toEqual(['z-before']);
   expect(c.revert()).toBeNull();
 });
+it('commits a staged message edit with files:false only when the user actually sends, preserving restored inline data attachments', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  handle = (path, method, body) => {
+    if (path.includes('/revert/stage?') && method === 'POST') {
+      staged = { messageID: (body as { messageID: string }).messageID, files: [] };
+      return staged;
+    }
+    if (path.includes('/revert?') && method === 'DELETE') { staged = null; return null; }
+    return original(path, method, body);
+  };
+  const image = { uri: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shot.jpg', mime: 'image/jpeg' };
+  c.draft.set('[\u2003shot.jpg] Updated prompt');
+  c.attachments.set([image]);
+  c.stagedEdit.set('a-boundary');
+  await c.flushDraft();
+  // Staging an edit must not hide messages or mutate server revert state.
+  expect(c.visibleMessages().map(message => message.id)).toEqual(['z-before', 'a-boundary', 'm-tail']);
+  expect(requests().some(input => input.method !== 'GET')).toBe(false);
+
+  expect(await c.send()).toBe(true);
+  const writes = requests().filter(input => input.method !== 'GET');
+  expect(writes.map(input => `${input.method} ${input.path}`)).toEqual([
+    'POST /api/session/s/revert/stage?directory=%2Frepo',
+    'POST /api/session/s/revert/commit?directory=%2Frepo',
+    'POST /api/session/s/prompt?directory=%2Frepo',
+  ]);
+  expect(writes[0]?.body).toEqual({ messageID: 'a-boundary', files: false });
+  expect(writes[2]?.body).toMatchObject({
+    text: '[shot.jpg] Updated prompt',
+    files: [{ uri: image.uri, name: 'shot.jpg' }],
+    delivery: 'steer',
+  });
+  expect(c.stagedEdit()).toBeNull();
+  expect(c.committingEdit()).toBeNull();
+  expect(c.revert()).toBeNull();
+  expect(c.messages().map(message => message.id)).toEqual(['z-before']);
+});
+it('rolls back temporary stage and preserves stagedEdit, draft, and attachments when edit commit fails before dispatch', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  handle = (path, method, body) => {
+    if (path.includes('/revert/stage?') && method === 'POST') {
+      staged = { messageID: (body as { messageID: string }).messageID, files: [] };
+      return staged;
+    }
+    if (path.includes('/revert/commit?') && method === 'POST') throw new Error('Commit rejected');
+    if (path.includes('/revert?') && method === 'DELETE') { staged = null; return null; }
+    return original(path, method, body);
+  };
+  const file = { uri: 'file:///host/keep.txt', name: 'keep.txt', mime: 'text/plain' };
+  c.draft.set('Keep edited draft');
+  c.attachments.set([file]);
+  c.stagedEdit.set('a-boundary');
+  expect(await c.send()).toBe(false);
+  const writes = requests().filter(input => input.method !== 'GET');
+  expect(writes.map(input => `${input.method} ${input.path}`)).toEqual([
+    'POST /api/session/s/revert/stage?directory=%2Frepo',
+    'POST /api/session/s/revert/commit?directory=%2Frepo',
+    'DELETE /api/session/s/revert?directory=%2Frepo',
+  ]);
+  expect(c.stagedEdit()).toBe('a-boundary');
+  expect(c.committingEdit()).toBeNull();
+  expect(c.revert()).toBeNull();
+  expect(c.draft()).toBe('Keep edited draft');
+  expect(c.attachments()).toEqual([file]);
+  expect(c.pendingSend()).toBeNull();
+});

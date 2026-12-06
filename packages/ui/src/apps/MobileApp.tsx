@@ -3055,7 +3055,7 @@ const MobileShell: React.FC<{
                     <MobileFilesSurface onClose={closeIpadRightPanel} />
                   ) : renderedIpadRightPanel === 'turn-diff' ? (
                     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
-                      <header className="flex h-[var(--yuri-header-height,56px)] shrink-0 items-center gap-2 border-b border-border/40 px-3">
+                      <header className="flex h-[var(--yuri-header-height,56px)] shrink-0 items-center gap-2 px-3">
                         <h2 className="min-w-0 flex-1 truncate typography-ui-label font-semibold text-foreground">
                           {t('mobile.nav.changes')}
                         </h2>
@@ -3086,7 +3086,7 @@ const MobileShell: React.FC<{
                     </div>
                   ) : pendingChangesDiff?.toolPatches?.length ? (
                     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
-                      <header className="flex h-[var(--yuri-header-height,56px)] shrink-0 items-center gap-2 border-b border-border/40 px-3">
+                      <header className="flex h-[var(--yuri-header-height,56px)] shrink-0 items-center gap-2 px-3">
                         <h2 className="min-w-0 flex-1 truncate typography-ui-label font-semibold text-foreground">
                           {pendingChangesDiff.toolPatches.length > 1
                             ? t('mobile.nav.changes')

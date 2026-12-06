@@ -1,3 +1,5 @@
+import { inlineDataURI } from './attachments';
+import { restoreAttachmentCitations } from './composer-attachments';
 import { messageFrom, record, text, type Attachment, type ChatTarget, type Message, type Row } from './model';
 import { query, type request, sessionPath } from './runtime';
 import { resolveNativeForkBoundary } from '../ui/src/sync/session-fork-boundary';
@@ -48,6 +50,7 @@ export type TranscriptActionOptions = {
   target: ChatTarget;
   scope: TranscriptScope;
   onEditDraft?: (draft: NativeEditDraft) => void | Promise<void>;
+  onRevertDraft?: (draft: NativeEditDraft) => void | Promise<void>;
   canEditDraft?: () => boolean;
   onPending?: (pending: boolean) => void;
   onUncertain?: () => void;
@@ -61,14 +64,18 @@ export type TranscriptActionOptions = {
 };
 const mutations = new Set<string>();
 
-/** Only durable Host references can round-trip through the native composer. */
+/** Restore durable Host references and projected inline data URLs into the native composer. */
 export function nativeEditFiles(files: Row[]): Attachment[] {
   return files.map(file => {
     if (file.slim === true) throw new Error('此附件缺少可恢复的文件引用，不能安全编辑消息');
+    const mime = text(file.mime) || 'application/octet-stream';
     const source = record(file.source);
-    const uri = text(file.uri) || (source.type === 'uri' ? text(source.uri) : '') || text(file.url);
-    if (!uri || /^(?:data|local-attachment):/i.test(uri)) throw new Error('此附件缺少可恢复的文件引用，不能安全编辑消息');
-    return { uri, name: text(file.name) || text(file.filename), mime: text(file.mime) || 'application/octet-stream' };
+    const rawData = typeof file.data === 'string' && file.data ? `data:${mime};base64,${file.data}` : '';
+    const uri = text(file.uri) || (source.type === 'uri' ? text(source.uri) : '') || text(file.url) || rawData;
+    if (!uri || /^local-attachment:/i.test(uri) || (/^data:/i.test(uri) && !inlineDataURI(uri))) {
+      throw new Error('此附件缺少可恢复的文件引用，不能安全编辑消息');
+    }
+    return { uri, name: text(file.name) || text(file.filename), mime };
   });
 }
 
@@ -214,24 +221,20 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
     undoTurn: () => sessionAction('undo'),
     redoTurn: () => sessionAction('redo'),
     forkSession: () => sessionAction('fork'),
-    /** Stage first, preserve the source; a new send commits through the chat owner. */
+    /** Stage locally into the composer without mutating server history; sending commits the revert. */
     async edit() {
       await mutation(async () => {
         if (!options.onEditDraft || options.canEditDraft?.() === false) throw new Error('当前草稿尚未就绪或有待恢复操作，不能编辑历史消息');
-        await idle();
         const { message, raw } = await selected();
         if (!isAuthoredUserMessage(raw) || message.role !== 'user') throw new Error('Only user messages can be edited');
         const authoritative = messageFrom(raw);
         if (!authoritative) throw new Error('Selected message is unavailable');
         if (authoritative.content?.some(part => !['text', 'file'].includes(text(part.type)))) throw new Error('此消息包含尚不支持编辑的结构化内容，不能安全编辑');
-        const draft = { target, messageID: message.id, text: authoritative.text, files: nativeEditFiles(authoritative.files) };
-        await idle();
+        const files = nativeEditFiles(authoritative.files);
+        const draft = { target, messageID: message.id, text: restoreAttachmentCitations(authoritative.text, files), files };
         if (options.canEditDraft?.() === false) throw new Error('当前草稿有待恢复操作，不能编辑历史消息');
         if (scope.message()?.id !== message.id) throw new Error('Selected message is unavailable');
-        const value = await stage(message.id, false);
-        options.onRevert?.(value);
         await options.onEditDraft(draft);
-        await options.onChanged?.();
       });
     },
     async revert(files = true) {
@@ -239,9 +242,30 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
         await idle();
         const { message, raw } = await selected();
         if (!isAuthoredUserMessage(raw)) throw new Error('Revert requires a user message');
+        let draft: NativeEditDraft | undefined;
+        if (options.onRevertDraft) {
+          const authoritative = messageFrom(raw);
+          if (authoritative && !authoritative.content?.some(part => !['text', 'file'].includes(text(part.type)))) {
+            try {
+              const restoredFiles = nativeEditFiles(authoritative.files);
+              draft = { target, messageID: message.id, text: restoreAttachmentCitations(authoritative.text, restoredFiles), files: restoredFiles };
+            } catch { /* Never block revert if a legacy attachment cannot restore into the composer. */ }
+          }
+        }
         await idle();
         if (scope.message()?.id !== message.id) throw new Error('Selected message is unavailable');
         const value = await stage(message.id, files);
+        options.onRevert?.(value);
+        if (draft) {
+          try { await options.onRevertDraft?.(draft); } catch { /* Server revert already succeeded; keep revert authority. */ }
+        }
+        await options.onChanged?.();
+      });
+    },
+    async revertTo(messageID: string, files = true) {
+      await mutation(async () => {
+        await idle();
+        const value = await stage(messageID, files);
         options.onRevert?.(value);
         await options.onChanged?.();
       });

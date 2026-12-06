@@ -1,4 +1,5 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { speechDefaults } from '../ui/src/lib/voice/speechSettings';
 
 type SettingsBasicField = {
   key: string;
@@ -10,8 +11,14 @@ type SettingsBasicField = {
   min?: number;
   max?: number;
   label?: I18nKey;
-  playbackProvider?: 'openai' | 'openai-compatible';
+  /** Shown only while one of these providers is selected (any match). */
+  visibleWhen?: Partial<Record<'voiceProvider' | 'sttProvider', string>>;
 };
+
+export function settingsBasicFieldVisible(field: Pick<SettingsBasicField, 'visibleWhen'>, data: Record<string, unknown>) {
+  if (!field.visibleWhen) return true;
+  return Object.entries(field.visibleWhen).some(([key, provider]) => (data[key] ?? speechDefaults[key as keyof typeof speechDefaults]) === provider);
+}
 
 export const settingsVoiceGroups: readonly { label: I18nKey; fields: readonly SettingsBasicField[] }[] = [
   { label: 'settings.voice.page.section.playbackAndSummary', fields: [
@@ -20,36 +27,32 @@ export const settingsVoiceGroups: readonly { label: I18nKey; fields: readonly Se
     { key: 'sayVoice', title: 'settings.voice.page.field.voice', kind: 'text', managed: true },
     { key: 'browserVoice', title: 'settings.voice.page.field.voice', kind: 'text', managed: true },
     { key: 'localTtsVoiceId', title: 'settings.voice.page.field.voice', kind: 'number', min: 0, max: 10, managed: true },
-    { key: 'openaiApiKey', title: 'settings.voice.page.field.apiKey', kind: 'secret', playbackProvider: 'openai' },
-    { key: 'openaiVoice', title: 'settings.voice.page.field.voice', kind: 'text', playbackProvider: 'openai' },
-    { key: 'openaiCompatibleUrl', title: 'settings.voice.page.field.serverUrl', kind: 'text', playbackProvider: 'openai-compatible' },
-    { key: 'openaiCompatibleApiKey', title: 'settings.voice.page.field.apiKey', kind: 'secret', playbackProvider: 'openai-compatible' },
-    { key: 'openaiCompatibleTtsModel', title: 'settings.voice.page.field.model', kind: 'text', playbackProvider: 'openai-compatible' },
-    { key: 'openaiCompatibleVoice', title: 'settings.voice.page.field.voice', kind: 'text', playbackProvider: 'openai-compatible' },
-    { key: 'voice', title: 'settings.voice.volcengine.speaker', kind: 'text' },
-    { key: 'resourceId', title: 'settings.voice.volcengine.resource', kind: 'text' },
+    { key: 'openaiApiKey', title: 'settings.voice.page.field.apiKey', kind: 'secret', visibleWhen: { voiceProvider: 'openai' } },
+    { key: 'openaiVoice', title: 'settings.voice.page.field.voice', kind: 'text', visibleWhen: { voiceProvider: 'openai' } },
+    { key: 'openaiCompatibleUrl', title: 'settings.voice.page.field.serverUrl', kind: 'text', visibleWhen: { voiceProvider: 'openai-compatible' } },
+    { key: 'openaiCompatibleApiKey', title: 'settings.voice.page.field.apiKey', kind: 'secret', visibleWhen: { voiceProvider: 'openai-compatible' } },
+    { key: 'openaiCompatibleTtsModel', title: 'settings.voice.page.field.model', kind: 'text', visibleWhen: { voiceProvider: 'openai-compatible' } },
+    { key: 'openaiCompatibleVoice', title: 'settings.voice.page.field.voice', kind: 'text', visibleWhen: { voiceProvider: 'openai-compatible' } },
+    { key: 'voice', title: 'settings.voice.volcengine.speaker', kind: 'text', visibleWhen: { voiceProvider: 'volcengine' } },
+    { key: 'resourceId', title: 'settings.voice.volcengine.resource', kind: 'text', visibleWhen: { voiceProvider: 'volcengine' } },
     { key: 'speechRate', title: 'settings.voice.page.field.speechRate', kind: 'number' },
     { key: 'speechPitch', title: 'settings.voice.page.field.speechPitch', kind: 'number' },
     { key: 'speechVolume', title: 'settings.voice.page.field.speechVolume', kind: 'number' },
     { key: 'ttsInputMode', title: 'settings.voice.page.field.ttsInputMode', kind: 'text', options: ['final', 'sanitized', 'raw', 'summarized'] },
-    { key: 'summarizeMessageTTS', title: 'settings.voice.page.field.summarizeBeforePlayback', kind: 'boolean' },
-    { key: 'summarizeVoiceConversation', title: 'settings.voice.page.field.summarizeVoiceModeResponses', kind: 'boolean' },
-    { key: 'summarizeCharacterThreshold', title: 'settings.voice.page.field.summarizationThreshold', kind: 'number' },
-    { key: 'summarizeMaxLength', title: 'settings.voice.page.field.summaryMaxLength', kind: 'number' },
   ] },
   { label: 'settings.voice.page.section.speechRecognition', fields: [
     { key: 'dictationEnabled', title: 'settings.voice.page.field.enableVoiceInput', kind: 'boolean' },
     { key: 'sttProvider', title: 'settings.voice.page.section.speechRecognition', label: 'settings.voice.page.field.provider', kind: 'text', options: ['volcengine', 'local', 'openai-compatible'] },
     { key: 'sttLocalModel', title: 'settings.voice.page.field.model', kind: 'text', managed: true },
-    { key: 'sttServerUrl', title: 'settings.voice.page.field.serverUrl', kind: 'text' },
-    { key: 'sttApiKey', title: 'settings.voice.page.field.apiKey', kind: 'secret' },
-    { key: 'sttModel', title: 'settings.voice.page.field.model', kind: 'text' },
-    { key: 'sttLanguage', title: 'settings.voice.page.field.language', kind: 'text' },
-    { key: 'asrResourceId', title: 'settings.voice.volcengine.asrResource', kind: 'text' },
-    { key: 'asrContext', title: 'settings.voice.volcengine.asrContext', kind: 'multiline' },
+    { key: 'sttServerUrl', title: 'settings.voice.page.field.serverUrl', kind: 'text', visibleWhen: { sttProvider: 'openai-compatible' } },
+    { key: 'sttApiKey', title: 'settings.voice.page.field.apiKey', kind: 'secret', visibleWhen: { sttProvider: 'openai-compatible' } },
+    { key: 'sttModel', title: 'settings.voice.page.field.model', kind: 'text', visibleWhen: { sttProvider: 'openai-compatible' } },
+    { key: 'sttLanguage', title: 'settings.voice.page.field.language', kind: 'text', visibleWhen: { sttProvider: 'openai-compatible' } },
+    { key: 'asrResourceId', title: 'settings.voice.volcengine.asrResource', kind: 'text', visibleWhen: { sttProvider: 'volcengine' } },
+    { key: 'asrContext', title: 'settings.voice.volcengine.asrContext', kind: 'multiline', visibleWhen: { sttProvider: 'volcengine' } },
   ] },
   { label: 'settings.voice.volcengine.name', fields: [
-    { key: 'apiKey', title: 'settings.voice.volcengine.name', label: 'settings.voice.page.field.apiKey', kind: 'secret' },
+    { key: 'apiKey', title: 'settings.voice.volcengine.name', label: 'settings.voice.page.field.apiKey', kind: 'secret', visibleWhen: { voiceProvider: 'volcengine', sttProvider: 'volcengine' } },
   ] },
 ];
 

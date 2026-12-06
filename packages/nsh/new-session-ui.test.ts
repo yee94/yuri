@@ -27,7 +27,7 @@ function componentClosures(file: string, name: string, observations: string, por
   const output = ts.transpileModule(`function ${name}(props) { ${body}; return { ${observations} }; }`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   return new Function(...Object.keys(ports), `${output}; return ${name};`)(...Object.values(ports));
 }
-const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key };
+const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null, connection: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key, stableCatalogScope: () => undefined, catalogHydrationRevision: signal(0), createPageOperations: () => ({ current: () => true, displayCurrent: () => true, operation: () => null, capture: () => ({ current: () => true, request: async () => ({}) }), onRetire: () => () => {} }) };
 const pickerPorts = { ...basePorts, epoch: () => 1, platform: { os: 'ios' }, rowClass: '', token: (name: string) => name,
   openModelVariantMemory: () => ({ read: async () => ({}) }), View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each', NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants', NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null };
 

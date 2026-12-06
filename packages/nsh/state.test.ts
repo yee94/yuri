@@ -1541,7 +1541,7 @@ describe('native chat authority and lifecycle', () => {
     const question = { id: 'frm_q', sessionID: 's', metadata: { kind: 'question' }, fields: [{ key: 'pick', type: 'string', options: [{ label: 'iOS', value: 'ios' }] }, { key: 'areas', type: 'multiselect', options: [{ label: 'UI', value: 'ui' }] }] };
     handle = (path, method, body) => {
       if (method === 'POST') { if (path.includes('/reply?')) replied = true; return null; }
-      if (path.includes('/form/frm_q?')) return question;
+      if (path.includes('/form/frm_q?')) return { data: question };
       if (path.includes('/form?')) return replied ? [] : [question];
       return normal(path, method, body);
     };

@@ -99,7 +99,7 @@ final class ResourceWebPreviewView extends FrameLayout {
         super(context);
         this.prepared = prepared;
         this.initial = prepared.initial;
-        WebView created = new WebView(context);
+        WebView created = new SheetWebView(context, 0f);
         WebSettings settings = created.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setAllowFileAccess(false);

@@ -114,4 +114,20 @@ describe('Chat-owned Activity exact-fill queue', () => {
     const f = createActivityMaterializer({ current: () => true, message: () => source, read: () => { throw new Error('sync'); }, apply: vi.fn(), changed: vi.fn() });
     await f.request(['a']); expect(f.state(['a']).failed).toBe(true);
   });
+  it('tracks hasFailed and auto-recovers failed IDs via retryFailed when connectivity returns', async () => {
+    const f = fixture(['a', 'b']);
+    const initial = f.request(['a', 'b'], { automatic: true }); await flush();
+    f.reads.get('a')!.reject(new Error('offline'));
+    f.reads.get('b')!.resolve(full('b'));
+    await initial;
+    expect(f.hasFailed()).toBe(true);
+    expect(f.state(['a', 'b']).failed).toBe(true);
+
+    const recovery = f.retryFailed(); await flush();
+    expect(f.read.mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'a']);
+    f.reads.get('a')!.resolve(full('a'));
+    await recovery;
+    expect(f.hasFailed()).toBe(false);
+    expect(f.state(['a', 'b']).failed).toBe(false);
+  });
 });

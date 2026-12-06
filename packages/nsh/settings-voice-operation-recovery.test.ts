@@ -62,7 +62,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   const scope = source<scopeCore.RuntimeScope | null>(options.legacy ? null : { hostID: 'synthetic-A', lease: 'synthetic-lease-1' });
   const token = source<Operation | null>(null);
   const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
-  const settings = { ...speechDefaults, configured: true, voiceProvider: 'say' as const };
+  const settings = { ...speechDefaults, configured: true, voiceProvider: 'volcengine' as const };
   let delayedRead: (() => Promise<unknown>) | null = null, delayedWrite: (() => Promise<unknown>) | null = null;
   let delayedCapabilities: (() => Promise<unknown>) | null = null;
   let stopWait: Promise<unknown> | null = null;

@@ -4,6 +4,7 @@ export type AttachmentOwner = Readonly<{ hostID: string; target: Pick<ChatTarget
 const mimePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 const validName = (name: unknown): name is string => typeof name === 'string' && !!name && name.trim() === name && name.length <= 512 && !/[\x00-\x1f\x7f/\\]|\.\./.test(name);
 export const localAttachmentURI = (uri: string) => /^local-attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(uri);
+export const inlineDataURI = (uri: string) => uri.length <= 28_000_000 && /^data:[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:;[a-z0-9=.+-]+)*;base64,[A-Za-z0-9+/]+=*$/i.test(uri);
 export function discardLocalAttachments(files: readonly CompiledFile[], discard: (uri: string) => Promise<unknown>) {
   const uris = new Set<string>();
   for (const file of files) {
@@ -45,7 +46,7 @@ export function pickedAttachmentsFrom(value: unknown, owner: AttachmentOwner): A
 }
 export function sessionFiles(files: readonly CompiledFile[]): Array<{ uri: string; name?: string }> {
   return files.map(file => {
-    if (file.kind === 'contact' || typeof file.uri !== 'string' || !file.uri || /^(?:data|local-attachment):/i.test(file.uri)) throw new Error('invalid_session_attachment');
+    if (file.kind === 'contact' || typeof file.uri !== 'string' || !file.uri || /^local-attachment:/i.test(file.uri) || (/^data:/i.test(file.uri) && !inlineDataURI(file.uri))) throw new Error('invalid_session_attachment');
     return { uri: file.uri, ...(file.name === undefined ? {} : { name: file.name }) };
   });
 }

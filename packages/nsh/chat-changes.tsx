@@ -227,7 +227,7 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
     <If when={props.open && props.active}><View testID="native-changes-sheet" class="flex-1" style={{ paddingLeft: safeArea().left, paddingRight: safeArea().right, pointerEvents: closing() ? 'none' : 'auto' }}>
       <Each of={[owner().reader]} key={reader => reader}>{() => <If when={!owner().state().path}><NativeChangesHeader owner={owner()} onClose={() => close()} /></If>}</Each>
       <If when={multi && !owner().state().path}>
-        <View class="border-b border-border/30" style={{ height: 52 }}>
+        <View style={{ height: 52 }}>
           <Scroll horizontal contentClass="px-3 py-1 flex-row gap-2 items-center"><Each of={directories}>{directory => {
             const bound = owners.get(directory())!;
             const isSelected = () => selected() === directory();
@@ -254,22 +254,24 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
 
 function NativeChangesHeader(props: { owner: Owner; repoLabel?: string; onClose: () => void; actions?: JSX.Element }) {
   const { reader, state } = props.owner;
+  const isWorkspaceList = () => !state().path && reader.source.kind === 'workspace';
   const title = () => state().path.split('/').pop() || t('mobile.nav.changes');
   const scope = () => reader.source.kind === 'turn' ? t('diffView.scope.lastTurn') : state().path && state().staged ? t('diffView.scope.staged') : t('chat.pendingChanges.changedInWorkspace');
   const subtitle = () => {
+    if (isWorkspaceList()) return props.repoLabel || '';
     const path = state().path;
     const directory = path.slice(0, Math.max(0, path.lastIndexOf('/')));
     const context = props.repoLabel && directory ? `${props.repoLabel}/${directory}` : props.repoLabel || directory;
     return context ? `${context} · ${scope()}` : scope();
   };
-  return <View testID="changes-header" class="min-h-14 shrink-0 px-2 flex-row items-center border-b border-border/30">
+  return <View testID="changes-header" class={`min-h-12 shrink-0 flex-row items-center ${state().path ? 'px-2' : 'pl-4 pr-2'}`}>
     <If when={!!state().path}><Button testID="changes-back" class={diffAction} accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={20} /></Button></If>
-    <View class="flex-1 min-w-0 px-1">
-      <Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{title()}</Text>
-      <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{subtitle()}</Text>
+    <View class={`flex-1 min-w-0 ${state().path ? 'px-1' : 'pr-2'}`}>
+      <Text class={`${isWorkspaceList() ? 'text-base' : 'text-sm'} font-semibold text-foreground`} style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{title()}</Text>
+      <If when={!!subtitle()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{subtitle()}</Text></If>
     </View>
     {props.actions}
-    <Button testID="changes-close" class={diffAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button>
+    <Button testID="changes-close" class={diffAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} opacity={0.7} /></Button>
   </View>;
 }
 
@@ -283,7 +285,7 @@ function NativeChangesContent(props: { owner: Owner; active: boolean; bottomInse
         <List class="flex-1 px-2" contentInset={{ bottom: props.bottomInset }} each={history()} keyExtractor={file => file.path}>{file => {
           const path = () => file().path;
           const directory = () => path().slice(0, Math.max(0, path().lastIndexOf('/')));
-          return <Button testID={`changes-history-file-${path()}`} class="min-h-11 px-2 flex-row items-center gap-2 border-b border-border/30 active:bg-accent" onPress={() => { void reader.select(path()); }}>
+          return <Button testID={`changes-history-file-${path()}`} class="min-h-11 px-2.5 flex-row items-center gap-2 rounded-xl active:bg-accent" onPress={() => { void reader.select(path()); }}>
             <NativeFileTypeIcon path={path()} />
             <View class="flex-1 min-w-0">
               <Text class="text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{path().split('/').pop()}</Text>

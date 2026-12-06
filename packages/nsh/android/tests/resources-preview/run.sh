@@ -18,6 +18,7 @@ javac --release 17 -d "$OUT/classes" -cp "$ANDROID_JAR:$WEBKIT_JAR" \
   src/com/yee94/yuri/nsh/ForegroundHold.java \
   src/com/yee94/yuri/nsh/GuiNetwork*.java \
   src/com/yee94/yuri/nsh/Resource*.java src/com/yee94/yuri/nsh/GuiPlugin*.java \
+  src/com/yee94/yuri/nsh/SheetWebView.java \
   src/com/yee94/yuri/nsh/YuriViewExport*.java
 
 javac --release 17 -d "$OUT/test" -cp "$OUT/classes:$ANDROID_JAR:$WEBKIT_JAR" \

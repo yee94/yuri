@@ -21,6 +21,13 @@ export function createNativeCatalogCache(maxEntries = 48, maxBytes = 8 * 1024 * 
   }
   return {
     peek<T>(key: string): T | undefined { const entry = entries.get(key); if (entry) touch(key, entry); return entry?.value as T | undefined; },
+    seed<T>(key: string, value: T): boolean {
+      const existing = entries.get(key);
+      if (existing?.value !== undefined) return false;
+      const entry = entryFor(key);
+      store(key, entry, value);
+      return entry.value !== undefined;
+    },
     write<T>(key: string, value: T) { const entry = entryFor(key); entry.revision++; store(key, entry, value); },
     refresh<T>(key: string, load: (previous: T | undefined) => Promise<T>): Promise<T> {
       const entry = entryFor(key);

@@ -126,6 +126,32 @@ export function formatInsightsShare(share: number): string {
   return `${Math.round(pct)}%`;
 }
 
+/** Maps a horizontal pager scroll offset to the nearest Usage & Limits segment. */
+export function resolveUsageSegmentFromOffset(offsetX: number, pageWidth: number): UsageInsightsSegment {
+  if (!Number.isFinite(offsetX) || !Number.isFinite(pageWidth) || pageWidth <= 0) return 'overview';
+  return offsetX >= pageWidth / 2 ? 'limits' : 'overview';
+}
+
+/** Target horizontal pager scroll offset for a Usage & Limits segment. */
+export function usageSegmentOffsetX(segment: UsageInsightsSegment, pageWidth: number): number {
+  if (!Number.isFinite(pageWidth) || pageWidth <= 0) return 0;
+  return segment === 'limits' ? pageWidth : 0;
+}
+
+/** Blends the two tabs' vertical scroll positions across a horizontal swipe so OuterHeader collapse stays continuous. */
+export function interpolateUsageHeaderScrollY(
+  overviewY: number,
+  limitsY: number,
+  offsetX: number,
+  pageWidth: number,
+): number {
+  const safeOverview = Number.isFinite(overviewY) ? Math.max(0, overviewY) : 0;
+  const safeLimits = Number.isFinite(limitsY) ? Math.max(0, limitsY) : 0;
+  if (!Number.isFinite(offsetX) || !Number.isFinite(pageWidth) || pageWidth <= 0) return safeOverview;
+  const progress = Math.max(0, Math.min(1, offsetX / pageWidth));
+  return safeOverview + (safeLimits - safeOverview) * progress;
+}
+
 /** Resolves a local x coordinate across `count` equally spaced slots with `gap` into a clamped slot index. */
 export function resolveScrubSlotIndex(x: number, width: number, count: number, gap = 0): number | null {
   if (!Number.isFinite(x) || !Number.isFinite(width) || width <= 0 || count <= 0) return null;
