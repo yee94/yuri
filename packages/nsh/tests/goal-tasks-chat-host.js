@@ -24,12 +24,13 @@ export function createHost(options = {}, player) {
   let goalReadFailed = false;
   let appearanceRevision = 0;
   let settingsReads = 0;
+  let voiceReads = 0, speechPrepares = 0;
   let notificationLease = null;
   const cacheOwner = 'synthetic-goal-cache-owner';
   let cacheReady = false;
   const inbox = [];
   const rejected = new Set();
-  const receipt = () => `GOAL_FIXTURE pause=${pauses} resume=${resumes} clear=${clears} objective=${objectives} prompt=${prompts} selection=${selection} faults=${faults}${goalReadFailed ? ' readFailed=true' : ''}${player && faults ? ` (${[...rejected].join('; ')})` : ''}`;
+  const receipt = () => `GOAL_FIXTURE pause=${pauses} resume=${resumes} clear=${clears} objective=${objectives} prompt=${prompts} selection=${selection} faults=${faults}${goalReadFailed ? ' readFailed=true' : ''}${options.failSpeechPrepare ? ` voiceReads=${voiceReads} speechPrepares=${speechPrepares}` : ''}${player && faults ? ` (${[...rejected].join('; ')})` : ''}`;
   const ok = body => ({ status: 200, body });
   const reject = message => { faults++; rejected.add(message); throw new Error(`Goal fixture rejected: ${message}`); };
   const authority = () => ({ id: 'ses_1', title: 'Native conversation', directory,
@@ -75,6 +76,7 @@ export function createHost(options = {}, player) {
     if (name === 'appearance.apply') return { uiFontFamily: input.fonts?.ui ?? 'system-ui', monoFontFamily: input.fonts?.mono ?? 'monospace',
       assistantFontFamilies: { light: input.fonts?.assistantLight ?? 'system-ui', dark: input.fonts?.assistantDark ?? 'system-ui' }, unsupportedFonts: [], systemColorScheme: 'light' };
     if (name === 'speech.prepare') {
+      speechPrepares++;
       if (options.failSpeechPrepare) throw new Error('Synthetic speech settings failure');
       return { provider: 'browser', visible: false, mode: 'final' };
     }
@@ -98,6 +100,11 @@ export function createHost(options = {}, player) {
     const { path, method = 'GET', body } = input;
     try { requireInteractionScope(input, runtimeScope); }
     catch { return reject(path === '/api/yuri/history-import/jobs' ? 'history import read scope' : 'request scope'); }
+    if (path === '/api/voice/settings' && method === 'GET') {
+      voiceReads++;
+      if (options.failSpeechPrepare) return { status: 503, body: { error: 'Synthetic speech settings failure' } };
+      return { status: 200, body: { dictationEnabled: false, sttProvider: 'local', showMessageTTSButtons: false, voiceProvider: 'browser', ttsInputMode: 'final' } };
+    }
     if (method === 'POST' && path === rpc) {
       if (JSON.stringify(body) !== JSON.stringify({ input: { sessionID: 'ses_1' } })) return reject('RPC input');
       if (options.failGoalRead) {

@@ -4,7 +4,7 @@ import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
 
 export type GuiAppsOwner = {
-  list(signal: AbortSignal): Promise<{ apps: readonly GuiApp[]; enabledPluginCount: number }>;
+  list(signal: AbortSignal): Promise<{ apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] }>;
   open(key: string): Promise<void>;
   close(): Promise<void>;
 };
@@ -16,7 +16,7 @@ export type GuiAppsSource = {
   catalogVariant?(): string;
   /** Device-durable catalog for the Host. Opening a page stays the authority that can disprove it. */
   cachedApps?(scope: RuntimeScope, variant: string): readonly GuiApp[] | undefined;
-  remember?(scope: RuntimeScope, variant: string, catalog: { apps: readonly GuiApp[]; enabledPluginCount: number }): void;
+  remember?(scope: RuntimeScope, variant: string, catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] }): void;
   forget?(scope: RuntimeScope): void;
 };
 

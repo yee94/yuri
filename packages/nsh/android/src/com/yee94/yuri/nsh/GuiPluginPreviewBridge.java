@@ -215,7 +215,10 @@ public final class GuiPluginPreviewBridge {
     static Map<String, Object> readCatalog(Map<String, Object> args, Intent intent) throws ResourceFailure {
         List<Object> apps = ResourceJson.array(args.get("apps"));
         Long count = ResourceJson.integer(args.get("enabledPluginCount"), 0, 9_007_199_254_740_991L);
-        if (intent.kind != Intent.Kind.CATALOG || !args.keySet().equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount"))
+        Set<String> keySet = args.keySet();
+        boolean validKeys = keySet.equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount"))
+                || keySet.equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount", "fileExtensions"));
+        if (intent.kind != Intent.Kind.CATALOG || !validKeys
                 || !"catalog".equals(args.get("name")) || !intent.expectedHost.equals(ResourceBridge.scope(args.get("expectedHost")))
                 || apps == null || count == null || intent.inventoryOnly && !apps.isEmpty()) throw ResourceFailure.invalid();
         Set<String> keys = new HashSet<>(), plugins = new HashSet<>();
@@ -232,7 +235,26 @@ public final class GuiPluginPreviewBridge {
             plugins.add(plugin);
         }
         if (plugins.size() > count) throw ResourceFailure.invalid();
-        return Map.of("apps", apps, "enabledPluginCount", count);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("apps", apps);
+        result.put("enabledPluginCount", count);
+        if (args.containsKey("fileExtensions")) {
+            List<Object> rawExtensions = ResourceJson.array(args.get("fileExtensions"));
+            if (rawExtensions == null || rawExtensions.size() > 512
+                    || intent.inventoryOnly && !rawExtensions.isEmpty()
+                    || !rawExtensions.isEmpty() && count == 0) throw ResourceFailure.invalid();
+            Set<String> seenExt = new HashSet<>();
+            List<String> extensions = new ArrayList<>(rawExtensions.size());
+            for (Object item : rawExtensions) {
+                String ext = ResourceJson.text(item);
+                if (ext == null || ext.length() > 128
+                        || !ext.matches("^[a-z0-9][a-z0-9_+-]{0,63}(\\.[a-z0-9][a-z0-9_+-]{0,63})*$")
+                        || !seenExt.add(ext)) throw ResourceFailure.invalid();
+                extensions.add(ext);
+            }
+            result.put("fileExtensions", extensions);
+        }
+        return result;
     }
 
     static final class Labels {

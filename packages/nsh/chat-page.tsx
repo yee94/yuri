@@ -759,6 +759,13 @@ export function Chat(props: ChatPageProps) {
     const root = project && resourceWithin(path, project) ? project : resourceParent(path, '/') ?? '/';
     openChatResource({ directory: root, path, targetLine });
   }
+  function openChatToolFile(path: string, directory: string, targetLine?: number) {
+    if (session && path.startsWith('/')) {
+      openChatLinkedFile(resourcePath(path), directory, targetLine);
+      return;
+    }
+    openChatFile(path, directory, targetLine);
+  }
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
     if (!session) {
       if (path === undefined) { nav.push({ kind: 'files', directory, path: directory }); return; }
@@ -1211,9 +1218,10 @@ export function Chat(props: ChatPageProps) {
                         }}
                         childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
                         onOpenChat={target => openChat(scopedChatTarget(target))}
-                        onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatFile(path, target.directory, line); }); }}
+                        onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatToolFile(path, target.directory, line); }); }}
                         onOpenReadImageFile={(path, directory) => { void run(async () => { if (statusCurrent()) openChatLinkedFile(path, directory); }); }}
                         onOpenLink={openChatMarkdownLink}
+                        onError={showChatError}
                         onOpenDiff={(path, target, messageID, files) => {
                           if (!current() || !chat.active() || target.kind !== 'session') return;
                           overlays.modelPicker.set(null);

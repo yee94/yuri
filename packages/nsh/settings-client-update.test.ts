@@ -353,4 +353,13 @@ describe('settings-client-update restart & notification flow', () => {
     expect(java).toContain('nsh.handle("runtime.reload"');
     expect(java).toContain('recreate();');
   });
+
+  test('mounts client update dialog as a JSX component rather than a reactive expression inside a fragment', () => {
+    const clientUpdateSource = readFileSync(path.join(root, 'settings-client-update.tsx'), 'utf8');
+    const aboutSource = readFileSync(path.join(root, 'settings-about.tsx'), 'utf8');
+    expect(clientUpdateSource).not.toContain('{client.dialog()}');
+    expect(aboutSource).not.toContain('{client.dialog()}');
+    expect(clientUpdateSource).toContain('<ClientDialog />');
+    expect(aboutSource).toContain('<ClientDialog />');
+  });
 });

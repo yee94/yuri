@@ -9,8 +9,7 @@ let preference: NativeAutoReadPreference | undefined;
 export function createNativeAutoRead(input: {
   speech: NativeSpeech;
   snapshot: () => Omit<NativeAutoReadSnapshot, 'foreground'>;
-  onError: (key: 'mobile.menu.autoReadFailed' | 'mobile.menu.autoReadAwakeFailed') => void;
-  onWarning?: (key: 'mobile.menu.autoReadAwakeFailed') => void;
+  onError: (key: 'mobile.menu.autoReadFailed') => void;
   preference?: NativeAutoReadPreference;
 }) {
   const preferred = input.preference ?? (preference ??= createNativeAutoReadPreference(Storage));
@@ -18,14 +17,8 @@ export function createNativeAutoRead(input: {
   const awakeState = signal<NativeAutoReadAwakeState>('idle');
   const awakeContext = signal({ scope: '', active: false, foreground: false });
   const running = computed(() => state().running);
-  const warnAwake = () => (input.onWarning ?? input.onError)('mobile.menu.autoReadAwakeFailed');
-  const awake = createNativeAutoReadAwake({ awake: input.speech.awake, changed: next => awakeState.set(next), failed: warnAwake });
-  let lastError: NativeAutoReadState['error'] = null;
-  const controller = createNativeAutoReadController({ speech: input.speech, preference: preferred, changed: next => {
-    state.set(next);
-    if (next.error && next.error !== lastError) input.onError('mobile.menu.autoReadFailed');
-    lastError = next.error;
-  } });
+  const awake = createNativeAutoReadAwake({ awake: input.speech.awake, changed: next => awakeState.set(next) });
+  const controller = createNativeAutoReadController({ speech: input.speech, preference: preferred, changed: next => state.set(next) });
   effect(() => {
     const next = input.snapshot(), foreground = lifecycle() === 'active';
     untracked(() => {
@@ -35,11 +28,16 @@ export function createNativeAutoRead(input: {
     });
   });
   effect(() => {
-    const enabled = running(), context = awakeContext();
+    const enabled = running() && input.speech.prepared(), context = awakeContext();
     untracked(() => awake.update(enabled && context.active && context.foreground, context.scope));
   });
-  cleanup(() => { void awake.dispose().catch(warnAwake); void controller.dispose(); });
-  return { ...controller, state, awakeState, ready: preferred.ready, retryPreference: preferred.retry, mode: () => input.speech.state().settings?.mode };
+  cleanup(() => { void awake.dispose().catch(() => {}); void controller.dispose(); });
+  return { ...controller, state, awakeState, ready: preferred.ready, retryPreference: preferred.retry, mode: () => input.speech.state().settings?.mode,
+    async toggle() {
+      const scope = awakeContext().scope;
+      if (!await controller.toggle() && awakeContext().scope === scope && input.snapshot().active && lifecycle() === 'active') input.onError('mobile.menu.autoReadFailed');
+    },
+  };
 }
 export type NativeAutoRead = ReturnType<typeof createNativeAutoRead>;
 

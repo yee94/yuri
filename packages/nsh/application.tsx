@@ -36,7 +36,6 @@ import {
   retentionController,
   settingsCallbacks,
   showChat,
-  voiceSettingsBridge,
   type Route,
 } from './app-navigation';
 import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from './appearance';
@@ -108,7 +107,7 @@ import {
   SetupTourDetailRoutePage,
   SetupTourRoutePage,
 } from './setup-tour-surface';
-import { invalidateNativeSpeechSettings } from './speech';
+import { invalidateNativeVoiceSettings } from './voice-settings';
 import {
   app,
   awaitNotificationCatalogReady,
@@ -412,10 +411,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   observeRuntime(() => {
     void run(refresh, { retry: refresh, current: () => true });
   }, (event, scope) => {
-    if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') {
-      voiceSettingsBridge.invalidate();
-      invalidateNativeSpeechSettings();
-    }
+    if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') invalidateNativeVoiceSettings();
     notifications.onEvent(event, scope);
     onQuestionDelegateEvent(event);
     iosLiveActivity.onEvent(event);

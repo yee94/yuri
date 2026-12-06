@@ -21,12 +21,14 @@ import { query } from './runtime';
 import { SettingsPage } from './settings';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import { createNativeSpeech } from './speech';
-import { app, refresh, run } from './state';
+import { app, refresh, reportOwnedError, run } from './state';
 
 export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; active: boolean }) {
+  const current = () => props.active && props.route.active();
   const speech = createNativeSpeech({
-    current: () => props.active && props.route.active(),
+    current,
     operation: props.route.operation,
+    onError: key => reportOwnedError(undefined, { current, scope: props.route.operation()?.scope ?? null }, key),
   });
   return <NativeBtwPage
     owner={props.route.owner}
@@ -35,7 +37,7 @@ export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; ac
     speech={speech}
     model={props.route.model()}
     onOpenLink={props.route.onOpenLink}
-    active={props.active && props.route.active()}
+    active={current()}
   />;
 }
 

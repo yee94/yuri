@@ -56,6 +56,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const state = signal<AboutState>(controller.state());
   const toast = signal<ToastMessage | null>(null);
   const client = createSettingsClientUpdate(pageCurrent, toast.set, !!props.dependencies);
+  const ClientDialog = client.dialog;
   const hostOpen = signal(false);
   const displayPlan = signal<NonNullable<NonNullable<AboutState['hostUpdate']['value']>['plan']> | null>(null);
   const hostRelease = signal<{ key: string; status: 'loading' | 'ready' | 'failed'; release: PublicRelease | null } | null>(null);
@@ -310,7 +311,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       } : updateTask()?.status === 'failed' && !state().updateUncertain ? { label: t('settings.voice.volcengine.retry'), testID: 'about-host-retry',
         disabled: hostChecking() || !lifetime.current(), press: () => { void checkHost(); },
       } : undefined} />
-    {client.dialog()}
+    <ClientDialog />
     <NativeToast testID="about-toast" message={toast()} active={pageCurrent()} />
   </View>;
 }

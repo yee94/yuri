@@ -30,7 +30,7 @@ test('resource reader retains a copied constructor receipt and never upgrades nu
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 /** Execute production component constructors/event handlers with declaration-only
  * JSX/signals, not an NSH engine. Native calls are an in-memory spy. */
-function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
+function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: readonly string[] = ['eficy']) {
   let receipt: scopeModule.RuntimeScope | null = scope(), generation = 1, activeLifecycle = 'active';
   const cleanups: Array<() => void> = [], effects: Array<() => void> = [];
   let resolve!: (value: unknown) => void, reject!: (cause: Error) => void;
@@ -82,7 +82,11 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
     './i18n': { t: (key: string) => key, language: () => 'system' }, './appearance': { nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}), nativeAppearance: { current: () => null } },
     './resources-gui': { createResourceGuiFile }, './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: guiFactory },
     './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
-    './gui-file-hints': { primeGuiFileHints: () => {}, guiFileHint: () => 'source', recordGuiFile: () => {} },
+    './gui-file-hints': {
+      primeGuiFileWhitelist: () => {},
+      guiFileWhitelisted: (_host: string, name: string) => whitelist.some(ext => name.toLowerCase().endsWith('.' + ext)),
+      removeGuiFileFromWhitelist: () => {},
+    },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './model': { id: () => 'fixture-read-id', record: (value: unknown) => value },
   };
   const render = (type: string | ((props: Record<string, unknown>) => Node), props: Record<string, unknown> | null, ...children: unknown[]): Node => {
@@ -252,8 +256,23 @@ test('production HTML and Markdown loopback use their constructor receipt; backg
   markdown.cleanups.forEach(fn => fn()); await flush();
   expect(markdown.call.mock.calls).toContainEqual(['resources.web.close', { expectedHost: scope(), owner: 'fixture-read-id' }]);
 });
+test('non-whitelisted files (e.g. .swift, .ts) and unloaded GUI state never launch GUI preview or loading banner', async () => {
+  for (const [path, whitelist] of [
+    ['/fixture/main.swift', ['eficy']],
+    ['/fixture/app.ts', ['eficy']],
+    ['/fixture/report.eficy', []],
+  ] as const) {
+    const f = fixture(undefined, 'ios', whitelist), sheetClose = vi.fn();
+    const node = f.mount({ path, sheetClose });
+    f.effects.forEach(effect => effect()); await flush();
+    expect(f.guiFactory).not.toHaveBeenCalled();
+    expect(f.call.mock.calls.filter(([name]) => name.startsWith('plugins.preview.'))).toEqual([]);
+    expect(f.nodes(node).some(item => item.type === 'GuiAppsLoading')).toBe(false);
+    expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(1);
+  }
+});
 test('production file effect captures GUI context from its original owner and never borrows a switched Host', async () => {
-  const f = fixture(); f.mount({ path: '/fixture/custom.not-eficy', sessionId: 'explicit-source' });
+  const f = fixture(undefined, 'ios', ['not-eficy']); f.mount({ path: '/fixture/custom.not-eficy', sessionId: 'explicit-source' });
   f.effects.forEach(fn => fn()); await flush();
   expect(f.guiFactory).toHaveBeenCalledWith(expect.objectContaining({ expectedHost: scope(), appearanceScope: { hostID: 'A', generation: 1, url: 'https://fixture.invalid' }, systemMode: 'dark', locale: 'ja' }));
   expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(1);
@@ -261,10 +280,10 @@ test('production file effect captures GUI context from its original owner and ne
   expect(f.guiFactory).toHaveBeenCalledTimes(1);
   expect(f.call.mock.calls.every(([name]) => !name.startsWith('plugins.preview.'))).toBe(true); // No fake context fallback.
 });
-test('production targetLine still tries the GUI preview while inline images keep their native lane', async () => {
-  const f = fixture(); f.mount({ targetLine: 3 }); f.effects.forEach(fn => fn()); await flush();
+test('production targetLine still tries the GUI preview for whitelisted files while inline images keep their native lane', async () => {
+  const f = fixture(undefined, 'ios', ['eficy']); f.mount({ path: '/fixture/report.eficy', targetLine: 3 }); f.effects.forEach(fn => fn()); await flush();
   expect(f.guiFactory).toHaveBeenCalledTimes(1);
-  const inline = fixture(); inline.mount({ guiPreview: false }); inline.effects.forEach(fn => fn()); await flush();
+  const inline = fixture(undefined, 'ios', ['eficy']); inline.mount({ path: '/fixture/report.eficy', guiPreview: false }); inline.effects.forEach(fn => fn()); await flush();
   expect(inline.guiFactory).not.toHaveBeenCalled();
 });
 

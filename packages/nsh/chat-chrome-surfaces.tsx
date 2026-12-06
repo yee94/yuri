@@ -116,9 +116,9 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   });
   cleanup(() => clearTimeout(unclip));
   const editorVisible = () => shown() || fullscreen();
-  // Android animates a `display: none` view's frame down to an empty one at the origin, so the preview would
-  // squash over the editor while the pill grows. There it hides like the editor: kept laid out at the bottom, transparent.
-  const previewHidden = (): ViewStyle => platform.os === 'android'
+  // The mobile layout spring can keep drawing a `display: none` preview as its frame shrinks over the editor.
+  // Hide it immediately and keep its frame at the bottom of the slot.
+  const previewHidden = (): ViewStyle => platform.os === 'android' || platform.os === 'ios'
     ? (editorVisible() ? { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' } : {})
     : { display: editorVisible() ? 'none' : 'flex' };
   const dockOpacity = () => 1 - props.state.dock;

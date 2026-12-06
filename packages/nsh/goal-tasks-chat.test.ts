@@ -99,11 +99,12 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
     ], { failGoalRead: true });
   }, 75_000);
 
-  test('failed speech settings use a notification without adding a retry button above the transcript', () => {
+  test('a failed background speech settings read opens Chat without a toast or retry row', () => {
     runApp([...openChat,
+      'await app.wait(750);',
+      ...metadataReceipt(`${receipt()} voiceReads=2 speechPrepares=0`),
       'expect(app.shows("id:speech-settings-retry")).toBe(false);',
-      'await app.waitFor("id:chat-toast");',
-      'expect(app.shows("id:chat-toast >> text:Voice Error")).toBe(true);',
+      'expect(app.shows("id:chat-toast")).toBe(false);',
       'expect(app.texts().join(" ")).not.toContain("Synthetic speech settings failure");',
     ], { failSpeechPrepare: true });
   }, 75_000);

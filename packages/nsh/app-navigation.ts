@@ -1,7 +1,6 @@
 import { batch, signal } from 'nsh';
 import { createNavStack } from 'nsh/base';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
-import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import type { BtwOwner } from './chat-btw-model';
 import type { ChangesSource } from './chat-changes-model';
 import { createBotCreationContext, type BotDefaultContext } from './features-bot-defaults';
@@ -14,7 +13,6 @@ import type { NativeFirstSendPresentation } from './new-session-page';
 import { createPageOperations, type PageOperation } from './page-operations';
 import type { ProjectsNavigation } from './projects';
 import type { ProjectSearchCommand } from './projects-search';
-import { createReadSWR } from './read-swr';
 import { createResourceConnectionClear } from './resource-retirement';
 import { directResourcePreviewKind, resourcePath, resourceWithin } from './resources-model';
 import type { RemoteRuntimeTarget } from './runtime';
@@ -109,25 +107,6 @@ export const botCreationContext = createBotCreationContext(epoch);
 export const projectChangesSource = signal<Extract<ChangesSource, { kind: 'workspace' }> | null>(null);
 export type AppDirectResource = { directory: string; path: string; remote?: RemoteRuntimeTarget; expectedHost: RuntimeScope; route?: Route };
 export const appDirectResource = signal<AppDirectResource | null>(null);
-
-/** Shared voice settings SWR cache & owner-ID counter across Chat route instances. */
-const voiceSettingsScope = () => app.runtimeScope()?.lease;
-let dictationSnapshot: { scope: RuntimeScope; provider: SpeechSettings['sttProvider'] | null } | undefined;
-let nextChatVoiceOwner = 0;
-
-export const voiceSettingsBridge = {
-  revision: signal(0),
-  read: createReadSWR(voiceSettingsScope),
-  getDictationSnapshot: () => dictationSnapshot,
-  setDictationSnapshot(next: { scope: RuntimeScope; provider: SpeechSettings['sttProvider'] | null } | undefined) {
-    dictationSnapshot = next;
-  },
-  nextOwnerID: () => ++nextChatVoiceOwner,
-  invalidate() {
-    voiceSettingsBridge.read.invalidate();
-    voiceSettingsBridge.revision.set(voiceSettingsBridge.revision() + 1);
-  },
-};
 
 export function retainedChatRoute(): Extract<Route, { kind: 'chat' }> | undefined {
   const routes = nav.routes(), top = displayedRoute(routes.at(-1));

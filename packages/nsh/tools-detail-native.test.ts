@@ -186,3 +186,30 @@ test('native shell event rows show nested metadata and filter on the original JS
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
+
+test('subagent opens directly without inline unavailable text, search matches open files at line, and todo rows match WebView layout (headless)', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'tools-detail-fixture.tsx'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.waitFor("id:tool-session-ses_sub_1");',
+      'await app.press("id:tool-session-ses_sub_1");',
+      'await app.waitFor("text:chat:ses_sub_1:/fixture");',
+      'await app.press("id:tool-session-ses_sub_fail");',
+      'await app.waitFor("text:toast:common.unavailable");',
+      'expect(app.texts()).not.toContain("Unavailable");',
+      'await app.press("id:tool-expand-search-files");',
+      'await app.waitFor("text:packages/nsh/transcript-tools.tsx:42");',
+      'expect(app.texts()).not.toContain("Open file at first change");',
+      'await app.press("text:packages/nsh/transcript-tools.tsx:42");',
+      'await app.waitFor("text:file:/fixture/packages/nsh/transcript-tools.tsx:42");',
+      'expect(app.texts()).toContain("1/3");',
+      'await app.press("id:tool-expand-todo-list");',
+      'await app.waitFor("id:tool-todo-todo-list-0");',
+      'await app.waitFor("id:tool-todo-todo-list-2");',
+      'expect(app.texts()).toContain("Ship fix");',
+      'expect(app.texts().join("\\n")).not.toContain("◉ Ship fix");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);

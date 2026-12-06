@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { feedbackGeometry } from './error-feedback';
 import { androidMenuSurface } from './glass-surface';
@@ -108,18 +108,119 @@ function UndoCountdown(props: { deadline: number; duration: number }) {
   </View>;
 }
 
+const SWIPE_CLAIM_DY = -8;
+const SWIPE_DISMISS_DY = -28;
+const SWIPE_DISMISS_VY = -450;
+const SWIPE_EXIT_Y = -110;
+const SWIPE_DOWN_RESISTANCE = 0.18;
+
+type NoticeMotion = ReturnType<typeof createAnimatedValue>;
+
+function createSwipeUpDismiss(options: {
+  motionY: NoticeMotion;
+  motionOpacity: NoticeMotion;
+  canStart: () => boolean;
+  onDragChange?: (dragging: boolean) => void;
+  onDismiss: () => void;
+}) {
+  let dragging = false;
+  let dismissing = false;
+  let generation = 0;
+
+  function snapBack() {
+    if (reduceMotion()) {
+      options.motionY.set(0);
+      options.motionOpacity.set(1);
+      return;
+    }
+    void options.motionY.timing(0, { duration: 200, easing: 'easeOut' });
+    void options.motionOpacity.timing(1, { duration: 180, easing: 'easeOut' });
+  }
+
+  function reset() {
+    generation++;
+    dismissing = false;
+    if (dragging) {
+      dragging = false;
+      options.onDragChange?.(false);
+    }
+  }
+
+  const pan = PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_, gesture) =>
+      !dismissing && options.canStart() && gesture.numberActiveTouches <= 1
+      && gesture.dy <= SWIPE_CLAIM_DY && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.2,
+    onPanResponderGrant: () => {
+      dragging = true;
+      options.onDragChange?.(true);
+      void options.motionY.stop();
+      void options.motionOpacity.stop();
+    },
+    onPanResponderMove: (_, gesture) => {
+      if (!dragging || dismissing) return;
+      const offsetY = gesture.dy <= 0 ? gesture.dy : Math.min(12, gesture.dy * SWIPE_DOWN_RESISTANCE);
+      const fade = Math.min(1, Math.max(0, -offsetY / 96));
+      options.motionY.set(offsetY);
+      options.motionOpacity.set(1 - fade * 0.45);
+    },
+    onPanResponderRelease: (_, gesture) => {
+      if (!dragging) return;
+      dragging = false;
+      options.onDragChange?.(false);
+      if (gesture.dy <= SWIPE_DISMISS_DY || (gesture.vy <= SWIPE_DISMISS_VY && gesture.dy < SWIPE_CLAIM_DY)) {
+        dismissing = true;
+        const captured = ++generation;
+        if (reduceMotion()) {
+          dismissing = false;
+          options.onDismiss();
+          return;
+        }
+        void options.motionOpacity.timing(0, { duration: 150, easing: 'easeIn' });
+        void options.motionY.timing(Math.min(SWIPE_EXIT_Y, gesture.dy - 64), { duration: 170, easing: 'easeIn' }).then(() => {
+          if (generation !== captured) return;
+          dismissing = false;
+          options.onDismiss();
+        });
+        return;
+      }
+      snapBack();
+    },
+    onPanResponderTerminate: () => {
+      if (!dragging) return;
+      dragging = false;
+      options.onDragChange?.(false);
+      if (!dismissing) snapBack();
+    },
+  });
+
+  cleanup(reset);
+  return { panHandlers: pan.panHandlers, reset };
+}
+
 export function NativeToast(props: { testID: string; message: ToastMessage | ActionableToast | null; active?: boolean; topInset?: number }) {
   const expired = signal<typeof props.message>(null);
+  const dragging = signal(false);
   const motionOpacity = createAnimatedValue(1);
   const motionY = createAnimatedValue(0);
   effect(() => {
     const message = props.message;
-    if (!message || 'deadline' in message || message.dismiss) return;
+    if (!message || 'deadline' in message || message.dismiss || dragging()) return;
     const timer = setTimeout(() => expired.set(message), 3500);
     return () => clearTimeout(timer);
   });
   const visible = () => props.active !== false && props.message && props.message !== expired() ? props.message : null;
+  const swipe = createSwipeUpDismiss({
+    motionY,
+    motionOpacity,
+    canStart: () => !!visible(),
+    onDragChange: next => dragging.set(next),
+    onDismiss: () => {
+      const current = visible();
+      if (current) expired.set(current);
+    },
+  });
   effect(() => {
+    swipe.reset();
     if (!visible()) return;
     if (reduceMotion()) {
       motionOpacity.set(1);
@@ -151,8 +252,8 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
   const undoPrimaryClass = 'shrink-0 h-8 pl-3 pr-2.5 rounded-full bg-primary flex-row items-center justify-center gap-1.5 active:opacity-90';
   const stackedDismissClass = 'shrink-0 h-8 px-3.5 rounded-full bg-secondary flex-row items-center justify-center active:bg-accent';
   const stackedActionClass = 'shrink-0 h-8 px-4 rounded-full bg-primary flex-row items-center justify-center active:opacity-90';
-  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), alignItems: 'center', pointerEvents: action() || dismiss() || actionable() ? 'box-none' : 'none' }}>
-    <View style={{ alignSelf: compact() ? 'center' : 'stretch', maxWidth: '100%', opacity: motionOpacity, transform: [{ translateY: motionY }] }}>
+  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), alignItems: 'center', pointerEvents: 'box-none' }}>
+    <View {...swipe.panHandlers} style={{ alignSelf: compact() ? 'center' : 'stretch', maxWidth: '100%', opacity: motionOpacity, transform: [{ translateY: motionY }] }}>
       <View testID={props.testID} role={status() === 'error' ? 'alert' : status() ? 'summary' : undefined}
         class={compact() || actionable() ? 'flex-row items-center' : undefined}
         style={{
@@ -231,14 +332,34 @@ export function NativeFeedbackLayer(props: { children?: JSX.Element; layoutKey?:
 /** Safe, localized copy only. A notice has no access to exceptions, URLs or credentials. */
 export function NativeErrorNotice(props: { testID: string; message: string; severity?: 'error' | 'warning'; busy?: boolean; onRetry?: () => void; onClose: () => void }) {
   const kind = (): NoticeKind => props.severity === 'warning' ? 'warning' : 'error';
-  return <View testID={props.testID} style={{ ...noticeSurfaceStyle(24), paddingHorizontal: 14, paddingVertical: 13, gap: 11 }}>
-    <View class="flex-row items-start min-w-0" style={{ gap: 11 }}>
-      <NoticeBadge kind={kind()} />
-      <Text testID={props.testID + '-message'} role={props.severity === 'warning' ? 'summary' : 'alert'} class="flex-1 min-w-0 text-sm font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.message}</Text>
-    </View>
-    <View class="flex-row flex-wrap justify-end gap-2">
-      <Button testID={props.testID + '-close'} class="min-h-10 px-4 py-2 rounded-full bg-secondary active:bg-accent items-center justify-center" onPress={props.onClose}><Text class="text-xs font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{t('mobile.surface.closeAria')}</Text></Button>
-      <If when={!!props.onRetry}><Button testID={props.testID + '-retry'} class="min-h-10 px-4 py-2 rounded-full bg-primary active:opacity-90 items-center justify-center disabled:opacity-40" disabled={props.busy} onPress={props.onRetry}><Text class="text-xs font-semibold text-primary-foreground" allowFontScaling maxFontSizeMultiplier={0}>{t('chat.questionDelegate.retry')}</Text></Button></If>
+  const motionOpacity = createAnimatedValue(1);
+  const motionY = createAnimatedValue(0);
+  const swipe = createSwipeUpDismiss({
+    motionY,
+    motionOpacity,
+    canStart: () => true,
+    onDismiss: () => props.onClose(),
+  });
+  effect(() => {
+    props.message;
+    swipe.reset();
+    motionOpacity.set(1);
+    motionY.set(0);
+    return () => {
+      void motionOpacity.stop();
+      void motionY.stop();
+    };
+  });
+  return <View {...swipe.panHandlers} style={{ opacity: motionOpacity, transform: [{ translateY: motionY }] }}>
+    <View testID={props.testID} style={{ ...noticeSurfaceStyle(24), paddingHorizontal: 14, paddingVertical: 13, gap: 11 }}>
+      <View class="flex-row items-start min-w-0" style={{ gap: 11 }}>
+        <NoticeBadge kind={kind()} />
+        <Text testID={props.testID + '-message'} role={props.severity === 'warning' ? 'summary' : 'alert'} class="flex-1 min-w-0 text-sm font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.message}</Text>
+      </View>
+      <View class="flex-row flex-wrap justify-end gap-2">
+        <Button testID={props.testID + '-close'} class="min-h-10 px-4 py-2 rounded-full bg-secondary active:bg-accent items-center justify-center" onPress={props.onClose}><Text class="text-xs font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{t('mobile.surface.closeAria')}</Text></Button>
+        <If when={!!props.onRetry}><Button testID={props.testID + '-retry'} class="min-h-10 px-4 py-2 rounded-full bg-primary active:opacity-90 items-center justify-center disabled:opacity-40" disabled={props.busy} onPress={props.onRetry}><Text class="text-xs font-semibold text-primary-foreground" allowFontScaling maxFontSizeMultiplier={0}>{t('chat.questionDelegate.retry')}</Text></Button></If>
+      </View>
     </View>
   </View>;
 }

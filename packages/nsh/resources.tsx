@@ -28,7 +28,7 @@ import { t, language } from './i18n';
 import { nativeChatTextStyle, nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
 import { GuiAppsLoading, GuiPreviewContent } from './gui-apps-sheet';
-import { guiFileHint, primeGuiFileHints, recordGuiFile } from './gui-file-hints';
+import { guiFileWhitelisted, primeGuiFileWhitelist, removeGuiFileFromWhitelist } from './gui-file-hints';
 import { createResourceGuiFile, type ResourceGuiState } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import type { ResourceRetirementOwner } from './resource-retirement';
@@ -356,25 +356,24 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const connection = app.connection();
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
+  const whitelistHost = fs() && expectedHost ? expectedHost.hostID : undefined;
+  if (whitelistHost) void primeGuiFileWhitelist(whitelistHost);
+  const guiWhitelisted = () => !!whitelistHost && guiFileWhitelisted(whitelistHost, name());
+  // Whitelist-only: only files explicitly claimed by preloaded GUI plugins enter the GUI preview lane.
+  // Unloaded or unmatched files go directly to Yuri's native file preview without launching a WebView.
   const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown()
     && (!remote || !/\.html?$/i.test(name()))
-    && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
+    && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()))
+    && guiWhitelisted();
   const inlineOwner = fs() && sheetClose ? viewerOwner : undefined;
   const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
   const inlineTicket = signal<string | null>(null);
-  const hintHost = fs() && expectedHost
-    ? remote ? [expectedHost.hostID, remote.hubId, remote.hostId, remote.instanceId].join(':') : expectedHost.hostID : undefined;
-  if (hintHost) void primeGuiFileHints(hintHost);
-  const guiHint = () => hintHost ? guiFileHint(hintHost, name()) : undefined;
-  // A plugin-owned kind (or one not yet answered) never flashes its source; a known
-  // non-plugin kind renders exactly like an ordinary file preview.
-  const guiLoading = () => !!inlineOwner && waitingForGui() && !inlineTicket() && !!hintHost && guiHint() !== 'source';
+  const guiLoading = () => !!inlineOwner && waitingForGui() && !inlineTicket() && usesGuiPreview();
   if (inlineOwner) cleanup(host.on('plugins.preview.sheet', value => {
     const event = record(value);
     if (event.inlineOwner !== inlineOwner || typeof event.ticket !== 'string') return;
     if (event.open === true && active() && waitingForGui()) {
       inlineTicket.set(event.ticket);
-      if (hintHost) recordGuiFile(hintHost, name(), true);
     }
     else if (event.open === false && inlineTicket() === event.ticket) inlineTicket.set(null);
   }));
@@ -382,12 +381,12 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (disposed) return;
     guiState.set(value);
     if (value.failed) guiResolution.set('failed');
-    else if (value.matched) { guiResolution.set('matched'); if (hintHost) recordGuiFile(hintHost, name(), true); }
+    else if (value.matched) guiResolution.set('matched');
     else if (value.preparing) guiResolution.set('preparing');
   }, unmatched: () => {
     if (disposed) return;
     guiResolution.set('unmatched');
-    if (hintHost) recordGuiFile(hintHost, name(), false);
+    if (whitelistHost && !remote) removeGuiFileFromWhitelist(whitelistHost, name());
   }, capture: scope => {
     if (!appearanceScope) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
     return bindNativeGuiPluginPreview({ expectedHost: scope, appearanceScope, appearance: nativeAppearance.current(), systemMode: colorScheme(),
@@ -591,7 +590,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const mediaActionsDisabled = () => busy() || (playback() && !!sheetPresenter && !sheetPresenterReady());
   // Like Web, only a file a plugin actually owns gets the preview/source toggle; ordinary files never do.
   const showGuiAction = () => usesGuiPreview() && (guiState().matched
-    || guiHint() === 'gui' && (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
+    || (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
     <Button testID="resource-html-share" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>

@@ -58,7 +58,7 @@ export function createNativeAutoReadController(input: { speech: Speech; preferen
   let seen = new Set<string>(), observed = new Set<string>();
   let pending: NativeAutoReadReply[] = [];
   let recognitionGuard = false, halted = false;
-  let toggleLane = Promise.resolve();
+  let toggleLane = Promise.resolve(true);
   const available = () => !!snapshot?.active && snapshot.resolved && !!snapshot.sessionID;
   const state = (): NativeAutoReadState => ({ preferred: input.preference.state().preferred, available: available(), running, playingMessageID, error: input.preference.state().error ?? error });
   const publish = () => { if (!disposed) input.changed(state()); };
@@ -125,9 +125,12 @@ export function createNativeAutoReadController(input: { speech: Speech; preferen
     },
     toggle() {
       toggleLane = toggleLane.then(async () => {
-        if (disposed) return;
-        if (input.preference.state().preferred) { await cancel(); if (!disposed) await input.preference.set(false); }
-        else if (available() && input.preference.state().ready) await input.preference.set(true);
+        const preference = input.preference.state();
+        if (disposed || (!preference.preferred && (!available() || !preference.ready))) return true;
+        const stopped = !preference.preferred || await cancel();
+        if (disposed) return true;
+        await input.preference.set(!preference.preferred);
+        return disposed || (stopped && input.preference.state().error !== 'preference-write');
       });
       return toggleLane;
     },

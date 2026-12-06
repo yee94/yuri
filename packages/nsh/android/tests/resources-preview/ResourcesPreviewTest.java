@@ -72,6 +72,18 @@ public final class ResourcesPreviewTest {
         Map<String, Object> result = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
                 "enabledPluginCount", 1, "apps", List.of(app)));
         check("Apps catalog retains native metadata", GuiPluginPreviewBridge.readCatalog(result, fullIntent).get("apps").equals(List.of(app)));
+        Map<String, Object> withExts = new LinkedHashMap<>(result);
+        withExts.put("fileExtensions", List.of("eficy", "report.json"));
+        check("Apps catalog retains valid fileExtensions", GuiPluginPreviewBridge.readCatalog(withExts, fullIntent).get("fileExtensions").equals(List.of("eficy", "report.json")));
+        Map<String, Object> invExts = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
+                "enabledPluginCount", 1, "apps", List.of(), "fileExtensions", List.of("eficy")));
+        expectInvalid("inventory-only does not accept fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(invExts, GuiPluginPreviewBridge.Intent.parse(catalog)));
+        Map<String, Object> dupExts = new LinkedHashMap<>(result);
+        dupExts.put("fileExtensions", List.of("eficy", "eficy"));
+        expectInvalid("Apps catalog rejects duplicate fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(dupExts, fullIntent));
+        Map<String, Object> badExt = new LinkedHashMap<>(result);
+        badExt.put("fileExtensions", List.of(".eficy"));
+        expectInvalid("Apps catalog rejects malformed fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(badExt, fullIntent));
         expectInvalid("inventory-only does not accept pages", () -> GuiPluginPreviewBridge.readCatalog(result, GuiPluginPreviewBridge.Intent.parse(catalog)));
         result.put("apps", List.of(app, app));
         expectInvalid("Apps catalog rejects duplicate keys", () -> GuiPluginPreviewBridge.readCatalog(result, fullIntent));

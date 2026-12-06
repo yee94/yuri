@@ -309,8 +309,9 @@ export function NativeClientUpdateNotice(props: { active: () => boolean; ready: 
       });
     });
   });
+  const ClientDialog = client.dialog;
   return <>
     <NativeToast testID="client-update-notice" message={notice()} active={props.active()} />
-    {client.dialog()}
+    <ClientDialog />
   </>;
 }

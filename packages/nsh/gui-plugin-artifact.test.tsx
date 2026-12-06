@@ -61,7 +61,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -115,7 +115,7 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
         else if (url.searchParams.get('id') === 'failed-plugin') data = { code: "throw Error('synthetic setup failure')", revision: 'failed', options: {} };
         else {
           if (delayed) { delayed.waiting(); await delayed.wait; }
-          data = { code, revision: 'one', options: { message: 'synthetic-in-memory' } };
+          data = { code: response.customCode ?? code, revision: 'one', options: { message: 'synthetic-in-memory' } };
         }
       }
       else if (url.pathname === '/api/fs/stat') data = { isFile: true, size: 15, mtimeMs: 1 };
@@ -202,6 +202,16 @@ describe('actual offline GUI browser artifact', () => {
         { key: '["synthetic-plugin","details"]', pluginId: 'synthetic-plugin', title: 'Details' }] }]);
     expect(f.root.children).toHaveLength(0);
     expect(f.counts).toMatchObject({ setup: 1, pageRender: 0, cleanup: 1 });
+  });
+  it('emits fileExtensions whitelist in catalog only for extensions with both yuri.file-icon and a matching LinkHandler', async () => {
+    const pluginCode = `const G=require('@opencode/plugin/gui');
+module.exports=G.Plugin.define({setup(ctx){
+ ctx.add(G.Registry.define('yuri.file-icon'),{id:'eficy',extensions:['eficy','swift'],svg:'<svg xmlns="http://www.w3.org/2000/svg"/>'});
+ ctx.add(G.LinkHandler,{match:l=>l.href.endsWith('.eficy'),open(){}});
+}});`;
+    const f = await launch(false, false, undefined, undefined, { customCode: pluginCode }, { intent: { kind: 'catalog', inventoryOnly: false } });
+    expect(f.catalog).toEqual([{ name: 'catalog', expectedHost: { hostID: 'synthetic-device', lease: 'synthetic-lease' }, enabledPluginCount: 1,
+      apps: [], fileExtensions: ['eficy'] }]);
   });
   it.each([true, false])('reads the enabled count for a disabled=%s plugin without downloading its code', async disabled => {
     const f = await launch(disabled, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: true } });

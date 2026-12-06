@@ -11,6 +11,7 @@ type Input = {
   /** Controller owner should close the tester when native cancels on interruption/limit. */
   invalidated?: () => void;
   level?: (value: number) => void;
+  streaming?: boolean;
 };
 type Capture = { owner: string; revision: number; provider: Provider; partial: (text: string) => void; cancelled: boolean; invalidated: boolean; finishing: Promise<{ text: string }> | null };
 const providers: readonly Provider[] = ['local', 'openai-compatible', 'volcengine'];
@@ -62,7 +63,8 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
       capture = active;
       let result: Record<string, unknown> | null;
       try {
-        result = object(await input.call('voiceRecognition.start', { owner, revision, provider, expectedHost }));
+        const streaming = input.streaming && capabilities.streaming === true;
+        result = object(await input.call('voiceRecognition.start', { owner, revision, provider, expectedHost, ...(streaming ? { streaming: true } : {}) }));
         if (!current(active) || result?.provider !== provider || result.owner !== owner || result.revision !== revision) throw new Error('voice-recognition-stale-start');
       } catch (error) {
         await cancel(active);

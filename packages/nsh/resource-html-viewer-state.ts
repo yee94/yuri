@@ -33,7 +33,7 @@ export function createResourceHtmlViewer(input: {
 }) {
   let current: ResourceHtmlInput | undefined, mode: ResourceHtmlMode = 'preview', wantedMode: ResourceHtmlMode = mode;
   let fullscreen = false, mount: ResourceHtmlMount | null = null, dialog: ResourceHtmlDialog | null = null;
-  let generation = 0, disposed = false, error = '', flight: Promise<void> | undefined;
+  let generation = 0, disposed = false, error = '', flight: Promise<void> | undefined, dirty = false;
   let presentationPending = false, failedOwner: string | undefined;
   let disposal: Promise<void> | undefined, finishDisposal: (() => void) | undefined;
   let rejectDisposal: ((cause: Error) => void) | undefined;
@@ -53,8 +53,9 @@ export function createResourceHtmlViewer(input: {
   const presentation = (): ResourceHtmlPresentation => fullscreen ? 'fullScreen' : 'inline';
   const wantsPreview = () => !disposed && !!current?.active && eligible(current) && wantedMode === 'preview';
   function reconcile(): Promise<void> {
-    if (flight) return flight;
+    if (flight) { dirty = true; return flight; }
     if (error) return Promise.resolve();
+    dirty = false;
     const work = async () => {
       if (presentationPending && current?.active && !disposed) return;
       if (mount && (failedOwner === mount.owner || !wantsPreview() || mount.identity !== current?.identity || mount.presentation !== presentation())) {
@@ -82,6 +83,7 @@ export function createResourceHtmlViewer(input: {
     // Reserve the single gate synchronously, before calling asynchronous native close.
     flight = Promise.resolve().then(work).finally(() => {
       flight = undefined; publish();
+      if (dirty && !error) { dirty = false; void reconcile(); return; }
       if (disposed && !mount && !dialog) { finishDisposal?.(); finishDisposal = undefined; rejectDisposal = undefined; }
     });
     publish(); return flight;

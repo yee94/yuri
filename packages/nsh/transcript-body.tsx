@@ -220,7 +220,8 @@ function Tool(props: { part: NativeBodyPart; body: BodyProps; agentGroup?: boole
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
     onOpenReadImageFile={props.body.onOpenReadImageFile} materializeReadImage={props.body.activityMaterialization ? materializeReadImage : undefined}
     onOpenLink={props.body.onOpenLink}
-    onOpenDiff={(path, target, files) => props.body.onOpenDiff?.(path, target, props.part.messageID, files)} />;
+    onOpenDiff={(path, target, files) => props.body.onOpenDiff?.(path, target, props.part.messageID, files)}
+    onError={props.body.onError} />;
 }
 function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean }) {
   const presentation = computed(() => nativeReasoningPresentation(text(props.part.source.text), nativeAppearance.current()?.collapsibleThinkingBlocks, props.inActivity));

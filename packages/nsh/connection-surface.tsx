@@ -15,7 +15,7 @@ import { record, text } from './model';
 import { navigationIconActionClass } from './navigation-actions';
 import { NavPage } from './navigation-page';
 import { connectionSnapshotFrom, native } from './runtime';
-import { app, disconnectConnection, epoch, loadConnections, refresh, report, switchConnection } from './state';
+import { app, disconnectConnection, loadConnections, refresh, report, switchConnection } from './state';
 import { SettingsConfirmButton, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsTextInput, SettingsToggleRow, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPalette } from './settings-controls';
 
 export const RECOVERY_DELAY_MS = 8000;
@@ -120,8 +120,9 @@ export async function connectDirectFromWelcome(target: { id?: string; url: strin
 export async function scanWelcomeConnection(options?: { fromConnectedHome: boolean }) {
   if (welcomeBusy() || welcomeScanInFlight || !canScanQr()) return;
   const route = nav.routes().at(-1);
-  const generation = epoch();
-  const current = () => generation === epoch() && nav.routes().at(-1) === route;
+  // Not the runtime epoch: the first scan's camera permission prompt suspends the runtime.
+  const connectionID = app.connection()?.id;
+  const current = () => app.connection()?.id === connectionID && nav.routes().at(-1) === route;
   welcomeScanInFlight = true;
   welcomeError.set(null);
   try {
@@ -264,13 +265,13 @@ export function ReauthorizeConnection(props: { edit: ConnectionEditorMutation })
   async function scanQr() {
     if (pending() || scanning()) return;
     const source = nav.routes().at(-1);
-    const generation = epoch();
+    const connectionID = app.connection()?.id;
     scanning.set(true);
     error.set('');
     pasteError.set('');
     try {
       const raw = await native<string>('camera.scan', platform.os === 'android' ? { backLabel: t('header.actions.backAria') } : undefined);
-      if (nav.routes().at(-1) !== source || generation !== epoch() || !raw) return;
+      if (nav.routes().at(-1) !== source || app.connection()?.id !== connectionID || !raw) return;
       const parsed = parseDirectOrPairingScan(raw);
       if (parsed.kind === 'pairing') await connect({ pairingLink: parsed.link, url: '' });
       else if (parsed.kind === 'url') {
