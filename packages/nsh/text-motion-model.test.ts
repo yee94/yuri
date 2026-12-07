@@ -8,7 +8,9 @@ import {
   characterFadePlan,
   characterFadeTotal,
   flipPlan,
+  isSessionTitleGeneratingAt,
   numberCells,
+  readSessionTitleGeneration,
 } from './text-motion-model';
 
 describe('text motion timings follow the Web animations', () => {
@@ -121,5 +123,31 @@ describe('characterFadePlan', () => {
 
   it('counts code points, not UTF-16 units', () => {
     expect(characterFadePlan('', '😀😀')).toEqual(['😀', '😀']);
+  });
+});
+
+describe('session title generation shimmer metadata', () => {
+  it('requires isGenerating === true and an unexpired generationExpiresAt deadline', () => {
+    const now = 1_700_000_000_000;
+    expect(readSessionTitleGeneration(undefined)).toEqual({ active: false, expiresAt: 0 });
+    expect(isSessionTitleGeneratingAt({ yuri: { titleRefresh: { isGenerating: true } } }, now)).toBe(false);
+    expect(
+      isSessionTitleGeneratingAt(
+        { yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: now - 1 } } },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      isSessionTitleGeneratingAt(
+        { yuri: { titleRefresh: { isGenerating: false, generationExpiresAt: now + 10_000 } } },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      isSessionTitleGeneratingAt(
+        { yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: now + 10_000 } } },
+        now,
+      ),
+    ).toBe(true);
   });
 });

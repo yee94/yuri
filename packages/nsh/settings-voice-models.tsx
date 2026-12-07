@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, signal, Text, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, effect, lifecycle, platform, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { AlertDialog, Button, Progress, Radio, RadioGroup } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
@@ -41,7 +41,7 @@ export function SettingsVoiceModels(props: {
   }
   const modelRow = (entry: typeof voiceLocalModels[number], separated: boolean) => <SettingsRow testID={`voice-local-row-${entry.id}`} layout="stacked" separated={separated}>
     <View class="flex-row items-center gap-2">
-      <If when={entry.kind === 'stt'}><Radio testID={`voice-local-select-${entry.id}`} class="flex-1 min-h-11 flex-row items-center gap-2" checked={props.selectedModel === entry.id} disabled={props.disabled} accessibilityLabel={entry.label ? t(entry.label) : entry.id} onChange={() => props.onSelect(entry.id)}><View class="size-4 rounded-full border border-border items-center justify-center"><If when={props.selectedModel === entry.id}><View class="size-2 rounded-full bg-foreground" /></If></View><Text class="flex-1 text-sm text-foreground">{entry.label ? t(entry.label) : entry.id}</Text></Radio></If>
+      <If when={entry.kind === 'stt'}><Radio testID={`voice-local-select-${entry.id}`} class={platform?.desktop === true ? 'flex-1 min-h-8 px-1.5 rounded-md hover:bg-accent flex-row items-center gap-2' : 'flex-1 min-h-11 flex-row items-center gap-2'} checked={props.selectedModel === entry.id} disabled={props.disabled} accessibilityLabel={entry.label ? t(entry.label) : entry.id} onChange={() => props.onSelect(entry.id)}><View class="size-4 rounded-full border border-border items-center justify-center"><If when={props.selectedModel === entry.id}><View class="size-2 rounded-full bg-foreground" /></If></View><Text class="flex-1 text-sm text-foreground">{entry.label ? t(entry.label) : entry.id}</Text></Radio></If>
       <If when={entry.kind === 'tts'}><Text class="flex-1 text-sm text-foreground">{entry.name}</Text></If>
       <SettingsValue numeric>{entry.sizeMB} MB</SettingsValue>
     </View>

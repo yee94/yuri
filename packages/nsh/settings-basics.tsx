@@ -1,4 +1,4 @@
-import { cleanup, effect, host, lifecycle, Scroll, signal, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, effect, host, lifecycle, platform, Scroll, signal, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { pendingPasswordTarget, scanWelcomeConnection, welcomeSharedProps } from './connection-surface';
@@ -138,7 +138,10 @@ function SettingsConnections(props: SettingsCallbacks & {
     if (operation.current()) await loadConnections();
   });
 
-  const rowAction = 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
+  const isDesktop = () => platform?.desktop === true;
+  const rowAction = isDesktop()
+    ? 'size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40'
+    : 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
   const actionLayout = ' flex-row gap-2';
   return <>
     <SettingsTarget id="instances.manage" target={props.target} onReveal={props.onReveal}>
@@ -152,10 +155,10 @@ function SettingsConnections(props: SettingsCallbacks & {
           const connected = () => selected() && app.online();
           const status = () => t(connecting() ? 'mobile.connect.connecting' : connected() ? 'mobile.instances.status.connected' : 'mobile.instances.status.saved');
           return <><SettingsRow testID={`connection-row-${connection().id}`} separated={index() > 0}>
-            <Button testID={`connection-switch-${connection().id}`} class="flex-1 min-w-0 min-h-11 flex-row items-center gap-3 rounded-xl active:bg-accent"
+            <Button testID={`connection-switch-${connection().id}`} class={isDesktop() ? 'flex-1 min-w-0 h-9 px-2 flex-row items-center gap-2.5 rounded-md hover:bg-accent active:bg-accent' : 'flex-1 min-w-0 min-h-11 flex-row items-center gap-3 rounded-xl active:bg-accent'}
               disabled={disabled() || selected()} accessibilityLabel={t('desktopHostSwitcher.actions.switchToAria', { instance: connection().label })}
               accessibilityDescription={status()} onPress={() => { void selectConnection(connection()); }}>
-              <View class="size-9 shrink-0 items-center justify-center rounded-xl bg-accent"><Icon name="server" size={18} /></View>
+              <View class={isDesktop() ? 'size-7 shrink-0 items-center justify-center rounded-md bg-accent' : 'size-9 shrink-0 items-center justify-center rounded-xl bg-accent'}><Icon name="server" size={isDesktop() ? 15 : 18} /></View>
               <View class="flex-1 min-w-0">
                 <Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{connection().label}</Text>
                 <Text class="text-muted-foreground" style={{ fontSize: 12, lineHeight: 16, color: connected() && !connecting() ? token('success') : undefined }}>{status()}</Text>
@@ -164,13 +167,13 @@ function SettingsConnections(props: SettingsCallbacks & {
             <View class="flex-row shrink-0 items-center gap-0.5">
               <If when={connecting()} else={() => <If when={!!props.onEditConnection}>
                 <Button testID={`connection-edit-${connection().id}`} class={rowAction} disabled={disabled()}
-                  accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(connection().id)}><Icon name="edit" size={18} color={token('muted-foreground')} /></Button>
+                  accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(connection().id)}><Icon name="edit" size={isDesktop() ? 15 : 18} color={token('muted-foreground')} /></Button>
               </If>}>
-                <View class={rowAction}><View class="motion-safe:animate-spin"><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View></View>
+                <View class={rowAction}><View class="motion-safe:animate-spin"><Icon name="loader-4" size={isDesktop() ? 15 : 18} color={token('muted-foreground')} /></View></View>
               </If>
               <Button testID={`connection-delete-${connection().id}`} class={rowAction} disabled={disabled()}
                 accessibilityLabel={t('mobile.instances.deleteAria', { label: connection().label })}
-                onPress={() => { const { id, label } = connection(); void removeConnection(id, label); }}><Icon name="delete-bin" size={18} color={token('muted-foreground')} /></Button>
+                onPress={() => { const { id, label } = connection(); void removeConnection(id, label); }}><Icon name="delete-bin" size={isDesktop() ? 15 : 18} color={token('muted-foreground')} /></Button>
             </View>
           </SettingsRow>
           <If when={failure()?.id === connection().id}>
@@ -186,7 +189,7 @@ function SettingsConnections(props: SettingsCallbacks & {
             <Icon name={controller.isScanning() ? 'loader-4' : 'scan-2'} size={18} />
             <Text class="text-foreground">{t('mobile.connect.scanQr')}</Text>
           </Button></If>
-          <Button testID="settings-instances-use-link" class={scanSupported() ? 'min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40' : settingsAction}
+          <Button testID="settings-instances-use-link" class={scanSupported() ? (isDesktop() ? 'h-8 px-3 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40') : settingsAction}
             disabled={disabled()} onPress={openLink}><Text class="text-foreground">{t('mobile.connect.link.useLink')}</Text></Button>
           <If when={!!scanError()}>
             <Text role="alert" class="text-xs text-destructive">{scanError()}</Text>
@@ -454,11 +457,16 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
       </If>
     </SettingsTarget>;
   }}</Each>;
+  const isDesktop = () => platform?.desktop === true;
+  const basicsDirty = () =>
+    Object.keys(changes()).length > 0 ||
+    (props.page === 'behavior' && prompt() !== initialPrompt()) ||
+    behaviorReadback() !== null;
   return <View class="flex-1"><Scroll testID="settings-basics-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
-    <If when={state.ready() && pageFields.length > 0}>
+    <If when={state.ready() && pageFields.length > 0 && (!isDesktop() || basicsDirty())}>
       <SettingsPageActions register={props.registerHeader}>
         <SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID={behaviorReadback() ? 'settings-behavior-retry' : 'settings-basics-save'} icon={behaviorReadback() ? 'refresh' : 'check'}
-          disabled={state.busy()} onPress={() => { void save(); }} label={t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')} />
+          disabled={state.busy() || (isDesktop() && !basicsDirty())} onPress={() => { void save(); }} label={t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')} />
       </SettingsPageActions>
     </If>
     <If when={!!state.error() || !!state.notice()}>

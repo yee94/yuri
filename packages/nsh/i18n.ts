@@ -1,4 +1,4 @@
-import { locale, signal } from "nsh";
+import { locale, localeSettings, platform, signal } from "nsh";
 import { dict as en, type I18nKey } from "../ui/src/lib/i18n/messages/en";
 import { dict as zhCN } from "../ui/src/lib/i18n/messages/zh-CN";
 import { dict as zhTW } from "../ui/src/lib/i18n/messages/zh-TW";
@@ -77,23 +77,59 @@ const mobileOverrides: Record<string, Partial<Record<I18nKey, string>>> = {
   },
 };
 
-function dictionaryLocale(value: string): string {
-  const [base, regionOrScript] = value.toLowerCase().split(/[-_]/);
+function matchDictionaryLocale(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const [base, regionOrScript] = trimmed.toLowerCase().split(/[-_]/);
   if (base === "zh") {
     return /^(tw|hk|mo|hant)$/.test(regionOrScript ?? "") ? "zh-TW" : "zh-CN";
   }
   if (base === "pt") return "pt-BR";
   if (base === "ua") return "uk";
-  return Object.hasOwn(dictionaries, base) ? base : "en";
+  return Object.hasOwn(dictionaries, base) ? base : null;
+}
+
+function dictionaryLocale(value: string): string {
+  return matchDictionaryLocale(value) ?? "en";
+}
+
+export function resolveSystemLocale(
+  preferredLanguages?: readonly string[],
+  fallbackLocale?: string,
+): string {
+  if (Array.isArray(preferredLanguages)) {
+    for (const tag of preferredLanguages) {
+      const matched = matchDictionaryLocale(tag);
+      if (matched) return matched;
+    }
+  }
+  return dictionaryLocale(fallbackLocale ?? "en");
+}
+
+function activeSystemLocale(): string {
+  let preferred: readonly string[] | undefined;
+  try {
+    preferred = typeof localeSettings === "function" ? localeSettings()?.languages : undefined;
+  } catch {
+    preferred = undefined;
+  }
+  return resolveSystemLocale(preferred, locale());
+}
+
+export function effectiveLocale(): string {
+  return language() === "system" ? activeSystemLocale() : dictionaryLocale(language());
 }
 
 export function t(
   key: I18nKey,
   params: Record<string, string | number> = {},
 ): string {
-  const selected = language() === "system" ? locale() : language();
-  const normalized = dictionaryLocale(selected);
-  const value = mobileOverrides[normalized]?.[key] ?? dictionaries[normalized][key] ?? en[key];
+  const normalized = effectiveLocale();
+  const isDesktop = platform?.desktop === true;
+  const value =
+    (!isDesktop ? mobileOverrides[normalized]?.[key] : undefined) ??
+    dictionaries[normalized][key] ??
+    en[key];
   return value.replace(/\{(\w+)\}/g, (whole, name: string) =>
     String(params[name] ?? whole),
   );

@@ -1,4 +1,4 @@
-import { cleanup, openUrl, signal, Text, View } from "nsh";
+import { cleanup, openUrl, platform, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "./i18n";
 import { list, record, text, type FormAnswer, type Row } from "./model";
@@ -24,6 +24,16 @@ const selectedAction =
   "min-h-11 px-4 py-3 rounded-xl bg-accent active:bg-accent disabled:opacity-40 items-center justify-center";
 const input =
   "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70 disabled:opacity-40";
+const desktopAction =
+  "h-8 px-3 rounded-md bg-secondary hover:bg-accent disabled:opacity-40 items-center justify-center";
+const desktopSelectedAction =
+  "h-8 px-3 rounded-md bg-accent hover:bg-accent disabled:opacity-40 items-center justify-center";
+const desktopOptionAction =
+  "min-h-8 px-3 py-1.5 rounded-md bg-secondary hover:bg-accent disabled:opacity-40 items-start justify-center";
+const desktopSelectedOptionAction =
+  "min-h-8 px-3 py-1.5 rounded-md bg-accent hover:bg-accent disabled:opacity-40 items-start justify-center";
+const desktopInput =
+  "min-h-8 px-2.5 py-1.5 rounded-md bg-secondary text-xs text-foreground disabled:opacity-40";
 const types = new Set([
   "string",
   "number",
@@ -202,6 +212,13 @@ function Field(props: {
   error: () => string;
   open: (url: string) => void;
 }) {
+  const desktop = platform?.desktop === true;
+  const buttonClass = desktop ? desktopAction : action;
+  const selectedButtonClass = desktop ? desktopSelectedAction : selectedAction;
+  const optionClass = desktop ? desktopOptionAction : action;
+  const selectedOptionClass = desktop ? desktopSelectedOptionAction : selectedAction;
+  const inputClass = desktop ? desktopInput : input;
+  const buttonTextClass = desktop ? "text-xs text-foreground" : "text-foreground";
   const f = props.field;
   const key = () => text(f().key);
   const value = () =>
@@ -226,8 +243,8 @@ function Field(props: {
     } else props.set(key(), chosen);
   }
   return (
-    <View class="gap-2">
-      <Text class="text-sm font-semibold text-foreground">
+    <View class={desktop ? "gap-1.5" : "gap-2"}>
+      <Text class={desktop ? "text-xs font-semibold text-foreground" : "text-sm font-semibold text-foreground"}>
         {title()}
         {f().required === true ? " *" : ""}
       </Text>
@@ -239,11 +256,11 @@ function Field(props: {
       <If when={f().type === "external"}>
         <Text class="text-xs text-muted-foreground">{text(f().url)}</Text>
         <Button
-          class={action}
+          class={buttonClass}
           disabled={props.disabled()}
           onPress={() => props.open(text(f().url))}
         >
-          <Text class="text-foreground">
+          <Text class={buttonTextClass}>
             {t("contextPanel.preview.actions.openExternal")}
           </Text>
         </Button>
@@ -251,20 +268,20 @@ function Field(props: {
       <If when={f().type === "boolean"}>
         <View class="flex-row gap-2">
           <Button
-            class={value() === true ? selectedAction : action}
+            class={value() === true ? selectedButtonClass : buttonClass}
             selected={value() === true}
             disabled={props.disabled()}
             onPress={() => props.set(key(), true)}
           >
-            <Text class="text-foreground">{t("settings.switch.on")}</Text>
+            <Text class={buttonTextClass}>{t("settings.switch.on")}</Text>
           </Button>
           <Button
-            class={value() === false ? selectedAction : action}
+            class={value() === false ? selectedButtonClass : buttonClass}
             selected={value() === false}
             disabled={props.disabled()}
             onPress={() => props.set(key(), false)}
           >
-            <Text class="text-foreground">{t("settings.switch.off")}</Text>
+            <Text class={buttonTextClass}>{t("settings.switch.off")}</Text>
           </Button>
         </View>
       </If>
@@ -279,16 +296,16 @@ function Field(props: {
             {t("chat.questionCard.selectMultiple")}
           </Text>
         </If>
-        <View class="gap-2">
+        <View class={desktop ? "gap-1.5" : "gap-2"}>
           <Each of={options(f())} key={(option) => text(option.value)}>
             {(option) => (
               <Button
-                class={selected(option()) ? selectedAction : action}
+                class={selected(option()) ? selectedOptionClass : optionClass}
                 selected={selected(option())}
                 disabled={props.disabled()}
                 onPress={() => choose(option())}
               >
-                <Text class="text-foreground">
+                <Text class={buttonTextClass}>
                   {selected(option()) ? "✓ " : ""}
                   {text(option().label)}
                 </Text>
@@ -309,7 +326,7 @@ function Field(props: {
         }
       >
         <Input
-          class={input}
+          class={inputClass}
           value={text(value())}
           disabled={props.disabled()}
           onChange={(event) => props.set(key(), event.value)}
@@ -321,7 +338,7 @@ function Field(props: {
       </If>
       <If when={f().type === "number" || f().type === "integer"}>
         <Input
-          class={input}
+          class={inputClass}
           value={text(value())}
           disabled={props.disabled()}
           onChange={(event) => props.set(key(), event.value)}
@@ -398,13 +415,16 @@ function FormRequest(props: { item: RequestRow; scope: Scope }) {
       (message) => failure.set(message),
     );
   }
+  const desktop = platform?.desktop === true;
+  const buttonClass = desktop ? desktopAction : action;
+  const buttonTextClass = desktop ? "text-xs text-foreground" : "text-foreground";
   return (
-    <View class="bg-card rounded-2xl p-4 gap-4">
-      <Text class="text-base font-semibold text-foreground">
+    <View class={desktop ? "bg-card rounded-xl p-3 gap-2.5 border border-border/50" : "bg-card rounded-2xl p-4 gap-4"}>
+      <Text class={desktop ? "text-sm font-semibold text-foreground" : "text-base font-semibold text-foreground"}>
         {text(props.item().title) || t("chat.form.title")}
       </Text>
       <If when={!valid()}>
-        <Text class="text-sm text-destructive">
+        <Text class={desktop ? "text-xs text-destructive" : "text-sm text-destructive"}>
           {t("chat.questionCard.submitFailed")}
         </Text>
       </If>
@@ -423,26 +443,26 @@ function FormRequest(props: { item: RequestRow; scope: Scope }) {
         )}
       </Each>
       <If when={!!failure()}>
-        <Text class="text-sm text-destructive">{failure()}</Text>
+        <Text class={desktop ? "text-xs text-destructive" : "text-sm text-destructive"}>{failure()}</Text>
       </If>
       <View class="flex-row flex-wrap gap-2">
         <Button
-          class={action}
+          class={buttonClass}
           disabled={props.scope.disabled() || !valid()}
           onPress={() => {
             void reply();
           }}
         >
-          <Text class="text-foreground">{t("chat.form.reply")}</Text>
+          <Text class={buttonTextClass}>{t("chat.form.reply")}</Text>
         </Button>
         <Button
-          class={action}
+          class={buttonClass}
           disabled={props.scope.disabled()}
           onPress={() => {
             void cancel();
           }}
         >
-          <Text class="text-foreground">{t("chat.form.cancel")}</Text>
+          <Text class={buttonTextClass}>{t("chat.form.cancel")}</Text>
         </Button>
       </View>
     </View>
@@ -484,12 +504,16 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
       (value) => failure.set(value),
     );
   }
+  const desktop = platform?.desktop === true;
+  const buttonClass = desktop ? desktopAction : action;
+  const inputClass = desktop ? desktopInput : input;
+  const buttonTextClass = desktop ? "text-xs text-foreground" : "text-foreground";
   return (
-    <View class="bg-card rounded-2xl p-4 gap-3">
-      <Text class="text-base font-semibold text-foreground">
+    <View class={desktop ? "bg-card rounded-xl p-3 gap-2.5 border border-border/50" : "bg-card rounded-2xl p-4 gap-3"}>
+      <Text class={desktop ? "text-sm font-semibold text-foreground" : "text-base font-semibold text-foreground"}>
         {t("chat.permissionRequest.required")}
       </Text>
-      <Text class="text-sm text-foreground">
+      <Text class={desktop ? "text-xs text-foreground" : "text-sm text-foreground"}>
         {t("chat.permissionCard.action")}{" "}
         {actionName() || t("chat.permissionToast.permissionFallback")}
       </Text>
@@ -499,7 +523,7 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
         </Text>
         <Each of={patterns()}>
           {(pattern) => (
-            <Text class="text-sm text-foreground">{pattern()}</Text>
+            <Text class={desktop ? "text-xs text-foreground" : "text-sm text-foreground"}>{pattern()}</Text>
           )}
         </Each>
       </If>
@@ -509,7 +533,7 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
         </Text>
         <Each of={savedPatterns()}>
           {(pattern) => (
-            <Text class="text-sm text-foreground">{pattern()}</Text>
+            <Text class={desktop ? "text-xs text-foreground" : "text-sm text-foreground"}>{pattern()}</Text>
           )}
         </Each>
       </If>
@@ -521,7 +545,7 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
           {(item) => (
             <View class="gap-1">
               <Text class="text-xs text-muted-foreground">{item().key}</Text>
-              <Text class="text-sm text-foreground">{item().value}</Text>
+              <Text class={desktop ? "text-xs text-foreground" : "text-sm text-foreground"}>{item().value}</Text>
             </View>
           )}
         </Each>
@@ -540,7 +564,7 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
         </Each>
       </If>
       <Input
-        class={input}
+        class={inputClass}
         multiline
         value={message()}
         disabled={props.scope.disabled()}
@@ -549,39 +573,39 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
         accessibilityLabel={t("chat.questionCard.yourAnswer")}
       />
       <If when={!!failure()}>
-        <Text class="text-sm text-destructive">{failure()}</Text>
+        <Text class={desktop ? "text-xs text-destructive" : "text-sm text-destructive"}>{failure()}</Text>
       </If>
       <View class="flex-row flex-wrap gap-2">
         <Button
-          class={action}
+          class={buttonClass}
           disabled={props.scope.disabled()}
           onPress={() => {
             void reply("once");
           }}
         >
-          <Text class="text-foreground">
+          <Text class={buttonTextClass}>
             {t("chat.permissionRequest.actions.once")}
           </Text>
         </Button>
         <Button
-          class={action}
+          class={buttonClass}
           disabled={props.scope.disabled()}
           onPress={() => {
             void reply("always");
           }}
         >
-          <Text class="text-foreground">
+          <Text class={buttonTextClass}>
             {t("chat.permissionRequest.actions.always")}
           </Text>
         </Button>
         <Button
-          class={action}
+          class={buttonClass}
           disabled={props.scope.disabled()}
           onPress={() => {
             void reply("reject");
           }}
         >
-          <Text class="text-foreground">
+          <Text class={buttonTextClass}>
             {t("chat.permissionRequest.actions.reject")}
           </Text>
         </Button>
@@ -635,7 +659,7 @@ export function BlockingRequests(props: {
         generic().length > 0
       }
     >
-      <View testID="blocking-requests" class="px-3 pb-1 gap-3">
+      <View testID="blocking-requests" class={platform?.desktop === true ? "pb-1 gap-2" : "px-3 pb-1 gap-3"}>
         <Each
           of={questions()}
           key={(item) => `${text(item.sessionID)}:${text(item.id)}`}

@@ -177,6 +177,13 @@ describe('NSH usage-insights core & Settings entry', () => {
       tzOffsetMinutes: 0,
     })).toContain('provider=claude');
 
+    // Manual limits display-mode toggle must persist across subsequent quota updates
+    controller.setLimitsDisplayMode('usage');
+    expect(controller.state().limitsDisplayMode).toBe('usage');
+    controller.setLimitsDisplayMode('remaining');
+    await controller.refreshAll();
+    expect(controller.state().limitsDisplayMode).toBe('remaining');
+
     controller.dispose();
   });
 });

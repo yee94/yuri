@@ -1,4 +1,4 @@
-import { signal, Text, View } from 'nsh';
+import { platform, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -46,8 +46,8 @@ export function ProjectWorkspaceFields(props: {
               <Text class="text-foreground">{t('workspace.paths.setPrimary')}</Text>
             </Button>
           </If>
-          <Button testID={`settings-workspace-remove-${index()}`} class="min-h-11 min-w-11 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40" disabled={props.disabled}
-            accessibilityLabel={t('workspace.paths.removeAria', { path: path() })} onPress={() => props.onRemove(path())}><Icon name="close" /></Button>
+          <Button testID={`settings-workspace-remove-${index()}`} class={platform?.desktop === true ? 'size-7 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40' : 'min-h-11 min-w-11 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40'} disabled={props.disabled}
+            accessibilityLabel={t('workspace.paths.removeAria', { path: path() })} onPress={() => props.onRemove(path())}><Icon name="close" size={platform?.desktop === true ? 15 : 20} /></Button>
         </View>
       </SettingsRow>
     }</Each>

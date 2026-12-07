@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, Storage, Text, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, effect, platform, signal, Storage, Text, untracked, View, type ViewRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -115,10 +115,10 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
             value={state().ready ? days() : ''} disabled={controlsDisabled()} keyboardType="number-pad" autoCorrect={false} inputStyle={{ fontVariant: ['tabular-nums'] }}
             onChange={value => { edit(); days.set(value); }} />
           <SettingsValue>{t('settings.yuri.sessionRetention.field.days')}</SettingsValue>
-          <Button testID="retention-reset" class="size-9 shrink-0 rounded-lg items-center justify-center active:bg-accent disabled:opacity-40"
+          <Button testID="retention-reset" class={platform?.desktop === true ? 'size-7 shrink-0 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-9 shrink-0 rounded-lg items-center justify-center active:bg-accent disabled:opacity-40'}
             accessibilityLabel={t('settings.yuri.sessionRetention.actions.resetRetentionAria')}
             disabled={controlsDisabled() || days() === String(RETENTION_DEFAULT_DAYS)}
-            onPress={() => { edit(); days.set(String(RETENTION_DEFAULT_DAYS)); }}><Icon name="restart" size={16} /></Button>
+            onPress={() => { edit(); days.set(String(RETENTION_DEFAULT_DAYS)); }}><Icon name="restart" size={platform?.desktop === true ? 14 : 16} /></Button>
         </SettingsRow>
       </SettingsTarget>
       <SettingsTarget id="sessions.sessionRetentionAction" target={props.target} onReveal={props.onReveal}>

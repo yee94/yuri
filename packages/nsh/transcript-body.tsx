@@ -1,5 +1,5 @@
-import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from 'nsh';
-import { Button, type TextViewImage, type TextViewRef } from 'nsh/base';
+import { cleanup, colorScheme, computed, createMotion, effect, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { Button, type TextViewImage, type TextViewRef, type TextViewStyles } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
 import { t } from './i18n';
@@ -30,6 +30,7 @@ import { isCodeSelectionFilePart } from '../ui/src/components/chat/attachmentCit
 import { NativeVirtualRows } from './virtual-rows';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle, type createNativeSendFlight } from './assistants-send-flight';
 import { createSendFlightLayoutGate } from './send-flight-plan';
+import { desktopConfigureDisclosureLayout } from './desktop-motion';
 
 type ProcessNode = Extract<NativeBodyNode, { kind: 'process' }>;
 type ToolGroupNode = Extract<NativeBodyNode, { kind: 'process' | 'skill' }>;
@@ -72,6 +73,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   onQuoteSelection?: (source: TextViewRef, text: string) => void;
   imageGallery?: (messageID: string) => NativeMessageImageGallery;
   retained?: NativeRetainedState;
+  containerWidth?: () => number | undefined;
 };
 /** Row state by key, outliving the virtualized rows that show it. A chat owns one, so it also survives whole turns leaving the List. */
 export type NativeRetainedState = <T>(key: string, create: () => Signal<T>) => Signal<T>;
@@ -101,15 +103,107 @@ export function createNativeRetainedState(limit = maxRetainedRowStates): NativeR
     return wrapped;
   };
 }
+function bubbleMaxWidth(body: BodyProps): number {
+  const measured = body.containerWidth?.();
+  const width = typeof measured === 'number' && measured > 0 ? measured : windowSize().width;
+  return Math.max(0, width - 24) * .85;
+}
+function activityAgentsMaxWidth(body: BodyProps): number {
+  const measured = body.containerWidth?.();
+  return typeof measured === 'number' && measured > 0
+    ? Math.max(0, measured - 24) * .4
+    : windowSize().width * .4;
+}
+function DisclosureReveal(props: { class?: string; style?: ViewStyle; children?: JSX.Element }) {
+  const motion = createMotion(
+    reduceMotion()
+      ? undefined
+      : {
+          enter: {
+            keyframes: [
+              { opacity: 0, translateY: -4 },
+              { opacity: 1, translateY: 0 },
+            ],
+          },
+          duration: 180,
+          easing: 'easeOut',
+        },
+  );
+  cleanup(() => motion.stop());
+  return (
+    <View class={props.class} style={{ ...props.style, ...motion.style }}>
+      {props.children}
+    </View>
+  );
+}
 function imageGalleryOrder(body: BodyProps, part: NativeBodyPart) {
   const message = body.row.messages.find(message => message.id === part.messageID);
   return message ? nativeMessageEntry(message).parts.findIndex(entry => entry.id === part.projection.id) : 0;
 }
+const CODE_BLOCK_ACTIONS = [{ id: 'copy' }];
+const MD_OPTIONS_STREAMING = { streaming: true };
+const MD_OPTIONS_STATIC = { streaming: false };
+const MD_OPTIONS_REMOTE_LINKS_STREAMING = { ...nativeRemoteTranscriptMarkdownOptions, links: true, streaming: true };
+const MD_OPTIONS_REMOTE_LINKS_STATIC = { ...nativeRemoteTranscriptMarkdownOptions, links: true, streaming: false };
+const MD_OPTIONS_REMOTE_NOLINKS_STREAMING = { ...nativeRemoteTranscriptMarkdownOptions, links: false, streaming: true };
+const MD_OPTIONS_REMOTE_NOLINKS_STATIC = { ...nativeRemoteTranscriptMarkdownOptions, links: false, streaming: false };
+const CONTACT_PARAGRAPH_STYLE = { marginTop: 0, marginBottom: 7 };
+
+function isSimpleContactPlainText(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 140) return false;
+  if (/[\n\r`*_#\[\]!|<>~]/.test(trimmed)) return false;
+  if (/https?:\/\//i.test(trimmed)) return false;
+  return true;
+}
+
+let styleCacheAppearance: unknown;
+let styleCacheScheme: string | undefined;
+const markdownStylesCache = new Map<string, TextViewStyles>();
+const markdownTextStyleCache = new Map<string, ReturnType<typeof nativeChatTextStyle>>();
+
+function syncMarkdownStyleCache() {
+  const appearance = nativeAppearance.current();
+  const scheme = colorScheme();
+  if (appearance !== styleCacheAppearance || scheme !== styleCacheScheme) {
+    styleCacheAppearance = appearance;
+    styleCacheScheme = scheme;
+    markdownStylesCache.clear();
+    markdownTextStyleCache.clear();
+  }
+}
+
+function stableTranscriptMarkdownStyles(role: 'user' | 'assistant', compact = false, color?: string): TextViewStyles {
+  syncMarkdownStyleCache();
+  const key = `${role}:${compact ? 1 : 0}:${color ?? ''}`;
+  let cached = markdownStylesCache.get(key);
+  if (!cached) {
+    cached = nativeTranscriptMarkdownStyles(role, compact, color);
+    markdownStylesCache.set(key, cached);
+  }
+  return cached;
+}
+
+function stableMarkdownTextStyle(role: 'markdown' | 'assistant' | 'user') {
+  syncMarkdownStyleCache();
+  let cached = markdownTextStyleCache.get(role);
+  if (!cached) {
+    const base = nativeChatTextStyle(role);
+    cached = role === 'user' ? { ...base, flexShrink: 0 } : base;
+    markdownTextStyleCache.set(role, cached);
+  }
+  return cached;
+}
+
 function markdownLinks(body: BodyProps) {
   return body.target.remote || body.onOpenLink ? 'report' : 'open';
 }
 function markdownOptions(body: BodyProps, streaming = true) {
-  return body.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!body.onOpenLink, streaming } : { streaming };
+  if (body.target.remote) {
+    if (body.onOpenLink) return streaming ? MD_OPTIONS_REMOTE_LINKS_STREAMING : MD_OPTIONS_REMOTE_LINKS_STATIC;
+    return streaming ? MD_OPTIONS_REMOTE_NOLINKS_STREAMING : MD_OPTIONS_REMOTE_NOLINKS_STATIC;
+  }
+  return streaming ? MD_OPTIONS_STREAMING : MD_OPTIONS_STATIC;
 }
 function openMarkdownLink(body: BodyProps, href: string) {
   body.onOpenLink?.(href);
@@ -154,7 +248,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   return <View>
     <Button testID={`body-${props.node.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(skill() ? expanded() ? 'chat.skillGroup.collapseAria' : 'chat.skillGroup.expandAria' : expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria')}
-      onPress={() => { if (props.body.current()) { chatPressFeedback(); expandedSignal().set(!expanded()); } }}>
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); desktopConfigureDisclosureLayout(180); expandedSignal().set(!expanded()); } }}>
       <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={props.node.active} else={<Icon name={skill() ? 'book' : 'search'} size={13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
       <NativeShimmerText testID={`body-${props.node.key}-${props.node.active ? 'active' : 'settled'}`} class="text-muted-foreground font-medium" active={props.node.active}
         text={t(skill() ? 'chat.tools.display.skill' : props.node.active ? 'chat.usedGroup.running' : 'chat.usedGroup.used')} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
@@ -163,9 +257,9 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
       <DiffTotals added={diffs()?.added ?? 0} removed={diffs()?.removed ?? 0} />
       <NativeToolChevron expanded={expanded()} />
     </Button>
-    <If when={expanded()}><View class="ml-2 pl-3 pt-2 border-l gap-2" style={nativeToolRailStyle()}>
+    <If when={expanded()}><DisclosureReveal class="ml-2 pl-3 pt-2 border-l gap-2" style={nativeToolRailStyle()}>
       <NativeVirtualRows each={props.node.parts} rowKey={part => part.key} estimatedHeight={24} gap={8}>{part => <Tool part={part()} body={props.body} />}</NativeVirtualRows>
-    </View></If>
+    </DisclosureReveal></If>
   </View>;
 }
 function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
@@ -187,7 +281,7 @@ function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: b
   return <If when={!!presentation().content.trim()}>
     <If when={presentation().collapsible} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)}
       current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />}
-      class="text-muted-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={[{ id: 'copy' }]} />}>
+      class="text-muted-foreground" style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={CODE_BLOCK_ACTIONS} />}>
       <CollapsibleReasoning part={props.part} body={props.body} content={presentation().content} />
     </If>
   </If>;
@@ -210,18 +304,18 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
   const expanded = () => choiceSignal()().key === props.part.key && choiceSignal()().expansion.expanded;
   const body = () => <NativeMessageText testID={`body-part-${props.part.key}`} markdown={content()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)}
     current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />}
-    class="text-muted-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={[{ id: 'copy' }]} />;
+    class="text-muted-foreground" style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={CODE_BLOCK_ACTIONS} />;
   return <If when={!!content()}><View class="py-1">
     <Button testID={`body-reasoning-${props.part.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(expanded() ? 'chat.reasoningTrace.collapseAria' : 'chat.reasoningTrace.expandAria')}
-      onPress={() => { if (props.body.current()) { chatPressFeedback(); choiceSignal().set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); desktopConfigureDisclosureLayout(180); choiceSignal().set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
       <Icon name={expanded() ? 'arrow-down-s' : 'brain-ai-3'} size={14} color={palette()?.icon ?? token('muted-foreground')} />
       <NativeShimmerText class="text-muted-foreground font-medium" active={streaming()} text={t(streaming() || expanded() ? 'chat.reasoningTrace.thinking' : 'chat.reasoningTrace.thought')} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
       <If when={!streaming() && !expanded()}><Text class="text-muted-foreground flex-1" style={{ ...nativeToolLabelStyle(), color: palette()?.description, opacity: 0.8, minWidth: 0, numberOfLines: 1 }}>{preview()}</Text></If>
     </Button>
-    <If when={expanded()}><View class="ml-2 pl-3 border-l pt-0.5 pb-1" style={nativeToolRailStyle()}>
+    <If when={expanded()}><DisclosureReveal class="ml-2 pl-3 border-l pt-0.5 pb-1" style={nativeToolRailStyle()}>
       <If when={streaming()} else={<Scroll style={{ maxHeight: 320 }}>{body()}</Scroll>}>{body()}</If>
-    </View></If>
+    </DisclosureReveal></If>
   </View></If>;
 }
 type UserClamp = (key: string, value: boolean) => void;
@@ -259,7 +353,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
         onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill}
         onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? path => { if (!props.body.target.remote) props.body.onOpenFile?.(path, props.body.target); } : undefined}
         current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />}
-        class="text-foreground" style={{ ...nativeChatTextStyle('user'), flexShrink: 0 }} styles={nativeTranscriptMarkdownStyles('user', clamped())}
+        class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())}
         onLayout={props.enabled || props.onFlightReady ? event => {
           const height = event.bounds.size.height;
           if (!(height > 0)) return;
@@ -267,7 +361,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
           measured.set({ key, height });
           if (!preview()) props.onFlightReady?.(key);
         } : undefined}
-        codeBlockActions={[{ id: 'copy' }]} />
+        codeBlockActions={CODE_BLOCK_ACTIONS} />
       <If when={preview()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', bottom: 0, left: 0, right: 0,
         height: nativeChatTextStyle('user').lineHeight, pointerEvents: 'none',
         backgroundImage: `linear-gradient(to bottom, transparent, ${nativeSessionUserBubbleStyle().backgroundColor ?? token('chat-user')})` }} /></If>
@@ -322,7 +416,7 @@ function SessionUserAttachmentsBubble(props: { body: BodyProps; texts: NativeBod
   return <View class="items-end">
     <View testID="user-attachments-bubble" class={nativeSessionUserBubbleClass}
       ref={hidden() ? next => { view = next; land(); } : undefined} onLayout={hidden() ? land : undefined} accessibilityElementsHidden={hidden()}
-      style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85, opacity: hidden() ? 0 : undefined, transform: translation() }}>
+      style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: bubbleMaxWidth(props.body), opacity: hidden() ? 0 : undefined, transform: translation() }}>
       <Each of={props.texts} key={part => part.key}>{part => <UserText part={part()} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp} />}</Each>
       <If when={!props.filesHidden}><View class="mt-1.5 gap-1.5">
         <If when={otherFiles().length > 0}><View class="flex-row flex-wrap gap-1.5"><Each of={otherFiles()} key={part => part.key}>{part => <AttachmentPart part={part()} body={props.body} messageThumbnail />}</Each></View></If>
@@ -337,7 +431,8 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   const contact = () => props.body.target.kind === 'assistant';
   const role = () => nativeMessageRole(props.body.row.head) === 'user' && (!contact() || props.body.row.head.contextRaw?.role !== 'peer') ? 'user' as const : 'assistant' as const;
   const seed = () => text(props.body.contactBot?.avatarSeed) || props.body.target.id;
-  const contactStyles = () => ({ ...nativeTranscriptMarkdownStyles(role()), root: assistantContactTextStyle(role() === 'user', seed()), paragraph: { marginTop: 0, marginBottom: 7 } });
+  const contactStyles = computed(() => ({ ...stableTranscriptMarkdownStyles(role()), root: assistantContactTextStyle(role() === 'user', seed()), paragraph: CONTACT_PARAGRAPH_STYLE }));
+  const contactTextStyle = computed(() => ({ ...assistantContactTextStyle(false, seed()), width: '100%' as const, flexShrink: 0 }));
   const renderImage = (image: TextViewImage) => <MarkdownImage image={image} body={props.body} part={props.part} />;
   const flightHidden = () => role() === 'user' && props.body.sendFlight?.hidesBubble(props.part.messageID) === true;
   const flightTranslation = () => role() === 'user' ? props.body.sendFlight?.textTranslation(props.part.messageID) : undefined;
@@ -367,11 +462,11 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
         <View class={role() === 'user' ? nativeSessionUserBubbleClass : ''}
           testID={role() === 'user' ? 'session-user-text-bubble' : undefined}
           ref={flightHidden() ? registerFlight : undefined} onLayout={flightHidden() ? landFlight : undefined} accessibilityElementsHidden={flightHidden()}
-          style={role() === 'user' ? { ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85, opacity: flightHidden() ? 0 : undefined, transform: flightTranslation() } : undefined}>
+          style={role() === 'user' ? { ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: bubbleMaxWidth(props.body), opacity: flightHidden() ? 0 : undefined, transform: flightTranslation() } : undefined}>
           <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current}
             speech={props.body.target.remote ? undefined : props.body.speech} speechMessageID={props.part.messageID} speechFollow={props.body.target.remote ? undefined : props.body.speechFollow}
             class="text-foreground"
-            style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />}>
+            style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} />}>
             <UserText part={props.part} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp}
               onFlightReady={flightHidden() ? key => { layoutGate.markReady(key); landFlight(); } : undefined} />
           </If>
@@ -379,9 +474,9 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
       </View>
       }><AssistantTextBubble outgoing={role() === 'user'} seed={seed()} createdAt={createdAt()} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}
         media={role() === 'assistant' && /^!\[(?:\\.|[^\]\\\n])*\]\(\s*(?:<[^>\n]+>|[^\s()]+)(?:\s+"[^"\n]*")?\s*\)$/.test(text(props.part.source.text).trim())}
-        plainText={role() === 'user' ? text(props.part.source.text) : undefined} textID={`body-part-${props.part.key}`}
+        plainText={role() === 'user' || (platform?.desktop && isSimpleContactPlainText(text(props.part.source.text))) ? text(props.part.source.text) : undefined} textID={`body-part-${props.part.key}`}
         hidden={flightHidden()} flightTranslation={flightTranslation()} onFlightLayout={view => props.body.sendFlight?.destination(props.part.messageID, view)}>
-        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current} style={{ ...assistantContactTextStyle(false, seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
+        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current} style={contactTextStyle()} styles={contactStyles()} codeBlockActions={CODE_BLOCK_ACTIONS} />
       </AssistantTextBubble></If>
     </If>
     <If when={props.part.source.type === 'tool'}><Tool part={props.part} body={props.body} /></If>
@@ -430,7 +525,7 @@ function CompactionSeparator(props: { part: SessionCompactionPart; body: BodyPro
       <NativeMessageText testID={`compaction-summary-${props.part.messageID}`} markdown={summary()} selectable
         links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)}
         options={markdownOptions(props.body, running())} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} messageID={props.part.messageID} />}
-        class="text-foreground" style={nativeChatTextStyle('assistant')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />
+        class="text-foreground" style={stableMarkdownTextStyle('assistant')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} />
     </View></If>
   </View>;
 }
@@ -589,7 +684,7 @@ function SessionBody(props: BodyProps) {
         <If when={!plan().locked && !plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} /></If>
         <If when={plan().compaction && !plan().active && plan().durationMs !== undefined}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{formatActivityDuration(plan().durationMs!)}</Text></If>
         <If when={agents().length > 0 || plan().header.diffs.added > 0 || plan().header.diffs.removed > 0 || (!plan().locked && plan().compaction)}><View class="flex-1" /></If>
-        <If when={agents().length > 0}><View testID={`activity-agents-${props.row.key}`} class="flex-row items-center gap-1" style={{ maxWidth: windowSize().width * .4 }}>
+        <If when={agents().length > 0}><View testID={`activity-agents-${props.row.key}`} class="flex-row items-center gap-1" style={{ maxWidth: activityAgentsMaxWidth(props) }}>
           <View class="flex-row gap-0.5"><Each of={agents().slice(0, 2)} key={seed => seed}>{seed => <View testID={`activity-agent-${seed()}`}><NativeAgentAvatar name={seed()} size={12} /></View>}</Each></View>
           <Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1, flexShrink: 1 }}>{t(plan().active ? 'chat.activity.agentsWorking' : 'chat.activity.agentsInvolved', { count: agents().length })}</Text>
         </View></If>

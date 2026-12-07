@@ -168,7 +168,13 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
       if (!sameReferences(untracked(referenceField.value), valid)) referenceField.value.set(valid.map(ref => ({ ...ref, ...(ref.scope ? { scope: { ...ref.scope } } : {}) })));
     });
   }
-  const setDraftText = (next: string) => setDocument({ ...editNativeReferences(untracked(document), next), scope });
+  const setDraftText = (next: string) => {
+    if (untracked(referenceField.value).length === 0) {
+      draftField.value.set(next);
+      return;
+    }
+    setDocument({ ...editNativeReferences(untracked(document), next), scope });
+  };
   const insertReference = (candidate: ReferenceCandidate, start?: number, end?: number) => setDocument({ ...insertNativeReference(untracked(document), candidate, start, end), scope });
   // Keep legacy draft.set consumers on the same atomic text + reference path.
   const draft = Object.assign(() => draftField.value(), { set: setDraftText, update: (work: (previous: string) => string) => setDraftText(work(untracked(draftField.value))) });

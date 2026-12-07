@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, openUrl, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, effect, lifecycle, openUrl, platform, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { YuriMark } from './branding';
 import { Icon } from './Icon';
@@ -198,11 +198,11 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
             <If when={!!hostOffer()}><View class="absolute -right-1.5 -top-0.5 size-1.5 rounded-full bg-destructive" accessibilityLabel={t('settings.yuri.about.hostUpdate.available')} /></If>
           </View>
           <SettingsTarget id="about.host-update" target={props.target} onReveal={navigation.reveal}>
-            <Button testID="about-host-check" class="size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50"
+            <Button testID="about-host-check" class={platform?.desktop === true ? 'size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-50' : 'size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50'}
               accessibilityLabel={t('settings.yuri.about.hostUpdate.title')} disabled={!lifetime.current() || !client.channel() || hostChecking() && !hostBusy()}
               onPress={() => { void checkHost(); }}>
               <View class={(hostChecking() || hostBusy()) && !reduceMotion() ? 'animate-spin' : undefined}>
-                <Icon name={hostChecking() || hostBusy() ? 'loader' : hostOffer() ? 'download' : 'refresh'} size={16} />
+                <Icon name={hostChecking() || hostBusy() ? 'loader' : hostOffer() ? 'download' : 'refresh'} size={platform?.desktop === true ? 14 : 16} />
               </View>
             </Button>
           </SettingsTarget>
@@ -253,7 +253,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       <If when={state().exportOutcome === 'shared'}><SettingsRow separated layout="stacked"><Text testID="about-export-success" class="text-sm text-muted-foreground">{t(state().exportEventCount === 0 ? 'settings.yuri.about.diagnostics.toast.empty' : 'settings.yuri.about.diagnostics.toast.exported')}</Text></SettingsRow></If>
     </SettingsGroup>
     <View class="items-center gap-3">
-      <Button class="min-h-9 flex-row items-center justify-center gap-1.5" onPress={() => { void openAboutLink(githubUrl); }}>
+      <Button class={platform?.desktop === true ? 'h-8 px-2.5 rounded-md flex-row items-center justify-center gap-1.5 hover:bg-accent' : 'min-h-9 flex-row items-center justify-center gap-1.5'} onPress={() => { void openAboutLink(githubUrl); }}>
         <Icon name="github-fill" size={20} />
         <Text class="text-muted-foreground">GitHub</Text>
       </Button>

@@ -246,7 +246,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
 }
 
 /** Render inside the application's NavStack; route.entity opens the third level. */
-export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null }) {
+export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null; selectedEntity?: string }) {
   if (props.page === 'projects') return <SettingsProjectsPage {...props} />;
   const collectionNavigation = signal<SettingsCollectionNavigation>({ blocked: false, back: () => undefined });
   const header = createSettingsHeader();
@@ -256,13 +256,13 @@ export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { direct
     onBackPress={() => { if (collectionNavigation().blocked) collectionNavigation().back(); }}>
     <If when={props.page === 'appearance' || props.page === 'chat'}><SettingsPreferences {...props} registerHeader={header.register} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} /></If>
     <If when={props.page === 'git'}><SettingsGit {...props} active={props.active} /></If>
-    <If when={props.page === 'usage'}><SettingsUsage {...props} active={props.active} /></If>
+    <If when={props.page === 'usage'}><SettingsUsage {...props} active={props.active} selectedEntity={props.selectedEntity} /></If>
     <If when={props.page === 'usage-insights'}><UsageInsightsPage {...props} registerHeader={header.register} active={props.active} /></If>
     <If when={props.page === 'about'}><SettingsAbout target={props.target} active={props.active} /></If>
     <If when={props.page === 'archived-sessions'}><SettingsArchive {...props} /></If>
-    <If when={props.page === 'magic-prompts'}><SettingsMagicPrompts {...props} /></If>
+    <If when={props.page === 'magic-prompts'}><SettingsMagicPrompts {...props} selectedEntity={props.selectedEntity} /></If>
     <If when={['providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed'].includes(props.page)}>
-      <SettingsCollection {...props} registerHeader={header.register} active={props.active} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} />
+      <SettingsCollection {...props} registerHeader={header.register} active={props.active} selectedEntity={props.selectedEntity} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} />
     </If>
     <If when={!['appearance', 'chat', 'providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed', 'git', 'usage', 'usage-insights', 'about', 'archived-sessions', 'magic-prompts', 'projects'].includes(props.page)}>
       <SettingsBasics {...props} registerHeader={header.register} active={props.active} operationToken={props.operationToken} />

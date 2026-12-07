@@ -102,9 +102,31 @@ export async function startGuiPluginPreview(input: {
   const surface = composition;
   function close() {
     if (!current) return;
-    current = false; revision++; input.window.removeEventListener('pagehide', close);
+    current = false; revision++;
+    input.window.removeEventListener('pagehide', close);
+    input.window.removeEventListener('message', onAppearanceMessage);
     try { composition?.close(); } finally { resources.close(); device.close(); channel.close(); root?.replaceChildren(); }
   }
+  const onAppearanceMessage = (event: MessageEvent) => {
+    if (!current) return;
+    let payload: unknown = event.data;
+    if (typeof payload === 'string') {
+      try { payload = JSON.parse(payload); } catch { return; }
+    }
+    if (!record(payload) || payload.__yuriGuiAppearance !== 1) return;
+    const nextMode = payload.mode, nextLocale = payload.locale, nextThemeCSS = payload.themeCSS;
+    if ((nextMode !== 'light' && nextMode !== 'dark') || typeof nextLocale !== 'string' || !nextLocale || typeof nextThemeCSS !== 'string' || !nextThemeCSS) return;
+    try {
+      composition?.setAppearance({ locale: nextLocale, mode: nextMode }, nextThemeCSS);
+      const docRoot = input.window.document.documentElement;
+      docRoot.classList.toggle('dark', nextMode === 'dark');
+      docRoot.classList.toggle('light', nextMode === 'light');
+      docRoot.setAttribute('data-theme', nextMode);
+      docRoot.setAttribute('lang', nextLocale);
+      docRoot.style.colorScheme = nextMode;
+    } catch { /* Ignore stale appearance updates after close. */ }
+  };
+  input.window.addEventListener('message', onAppearanceMessage);
   function setModeAction(showingSource: boolean) {
     const label = showingSource ? labels.preview : labels.source;
     const artwork = showingSource ? iconSpriteData.eye : iconSpriteData['file-code'];
@@ -134,15 +156,81 @@ export async function startGuiPluginPreview(input: {
   } catch (error) { close(); throw error; }
   return { close, refresh: surface.refresh, setEnabled(id: string, enabled: boolean) {
     if (!current) throw new Error('runtime_host_scope_stale'); factory?.setEnabled(id, enabled); return surface.refresh();
+  }, setAppearance(appearance: { locale: string; mode: 'light' | 'dark' }, nextThemeCSS: string) {
+    if (!current) throw new Error('runtime_host_scope_stale'); composition?.setAppearance(appearance, nextThemeCSS);
   } };
+}
+
+function hasWebkitGuiPluginHandler(window: Window): { handler: Record<string, unknown>; postMessage: (...args: unknown[]) => unknown } | null {
+  const webkit: unknown = Reflect.get(window, 'webkit');
+  if (!record(webkit) || !record(webkit.messageHandlers) || !record(webkit.messageHandlers.guiPluginPreview)) return null;
+  const handler = webkit.messageHandlers.guiPluginPreview;
+  if (typeof handler.postMessage !== 'function') return null;
+  return { handler, postMessage: handler.postMessage as (...args: unknown[]) => unknown };
 }
 
 /** Explicit property validation keeps the global registration narrow and typed. */
 export function nativeGuiPluginPort(window: Window): GuiPluginReplyPort {
-  const webkit: unknown = Reflect.get(window, 'webkit');
-  if (!record(webkit) || !record(webkit.messageHandlers) || !record(webkit.messageHandlers.guiPluginPreview)) throw new Error('GUI_NATIVE_PORT_UNAVAILABLE');
-  const handler = webkit.messageHandlers.guiPluginPreview;
-  if (typeof handler.postMessage !== 'function') throw new Error('GUI_NATIVE_PORT_UNAVAILABLE');
-  const postMessage = handler.postMessage;
-  return { async postMessage(input) { return await Reflect.apply(postMessage, handler, [input]); } };
+  const webkit = hasWebkitGuiPluginHandler(window);
+  if (webkit) {
+    return { async postMessage(input) { return await Reflect.apply(webkit.postMessage, webkit.handler, [input]); } };
+  }
+  const nshBridge: unknown = Reflect.get(window, 'nsh');
+  if (!record(nshBridge) || typeof nshBridge.postMessage !== 'function') throw new Error('GUI_NATIVE_PORT_UNAVAILABLE');
+  const postRaw = nshBridge.postMessage as (...args: unknown[]) => unknown;
+  let nextCallId = 0;
+  const pending = new Map<number, { resolve(value: unknown): void; reject(reason: Error): void }>();
+  const onMessage = (event: MessageEvent) => {
+    let data: unknown = event.data;
+    if (typeof data === 'string') {
+      try { data = JSON.parse(data); } catch { return; }
+    }
+    if (!record(data) || data.__yuriGuiPort !== 1 || typeof data.callId !== 'number') return;
+    const entry = pending.get(data.callId);
+    if (!entry) return;
+    pending.delete(data.callId);
+    if (data.ok === true) entry.resolve(data.value);
+    else entry.reject(new Error(typeof data.error === 'string' && data.error ? data.error : 'GUI_NATIVE_PORT_ERROR'));
+  };
+  window.addEventListener('message', onMessage);
+  window.addEventListener('pagehide', () => {
+    window.removeEventListener('message', onMessage);
+    for (const entry of pending.values()) entry.reject(new Error('GUI_NATIVE_PORT_CLOSED'));
+    pending.clear();
+  }, { once: true });
+  return {
+    postMessage(input) {
+      const callId = ++nextCallId;
+      return new Promise<unknown>((resolve, reject) => {
+        pending.set(callId, { resolve, reject });
+        try {
+          Reflect.apply(postRaw, nshBridge, [JSON.stringify({ __yuriGuiPort: 1, callId, payload: input })]);
+        } catch (error) {
+          pending.delete(callId);
+          reject(error instanceof Error ? error : new Error('GUI_NATIVE_PORT_ERROR'));
+        }
+      });
+    },
+  };
+}
+
+/** Synchronous storage/device bridge: keeps window.prompt on iOS/Android WKWebView
+ * and uses synchronous same-origin loopback XHR on Desktop NSH <WebView>. */
+export function nshWebViewStoragePrompt(window: Window): (prompt: string, request: string) => string | null {
+  if (hasWebkitGuiPluginHandler(window)) {
+    return (name, input) => window.prompt(name, input);
+  }
+  return (name, input) => {
+    try {
+      const XHR = Reflect.get(window, 'XMLHttpRequest') as (new () => XMLHttpRequest) | undefined;
+      if (typeof XHR !== 'function') return null;
+      const xhr = new XHR();
+      xhr.open('POST', '/__gui/storage', false);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.send(JSON.stringify({ prompt: name, request: input }));
+      return xhr.status === 200 ? xhr.responseText : null;
+    } catch {
+      return null;
+    }
+  };
 }

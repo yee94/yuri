@@ -155,15 +155,18 @@ export function activeFrom(payload: unknown, sessionID: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, sessionID);
 }
 /** Swift sends the SSE data string, not an already-decoded OpenCode event. */
+export function runtimeEventDataFrom(key: RuntimeEvent['key'], data: string): RuntimeEvent | null {
+  try {
+    const envelope = record(JSON.parse(data));
+    return eventFrom(key, envelope.payload ? record(envelope.payload) : envelope, text(envelope.directory));
+  } catch { return null; }
+}
 export function runtimeEventFrom(payload: unknown): RuntimeEvent | null {
   const native = record(payload);
   if (native.key !== 'global' && native.key !== 'chat') return null;
   if (native.type === 'reconnected') return { key: native.key, type: 'reconnected', body: {}, directory: '' };
   if (typeof native.data !== 'string') return null;
-  try {
-    const envelope = record(JSON.parse(native.data));
-    return eventFrom(native.key, envelope.payload ? record(envelope.payload) : envelope, text(envelope.directory));
-  } catch { return null; }
+  return runtimeEventDataFrom(native.key, native.data);
 }
 function eventFrom(key: RuntimeEvent['key'], event: Row, directory: string): RuntimeEvent | null {
   const durable = record(event.durable);
@@ -227,6 +230,66 @@ export function eventBusy(event: RuntimeEvent): boolean | undefined {
   if (event.type === 'yuri:contact-turn-end') return false;
   return undefined;
 }
+function joinPartsByType(content: readonly Row[], kind: 'text' | 'reasoning', separator: string): string {
+  if (content.length === 1 && content[0]!.type === kind) return text(content[0]!.text);
+  let result = '';
+  let seen = 0;
+  for (let i = 0; i < content.length; i++) {
+    const part = content[i]!;
+    if (part.type !== kind) continue;
+    const value = text(part.text);
+    if (seen === 0) result = value;
+    else result += separator + value;
+    seen++;
+  }
+  return result;
+}
+function collectTools(content: readonly Row[]): Row[] {
+  const result: Row[] = [];
+  for (let i = 0; i < content.length; i++) {
+    const part = content[i]!;
+    if (part.type === 'tool') result.push(part);
+  }
+  return result;
+}
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (!deepEqual(left[i], right[i])) return false;
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  const a = left as Row, b = right as Row;
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  let countA = 0, countB = 0;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (a[key] === undefined) continue;
+    countA++;
+    if (!deepEqual(a[key], b[key])) return false;
+  }
+  for (let i = 0; i < keysB.length; i++) {
+    if (b[keysB[i]!] !== undefined) countB++;
+  }
+  return countA === countB;
+}
+function partsEqual(a: Row, b: Row): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type || a.id !== b.id || a.name !== b.name || a.text !== b.text || a.callID !== b.callID || a.tool !== b.tool) return false;
+  const sa = a.state && typeof a.state === 'object' && !Array.isArray(a.state) ? a.state as Row : undefined;
+  const sb = b.state && typeof b.state === 'object' && !Array.isArray(b.state) ? b.state as Row : undefined;
+  if (sa !== sb) {
+    if (!sa || !sb) return false;
+    if (sa.status !== sb.status || sa.title !== sb.title || sa.output !== sb.output || sa.error !== sb.error) return false;
+    if (typeof sa.input === 'string' && typeof sb.input === 'string' && sa.input !== sb.input) return false;
+    const ta = sa.time && typeof sa.time === 'object' && !Array.isArray(sa.time) ? sa.time as Row : undefined;
+    const tb = sb.time && typeof sb.time === 'object' && !Array.isArray(sb.time) ? sb.time as Row : undefined;
+    if (ta !== tb && (!ta || !tb || ta.start !== tb.start || ta.end !== tb.end)) return false;
+  }
+  return deepEqual(a, b);
+}
 export const isSessionContentEvent = (event: RuntimeEvent): boolean => /^session\.(text|reasoning|tool|step)\./.test(event.type);
 /** Native content ordinals are per kind; array order, never IDs, owns display order. */
 export function applySessionContent(previous: Message | undefined, event: RuntimeEvent): Message | undefined {
@@ -279,19 +342,19 @@ export function applySessionContent(previous: Message | undefined, event: Runtim
       case 'session.tool.progress': patch = { metadata: record(body.metadata) }; break;
       case 'session.tool.success':
       case 'session.tool.failed':
-        patch = { status: event.type.endsWith('.success') ? 'completed' : 'error', output: list(body.content).filter(item => item.type === 'text').map(item => text(item.text)).join('\n'), metadata: body.metadata ?? state.metadata, ...(event.type.endsWith('.failed') ? { error: text(record(body.error).message) || text(body.error) } : {}), ...(clock === undefined ? {} : { time: { ...time, end: clock } }) }; break;
+        patch = { status: event.type.endsWith('.success') ? 'completed' : 'error', output: joinPartsByType(list(body.content), 'text', '\n'), metadata: body.metadata ?? state.metadata, ...(event.type.endsWith('.failed') ? { error: text(record(body.error).message) || text(body.error) } : {}), ...(clock === undefined ? {} : { time: { ...time, end: clock } }) }; break;
       default: return previous;
     }
     next = { ...part, ...(text(body.name) ? { name: text(body.name) } : {}), state: { ...state, ...patch } };
-    if (index >= 0 && JSON.stringify(next) === JSON.stringify(part)) return message;
+    if (index >= 0 && partsEqual(next, part)) return message;
   }
   const content = [...parts];
   if (index < 0) content.push(next); else content[index] = next;
   return {
     ...message, content, contextLive: true,
-    text: kind === 'text' ? content.filter(part => part.type === 'text').map(part => text(part.text)).join('\n\n') : message.text,
-    reasoning: kind === 'reasoning' ? content.filter(part => part.type === 'reasoning').map(part => text(part.text)).join('\n') : message.reasoning,
-    tools: kind === 'tool' ? content.filter(part => part.type === 'tool') : message.tools,
+    text: kind === 'text' ? joinPartsByType(content, 'text', '\n\n') : message.text,
+    reasoning: kind === 'reasoning' ? joinPartsByType(content, 'reasoning', '\n') : message.reasoning,
+    tools: kind === 'tool' ? collectTools(content) : message.tools,
   };
 }
 export function mergeMessages(previous: Message[], incoming: Message[], older = false): Message[] {

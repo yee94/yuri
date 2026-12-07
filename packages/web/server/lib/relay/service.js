@@ -28,15 +28,16 @@ export const DEFAULT_RELAY_URL = 'wss://relay.useyuri.top/ws';
 export const RELAY_HOST_DESKTOP_ONLY_MESSAGE =
   'Relay host is only available in the Yuri desktop app or an SSH-managed remote server';
 
-// Electron main sets this before importing the in-process web server.
-export const isDesktopRelayHostRuntime = (env = process.env) =>
-  env?.YURI_RUNTIME === 'desktop';
+// Also check the running process: Node launchers (e.g. the NSH desktop
+// local-server) set YURI_RUNTIME=desktop but must never host the Relay.
+const isDesktopRelayHostRuntime = (env, runtimeProcess) =>
+  env?.YURI_RUNTIME === 'desktop'
+  && runtimeProcess.type === 'browser'
+  && Boolean(runtimeProcess.versions?.electron);
 
 // Desktop app, or an SSH-manager-started remote (`YURI_RUNTIME=ssh-remote`).
-export const isRelayHostRuntime = (env = process.env) => {
-  const runtime = env?.YURI_RUNTIME;
-  return runtime === 'desktop' || runtime === 'ssh-remote';
-};
+export const isRelayHostRuntime = (env = process.env, runtimeProcess = process) =>
+  isDesktopRelayHostRuntime(env, runtimeProcess) || env?.YURI_RUNTIME === 'ssh-remote';
 
 // Canonical form: ws(s)://host[:port]/path only. Reject credentials (userinfo)
 // so settings and pairing candidates never store secrets in the endpoint URL.
@@ -363,7 +364,7 @@ export const createRelayService = ({
           const next = await readConfig();
           await start(next.relayUrls);
         }
-      } else if (config.enabled && !isDesktopRelayHostRuntime()) {
+      } else if (config.enabled && !isDesktopRelayHostRuntime(process.env, process)) {
         // Sticky opt-in on ssh-remote (and any future non-desktop host runtime).
         if (hostClients.size === 0) await start(config.relayUrls);
       } else {

@@ -1,4 +1,4 @@
-import { host, platform, safeArea, split, Text, View, type NativeComponentRef } from 'nsh';
+import { context, host, platform, safeArea, split, Text, token, View, type JSX, type NativeComponentRef } from 'nsh';
 import { Button, NavPage as BaseNavPage, type NavPageProps } from 'nsh/base';
 import { androidChatHeaderLayout } from './chat-header-layout';
 import { NativeChatBackButton } from './chat-chrome-native';
@@ -9,6 +9,31 @@ import { t } from './i18n';
 import { AndroidNavigationHeaderInsetProvider, androidNavigationInSheet } from './navigation-inset';
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
+
+type DesktopNavPageContextValue = {
+  suppressBack?: boolean;
+  onPop?: () => void;
+  backTestID?: string;
+};
+
+const desktopNavPageContext = typeof context === 'function' ? context<DesktopNavPageContextValue | null>(null) : null;
+
+/** Desktop-only NavPage back-button coordination (suppress in master-detail or supply pop handler). */
+export function DesktopNavPageProvider(props: DesktopNavPageContextValue & { children?: JSX.Element }): JSX.Element {
+  if (!desktopNavPageContext) return (props.children ?? null) as JSX.Element;
+  const Provider = desktopNavPageContext.Provider;
+  return (
+    <Provider
+      value={{
+        suppressBack: props.suppressBack,
+        onPop: props.onPop,
+        backTestID: props.backTestID,
+      }}
+    >
+      {props.children}
+    </Provider>
+  );
+}
 
 export const hasUIKitNavigation = () => platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0;
 export const hasFixedNavigationBack = () => hasUIKitNavigation() && host.params.fixedNavigationBack === true;
@@ -90,6 +115,100 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
           headerRight={props.headerRight} headerBackVisible={props.headerBackVisible} fixedBack={props.fixedBack} inSheet={inSheet} onBack={back} />
       </If>
     </BaseNavPage>;
+  }
+  const isDesktopHost =
+    host.params.desktop === true ||
+    platform.os === 'macos' ||
+    platform.os === 'windows' ||
+    platform.os === 'linux';
+  if (isDesktopHost) {
+    const navCtx = desktopNavPageContext?.() ?? null;
+    const showDesktopBack = () =>
+      !navCtx?.suppressBack &&
+      props.headerBackVisible !== false &&
+      !props.headerLeft &&
+      Boolean(props.onBackPress);
+    const showDesktopBar = () =>
+      props.headerVisible !== false &&
+      !props.header &&
+      Boolean(props.headerRight || props.headerLeft || showDesktopBack());
+    const handleDesktopBack = () => {
+      if (props.popOnBack === false) {
+        props.onBackPress?.();
+        return;
+      }
+      props.onBackPress?.();
+      navCtx?.onPop?.();
+    };
+    return (
+      <View
+        testID={props.testID}
+        class="flex-1 min-h-0 flex-col"
+        style={props.style}
+      >
+        <If when={!!props.header && props.headerVisible !== false}>{props.header}</If>
+        <If when={showDesktopBar()}>
+          <View
+            testID="desktop-nav-page-header"
+            class="shrink-0 flex-row items-center justify-between"
+            style={{
+              height: 36,
+              paddingLeft: 20,
+              paddingRight: 44,
+              borderBottomWidth: showDesktopBack() ? 1 : 0,
+              borderBottomColor: token('border'),
+              gap: 12,
+            }}
+          >
+            <View class="flex-row items-center min-w-0 flex-1" style={{ gap: 8 }}>
+              <If when={!!props.headerLeft}>{props.headerLeft}</If>
+              <If when={!props.headerLeft && showDesktopBack()}>
+                <Button
+                  testID={navCtx?.backTestID ?? 'desktop-nav-back'}
+                  accessibilityLabel={t('header.actions.backAria')}
+                  style={{
+                    height: 26,
+                    paddingHorizontal: 8,
+                    borderRadius: 6,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                  hoverStyle={{ backgroundColor: token('accent') }}
+                  onPress={handleDesktopBack}
+                >
+                  <Icon name="arrow-left-s" size={15} color={token('foreground')} />
+                  <Text style={{ fontSize: 12, fontWeight: '500', color: token('foreground') }}>
+                    {t('header.actions.backAria')}
+                  </Text>
+                </Button>
+                <If when={!!props.title}>
+                  <Text style={{ fontSize: 12, color: token('muted-foreground') }}>/</Text>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '500',
+                      color: token('muted-foreground'),
+                      flex: 1,
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {props.title}
+                  </Text>
+                </If>
+              </If>
+            </View>
+            <If when={!!props.headerRight}>
+              <View class="flex-row items-center shrink-0" style={{ gap: 6 }}>
+                {props.headerRight}
+              </View>
+            </If>
+          </View>
+        </If>
+        <View class="flex-1 min-h-0">{props.children}</View>
+      </View>
+    );
   }
   if (!hasFixedNavigationBack()) return <BaseNavPage {...props} />;
   const fixed = () => !!props.fixedBack || (props.headerVisible !== false && props.headerBackVisible !== false && !props.headerLeft);

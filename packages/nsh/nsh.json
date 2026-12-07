@@ -12,6 +12,7 @@
     "picker": true,
     "share": true,
     "openUrl": { "schemes": ["https", "http", "mailto"] },
+    "webview": { "hosts": ["127.0.0.1", "localhost"], "runtimeOrigin": true },
     "network": { "http": [{ "host": "*", "schemes": ["https"], "methods": ["GET"] }] },
     "host": [
       "connection.list",
@@ -63,6 +64,7 @@
       "plugins.preview.present",
       "plugins.preview.close",
       "plugins.preview.sheetClosed",
+      "plugins.gui.serverInfo",
       "speech.prepare",
       "speech.voices",
       "passkey.authorizeManagement",
@@ -117,7 +119,18 @@
       "terminal.preview.render",
       "terminal.preview.finish",
       "camera.canScan",
-      "camera.scan"
+      "camera.scan",
+      "desktop.discoverLocalHost",
+      "desktop.revealInFolder",
+      "desktop.openInApp",
+      "desktop.getInstalledApps",
+      "desktop.pickFile",
+      "desktop.localServer.status",
+      "desktop.localServer.ensure",
+      "desktop.localServer.restart",
+      "desktop.localServer.checkOpenCode",
+      "desktop.localServer.retryOpenCode",
+      "desktop.localServer.setOpenCodeBinary"
     ]
   }
 }

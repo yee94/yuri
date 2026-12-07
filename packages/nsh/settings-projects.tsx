@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, untracked, View } from 'nsh';
+import { effect, platform, Scroll, signal, Text, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -16,7 +16,7 @@ import { listWorkspaceDirectory, patchProjectWorkspace, projectWorkspacePaths, r
 
 const projectSettingsRevision = signal(0);
 
-type ProjectsProps = SettingsCallbacks & SettingsRoute & { directory?: string };
+type ProjectsProps = SettingsCallbacks & SettingsRoute & { directory?: string; selectedEntity?: string };
 type WorkspaceDraft = { baseline: string[]; paths: string[]; verifying: boolean };
 export type ProjectSettingsNavigation = { blocked: boolean; back: () => void };
 
@@ -30,6 +30,7 @@ export function SettingsProjectsPage(props: ProjectsProps) {
 }
 
 export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: boolean; onNavigation?: (navigation: ProjectSettingsNavigation) => void }) {
+  const isDesktop = () => platform?.desktop === true;
   const state = settingsPageLifetime(), projects = signal<Row[]>([]), draft = signal<Row>({}), changes = signal<Row>({});
 
   const models = signal<{ value: string; title: string }[]>([]), modelError = signal(''), committed = signal(false);
@@ -296,6 +297,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       <SettingsGroup>
         <Each of={projects()} key={project => text(project.id)}>{(project, index) => <SettingsRow
           label={text(project().label) || text(project().name) || text(project().path)} description={text(project().path)} separated={index() > 0}
+          labelPressed={isDesktop() && props.selectedEntity === text(project().id)}
           onLabelPress={() => props.onOpen({ page: 'projects', entity: text(project().id) })} />}
         </Each>
         <If when={state.ready() && !projects().length}><SettingsRow label={t('settings.projects.page.empty.noProjects')} /></If>
@@ -328,7 +330,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
             disabled={disabled()} onChange={next => update('color', next || null)} />
         </SettingsRow>
         <SettingsRow label={t('settings.projects.page.field.projectIcon')} separated layout="stacked">
-          <View class="flex-row flex-wrap gap-2"><Button class="min-h-11 min-w-11 rounded-xl bg-secondary items-center justify-center" disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={'min-h-11 min-w-11 rounded-xl items-center justify-center ' + (value('icon') === pair()[0] ? 'bg-accent' : 'bg-secondary')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} /></Button>}</Each></View>
+          <View class="flex-row flex-wrap gap-2"><Button class={isDesktop() ? 'size-8 rounded-md bg-secondary hover:bg-accent items-center justify-center' : 'min-h-11 min-w-11 rounded-xl bg-secondary items-center justify-center'} disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" size={isDesktop() ? 15 : 20} /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={(isDesktop() ? 'size-8 rounded-md hover:bg-accent items-center justify-center ' : 'min-h-11 min-w-11 rounded-xl items-center justify-center ') + (value('icon') === pair()[0] ? 'bg-accent' : 'bg-secondary')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} size={isDesktop() ? 15 : 20} /></Button>}</Each></View>
         </SettingsRow>
         <SettingsRow label={t('settings.projects.page.field.projectIconBackgroundAria')} separated>
           <SettingsTextInput accessibilityLabel={t('settings.projects.page.field.projectIconBackgroundAria')} autoCapitalize="none" autoCorrect={false}
@@ -342,15 +344,15 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
         </View>}>
         <If when={auxiliary().ready.actions && !auxiliary().actions.length}><SettingsRow label={t('settings.projects.actions.state.empty')} /></If>
         <Each of={auxiliary().actions} key={action => action.id}>{(action, index) => <>
-          <SettingsRow layout="stacked" separated={index() > 0}><View class="flex-row items-center gap-2"><Button testID={`project-action-expand-${action().id}`} class="min-h-9 flex-1 flex-row gap-2 items-center" onPress={() => expanded.set({ ...expanded(), [action().id]: !expanded()[action().id] })}><Icon name={expanded()[action().id] ? 'arrow-down-s' : 'arrow-right-s'} /><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /><Text class="flex-1 text-foreground">{action().name.trim() || t('settings.projects.actions.state.untitled')}</Text></Button>
-            <Button testID={`project-action-delete-${action().id}`} class="min-h-11 min-w-11 items-center justify-center" disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.common.actions.delete')} onPress={() => editor?.edit('actions', { actions: auxiliary().actions.filter(item => item.id !== action().id) })}><Icon name="delete-bin" /></Button></View>
+          <SettingsRow layout="stacked" separated={index() > 0}><View class="flex-row items-center gap-2"><Button testID={`project-action-expand-${action().id}`} class={isDesktop() ? 'h-8 px-1.5 rounded-md hover:bg-accent flex-1 flex-row gap-2 items-center' : 'min-h-9 flex-1 flex-row gap-2 items-center'} onPress={() => expanded.set({ ...expanded(), [action().id]: !expanded()[action().id] })}><Icon name={expanded()[action().id] ? 'arrow-down-s' : 'arrow-right-s'} size={isDesktop() ? 15 : 20} /><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} size={isDesktop() ? 15 : 20} /><Text class="flex-1 text-foreground">{action().name.trim() || t('settings.projects.actions.state.untitled')}</Text></Button>
+            <Button testID={`project-action-delete-${action().id}`} class={isDesktop() ? 'size-7 rounded-md hover:bg-accent items-center justify-center' : 'min-h-11 min-w-11 items-center justify-center'} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.common.actions.delete')} onPress={() => editor?.edit('actions', { actions: auxiliary().actions.filter(item => item.id !== action().id) })}><Icon name="delete-bin" size={isDesktop() ? 15 : 20} /></Button></View>
           </SettingsRow>
           <If when={!!expanded()[action().id]}>
             <SettingsRow label={t('settings.projects.actions.field.actionNamePlaceholder')} separated>
               <SettingsTextInput testID={`project-action-name-${action().id}`} accessibilityLabel={t('settings.projects.actions.field.actionNamePlaceholder')} autoCapitalize="none" autoCorrect={false} value={action().name} disabled={auxiliaryDisabled('actions')} onChange={name => actionUpdate(action().id, { name })} />
             </SettingsRow>
             <SettingsRow label={t('settings.projects.actions.field.selectIconAria')} separated>
-              <Button testID={`project-action-icon-picker-${action().id}`} class="size-9 items-center justify-center" accessibilityLabel={t('settings.projects.actions.field.selectIconAria')} disabled={auxiliaryDisabled('actions')} onPress={() => iconPicker.set(action().id)}><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /></Button>
+              <Button testID={`project-action-icon-picker-${action().id}`} class={isDesktop() ? 'size-7 rounded-md hover:bg-accent items-center justify-center' : 'size-9 items-center justify-center'} accessibilityLabel={t('settings.projects.actions.field.selectIconAria')} disabled={auxiliaryDisabled('actions')} onPress={() => iconPicker.set(action().id)}><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} size={isDesktop() ? 15 : 20} /></Button>
             </SettingsRow>
             <SettingsRow label={t('settings.projects.actions.field.command')} separated layout="stacked">
               <SettingsTextInput testID={`project-action-command-${action().id}`} accessibilityLabel={t('settings.projects.actions.field.command')} autoCapitalize="none" autoCorrect={false} value={action().command} multiline disabled={auxiliaryDisabled('actions')} onChange={command => actionUpdate(action().id, { command })} />
@@ -372,17 +374,17 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
           <Each of={auxiliary().commandIDs} key={id => id}>{(commandID, index) => <SettingsRow label={t('settings.yuri.worktrees.setup.title')} separated={index() > 0}>
             <SettingsTextInput testID={`project-setup-command-${index()}`} accessibilityLabel={t('settings.yuri.worktrees.setup.title')} autoCapitalize="none" autoCorrect={false}
               value={auxiliary().commands[index()]} disabled={setupInputDisabled()} onChange={next => editor?.updateCommand(commandID(), next)} />
-            <Button testID={`project-setup-delete-${index()}`} class="size-9 items-center justify-center" disabled={auxiliaryDisabled('setup')} accessibilityLabel={t('settings.yuri.worktrees.setup.removeCommandAria')} onPress={() => editor?.removeCommand(commandID())}><Icon name="close" /></Button>
+            <Button testID={`project-setup-delete-${index()}`} class={isDesktop() ? 'size-7 rounded-md hover:bg-accent items-center justify-center' : 'size-9 items-center justify-center'} disabled={auxiliaryDisabled('setup')} accessibilityLabel={t('settings.yuri.worktrees.setup.removeCommandAria')} onPress={() => editor?.removeCommand(commandID())}><Icon name="close" size={isDesktop() ? 15 : 20} /></Button>
           </SettingsRow>}</Each>
           <SettingsRow layout="stacked" separated={!!auxiliary().commandIDs.length}>
-            <Button testID="project-setup-add" class="min-h-9 justify-center" disabled={auxiliaryDisabled('setup')} onPress={() => editor?.appendCommand()}><Text class="text-foreground">{t('settings.yuri.worktrees.setup.addCommand')}</Text></Button>
+            <Button testID="project-setup-add" class={isDesktop() ? 'h-8 px-2.5 rounded-md hover:bg-accent justify-center' : 'min-h-9 justify-center'} disabled={auxiliaryDisabled('setup')} onPress={() => editor?.appendCommand()}><Text class="text-foreground">{t('settings.yuri.worktrees.setup.addCommand')}</Text></Button>
           </SettingsRow>
           <SettingsToggleRow testID="project-setup-wait" label={t('settings.yuri.worktrees.setup.waitForCommands')} checked={auxiliary().wait} separated disabled={auxiliaryDisabled('setup')} onChange={wait => { editor?.edit('setup', { wait }); void editor?.save('setup'); }} />
           <If when={showSectionFeedback('setup')}>{sectionFeedback('setup')}</If>
         </If>
       </SettingsGroup>
-      <Sheet open={!!iconPicker()} onOpenChange={event => { if (!event.open) iconPicker.set(null); }} popupClass="bg-card rounded-t-3xl p-5 gap-3">
-        <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
+      <Sheet open={!!iconPicker()} onOpenChange={event => { if (!event.open) iconPicker.set(null); }} popupClass={isDesktop() ? 'bg-card rounded-xl p-4 gap-3' : 'bg-card rounded-t-3xl p-5 gap-3'}>
+        <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={(isDesktop() ? 'size-8 items-center justify-center rounded-md hover:bg-accent ' : 'min-h-11 min-w-11 items-center justify-center rounded-xl ') + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} size={isDesktop() ? 15 : 20} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>
     </If>
   </Scroll><If when={state.busy() && (!editing || !state.ready() || !!workspace())}><SettingsSheetLoading /></If></View>;

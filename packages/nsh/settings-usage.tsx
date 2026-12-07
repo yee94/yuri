@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, lifecycle, locale, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, lifecycle, locale, platform, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button, Progress } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeAppearance, nativeTimeFormat } from './appearance';
@@ -56,7 +56,8 @@ function UsageWindowRow(props: { id: string; title: string; window: UsageWindow;
 }
 
 /** Native Settings controls; projection, request budget and mutation recovery share one page owner. */
-export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; dependencies?: Omit<Parameters<typeof createSettingsUsage>[0], 'changed'> }) {
+export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; selectedEntity?: string; dependencies?: Omit<Parameters<typeof createSettingsUsage>[0], 'changed'> }) {
+  const isDesktop = () => platform?.desktop === true;
   const lifetime = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active');
   const initialOperation = lifetime.operation();
   const owner = createSettingsUsage({ selectedProviderId: props.entity ?? rememberedProvider, defaultsEnabled: !!props.entity, displayClock: !!props.entity, ...(props.dependencies ?? { send: initialOperation?.request ?? (async () => { throw new Error('Runtime changed'); }), current: initialOperation?.current ?? (() => false), directory: props.directory }), onSelectedProvider: provider => { rememberedProvider = provider; }, changed: next => state.set(next) });
@@ -127,14 +128,14 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
         <If when={!!state().errors.magpie || state().magpieSources.some(source => source.identified && source.error)}><Text class="text-xs text-muted-foreground">{t('settings.usage.magpie.unavailable')}</Text></If>
       </SettingsRow>
       <SettingsRow separated layout="stacked">
-        <Button testID="usage-magpie-manual" class="min-h-9 flex-row items-center gap-2" onPress={() => manualMagpie.set(!manualMagpie())}><Text class="flex-1 text-sm text-foreground">{t('settings.usage.magpie.manual')}</Text><Icon name={manualMagpie() ? 'arrow-down-s' : 'arrow-right-s'} size={16} /></Button>
+        <Button testID="usage-magpie-manual" class={isDesktop() ? 'h-8 px-1.5 rounded-md hover:bg-accent flex-row items-center gap-2' : 'min-h-9 flex-row items-center gap-2'} onPress={() => manualMagpie.set(!manualMagpie())}><Text class="flex-1 text-sm text-foreground">{t('settings.usage.magpie.manual')}</Text><Icon name={manualMagpie() ? 'arrow-down-s' : 'arrow-right-s'} size={16} /></Button>
       </SettingsRow>
       <If when={manualMagpie()}><SettingsRow label={t('settings.usage.magpie.url')} separated layout="stacked">
         <SettingsTextInput testID="usage-magpie-url" accessibilityLabel={t('settings.usage.magpie.url')} value={magpieDraft() ?? String(state().settings?.magpieUsageUrl ?? '')} disabled={disabled()} autoCapitalize="none" autoCorrect={false} onChange={value => magpieDraft.set(value)} />
       </SettingsRow></If>
     </SettingsGroup></SettingsTarget>
     <SettingsGroup><Each of={providerSummaries()} key={provider => provider.id}>{(provider, index) => <SettingsRow layout="flush" separated={index() > 0}>
-      <Button testID={`usage-provider-${provider().id}`} class={`min-h-12 px-3.5 flex-row items-center gap-2 ${state().selectedProviderId === provider().id ? 'bg-accent' : ''}`} onPress={() => { owner.selectProvider(provider().id); props.onOpen({ page: 'usage', entity: provider().id }); }}><View class={provider().configured ? 'size-2.5 rounded-full' : 'size-2.5 rounded-full bg-muted-foreground opacity-40'} style={{ backgroundColor: provider().configured ? provider().tone === 'critical' ? palette().critical : provider().tone === 'warn' ? palette().warning : palette().safe : undefined }} /><HeaderProviderLogo providerID={provider().id} /><Text class="flex-1 text-sm text-foreground">{provider().name}</Text><If when={!provider().configured}><Text class="text-xs text-muted-foreground">{t('settings.usage.sidebar.status.notSet')}</Text></If></Button>
+      <Button testID={`usage-provider-${provider().id}`} class={isDesktop() ? `h-8 px-2.5 flex-row items-center gap-2 hover:bg-accent ${(props.selectedEntity ?? state().selectedProviderId) === provider().id ? 'bg-accent' : ''}` : `min-h-12 px-3.5 flex-row items-center gap-2 ${state().selectedProviderId === provider().id ? 'bg-accent' : ''}`} onPress={() => { owner.selectProvider(provider().id); props.onOpen({ page: 'usage', entity: provider().id }); }}><View class={provider().configured ? 'size-2.5 rounded-full' : 'size-2.5 rounded-full bg-muted-foreground opacity-40'} style={{ backgroundColor: provider().configured ? provider().tone === 'critical' ? palette().critical : provider().tone === 'warn' ? palette().warning : palette().safe : undefined }} /><HeaderProviderLogo providerID={provider().id} /><Text class="flex-1 text-sm text-foreground">{provider().name}</Text><If when={!provider().configured}><Text class="text-xs text-muted-foreground">{t('settings.usage.sidebar.status.notSet')}</Text></If></Button>
     </SettingsRow>}</Each></SettingsGroup></If>
     <If when={!!props.entity && !selected() && !state().refreshing}><SettingsField label={t('settings.usage.page.state.noData')} /></If>
     <If when={!!props.entity && !!selected()}>
@@ -154,7 +155,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       </SettingsGroup>}</Each>
       <If when={groups().length > 0}><SettingsTarget id="usage.model-quotas" target={props.target} onReveal={navigation.reveal}><SettingsGroup label={t('settings.usage.page.section.modelQuotas')}><Each of={groups()} key={group => group.id}>{(group, index) => <>
         <SettingsRow separated={index() > 0}>
-          <Button testID={`usage-family-${group().id}`} class="min-h-9 flex-1 flex-row items-center gap-2" onPress={() => collapsed.set({ ...collapsed(), [group().id]: !collapsed()[group().id] })}><Text class="flex-1 text-sm text-foreground">{group().label ?? t('settings.usage.page.section.otherModels')}</Text><Text class="text-xs text-muted-foreground">({group().models.length})</Text><Icon name={collapsed()[group().id] ? 'arrow-right-s' : 'arrow-down-s'} size={16} /></Button>
+          <Button testID={`usage-family-${group().id}`} class={isDesktop() ? 'h-8 px-1.5 rounded-md hover:bg-accent flex-1 flex-row items-center gap-2' : 'min-h-9 flex-1 flex-row items-center gap-2'} onPress={() => collapsed.set({ ...collapsed(), [group().id]: !collapsed()[group().id] })}><Text class="flex-1 text-sm text-foreground">{group().label ?? t('settings.usage.page.section.otherModels')}</Text><Text class="text-xs text-muted-foreground">({group().models.length})</Text><Icon name={collapsed()[group().id] ? 'arrow-right-s' : 'arrow-down-s'} size={16} /></Button>
         </SettingsRow>
         <If when={!collapsed()[group().id]}><Each of={group().models} key={model => model.id}>{model => <UsageWindowRow separated id={model().id} title={model().windows[0][0]} subtitle={model().name} window={model().windows[0][1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} selected={selectedModels().has(model().id)} disabled={disabled()} onChange={enabled => { void owner.selectModel(selected()!.providerId, model().id, enabled); }} />}</Each></If>
       </>}</Each></SettingsGroup></SettingsTarget></If>

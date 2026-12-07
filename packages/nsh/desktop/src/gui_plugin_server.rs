@@ -1,0 +1,788 @@
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
+use url::Url;
+
+use crate::bridge::{BridgeState, perform_http_raw};
+use crate::os::{open_in_external_app, random_uuid};
+use crate::store::DraftFileStore;
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) struct GuiPluginServerInfo {
+    pub origin: String,
+    pub entry_url: String,
+    pub port: u16,
+}
+
+fn has_index_html(dir: &Path) -> bool {
+    dir.join("index.html").is_file()
+}
+
+pub(crate) fn resolve_preview_dir() -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("YURI_NSH_GUI_PREVIEW_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if has_index_html(&p) {
+                return p.canonicalize().ok().or(Some(p));
+            }
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) {
+        if let Some(exe_dir) = exe.parent() {
+            // macOS .app bundle: <App>.app/Contents/MacOS/YuriNative -> ../Resources/gui-plugin-preview
+            if let Some(contents) = exe_dir.parent() {
+                let res = contents.join("Resources").join("gui-plugin-preview");
+                if has_index_html(&res) {
+                    return res.canonicalize().ok().or(Some(res));
+                }
+            }
+            // Windows / Linux packaged: <exe_dir>/gui-plugin-preview
+            let sibling = exe_dir.join("gui-plugin-preview");
+            if has_index_html(&sibling) {
+                return sibling.canonicalize().ok().or(Some(sibling));
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_preview = cwd.join(".nsh").join("gui-plugin-preview");
+        if has_index_html(&cwd_preview) {
+            return cwd_preview.canonicalize().ok().or(Some(cwd_preview));
+        }
+        let pkg_preview = cwd
+            .join("packages")
+            .join("nsh")
+            .join(".nsh")
+            .join("gui-plugin-preview");
+        if has_index_html(&pkg_preview) {
+            return pkg_preview.canonicalize().ok().or(Some(pkg_preview));
+        }
+    }
+
+    let manifest_preview = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".nsh")
+        .join("gui-plugin-preview");
+    if has_index_html(&manifest_preview) {
+        return manifest_preview.canonicalize().ok().or(Some(manifest_preview));
+    }
+
+    None
+}
+
+pub(crate) async fn ensure_started(
+    state: Arc<Mutex<BridgeState>>,
+    rt: Handle,
+) -> Result<GuiPluginServerInfo, String> {
+    {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = &guard.gui_plugin_server {
+            return Ok(existing.clone());
+        }
+    }
+
+    let preview_dir = resolve_preview_dir().ok_or_else(|| "gui_plugin_preview_missing".to_owned())?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("gui_plugin_server_bind_failed: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("gui_plugin_server_addr_failed: {e}"))?
+        .port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let entry_url = format!("{origin}/index.html");
+    let info = GuiPluginServerInfo {
+        origin,
+        entry_url,
+        port,
+    };
+
+    // Double-check under lock in case two concurrent calls raced to start the server.
+    {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = &guard.gui_plugin_server {
+            return Ok(existing.clone());
+        }
+        guard.gui_plugin_server = Some(info.clone());
+    }
+
+    let storage_lock = Arc::new(Mutex::new(()));
+    let serve_state = Arc::clone(&state);
+    rt.spawn(async move {
+        loop {
+            let Ok((stream, _peer)) = listener.accept().await else {
+                break;
+            };
+            let st = Arc::clone(&serve_state);
+            let dir = preview_dir.clone();
+            let s_lock = Arc::clone(&storage_lock);
+            tokio::spawn(async move {
+                let _ = handle_connection(stream, port, dir, st, s_lock).await;
+            });
+        }
+    });
+
+    Ok(info)
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    target: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, &'static str> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Err("headers_too_large");
+        }
+        let n = stream.read(&mut chunk).await.map_err(|_| "read_error")?;
+        if n == 0 {
+            return Err("eof");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    let head_str = std::str::from_utf8(&buf[..header_end]).map_err(|_| "invalid_utf8")?;
+    let mut lines = head_str.split("\r\n");
+    let request_line = lines.next().ok_or("missing_request_line")?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().ok_or("missing_method")?.to_ascii_uppercase();
+    let target = parts.next().ok_or("missing_target")?.to_owned();
+    let _version = parts.next().ok_or("missing_version")?;
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), val.trim().to_owned());
+        }
+    }
+
+    let content_length = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > MAX_BODY_BYTES {
+        return Err("body_too_large");
+    }
+
+    let body_start = header_end + 4;
+    let mut body = Vec::with_capacity(content_length);
+    if buf.len() > body_start {
+        let take = (buf.len() - body_start).min(content_length);
+        body.extend_from_slice(&buf[body_start..body_start + take]);
+    }
+    while body.len() < content_length {
+        let remaining = content_length - body.len();
+        let to_read = remaining.min(chunk.len());
+        let n = stream
+            .read(&mut chunk[..to_read])
+            .await
+            .map_err(|_| "read_body_error")?;
+        if n == 0 {
+            return Err("unexpected_eof");
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    Ok(ParsedHttpRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn is_valid_host_header(host: &str, port: u16) -> bool {
+    let expected_ip = format!("127.0.0.1:{port}");
+    let expected_local = format!("localhost:{port}");
+    host.eq_ignore_ascii_case(&expected_ip) || host.eq_ignore_ascii_case(&expected_local)
+}
+
+fn is_valid_origin_header(origin: &str, port: u16) -> bool {
+    let expected_ip = format!("http://127.0.0.1:{port}");
+    let expected_local = format!("http://localhost:{port}");
+    origin.eq_ignore_ascii_case(&expected_ip) || origin.eq_ignore_ascii_case(&expected_local)
+}
+
+fn status_reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        204 => "No Content",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "OK",
+    }
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n",
+        status,
+        status_reason(status),
+        content_type,
+        body.len(),
+    );
+    for (k, v) in extra_headers {
+        head.push_str(k);
+        head.push_str(": ");
+        head.push_str(v);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    if !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    stream.flush().await
+}
+
+async fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    write_response(
+        stream,
+        status,
+        "application/json; charset=utf-8",
+        &[("Cache-Control", "no-store")],
+        &bytes,
+    )
+    .await
+}
+
+fn mime_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("ttf") => "font/ttf",
+        Some("woff2") => "font/woff2",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
+fn resolve_static_file(preview_dir: &Path, raw_path: &str) -> Option<PathBuf> {
+    let normalized = if raw_path == "/" {
+        "/index.html"
+    } else {
+        raw_path
+    };
+    if normalized != "/index.html" && !normalized.starts_with("/assets/") {
+        return None;
+    }
+    if normalized.contains('\\') || normalized.contains('\0') {
+        return None;
+    }
+    let rel = normalized.trim_start_matches('/');
+    let mut candidate = preview_dir.to_path_buf();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(seg) => candidate.push(seg),
+            _ => return None,
+        }
+    }
+    let canonical_root = preview_dir.canonicalize().ok()?;
+    let canonical_file = candidate.canonicalize().ok()?;
+    if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
+        return None;
+    }
+    Some(canonical_file)
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    port: u16,
+    preview_dir: PathBuf,
+    state: Arc<Mutex<BridgeState>>,
+    storage_lock: Arc<Mutex<()>>,
+) -> std::io::Result<()> {
+    let req = match read_http_request(&mut stream).await {
+        Ok(r) => r,
+        Err("body_too_large") => {
+            return write_response(
+                &mut stream,
+                413,
+                "text/plain; charset=utf-8",
+                &[],
+                b"Payload too large",
+            )
+            .await;
+        }
+        Err(_) => return Ok(()),
+    };
+
+    // Strict loopback Host validation (CSRF / DNS rebinding protection)
+    let Some(host_hdr) = req.headers.get("host") else {
+        return write_response(&mut stream, 403, "text/plain; charset=utf-8", &[], b"Forbidden")
+            .await;
+    };
+    if !is_valid_host_header(host_hdr, port) {
+        return write_response(&mut stream, 403, "text/plain; charset=utf-8", &[], b"Forbidden")
+            .await;
+    }
+    if let Some(origin_hdr) = req.headers.get("origin")
+        && !origin_hdr.eq_ignore_ascii_case("null")
+        && !is_valid_origin_header(origin_hdr, port)
+    {
+        return write_response(&mut stream, 403, "text/plain; charset=utf-8", &[], b"Forbidden")
+            .await;
+    }
+
+    let (path_only, query_part) = match req.target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (req.target.as_str(), None),
+    };
+
+    // 1. Storage & sync device prompt lane
+    if path_only == "/__gui/storage" {
+        if req.method != "POST" {
+            return write_response(
+                &mut stream,
+                405,
+                "text/plain; charset=utf-8",
+                &[],
+                b"Method not allowed",
+            )
+            .await;
+        }
+        let body = req.body;
+        let st = Arc::clone(&state);
+        let lock = Arc::clone(&storage_lock);
+        let result = tokio::task::spawn_blocking(move || handle_storage_prompt(&body, &st, &lock))
+            .await
+            .unwrap_or_else(|_| Err((500, "internal_error".to_owned())));
+        return match result {
+            Ok(val) => write_json(&mut stream, 200, &val).await,
+            Err((code, msg)) => {
+                write_json(&mut stream, code, &json!({ "ok": false, "error": { "code": msg } }))
+                    .await
+            }
+        };
+    }
+
+    // 2. Authorized resource proxy: /__gui/files/*, /__gui/host/*, /api/preview/proxy/*
+    if let Some(rest) = path_only.strip_prefix("/__gui/files") {
+        if req.method != "GET" && req.method != "HEAD" {
+            return write_response(
+                &mut stream,
+                405,
+                "text/plain; charset=utf-8",
+                &[],
+                b"Method not allowed",
+            )
+            .await;
+        }
+        let upstream_path = if rest.starts_with('/') {
+            format!("/api/fs/serve{rest}")
+        } else {
+            format!("/api/fs/serve/{rest}")
+        };
+        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers)
+            .await;
+    }
+
+    if let Some(rest) = path_only.strip_prefix("/__gui/host/") {
+        if req.method != "GET" && req.method != "HEAD" {
+            return write_response(
+                &mut stream,
+                405,
+                "text/plain; charset=utf-8",
+                &[],
+                b"Method not allowed",
+            )
+            .await;
+        }
+        let Some((_encoded_origin, tail)) = rest.split_once('/') else {
+            return write_response(&mut stream, 400, "text/plain; charset=utf-8", &[], b"Bad path")
+                .await;
+        };
+        let upstream_path = match query_part {
+            Some(q) => format!("/{tail}?{q}"),
+            None => format!("/{tail}"),
+        };
+        if !upstream_path.starts_with("/api/fs/serve/") {
+            return write_response(&mut stream, 403, "text/plain; charset=utf-8", &[], b"Forbidden")
+                .await;
+        }
+        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers)
+            .await;
+    }
+
+    if path_only.starts_with("/api/preview/proxy/") {
+        let upstream_path = match query_part {
+            Some(q) => format!("{path_only}?{q}"),
+            None => path_only.to_owned(),
+        };
+        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers)
+            .await;
+    }
+
+    if let Some(rest) = path_only.strip_prefix("/__gui/loopback/") {
+        let Some((encoded_origin, tail)) = rest.split_once('/') else {
+            return write_response(&mut stream, 400, "text/plain; charset=utf-8", &[], b"Bad path")
+                .await;
+        };
+        return proxy_loopback(&mut stream, &req.method, encoded_origin, tail, query_part).await;
+    }
+
+    // 3. Static GUI plugin preview assets (/index.html and /assets/*)
+    if req.method != "GET" && req.method != "HEAD" {
+        return write_response(
+            &mut stream,
+            405,
+            "text/plain; charset=utf-8",
+            &[],
+            b"Method not allowed",
+        )
+        .await;
+    }
+
+    let Some(file_path) = resolve_static_file(&preview_dir, path_only) else {
+        return write_response(&mut stream, 404, "text/plain; charset=utf-8", &[], b"Not Found")
+            .await;
+    };
+
+    let read_path = file_path.clone();
+    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
+        Ok(Ok(b)) => b,
+        _ => {
+            return write_response(&mut stream, 404, "text/plain; charset=utf-8", &[], b"Not Found")
+                .await;
+        }
+    };
+    let content_type = mime_for_path(&file_path);
+    let cache_control = if path_only.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
+    if req.method == "HEAD" {
+        return write_response(
+            &mut stream,
+            200,
+            content_type,
+            &[("Cache-Control", cache_control)],
+            &[],
+        )
+        .await;
+    }
+    write_response(
+        &mut stream,
+        200,
+        content_type,
+        &[("Cache-Control", cache_control)],
+        &bytes,
+    )
+    .await
+}
+
+fn handle_storage_prompt(
+    raw_body: &[u8],
+    state: &Arc<Mutex<BridgeState>>,
+    storage_lock: &Arc<Mutex<()>>,
+) -> Result<Value, (u16, String)> {
+    let envelope: Value =
+        serde_json::from_slice(raw_body).map_err(|_| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+    let prompt = envelope
+        .get("prompt")
+        .and_then(Value::as_str)
+        .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+    let request_str = envelope
+        .get("request")
+        .and_then(Value::as_str)
+        .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+    let payload: Value = serde_json::from_str(request_str)
+        .map_err(|_| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+    let expected = payload.get("expectedHost");
+
+    let (host_id, drafts): (String, DraftFileStore) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, _) = guard
+            .verify_scope_and_tunnel(expected, true)
+            .map_err(|e| (403, e))?;
+        (conn.id, guard.drafts_clone())
+    };
+
+    if prompt == "yuri.gui.storage.v1" {
+        let op = payload
+            .get("operation")
+            .and_then(Value::as_object)
+            .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+        let method = op
+            .get("method")
+            .and_then(Value::as_str)
+            .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+
+        let _guard = storage_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let storage_key = format!("gui-plugin-storage:{host_id}");
+        let mut map: HashMap<String, String> = drafts
+            .read(&storage_key)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
+        match method {
+            "get" => {
+                let key = op
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+                let val = match map.get(key) {
+                    Some(v) => Value::String(v.clone()),
+                    None => Value::Null,
+                };
+                return Ok(json!({ "ok": true, "value": val }));
+            }
+            "set" => {
+                let key = op
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+                let value = op
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+                map.insert(key.to_owned(), value.to_owned());
+                let serialized = serde_json::to_string(&map)
+                    .map_err(|_| (500, "GUI_STORAGE_WRITE_FAILED".to_owned()))?;
+                drafts
+                    .write(&storage_key, Some(&serialized))
+                    .map_err(|_| (500, "GUI_STORAGE_WRITE_FAILED".to_owned()))?;
+                return Ok(json!({ "ok": true, "value": true }));
+            }
+            "remove" => {
+                let key = op
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
+                map.remove(key);
+                let serialized = serde_json::to_string(&map)
+                    .map_err(|_| (500, "GUI_STORAGE_WRITE_FAILED".to_owned()))?;
+                drafts
+                    .write(&storage_key, Some(&serialized))
+                    .map_err(|_| (500, "GUI_STORAGE_WRITE_FAILED".to_owned()))?;
+                return Ok(json!({ "ok": true, "value": true }));
+            }
+            "keys" => {
+                let mut keys: Vec<String> = map.keys().cloned().collect();
+                keys.sort();
+                return Ok(json!({ "ok": true, "value": keys }));
+            }
+            "clear" => {
+                map.clear();
+                drafts
+                    .write(&storage_key, None)
+                    .map_err(|_| (500, "GUI_STORAGE_WRITE_FAILED".to_owned()))?;
+                return Ok(json!({ "ok": true, "value": true }));
+            }
+            _ => return Err((400, "GUI_STORAGE_INVALID_INPUT".to_owned())),
+        }
+    }
+
+    if prompt == "yuri.gui.device.v1" {
+        let method = payload
+            .get("method")
+            .and_then(Value::as_str)
+            .ok_or_else(|| (400, "GUI_PLUGIN_INVALID_INPUT".to_owned()))?;
+        let input = payload.get("input");
+        match method {
+            "openExternal" => {
+                let url_str = input
+                    .and_then(|v| v.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let parsed = Url::parse(url_str)
+                    .map_err(|_| (400, "GUI_PLUGIN_INVALID_URL".to_owned()))?;
+                let scheme = parsed.scheme().to_ascii_lowercase();
+                if scheme != "http" && scheme != "https" && scheme != "mailto" {
+                    return Err((403, "GUI_PLUGIN_UNSUPPORTED_SCHEME".to_owned()));
+                }
+                open_in_external_app(url_str, None, None)
+                    .map_err(|_| (500, "GUI_PLUGIN_OPEN_FAILED".to_owned()))?;
+                return Ok(json!({ "ok": true, "value": true }));
+            }
+            "toast.show" => {
+                return Ok(json!({ "ok": true, "value": random_uuid() }));
+            }
+            "toast.dismiss" => {
+                return Ok(json!({ "ok": true, "value": true }));
+            }
+            _ => return Err((400, "GUI_PLUGIN_UNSUPPORTED".to_owned())),
+        }
+    }
+
+    Err((400, "GUI_PLUGIN_UNSUPPORTED".to_owned()))
+}
+
+async fn proxy_to_active_host(
+    stream: &mut TcpStream,
+    state: &Arc<Mutex<BridgeState>>,
+    method: &str,
+    upstream_path: &str,
+    req_headers: &HashMap<String, String>,
+) -> std::io::Result<()> {
+    let selected = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.selected_and_tunnel()
+    };
+    let (conn, tunnel) = match selected {
+        Ok(pair) => pair,
+        Err(_) => {
+            return write_response(
+                stream,
+                503,
+                "text/plain; charset=utf-8",
+                &[],
+                b"Host unavailable",
+            )
+            .await;
+        }
+    };
+
+    let mut extra = HashMap::new();
+    if let Some(accept) = req_headers.get("accept") {
+        extra.insert("accept".to_owned(), accept.clone());
+    } else {
+        extra.insert("accept".to_owned(), "*/*".to_owned());
+    }
+
+    let http_method = if method == "HEAD" { "GET" } else { method };
+    match perform_http_raw(&conn, tunnel, upstream_path, http_method, None, extra, 30).await {
+        Ok((status, ct, _resp_headers, bytes)) => {
+            let mime = if ct.is_empty() {
+                "application/octet-stream"
+            } else {
+                ct.as_str()
+            };
+            let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
+            write_response(stream, status, mime, &[("Cache-Control", "no-store")], body).await
+        }
+        Err(_) => {
+            write_response(stream, 502, "text/plain; charset=utf-8", &[], b"Upstream error").await
+        }
+    }
+}
+
+async fn proxy_loopback(
+    stream: &mut TcpStream,
+    method: &str,
+    encoded_origin: &str,
+    tail: &str,
+    query_part: Option<&str>,
+) -> std::io::Result<()> {
+    if method != "GET" && method != "HEAD" {
+        return write_response(
+            stream,
+            405,
+            "text/plain; charset=utf-8",
+            &[],
+            b"Method not allowed",
+        )
+        .await;
+    }
+    let Ok(origin_bytes) = URL_SAFE_NO_PAD.decode(encoded_origin) else {
+        return write_response(stream, 400, "text/plain; charset=utf-8", &[], b"Invalid origin")
+            .await;
+    };
+    let Ok(origin_str) = String::from_utf8(origin_bytes) else {
+        return write_response(stream, 400, "text/plain; charset=utf-8", &[], b"Invalid origin")
+            .await;
+    };
+    let Ok(parsed) = Url::parse(&origin_str) else {
+        return write_response(stream, 400, "text/plain; charset=utf-8", &[], b"Invalid origin")
+            .await;
+    };
+    let host = parsed.host_str().unwrap_or("");
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+        || !matches!(parsed.scheme(), "http" | "https")
+    {
+        return write_response(stream, 403, "text/plain; charset=utf-8", &[], b"Forbidden").await;
+    }
+    let full_url = match query_part {
+        Some(q) => format!("{}/{tail}?{q}", origin_str.trim_end_matches('/')),
+        None => format!("{}/{tail}", origin_str.trim_end_matches('/')),
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .build()
+            .into();
+        let mut resp = agent.get(&full_url).call().map_err(|_| ())?;
+        let status = resp.status().as_u16();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let mut bytes = Vec::new();
+        let _ = resp
+            .body_mut()
+            .as_reader()
+            .take(16 * 1024 * 1024)
+            .read_to_end(&mut bytes);
+        Ok::<(u16, String, Vec<u8>), ()>((status, ct, bytes))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((status, ct, bytes))) => {
+            let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
+            write_response(stream, status, &ct, &[("Cache-Control", "no-store")], body).await
+        }
+        _ => {
+            write_response(stream, 502, "text/plain; charset=utf-8", &[], b"Loopback upstream error")
+                .await
+        }
+    }
+}

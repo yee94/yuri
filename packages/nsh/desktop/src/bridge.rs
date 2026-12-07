@@ -1,0 +1,2577 @@
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use chrono::{Datelike, Timelike};
+use nsh_engine::{HostCall, HostChannel};
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use url::Url;
+
+use crate::local_server::LocalServerManager;
+use crate::os::{
+    app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
+    pick_local_files, platform_name, random_uuid, reveal_in_file_manager, write_atomic_private,
+};
+use crate::relay::RelayTunnel;
+use crate::store::{ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection};
+use crate::stream::{TerminalSession, open_terminal_socket, spawn_event_stream};
+
+struct ActiveStream {
+    owner_id: Option<String>,
+    host_id: Option<String>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+pub(crate) struct BridgeState {
+    store: ConnectionStore,
+    drafts: DraftFileStore,
+    tunnels: HashMap<String, RelayTunnel>,
+    streams: HashMap<String, ActiveStream>,
+    terminals: HashMap<String, TerminalSession>,
+    staged_attachments: HashMap<String, PathBuf>,
+    cleanup_owner: String,
+    diagnostics_enabled: bool,
+    diagnostics_events: VecDeque<Value>,
+    pub(crate) gui_plugin_server: Option<crate::gui_plugin_server::GuiPluginServerInfo>,
+}
+
+fn shared_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
+            .into()
+    })
+}
+
+impl BridgeState {
+    fn new() -> Self {
+        Self {
+            store: ConnectionStore::load(),
+            drafts: DraftFileStore::new(),
+            tunnels: HashMap::new(),
+            streams: HashMap::new(),
+            terminals: HashMap::new(),
+            staged_attachments: HashMap::new(),
+            cleanup_owner: format!("desktop_cache_{}", random_uuid().replace('-', "")),
+            diagnostics_enabled: false,
+            diagnostics_events: VecDeque::new(),
+            gui_plugin_server: None,
+        }
+    }
+
+    pub(crate) fn verify_scope_and_tunnel(
+        &mut self,
+        expected: Option<&Value>,
+        required: bool,
+    ) -> Result<(SavedConnection, Option<RelayTunnel>), String> {
+        let conn = self.store.verify_scope(expected, required)?;
+        let tunnel = conn.relay.as_ref().map(|r| self.tunnel_for(r));
+        Ok((conn, tunnel))
+    }
+
+    pub(crate) fn selected_and_tunnel(
+        &mut self,
+    ) -> Result<(SavedConnection, Option<RelayTunnel>), String> {
+        let conn = self
+            .store
+            .selected()
+            .cloned()
+            .ok_or_else(|| "host_unavailable".to_owned())?;
+        let tunnel = conn.relay.as_ref().map(|r| self.tunnel_for(r));
+        Ok((conn, tunnel))
+    }
+
+    pub(crate) fn drafts_clone(&self) -> DraftFileStore {
+        self.drafts.clone()
+    }
+
+    fn tunnel_for(&mut self, relay: &RelayConfiguration) -> RelayTunnel {
+        let key = format!("{}|{}", relay.relay_url, relay.server_id);
+        self.tunnels
+            .entry(key)
+            .or_insert_with(|| RelayTunnel::new(relay.clone()))
+            .clone()
+    }
+
+    fn stop_all_streams(&mut self) -> Vec<RelayTunnel> {
+        for (_, active) in self.streams.drain() {
+            active.handle.abort();
+        }
+        self.terminals.clear();
+        self.tunnels.drain().map(|(_, t)| t).collect()
+    }
+}
+
+fn close_tunnels(rt: &Handle, tunnels: Vec<RelayTunnel>) {
+    if tunnels.is_empty() {
+        return;
+    }
+    rt.spawn(async move {
+        for t in tunnels {
+            t.close().await;
+        }
+    });
+}
+
+fn canonical_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = Url::parse(&with_scheme).map_err(|_| "invalid_url".to_owned())?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err("invalid_url".to_owned());
+    }
+    let host = parsed.host_str().ok_or_else(|| "invalid_url".to_owned())?;
+    let origin = match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+    Ok(origin)
+}
+
+pub(crate) async fn perform_http_raw(
+    connection: &SavedConnection,
+    tunnel: Option<RelayTunnel>,
+    path: &str,
+    method: &str,
+    body_bytes: Option<Vec<u8>>,
+    extra_headers: HashMap<String, String>,
+    timeout_secs: u64,
+) -> Result<(u16, String, HashMap<String, String>, Vec<u8>), String> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err("invalid_path".to_owned());
+    }
+    let mut headers = extra_headers;
+    headers
+        .entry("accept".into())
+        .or_insert_with(|| "application/json".into());
+    if !connection.token.is_empty() {
+        headers.insert(
+            "authorization".into(),
+            format!("Bearer {}", connection.token),
+        );
+    }
+
+    if let Some(relay_tunnel) = tunnel {
+        let resp = relay_tunnel
+            .request(path, method, headers, body_bytes, timeout_secs)
+            .await?;
+        let ct = resp
+            .headers
+            .get("content-type")
+            .cloned()
+            .unwrap_or_default();
+        return Ok((resp.status, ct, resp.headers, resp.body));
+    }
+
+    let full_url = format!("{}{}", connection.url.trim_end_matches('/'), path);
+    let method_owned = method.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let agent = shared_http_agent();
+        let mut resp = match method_owned.as_str() {
+            "GET" => {
+                let mut req = agent.get(&full_url);
+                for (k, v) in &headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.call()
+            }
+            "DELETE" => {
+                let mut req = agent.delete(&full_url);
+                for (k, v) in &headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.call()
+            }
+            "POST" => {
+                let mut req = agent.post(&full_url);
+                for (k, v) in &headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.send(body_bytes.as_deref().unwrap_or(&[]))
+            }
+            "PUT" => {
+                let mut req = agent.put(&full_url);
+                for (k, v) in &headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.send(body_bytes.as_deref().unwrap_or(&[]))
+            }
+            "PATCH" => {
+                let mut req = agent.patch(&full_url);
+                for (k, v) in &headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.send(body_bytes.as_deref().unwrap_or(&[]))
+            }
+            _ => return Err("unsupported_method".to_owned()),
+        }
+        .map_err(|e| format!("http_error: {e}"))?;
+
+        let status = resp.status().as_u16();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let mut resp_headers = HashMap::new();
+        for (name, val) in resp.headers() {
+            if let Ok(s) = val.to_str() {
+                resp_headers.insert(name.as_str().to_ascii_lowercase(), s.to_owned());
+            }
+        }
+        let mut bytes = Vec::new();
+        let _ = resp
+            .body_mut()
+            .as_reader()
+            .take(32 * 1024 * 1024)
+            .read_to_end(&mut bytes);
+        Ok((status, ct, resp_headers, bytes))
+    })
+    .await
+    .map_err(|e| format!("join_error: {e}"))?
+}
+
+async fn perform_http_bytes(
+    connection: &SavedConnection,
+    tunnel: Option<RelayTunnel>,
+    path: &str,
+    method: &str,
+    body_bytes: Option<Vec<u8>>,
+    extra_headers: HashMap<String, String>,
+    timeout_secs: u64,
+) -> Result<(u16, String, Vec<u8>), String> {
+    let (status, ct, _headers, bytes) = perform_http_raw(
+        connection,
+        tunnel,
+        path,
+        method,
+        body_bytes,
+        extra_headers,
+        timeout_secs,
+    )
+    .await?;
+    Ok((status, ct, bytes))
+}
+
+async fn perform_http(
+    connection: &SavedConnection,
+    tunnel: Option<RelayTunnel>,
+    path: &str,
+    method: &str,
+    body: Option<&Value>,
+    mut extra_headers: HashMap<String, String>,
+    timeout_secs: u64,
+) -> Result<(u16, String, Vec<u8>), String> {
+    let body_bytes = if let Some(b) = body {
+        extra_headers
+            .entry("content-type".into())
+            .or_insert_with(|| "application/json".into());
+        Some(serde_json::to_vec(b).map_err(|e| format!("encode_body: {e}"))?)
+    } else {
+        None
+    };
+    perform_http_bytes(
+        connection,
+        tunnel,
+        path,
+        method,
+        body_bytes,
+        extra_headers,
+        timeout_secs,
+    )
+    .await
+}
+
+fn decode_response_body(content_type: &str, bytes: &[u8]) -> Value {
+    if bytes.is_empty() {
+        return Value::Null;
+    }
+    let ct_lower = content_type.to_ascii_lowercase();
+    if ct_lower.contains("text/plain")
+        || ct_lower.contains("text/html")
+        || ct_lower.contains("text/markdown")
+        || ct_lower.contains("text/css")
+    {
+        return Value::String(String::from_utf8_lossy(bytes).into_owned());
+    }
+    if ct_lower.contains("application/json") || ct_lower.contains("+json") || ct_lower.is_empty() {
+        if let Ok(parsed) = serde_json::from_slice::<Value>(bytes) {
+            return parsed;
+        }
+    }
+    Value::String(String::from_utf8_lossy(bytes).into_owned())
+}
+
+async fn probe_local_yuri_hosts() -> Vec<Value> {
+    let candidates = [
+        ("Local Yuri (3456)", "http://127.0.0.1:3456"),
+        ("Local Yuri (3000)", "http://127.0.0.1:3000"),
+        ("Local Yuri (3001)", "http://127.0.0.1:3001"),
+        ("Local Yuri (4096)", "http://127.0.0.1:4096"),
+    ];
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, (label, origin)) in candidates.into_iter().enumerate() {
+        set.spawn_blocking(move || {
+            let url = format!("{origin}/health");
+            let config = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_millis(600)))
+                .build();
+            let agent: ureq::Agent = config.into();
+            let health = match agent.get(&url).call() {
+                Ok(mut resp) if resp.status().as_u16() == 200 => {
+                    let text = resp.body_mut().read_to_string().ok()?;
+                    let body: Value = serde_json::from_str(&text).ok()?;
+                    if body.get("status").and_then(Value::as_str) == Some("ok") {
+                        Some(body)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }?;
+            Some((
+                idx,
+                json!({
+                    "label": label,
+                    "url": origin,
+                    "serverId": health.get("serverId").and_then(Value::as_str),
+                    "version": health.get("version").and_then(Value::as_str),
+                }),
+            ))
+        });
+    }
+    let mut found = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(item)) = res {
+            found.push(item);
+        }
+    }
+    found.sort_by_key(|(idx, _)| *idx);
+    found.into_iter().map(|(_, v)| v).collect()
+}
+
+pub(crate) fn handle_async<F, Fut>(host: &HostChannel, name: &str, rt: Handle, f: F)
+where
+    F: Fn(HostCall) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let f = Arc::new(f);
+    host.handle(name, move |call| {
+        let f = Arc::clone(&f);
+        rt.spawn(async move {
+            f(call).await;
+        });
+    });
+}
+
+pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerManager>) {
+    let state = Arc::new(Mutex::new(BridgeState::new()));
+
+    // ---- Authorization cache cleanup (matches authorization-cache-cleanup.ts strict string tickets) ----
+    {
+        let st = Arc::clone(&state);
+        host.handle("authorization.cache.ready", move |call| {
+            let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            let tickets: Vec<String> = guard
+                .store
+                .pending_retirements()
+                .iter()
+                .map(|r| r.ticket.clone())
+                .collect();
+            call.resolve(json!({
+                "owner": guard.cleanup_owner,
+                "tickets": tickets,
+            }));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("authorization.cache.list", move |call| {
+            let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            let tickets: Vec<String> = guard
+                .store
+                .pending_retirements()
+                .iter()
+                .map(|r| r.ticket.clone())
+                .collect();
+            call.resolve(json!(tickets));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("authorization.cache.claim", move |call| {
+            let ticket = call
+                .data()
+                .get("ticket")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.store.claim_retirement(&ticket) {
+                Some((connection_id, authorization_id)) => call.resolve(json!({
+                    "connectionID": connection_id,
+                    "authorizationID": authorization_id,
+                })),
+                None => call.reject("authorization_cache_ticket_not_found"),
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("authorization.cache.ack", move |call| {
+            let ticket = call
+                .data()
+                .get("ticket")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.store.ack_retirement_ticket(&ticket) {
+                Ok(()) => call.resolve(json!(true)),
+                Err(e) => call.reject(e),
+            }
+        });
+    }
+    host.handle("authorization.cache.retry", |call| {
+        call.resolve(json!(true));
+    });
+
+    // ---- Draft storage (dispatched onto blocking pool outside BridgeState lock) ----
+    {
+        let drafts = state.lock().unwrap_or_else(|e| e.into_inner()).drafts.clone();
+        handle_async(host, "draftStorage.read", rt.clone(), move |call| {
+            let drafts = drafts.clone();
+            async move {
+                let key = call
+                    .data()
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let res = tokio::task::spawn_blocking(move || drafts.read(&key))
+                    .await
+                    .ok()
+                    .flatten();
+                match res {
+                    Some(val) => call.resolve(Value::String(val)),
+                    None => call.resolve(Value::Null),
+                }
+            }
+        });
+    }
+    {
+        let drafts = state.lock().unwrap_or_else(|e| e.into_inner()).drafts.clone();
+        handle_async(host, "draftStorage.write", rt.clone(), move |call| {
+            let drafts = drafts.clone();
+            async move {
+                let data = call.data().clone();
+                let key = data
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let val = data.get("value").and_then(Value::as_str).map(str::to_owned);
+                match tokio::task::spawn_blocking(move || drafts.write(&key, val.as_deref())).await
+                {
+                    Ok(Ok(())) => call.resolve(json!(true)),
+                    Ok(Err(e)) => call.reject(e),
+                    Err(e) => call.reject(format!("draft_write_join: {e}")),
+                }
+            }
+        });
+    }
+
+    // ---- Connection management ----
+    {
+        let st = Arc::clone(&state);
+        host.handle("connection.list", move |call| {
+            let guard = st.lock().unwrap();
+            call.resolve(guard.store.snapshot());
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("connection.editor", move |call| {
+            let id = call.data().get("id").and_then(Value::as_str).unwrap_or("");
+            let guard = st.lock().unwrap();
+            match guard.store.editor(id) {
+                Ok(v) => call.resolve(v),
+                Err(e) => call.reject(e),
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "connection.rename", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let data = call.data().clone();
+                let id = data.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let label = data.get("label").and_then(Value::as_str).unwrap_or("").to_owned();
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.store.rename(&id, &label).map(|()| guard.store.snapshot())
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok(snap) => call.resolve(snap),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "connection.edit", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let data = call.data().clone();
+                let id = data.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let label = data.get("label").and_then(Value::as_str).map(str::to_owned);
+                let url = data.get("url").and_then(Value::as_str).map(str::to_owned);
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .store
+                        .edit(&id, label.as_deref(), url.as_deref())
+                        .map(|()| guard.store.snapshot())
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok(snap) => call.resolve(snap),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "connection.select", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.store.select(&id) {
+                        Ok(changed) => {
+                            let old = if changed { guard.stop_all_streams() } else { Vec::new() };
+                            Ok((guard.store.snapshot(), old))
+                        }
+                        Err(e) => Err(e),
+                    }
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok((snap, old)) => {
+                        if !old.is_empty() {
+                            close_tunnels(&rt_clone, old);
+                        }
+                        call.resolve(snap);
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "connection.disconnect", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let old = guard.stop_all_streams();
+                    guard.store.unselect().map(|()| (guard.store.snapshot(), old))
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok((snap, old)) => {
+                        if !old.is_empty() {
+                            close_tunnels(&rt_clone, old);
+                        }
+                        call.resolve(snap);
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "connection.remove", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.store.remove(&id) {
+                        Ok(was_selected) => {
+                            let old = if was_selected { guard.stop_all_streams() } else { Vec::new() };
+                            Ok((guard.store.snapshot(), old))
+                        }
+                        Err(e) => Err(e),
+                    }
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok((snap, old)) => {
+                        if !old.is_empty() {
+                            close_tunnels(&rt_clone, old);
+                        }
+                        call.resolve(snap);
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "connection.connect", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let editing_id = args.get("id").and_then(Value::as_str).map(str::to_owned);
+                let pairing = args
+                    .get("pairingLink")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                let mut label = args
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                let mut token = args
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let url_str: String;
+                let mut relay_cfg: Option<RelayConfiguration> = None;
+                let mut pairing_tunnel: Option<RelayTunnel> = None;
+
+                if !pairing.is_empty() {
+                    let parsed = match Url::parse(&pairing) {
+                        Ok(u) if u.scheme() == "yuri" && u.host_str() == Some("connect") => u,
+                        _ => {
+                            call.reject("invalid_pairing");
+                            return;
+                        }
+                    };
+                    let mut p_val = None;
+                    for (k, v) in parsed.query_pairs() {
+                        if k == "p" {
+                            p_val = Some(v.into_owned());
+                        }
+                    }
+                    let Some(encoded) = p_val else {
+                        call.reject("invalid_pairing");
+                        return;
+                    };
+                    let Ok(raw_bytes) = URL_SAFE_NO_PAD.decode(encoded.trim_end_matches('='))
+                    else {
+                        call.reject("invalid_pairing");
+                        return;
+                    };
+                    let Ok(payload) = serde_json::from_slice::<Value>(&raw_bytes) else {
+                        call.reject("invalid_pairing");
+                        return;
+                    };
+                    let Some(candidates) = payload.get("candidates").and_then(Value::as_array)
+                    else {
+                        call.reject("invalid_pairing");
+                        return;
+                    };
+                    let pairing_id = payload
+                        .get("pairingId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let secret = payload.get("secret").and_then(Value::as_str).unwrap_or("");
+                    if pairing_id.is_empty() || secret.is_empty() {
+                        call.reject("invalid_pairing");
+                        return;
+                    }
+
+                    // Try direct candidates first, then relay
+                    let mut ordered = candidates.clone();
+                    ordered.sort_by_key(|c| {
+                        let is_relay = c.get("type").and_then(Value::as_str) == Some("relay");
+                        let prio = c.get("priority").and_then(Value::as_i64).unwrap_or(100);
+                        (if is_relay { 1 } else { 0 }, prio)
+                    });
+
+                    let mut chosen: Option<(SavedConnection, Option<RelayTunnel>)> = None;
+                    for cand in ordered {
+                        let ctype = cand.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ctype == "relay" {
+                            let Some(rurl) = cand.get("relayUrl").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let Some(sid) = cand.get("serverId").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let Ok(jwk) = serde_json::from_value::<HashMap<String, String>>(
+                                cand.get("hostEncPubJwk").cloned().unwrap_or(Value::Null),
+                            ) else {
+                                continue;
+                            };
+                            let Ok(canon) = RelayConfiguration::canonical_address(rurl) else {
+                                continue;
+                            };
+                            let cfg = RelayConfiguration {
+                                relay_url: canon,
+                                server_id: sid.to_owned(),
+                                host_enc_pub_jwk: jwk,
+                            };
+                            let tunnel = RelayTunnel::new(cfg.clone());
+                            let tmp = SavedConnection {
+                                id: String::new(),
+                                label: String::new(),
+                                url: "https://relay.invalid".to_owned(),
+                                token: String::new(),
+                                last_used_at: 0.0,
+                                relay: Some(cfg),
+                                editor_version: None,
+                                authorization_id: None,
+                                transport_id: None,
+                            };
+                            if let Ok((st_code, _, _)) = perform_http(
+                                &tmp,
+                                Some(tunnel.clone()),
+                                "/health",
+                                "GET",
+                                None,
+                                HashMap::new(),
+                                8,
+                            )
+                            .await
+                                && (st_code == 200 || st_code == 403)
+                            {
+                                chosen = Some((tmp, Some(tunnel)));
+                                break;
+                            }
+                            tunnel.close().await;
+                        } else if ctype == "lan" || ctype == "tunnel" {
+                            let Some(addr) = cand.get("url").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let Ok(origin) = canonical_origin(addr) else {
+                                continue;
+                            };
+                            let tmp = SavedConnection {
+                                id: String::new(),
+                                label: String::new(),
+                                url: origin,
+                                token: String::new(),
+                                last_used_at: 0.0,
+                                relay: None,
+                                editor_version: None,
+                                authorization_id: None,
+                                transport_id: None,
+                            };
+                            if let Ok((200, _, _)) =
+                                perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 5)
+                                    .await
+                            {
+                                chosen = Some((tmp, None));
+                                break;
+                            }
+                        }
+                    }
+
+                    let Some((tmp, tunnel)) = chosen else {
+                        call.reject("pairing_unreachable");
+                        return;
+                    };
+                    url_str = tmp.url.clone();
+                    relay_cfg = tmp.relay.clone();
+                    pairing_tunnel = tunnel;
+
+                    let redeem_body = json!({
+                        "pairingId": pairing_id,
+                        "secret": secret,
+                        "clientKind": "desktop",
+                        "clientLabel": format!("Yuri Native {}", platform_name()),
+                        "deviceName": format!("Yuri Native {}", platform_name()),
+                        "devicePlatform": platform_name(),
+                        "dedupeKey": format!("yuri-nsh-desktop-{}", platform_name()),
+                        "appVersion": "0.1.0",
+                    });
+                    match perform_http(
+                        &tmp,
+                        pairing_tunnel.clone(),
+                        "/api/client-auth/pairing/redeem",
+                        "POST",
+                        Some(&redeem_body),
+                        HashMap::new(),
+                        15,
+                    )
+                    .await
+                    {
+                        Ok((410, _, _)) => {
+                            if let Some(t) = pairing_tunnel {
+                                t.close().await;
+                            }
+                            call.reject("pairing_expired");
+                            return;
+                        }
+                        Ok((200, ct, bytes)) => {
+                            let body = decode_response_body(&ct, &bytes);
+                            let Some(cred) = body.get("clientToken").and_then(Value::as_str) else {
+                                call.reject("pairing_failed");
+                                return;
+                            };
+                            token = cred.to_owned();
+                            if label.is_empty() {
+                                label = payload
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| {
+                                        body.get("server")
+                                            .and_then(|s| s.get("label"))
+                                            .and_then(Value::as_str)
+                                    })
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_owned();
+                            }
+                        }
+                        _ => {
+                            if let Some(t) = pairing_tunnel {
+                                t.close().await;
+                            }
+                            call.reject("pairing_failed");
+                            return;
+                        }
+                    }
+                } else {
+                    let raw_url = args.get("url").and_then(Value::as_str).unwrap_or("");
+                    match canonical_origin(raw_url) {
+                        Ok(o) => url_str = o,
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                    if let Some(password) = args
+                        .get("password")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.is_empty())
+                    {
+                        let tmp = SavedConnection {
+                            id: String::new(),
+                            label: String::new(),
+                            url: url_str.clone(),
+                            token: String::new(),
+                            last_used_at: 0.0,
+                            relay: None,
+                            editor_version: None,
+                            authorization_id: None,
+                            transport_id: None,
+                        };
+                        let login_body = json!({
+                            "password": password,
+                            "issueClientToken": true,
+                            "trustDevice": true,
+                            "clientKind": "desktop",
+                            "clientLabel": format!("Yuri Native {}", platform_name()),
+                            "devicePlatform": platform_name(),
+                            "dedupeKey": format!("yuri-nsh-desktop-{}", platform_name()),
+                            "appVersion": "0.1.0",
+                        });
+                        match perform_http(
+                            &tmp,
+                            None,
+                            "/auth/session",
+                            "POST",
+                            Some(&login_body),
+                            HashMap::new(),
+                            15,
+                        )
+                        .await
+                        {
+                            Ok((200, ct, bytes)) => {
+                                let body = decode_response_body(&ct, &bytes);
+                                if let Some(cred) = body.get("clientToken").and_then(Value::as_str)
+                                {
+                                    token = cred.to_owned();
+                                } else {
+                                    call.reject("unlock_failed");
+                                    return;
+                                }
+                            }
+                            _ => {
+                                call.reject("unlock_failed");
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                let verify_conn = SavedConnection {
+                    id: String::new(),
+                    label: label.clone(),
+                    url: url_str.clone(),
+                    token: token.clone(),
+                    last_used_at: 0.0,
+                    relay: relay_cfg.clone(),
+                    editor_version: None,
+                    authorization_id: None,
+                    transport_id: None,
+                };
+                match perform_http(
+                    &verify_conn,
+                    pairing_tunnel.clone(),
+                    "/api/config/settings",
+                    "GET",
+                    None,
+                    HashMap::new(),
+                    15,
+                )
+                .await
+                {
+                    Ok((401 | 403, _, _)) => {
+                        if let Some(t) = pairing_tunnel {
+                            t.close().await;
+                        }
+                        call.reject("auth_required");
+                        return;
+                    }
+                    Ok((200, _, _)) => {}
+                    _ => {
+                        if let Some(t) = pairing_tunnel {
+                            t.close().await;
+                        }
+                        call.reject("host_unavailable");
+                        return;
+                    }
+                }
+
+                if let Some(t) = pairing_tunnel {
+                    t.close().await;
+                }
+
+                let old_tunnels = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let res = if let Some(eid) = editing_id {
+                        guard.store.replace(&eid, url_str, token, label, relay_cfg)
+                    } else {
+                        guard
+                            .store
+                            .save(url_str, token, label, relay_cfg)
+                            .map(|_| ())
+                    };
+                    match res {
+                        Ok(()) => {
+                            let old = guard.stop_all_streams();
+                            let mut snap = guard.store.snapshot();
+                            if let Some(obj) = snap.as_object_mut() {
+                                obj.insert("runtimeInvalidated".into(), json!(true));
+                            }
+                            call.resolve(snap);
+                            old
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            Vec::new()
+                        }
+                    }
+                };
+                for t in old_tunnels {
+                    t.close().await;
+                }
+            }
+        });
+    }
+
+    // ---- Runtime HTTP requests ----
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "runtime.request", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+                let method = args
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("GET")
+                    .to_ascii_uppercase();
+                let expected = args.get("expectedHost");
+                let body = args.get("body");
+                let raw = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
+
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.store.verify_scope(expected, method != "GET" || raw) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+
+                if raw {
+                    let mut extra = HashMap::new();
+                    if let Some(hdrs) = args.get("headers").and_then(Value::as_object) {
+                        for (k, v) in hdrs {
+                            if let Some(s) = v.as_str() {
+                                let name = k.to_ascii_lowercase();
+                                if matches!(
+                                    name.as_str(),
+                                    "accept"
+                                        | "content-type"
+                                        | "x-opencode-directory"
+                                        | "x-opencode-workspace"
+                                        | "x-yuri-gui-revision"
+                                ) && !s.contains('\r')
+                                    && !s.contains('\n')
+                                    && !s.contains('\0')
+                                {
+                                    extra.insert(name, s.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    let body_bytes = if let Some(text) = args.get("bodyText").and_then(Value::as_str)
+                    {
+                        Some(text.as_bytes().to_vec())
+                    } else if let Some(b) = body {
+                        extra
+                            .entry("content-type".into())
+                            .or_insert_with(|| "application/json".into());
+                        serde_json::to_vec(b).ok()
+                    } else {
+                        None
+                    };
+                    match perform_http_raw(&conn, tunnel, path, &method, body_bytes, extra, 60)
+                        .await
+                    {
+                        Ok((status, ct, resp_headers, bytes)) => {
+                            let mut allowed_headers = serde_json::Map::new();
+                            for key in [
+                                "x-yuri-file-exists",
+                                "x-yuri-gui-revision",
+                                "x-yuri-gui-code",
+                            ] {
+                                if let Some(val) = resp_headers.get(key) {
+                                    allowed_headers.insert(key.into(), Value::String(val.clone()));
+                                }
+                            }
+                            let clean_mime = ct.replace(['\r', '\n', '\0'], "");
+                            call.resolve(json!({
+                                "status": status,
+                                "mime": if clean_mime.is_empty() { "application/octet-stream" } else { clean_mime.as_str() },
+                                "base64": STANDARD.encode(&bytes),
+                                "headers": allowed_headers,
+                            }));
+                        }
+                        Err(e) => call.reject(e),
+                    }
+                    return;
+                }
+
+                match perform_http(&conn, tunnel, path, &method, body, HashMap::new(), 60).await {
+                    Ok((status, ct, bytes)) => {
+                        let decoded = decode_response_body(&ct, &bytes);
+                        call.resolve(json!({ "status": status, "body": decoded }));
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+
+    // ---- Remote Hub proxy requests ----
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "runtime.remoteRequest", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+                let method = args
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("GET")
+                    .to_ascii_uppercase();
+                let expected = args.get("expectedHost");
+                let body = args.get("body");
+                let Some(remote_target) = args.get("remoteTarget") else {
+                    call.reject("invalid_remote_target");
+                    return;
+                };
+                let host_id = remote_target
+                    .get("hostId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let instance_id = remote_target
+                    .get("instanceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if host_id.is_empty() || instance_id.is_empty() {
+                    call.reject("invalid_remote_target");
+                    return;
+                }
+                let proxied_path = format!(
+                    "/api/hosts/{}{}",
+                    percent_encoding::utf8_percent_encode(
+                        host_id,
+                        percent_encoding::NON_ALPHANUMERIC
+                    ),
+                    path
+                );
+                let mut extra = HashMap::new();
+                extra.insert("x-yuri-target-instance".into(), instance_id.to_owned());
+                if let Some(sg) = remote_target
+                    .get("scopeGeneration")
+                    .and_then(Value::as_str)
+                {
+                    extra.insert("x-yuri-target-scope-generation".into(), sg.to_owned());
+                }
+
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap();
+                    match guard.store.verify_scope(expected, true) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+
+                match perform_http(&conn, tunnel, &proxied_path, &method, body, extra, 60).await {
+                    Ok((status, ct, bytes)) => {
+                        let decoded = decode_response_body(&ct, &bytes);
+                        call.resolve(json!({ "status": status, "body": decoded }));
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+
+    // ---- Event streams ----
+    {
+        let st = Arc::clone(&state);
+        let host_clone = host.clone();
+        let rt_clone = rt.clone();
+        host.handle("runtime.stream", move |call| {
+            let args = call.data().clone();
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let key = args
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let expected = args.get("expectedHost").cloned().unwrap_or(Value::Null);
+            let owner_id = args
+                .get("ownerID")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            let conn = match guard.store.verify_scope(Some(&expected), true) {
+                Ok(c) => c,
+                Err(e) => {
+                    call.reject(e);
+                    return;
+                }
+            };
+            let host_id = Some(conn.id.clone());
+            let tunnel = conn.relay.as_ref().map(|r| guard.tunnel_for(r));
+            if let Some(old) = guard.streams.remove(&key) {
+                old.handle.abort();
+            }
+            let handle = spawn_event_stream(
+                rt_clone.clone(),
+                host_clone.clone(),
+                conn,
+                tunnel,
+                path,
+                key.clone(),
+                expected,
+                owner_id.clone(),
+            );
+            guard.streams.insert(
+                key,
+                ActiveStream {
+                    owner_id,
+                    host_id,
+                    handle,
+                },
+            );
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("runtime.stop", move |call| {
+            let args = call.data().clone();
+            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+            let req_owner = args.get("ownerID").and_then(Value::as_str);
+            let req_host = args
+                .get("expectedHost")
+                .and_then(|v| v.get("hostID"))
+                .and_then(Value::as_str);
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            let should_remove = guard.streams.get(key).is_some_and(|active| {
+                let owner_ok = match (req_owner, active.owner_id.as_deref()) {
+                    (Some(ro), Some(ao)) => ro == ao,
+                    _ => true,
+                };
+                let host_ok = match (req_host, active.host_id.as_deref()) {
+                    (Some(rh), Some(ah)) => rh == ah,
+                    _ => true,
+                };
+                owner_ok && host_ok
+            });
+            if should_remove && let Some(old) = guard.streams.remove(key) {
+                old.handle.abort();
+            }
+            call.resolve(json!(true));
+        });
+    }
+
+    // ---- Attachments ----
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "runtime.pickAttachment", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let kind = call
+                    .data()
+                    .get("kind")
+                    .or_else(|| call.data().get("mode"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("files");
+                let images_only = kind == "images" || kind == "photo";
+                let paths = tokio::task::spawn_blocking(move || pick_local_files(images_only))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+
+                let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                let mut picked = Vec::new();
+                for path in paths {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    let mime = guess_mime(&path).to_owned();
+                    let id = random_uuid();
+                    let uri = format!("local-attachment:{id}");
+                    guard.staged_attachments.insert(uri.clone(), path);
+                    picked.push(json!({
+                        "uri": uri,
+                        "name": name,
+                        "mime": mime,
+                    }));
+                }
+                if picked.is_empty() {
+                    call.resolve(Value::Null);
+                } else {
+                    call.resolve(Value::Array(picked));
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(
+            host,
+            "runtime.uploadStagedAttachment",
+            rt.clone(),
+            move |call| {
+                let st = Arc::clone(&st);
+                async move {
+                    let args = call.data().clone();
+                    let uri = args.get("uri").and_then(Value::as_str).unwrap_or("");
+                    let expected = args.get("expectedHost");
+                    let (conn, tunnel, path) = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(p) = guard.staged_attachments.get(uri).cloned() else {
+                            call.reject("staged_attachment_not_found");
+                            return;
+                        };
+                        match guard.store.verify_scope(expected, true) {
+                            Ok(c) => {
+                                let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                                (c, t, p)
+                            }
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        }
+                    };
+                    let read_path = path.clone();
+                    let bytes = match tokio::task::spawn_blocking(move || {
+                        let meta = std::fs::metadata(&read_path).map_err(|_| "attachment_read_failed")?;
+                        if meta.len() > 32 * 1024 * 1024 {
+                            return Err("attachment_too_large");
+                        }
+                        std::fs::read(&read_path).map_err(|_| "attachment_read_failed")
+                    })
+                    .await
+                    {
+                        Ok(Ok(b)) => b,
+                        Ok(Err(e)) => {
+                            call.reject(e);
+                            return;
+                        }
+                        Err(_) => {
+                            call.reject("attachment_read_failed");
+                            return;
+                        }
+                    };
+                    let attachment_id = uri
+                        .strip_prefix("local-attachment:")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(random_uuid);
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("attachment");
+                    let mime = guess_mime(&path);
+                    let mut extra = HashMap::new();
+                    extra.insert("content-type".into(), mime.to_owned());
+                    extra.insert("x-yuri-filename".into(), name.to_owned());
+                    match perform_http_bytes(
+                        &conn,
+                        tunnel,
+                        &format!("/api/fs/prompt-attachments/{attachment_id}"),
+                        "PUT",
+                        Some(bytes),
+                        extra,
+                        60,
+                    )
+                    .await
+                    {
+                        Ok((status, ct, resp_bytes)) if status < 300 => {
+                            call.resolve(decode_response_body(&ct, &resp_bytes));
+                        }
+                        _ => call.reject("attachment_upload_failed"),
+                    }
+                }
+            },
+        );
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("runtime.discardStagedAttachment", move |call| {
+            let uri = call
+                .data()
+                .get("uri")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            st.lock().unwrap_or_else(|e| e.into_inner()).staged_attachments.remove(uri);
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "runtime.previewStagedAttachment", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let uri = call
+                    .data()
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let path = st
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .staged_attachments
+                    .get(&uri)
+                    .cloned();
+                let Some(path) = path else {
+                    call.resolve(Value::Null);
+                    return;
+                };
+                let data_uri = tokio::task::spawn_blocking(move || {
+                    let meta = std::fs::metadata(&path).ok()?;
+                    if meta.len() > 8 * 1024 * 1024 {
+                        return None;
+                    }
+                    let bytes = std::fs::read(&path).ok()?;
+                    let mime = guess_mime(&path);
+                    Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+                })
+                .await
+                .ok()
+                .flatten();
+                match data_uri {
+                    Some(s) => call.resolve(Value::String(s)),
+                    None => call.resolve(Value::Null),
+                }
+            }
+        });
+    }
+    for noop in [
+        "runtime.cancelAttachment",
+        "runtime.reconcileAttachment",
+        "runtime.acknowledgeAttachment",
+    ] {
+        host.handle(noop, |call| call.resolve(json!(true)));
+    }
+    host.handle("runtime.pendingAttachments", |call| {
+        call.resolve(json!([]));
+    });
+
+    // ---- Resources ----
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "resources.read", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let source = args.get("source").and_then(Value::as_object);
+                let source_kind = source
+                    .and_then(|s| s.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let route = if source_kind == "projectIcon" {
+                    let pid = source
+                        .and_then(|s| s.get("projectID").or_else(|| s.get("id")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!("/api/projects/{pid}/icon")
+                } else {
+                    args.get("route")
+                        .or_else(|| args.get("path"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                let expected = args.get("expectedHost");
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.store.verify_scope(expected, false) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+                match perform_http(&conn, tunnel, &route, "GET", None, HashMap::new(), 30).await {
+                    Ok((status, ct, bytes)) => {
+                        if source_kind == "projectIcon" && status == 200 {
+                            let mime = if ct.is_empty() { "image/png" } else { ct.as_str() };
+                            let encoded = STANDARD.encode(&bytes);
+                            call.resolve(Value::String(format!("data:{mime};base64,{encoded}")));
+                        } else {
+                            let size = bytes.len();
+                            let b64 = STANDARD.encode(&bytes);
+                            let text_val = if ct.to_ascii_lowercase().starts_with("text/")
+                                || ct.to_ascii_lowercase().contains("json")
+                            {
+                                String::from_utf8(bytes).ok()
+                            } else {
+                                None
+                            };
+                            call.resolve(json!({
+                                "status": status,
+                                "mime": ct,
+                                "base64": b64,
+                                "text": text_val,
+                                "size": size,
+                            }));
+                        }
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    for noop in [
+        "resources.present",
+        "resources.release",
+        "resources.cancel",
+        "resources.close",
+        "resources.web.present",
+        "resources.web.close",
+        "plugins.preview.present",
+        "plugins.preview.close",
+        "plugins.preview.sheetClosed",
+    ] {
+        host.handle(noop, |call| call.resolve(json!(true)));
+    }
+
+    // ---- Lazy Loopback GUI Plugin Asset & Storage Server ----
+    {
+        let st = Arc::clone(&state);
+        let rt_handle = rt.clone();
+        handle_async(host, "plugins.gui.serverInfo", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let rt_handle = rt_handle.clone();
+            async move {
+                match crate::gui_plugin_server::ensure_started(st, rt_handle).await {
+                    Ok(info) => call.resolve(json!({
+                        "ready": true,
+                        "origin": info.origin,
+                        "entryUrl": info.entry_url,
+                        "port": info.port,
+                    })),
+                    Err(reason) => call.resolve(json!({
+                        "ready": false,
+                        "reason": reason,
+                    })),
+                }
+            }
+        });
+    }
+
+    // ---- Terminal PTY bridge ----
+    host.handle("terminal.capabilities", |call| {
+        call.resolve(json!({
+            "scope": "native-opaque",
+            "wsVersion": 2,
+            "durableMetadata": true,
+            "actionDiscovery": false,
+            "nativeTerminal": true,
+        }));
+    });
+    {
+        let drafts = state.lock().unwrap_or_else(|e| e.into_inner()).drafts.clone();
+        handle_async(host, "terminal.catalog.read", rt.clone(), move |call| {
+            let drafts = drafts.clone();
+            async move {
+                let key = format!(
+                    "terminal-catalog:{}",
+                    call.data()
+                        .get("expectedHost")
+                        .and_then(|v| v.get("hostID"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("default")
+                );
+                let val = tokio::task::spawn_blocking(move || {
+                    drafts
+                        .read(&key)
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .unwrap_or_else(|| json!({ "directories": {} }))
+                })
+                .await
+                .unwrap_or_else(|_| json!({ "directories": {} }));
+                call.resolve(val);
+            }
+        });
+    }
+    {
+        let drafts = state.lock().unwrap_or_else(|e| e.into_inner()).drafts.clone();
+        handle_async(host, "terminal.catalog.write", rt.clone(), move |call| {
+            let drafts = drafts.clone();
+            async move {
+                let data = call.data().clone();
+                let key = format!(
+                    "terminal-catalog:{}",
+                    data.get("expectedHost")
+                        .and_then(|v| v.get("hostID"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("default")
+                );
+                let catalog = data.get("catalog").cloned().unwrap_or(Value::Null);
+                let serialized = serde_json::to_string(&catalog).unwrap_or_default();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = drafts.write(&key, Some(&serialized));
+                })
+                .await;
+                call.resolve(json!(true));
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "terminal.create", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let expected = args.get("expectedHost");
+                let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or(".");
+                let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(80);
+                let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(24);
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap();
+                    match guard.store.verify_scope(expected, true) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+                let body = json!({ "cwd": cwd, "cols": cols, "rows": rows });
+                match perform_http(
+                    &conn,
+                    tunnel,
+                    "/api/terminal/create",
+                    "POST",
+                    Some(&body),
+                    HashMap::new(),
+                    15,
+                )
+                .await
+                {
+                    Ok((status, ct, bytes)) if status < 300 => {
+                        call.resolve(decode_response_body(&ct, &bytes));
+                    }
+                    Ok((status, _, _)) => call.reject(format!("terminal_create_http_{status}")),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        let host_clone = host.clone();
+        handle_async(host, "terminal.attach", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let host_clone = host_clone.clone();
+            async move {
+                let args = call.data().clone();
+                let expected = args.get("expectedHost").cloned().unwrap_or(Value::Null);
+                let session_id = args
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if session_id.is_empty() {
+                    call.reject("missing_session_id");
+                    return;
+                }
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap();
+                    match guard.store.verify_scope(Some(&expected), true) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+
+                // Mint scoped WS token if authenticated (real server route: POST /auth/url-token)
+                let url_token = if !conn.token.is_empty() {
+                    perform_http(
+                        &conn,
+                        tunnel.clone(),
+                        "/auth/url-token",
+                        "POST",
+                        Some(&json!({ "scope": "terminal" })),
+                        HashMap::new(),
+                        10,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|(s, ct, b)| {
+                        if s == 200 {
+                            decode_response_body(&ct, &b)
+                                .get("token")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
+
+                match open_terminal_socket(
+                    host_clone,
+                    conn,
+                    tunnel,
+                    session_id.clone(),
+                    expected,
+                    url_token,
+                )
+                .await
+                {
+                    Ok(session) => {
+                        st.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .terminals
+                            .insert(session_id, session);
+                        call.resolve(json!(true));
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "terminal.input", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let sid = args
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let data = args
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let expected = args.get("expectedHost").cloned();
+                let req_host = expected
+                    .as_ref()
+                    .and_then(|v| v.get("hostID"))
+                    .and_then(Value::as_str);
+
+                let fallback = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(term) = guard.terminals.get(&sid) {
+                        let host_ok = req_host.is_none_or(|h| h == term.expected_host_id);
+                        if host_ok && term.tx.send(data.clone()).is_ok() {
+                            None
+                        } else {
+                            guard
+                                .store
+                                .verify_scope(expected.as_ref(), false)
+                                .ok()
+                                .map(|c| {
+                                    let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                                    (c, t)
+                                })
+                        }
+                    } else {
+                        guard
+                            .store
+                            .verify_scope(expected.as_ref(), false)
+                            .ok()
+                            .map(|c| {
+                                let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                                (c, t)
+                            })
+                    }
+                };
+
+                if let Some((conn, tunnel)) = fallback
+                    && !sid.is_empty()
+                    && !data.is_empty()
+                {
+                    let body = json!({ "data": data });
+                    let _ = perform_http(
+                        &conn,
+                        tunnel,
+                        &format!("/api/terminal/{sid}/input"),
+                        "POST",
+                        Some(&body),
+                        HashMap::new(),
+                        10,
+                    )
+                    .await;
+                }
+                call.resolve(json!(true));
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "terminal.resize", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let sid = args
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(80);
+                let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(24);
+                let expected = args.get("expectedHost");
+                if sid.is_empty() {
+                    call.resolve(json!(true));
+                    return;
+                }
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.store.verify_scope(expected, false) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(_) => {
+                            call.resolve(json!(true));
+                            return;
+                        }
+                    }
+                };
+                let body = json!({ "cols": cols, "rows": rows });
+                let _ = perform_http(
+                    &conn,
+                    tunnel,
+                    &format!("/api/terminal/{sid}/resize"),
+                    "POST",
+                    Some(&body),
+                    HashMap::new(),
+                    10,
+                )
+                .await;
+                call.resolve(json!(true));
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("terminal.detach", move |call| {
+            let sid = call
+                .data()
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            st.lock().unwrap().terminals.remove(sid);
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "terminal.close", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let sid = args
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let expected = args.get("expectedHost");
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap();
+                    guard.terminals.remove(sid);
+                    match guard.store.verify_scope(expected, false) {
+                        Ok(c) => {
+                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            (c, t)
+                        }
+                        Err(_) => {
+                            call.resolve(json!(true));
+                            return;
+                        }
+                    }
+                };
+                let _ = perform_http(
+                    &conn,
+                    tunnel,
+                    &format!("/api/terminal/{sid}"),
+                    "DELETE",
+                    None,
+                    HashMap::new(),
+                    10,
+                )
+                .await;
+                call.resolve(json!(true));
+            }
+        });
+    }
+    for noop in [
+        "terminal.forceKill",
+        "terminal.restore",
+        "terminal.probe",
+        "terminal.discovery.file",
+        "terminal.discovery.port",
+        "terminal.preview.open",
+        "terminal.preview.render",
+        "terminal.preview.finish",
+    ] {
+        host.handle(noop, |call| call.resolve(Value::Null));
+    }
+
+    // ---- Appearance, metadata, diagnostics, schedule, notifications, camera, speech ----
+    {
+        let appearance_rev = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let rev_reset = Arc::clone(&appearance_rev);
+        host.handle("appearance.reset", move |call| {
+            let next = rev_reset.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            call.resolve(json!({ "revision": next }));
+        });
+        host.handle("appearance.apply", move |call| {
+            let payload = {
+                let fonts = call.data().get("fonts").and_then(Value::as_object);
+                let ui_font = fonts
+                    .and_then(|f| f.get("ui"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("system-ui");
+                let mono_font = fonts
+                    .and_then(|f| f.get("mono"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("monospace");
+                let assistant_light = fonts
+                    .and_then(|f| f.get("assistantLight"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(ui_font);
+                let assistant_dark = fonts
+                    .and_then(|f| f.get("assistantDark"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(ui_font);
+                json!({
+                    "uiFontFamily": ui_font,
+                    "monoFontFamily": mono_font,
+                    "assistantFontFamilies": {
+                        "light": assistant_light,
+                        "dark": assistant_dark,
+                    },
+                    "unsupportedFonts": [],
+                })
+            };
+            call.resolve(payload);
+        });
+        host.handle("appearance.fonts.retry", move |call| {
+            let payload = {
+                let host_id = call
+                    .data()
+                    .get("hostID")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let font_rev = call
+                    .data()
+                    .get("fontRevision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                let font_ticket = call
+                    .data()
+                    .get("fontTicket")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    + 1;
+                json!({
+                    "hostID": host_id,
+                    "fontRevision": font_rev,
+                    "fontTicket": font_ticket,
+                    "fontStatus": "ready",
+                    "uiFontFamily": "system-ui",
+                    "monoFontFamily": "monospace",
+                    "assistantFontFamilies": {
+                        "light": "system-ui",
+                        "dark": "system-ui",
+                    },
+                    "unsupportedFonts": [],
+                })
+            };
+            call.resolve(payload);
+        });
+    }
+    host.handle("native.clientMetadata", |call| {
+        call.resolve(json!({
+            "schemaVersion": 1,
+            "version": env!("CARGO_PKG_VERSION"),
+            "build": "1",
+            "updates": {
+                "status": "unsupported",
+            },
+        }));
+    });
+    {
+        let st = Arc::clone(&state);
+        host.handle("native.diagnostics.status", move |call| {
+            let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            call.resolve(json!({
+                "schemaVersion": 2,
+                "mode": "event-recorder",
+                "enabled": guard.diagnostics_enabled,
+            }));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("native.diagnostics.setEnabled", move |call| {
+            let enabled = call
+                .data()
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            guard.diagnostics_enabled = enabled;
+            if !enabled {
+                guard.diagnostics_events.clear();
+            }
+            call.resolve(json!({
+                "schemaVersion": 2,
+                "mode": "event-recorder",
+                "enabled": enabled,
+            }));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("native.diagnostics.append", move |call| {
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.diagnostics_enabled {
+                guard.diagnostics_events.push_back(call.data().clone());
+                if guard.diagnostics_events.len() > 250 {
+                    guard.diagnostics_events.pop_front();
+                }
+            }
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "native.diagnostics.export", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let events: Vec<Value> = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.diagnostics_events.iter().cloned().collect()
+                };
+                let result = tokio::task::spawn_blocking(move || {
+                    let path = app_data_dir().join("diagnostics.json");
+                    let payload = serde_json::to_vec_pretty(&events).unwrap_or_default();
+                    let _ = write_atomic_private(&path, &payload);
+                    path.display().to_string()
+                })
+                .await
+                .unwrap_or_default();
+                call.resolve(json!({ "path": result }));
+            }
+        });
+    }
+
+    handle_async(host, "schedule.dateContext", rt.clone(), |call| async move {
+        let data = call.data().clone();
+        let host_id = data
+            .get("hostID")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let req_tz = data
+            .get("timeZone")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let now = chrono::Local::now();
+        let default_start = now.timestamp_millis();
+        let start_ms = data
+            .get("startMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(default_start);
+        let end_ms = data
+            .get("endMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(start_ms + 366 * 86_400_000);
+        let tz = match req_tz {
+            Some(t) if !t.is_empty() => t,
+            _ => tokio::task::spawn_blocking(local_timezone_name)
+                .await
+                .unwrap_or_else(|_| "UTC".to_owned()),
+        };
+        let offset_secs: i64 = if tz.eq_ignore_ascii_case("UTC") || tz.eq_ignore_ascii_case("Etc/UTC") {
+            0
+        } else {
+            i64::from(now.offset().local_minus_utc())
+        };
+        let shifted_ms = start_ms.saturating_add(offset_secs.saturating_mul(1000));
+        let dt = chrono::DateTime::from_timestamp_millis(shifted_ms)
+            .unwrap_or_else(|| chrono::DateTime::from_timestamp_millis(0).unwrap());
+        let weekday = i64::from(dt.weekday().num_days_from_sunday()) + 1;
+        call.resolve(json!({
+            "schemaVersion": 1,
+            "hostID": host_id,
+            "timeZone": tz,
+            "startMs": start_ms,
+            "endMs": end_ms,
+            "transitions": [{
+                "atMs": start_ms,
+                "offsetSeconds": offset_secs,
+            }],
+            "anchor": {
+                "timestampMs": start_ms,
+                "offsetSeconds": offset_secs,
+                "era": 1,
+                "year": dt.year(),
+                "month": dt.month(),
+                "day": dt.day(),
+                "hour": dt.hour(),
+                "minute": dt.minute(),
+                "second": dt.second(),
+                "weekday": weekday,
+            },
+        }));
+    });
+
+    host.handle("camera.canScan", |call| call.resolve(json!(false)));
+    host.handle("camera.scan", |call| call.reject("camera_unavailable"));
+
+    host.handle("notification.status", |call| {
+        call.resolve(json!({
+            "authorization": "notDetermined",
+            "alert": "unsupported",
+            "sound": "unsupported",
+            "badge": "unsupported",
+            "backgroundPush": false,
+        }));
+    });
+    for name in [
+        "notification.request",
+        "notification.openSettings",
+        "notification.configure",
+        "notification.live",
+        "notification.test",
+        "notification.launch.ack",
+        "liveActivity.command",
+    ] {
+        host.handle(name, |call| call.resolve(json!(true)));
+    }
+    for name in [
+        "notification.launch.peek",
+        "notification.launch.claim",
+        "notification.external.peek",
+        "notification.external.take",
+    ] {
+        host.handle(name, |call| call.resolve(Value::Null));
+    }
+
+    crate::voice::register(host, rt.clone(), Arc::clone(&state));
+
+    for name in [
+        "navigation.anchor",
+        "navigation.back",
+        "navigation.keyboard-handoff",
+        "feedback.layout",
+        "passkey.authorizeManagement",
+        "passkey.register",
+        "passkey.cancel",
+        "passkey.authReset",
+        "remoteDesktop.open",
+        "remoteDesktop.close",
+        "remoteDesktop.input",
+        "remoteDesktop.view",
+        "remoteDesktop.ack",
+    ] {
+        host.handle(name, |call| call.resolve(Value::Null));
+    }
+
+    // ---- Local Node.js Yuri server + OpenCode lifecycle (matches Electron) ----
+    {
+        let mgr = Arc::clone(&local_server);
+        host.handle("desktop.localServer.status", move |call| {
+            call.resolve(mgr.status());
+        });
+    }
+    {
+        let mgr = Arc::clone(&local_server);
+        let st = Arc::clone(&state);
+        handle_async(host, "desktop.localServer.ensure", rt.clone(), move |call| {
+            let mgr = Arc::clone(&mgr);
+            let st = Arc::clone(&st);
+            async move {
+                let force_select = call
+                    .data()
+                    .get("select")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ready = match mgr.ensure_ready(30).await {
+                    Ok(info) => info,
+                    Err(err) => {
+                        call.reject(err);
+                        return;
+                    }
+                };
+
+                // Probe live /health so openCodeReady reflects current state even after server boot.
+                let tmp = SavedConnection {
+                    id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
+                    label: "This Computer".to_owned(),
+                    url: ready.url.clone(),
+                    token: ready.client_token.clone(),
+                    last_used_at: 0.0,
+                    relay: None,
+                    editor_version: None,
+                    authorization_id: None,
+                    transport_id: None,
+                };
+                if let Ok((200, ct, bytes)) =
+                    perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 5).await
+                {
+                    let body = decode_response_body(&ct, &bytes);
+                    let running = body
+                        .get("openCodeRunning")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(ready.open_code_running);
+                    let is_ready = body
+                        .get("isOpenCodeReady")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(ready.open_code_ready);
+                    mgr.update_opencode_health(running, is_ready);
+                }
+
+                let (old_tunnels, result) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard
+                        .store
+                        .upsert_local(ready.url.clone(), ready.client_token.clone(), force_select)
+                    {
+                        Ok(invalidated) => {
+                            let old = if invalidated {
+                                guard.stop_all_streams()
+                            } else {
+                                Vec::new()
+                            };
+                            let mut snap = guard.store.snapshot();
+                            if invalidated && let Some(obj) = snap.as_object_mut() {
+                                obj.insert("runtimeInvalidated".into(), json!(true));
+                            }
+                            (old, Ok(snap))
+                        }
+                        Err(e) => (Vec::new(), Err(e)),
+                    }
+                };
+                for t in old_tunnels {
+                    t.close().await;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        call.resolve(json!({
+                            "status": mgr.status(),
+                            "snapshot": snapshot,
+                        }));
+                    }
+                    Err(err) => call.reject(err),
+                }
+            }
+        });
+    }
+    {
+        let mgr = Arc::clone(&local_server);
+        let st = Arc::clone(&state);
+        handle_async(host, "desktop.localServer.restart", rt.clone(), move |call| {
+            let mgr = Arc::clone(&mgr);
+            let st = Arc::clone(&st);
+            async move {
+                let ready = match mgr.restart().await {
+                    Ok(info) => info,
+                    Err(err) => {
+                        call.reject(err);
+                        return;
+                    }
+                };
+                let (old_tunnels, result) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard
+                        .store
+                        .upsert_local(ready.url.clone(), ready.client_token.clone(), true)
+                    {
+                        Ok(_) => {
+                            let old = guard.stop_all_streams();
+                            let mut snap = guard.store.snapshot();
+                            if let Some(obj) = snap.as_object_mut() {
+                                obj.insert("runtimeInvalidated".into(), json!(true));
+                            }
+                            (old, Ok(snap))
+                        }
+                        Err(e) => (Vec::new(), Err(e)),
+                    }
+                };
+                for t in old_tunnels {
+                    t.close().await;
+                }
+                match result {
+                    Ok(snapshot) => call.resolve(json!({
+                        "status": mgr.status(),
+                        "snapshot": snapshot,
+                    })),
+                    Err(err) => call.reject(err),
+                }
+            }
+        });
+    }
+    {
+        let mgr = Arc::clone(&local_server);
+        handle_async(host, "desktop.localServer.checkOpenCode", rt.clone(), move |call| {
+            let mgr = Arc::clone(&mgr);
+            async move {
+                let Some(ready) = mgr.ready_info() else {
+                    call.resolve(json!({ "openCodeRunning": false, "isOpenCodeReady": false }));
+                    return;
+                };
+                let tmp = SavedConnection {
+                    id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
+                    label: "This Computer".to_owned(),
+                    url: ready.url,
+                    token: ready.client_token,
+                    last_used_at: 0.0,
+                    relay: None,
+                    editor_version: None,
+                    authorization_id: None,
+                    transport_id: None,
+                };
+                match perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 6).await {
+                    Ok((200, ct, bytes)) => {
+                        let body = decode_response_body(&ct, &bytes);
+                        let running = body
+                            .get("openCodeRunning")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let is_ready = body
+                            .get("isOpenCodeReady")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let starting = body
+                            .get("openCodeStarting")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        mgr.update_opencode_health(running, is_ready);
+                        call.resolve(json!({
+                            "openCodeRunning": running,
+                            "isOpenCodeReady": is_ready || running,
+                            "openCodeStarting": starting,
+                        }));
+                    }
+                    _ => call.resolve(json!({ "openCodeRunning": false, "isOpenCodeReady": false })),
+                }
+            }
+        });
+    }
+    {
+        let mgr = Arc::clone(&local_server);
+        handle_async(host, "desktop.localServer.retryOpenCode", rt.clone(), move |call| {
+            let mgr = Arc::clone(&mgr);
+            async move {
+                let Some(ready) = mgr.ready_info() else {
+                    call.resolve(json!({ "openCodeRunning": false, "isOpenCodeReady": false }));
+                    return;
+                };
+                let tmp = SavedConnection {
+                    id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
+                    label: "This Computer".to_owned(),
+                    url: ready.url,
+                    token: ready.client_token,
+                    last_used_at: 0.0,
+                    relay: None,
+                    editor_version: None,
+                    authorization_id: None,
+                    transport_id: None,
+                };
+                let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 15).await;
+                match perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 6).await {
+                    Ok((200, ct, bytes)) => {
+                        let body = decode_response_body(&ct, &bytes);
+                        let running = body
+                            .get("openCodeRunning")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let is_ready = body
+                            .get("isOpenCodeReady")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let starting = body
+                            .get("openCodeStarting")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        mgr.update_opencode_health(running, is_ready);
+                        call.resolve(json!({
+                            "openCodeRunning": running,
+                            "isOpenCodeReady": is_ready || running,
+                            "openCodeStarting": starting,
+                        }));
+                    }
+                    _ => call.resolve(json!({ "openCodeRunning": false, "isOpenCodeReady": false })),
+                }
+            }
+        });
+    }
+    {
+        let mgr = Arc::clone(&local_server);
+        handle_async(host, "desktop.localServer.setOpenCodeBinary", rt.clone(), move |call| {
+            let mgr = Arc::clone(&mgr);
+            async move {
+                let binary = call
+                    .data()
+                    .get("opencodeBinary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                let Some(ready) = mgr.ready_info() else {
+                    call.reject("local_server_not_ready");
+                    return;
+                };
+                let tmp = SavedConnection {
+                    id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
+                    label: "This Computer".to_owned(),
+                    url: ready.url,
+                    token: ready.client_token,
+                    last_used_at: 0.0,
+                    relay: None,
+                    editor_version: None,
+                    authorization_id: None,
+                    transport_id: None,
+                };
+                let settings_body = json!({ "opencodeBinary": binary });
+                if let Err(err) = perform_http(
+                    &tmp,
+                    None,
+                    "/api/config/settings",
+                    "PUT",
+                    Some(&settings_body),
+                    HashMap::new(),
+                    10,
+                )
+                .await
+                {
+                    call.reject(err);
+                    return;
+                }
+                let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 15).await;
+                match perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 6).await {
+                    Ok((200, ct, bytes)) => {
+                        let body = decode_response_body(&ct, &bytes);
+                        let running = body
+                            .get("openCodeRunning")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let is_ready = body
+                            .get("isOpenCodeReady")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let starting = body
+                            .get("openCodeStarting")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        mgr.update_opencode_health(running, is_ready);
+                        call.resolve(json!({
+                            "openCodeRunning": running,
+                            "isOpenCodeReady": is_ready || running,
+                            "openCodeStarting": starting,
+                        }));
+                    }
+                    _ => call.resolve(json!({ "openCodeRunning": false, "isOpenCodeReady": false })),
+                }
+            }
+        });
+    }
+    handle_async(host, "desktop.pickFile", rt.clone(), |call| async move {
+        match tokio::task::spawn_blocking(|| pick_local_files(false)).await {
+            Ok(Ok(paths)) => {
+                let first = paths.into_iter().next().map(|p| p.to_string_lossy().to_string());
+                call.resolve(json!({ "path": first }));
+            }
+            Ok(Err(e)) => call.reject(e),
+            Err(e) => call.reject(format!("pick_file_join: {e}")),
+        }
+    });
+
+    // ---- Desktop-native capabilities (dispatched off host callback thread) ----
+    handle_async(host, "desktop.discoverLocalHost", rt.clone(), |call| async move {
+        let hosts = probe_local_yuri_hosts().await;
+        call.resolve(json!({ "hosts": hosts }));
+    });
+    handle_async(host, "desktop.revealInFolder", rt.clone(), |call| async move {
+        let path = call
+            .data()
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        match tokio::task::spawn_blocking(move || reveal_in_file_manager(&path)).await {
+            Ok(Ok(())) => call.resolve(json!(true)),
+            Ok(Err(e)) => call.reject(e),
+            Err(e) => call.reject(format!("reveal_join: {e}")),
+        }
+    });
+    handle_async(host, "desktop.openInApp", rt.clone(), |call| async move {
+        let data = call.data().clone();
+        let path = data
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let app = data.get("app").and_then(Value::as_str).map(str::to_owned);
+        let app_id = data.get("appId").and_then(Value::as_str).map(str::to_owned);
+        match tokio::task::spawn_blocking(move || {
+            open_in_external_app(&path, app.as_deref(), app_id.as_deref())
+        })
+        .await
+        {
+            Ok(Ok(())) => call.resolve(json!(true)),
+            Ok(Err(e)) => call.reject(e),
+            Err(e) => call.reject(format!("open_app_join: {e}")),
+        }
+    });
+    handle_async(host, "desktop.getInstalledApps", rt.clone(), |call| async move {
+        let data = call.data().clone();
+        let apps: Vec<String> = data
+            .get("apps")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let force = data.get("force").and_then(Value::as_bool).unwrap_or(false);
+        match tokio::task::spawn_blocking(move || get_installed_apps(&apps, force)).await {
+            Ok(resp) => call.resolve(serde_json::to_value(resp).unwrap_or_else(|_| json!({ "apps": [], "hasCache": false, "isCacheStale": false }))),
+            Err(e) => call.reject(format!("installed_apps_join: {e}")),
+        }
+    });
+}

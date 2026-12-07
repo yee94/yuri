@@ -46,7 +46,10 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     const next = createSpeechController({
     owner: `speech-${Date.now()}-${++owners}`, current, call: async (name, body) => {
       if (!['speech.release', 'speech.stop'].includes(name) && !current()) throw new Error('speech_operation_stale');
-      if (name === 'speech.prepare') return retrySpeechSettingsRead(() => native(name, body), () => current() && lifecycle() === 'active');
+      if (name === 'speech.prepare') {
+        const isDesktop = platform.os === 'macos' || platform.os === 'windows';
+        return retrySpeechSettingsRead(() => native(name, body), () => current() && (isDesktop ? lifecycle() !== 'background' : lifecycle() === 'active'));
+      }
       if (name === 'speech.segment') return native(name, body, { timeout: 0 });
       return native(name, body);
     }, changed: value => {
@@ -80,7 +83,8 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
   const subscriptions = ['speech.playing', 'speech.subtitle', 'speech.position', 'speech.invalidated'].map(name => host.on(name, payload => controller?.event(name, payload)));
   let wasActive = false;
   effect(() => {
-    const active = lifecycle() === 'active' && input.current(), status = state().status;
+    const isDesktop = platform.os === 'macos' || platform.os === 'windows';
+    const active = (isDesktop ? lifecycle() !== 'background' : lifecycle() === 'active') && input.current(), status = state().status;
     const entered = active && !wasActive; wasActive = active;
     untracked(() => {
       if (active && (entered || status === 'unloaded')) void controller?.prepare();

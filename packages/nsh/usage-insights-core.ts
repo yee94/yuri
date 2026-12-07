@@ -239,6 +239,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   let disposed = false;
   let requestSeq = 0;
   let backfillTimer: ReturnType<typeof setTimeout> | undefined;
+  let limitsModeTouchedByUser = false;
 
   const usageOwner = createSettingsUsage({
     send: dependencies.send,
@@ -247,7 +248,10 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     defaultsEnabled: false,
     displayClock: true,
     changed: (nextUsage) => {
-      const nextMode = nextUsage.settings?.usageDisplayMode === 'usage' ? 'usage' : state.limitsDisplayMode;
+      const serverMode = nextUsage.settings?.usageDisplayMode;
+      const nextMode = !limitsModeTouchedByUser && (serverMode === 'usage' || serverMode === 'remaining')
+        ? serverMode
+        : state.limitsDisplayMode;
       publish({ usage: nextUsage, limitsDisplayMode: nextMode });
     },
   });
@@ -435,6 +439,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   }
 
   function setLimitsDisplayMode(limitsDisplayMode: 'remaining' | 'usage') {
+    limitsModeTouchedByUser = true;
     if (state.limitsDisplayMode === limitsDisplayMode) return;
     publish({ limitsDisplayMode });
   }

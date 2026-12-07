@@ -1,4 +1,4 @@
-import { colorScheme, Keyboard, token, View } from 'nsh';
+import { colorScheme, Keyboard, platform, token, View } from 'nsh';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { nativeAppearance } from './appearance';
 import { Icon } from './Icon';
@@ -14,7 +14,9 @@ const icons = [
   { key: 'graduation', icon: 'graduation-cap' },
   { key: 'code', icon: 'code' },
 ] as const;
-const paletteButton = 'size-9 rounded-lg items-center justify-center active:bg-accent disabled:opacity-40';
+const paletteButton = () => platform?.desktop === true
+  ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40'
+  : 'size-9 rounded-lg items-center justify-center active:bg-accent disabled:opacity-40';
 
 export function gitIdentityColor(value: string) {
   const mode = colorScheme();
@@ -66,7 +68,7 @@ export function GitIdentityFields(props: IdentityFieldsProps) {
       <If when={props.importing} else={<>
         <SettingsRow label={t('settings.gitIdentities.editor.field.color')} separated layout="stacked">
           <View class="flex-row flex-wrap gap-1">
-            <Each of={colors}>{value => <View testID={`settings-git-color-${value()}`} class={paletteButton} role="button" accessible
+            <Each of={colors}>{value => <View testID={`settings-git-color-${value()}`} class={paletteButton()} role="button" accessible
               accessibilityLabel={t(`settings.github.native.color.${value()}`)} accessibilityState={{ selected: color() === value() }}
               disabled={props.disabled} onPress={() => choose('color', value())}>
               <View style={{
@@ -78,7 +80,7 @@ export function GitIdentityFields(props: IdentityFieldsProps) {
         </SettingsRow>
         <SettingsRow label={t('settings.gitIdentities.editor.field.icon')} separated layout="stacked">
           <View class="flex-row flex-wrap gap-1">
-            <Each of={icons}>{item => <View testID={`settings-git-icon-${item().key}`} class={paletteButton} role="button" accessible
+            <Each of={icons}>{item => <View testID={`settings-git-icon-${item().key}`} class={paletteButton()} role="button" accessible
               accessibilityLabel={t(`settings.github.native.icon.${item().key}`)} accessibilityState={{ selected: icon() === item().key }}
               style={icon() === item().key ? { backgroundColor: token('accent') } : undefined}
               disabled={props.disabled} onPress={() => choose('icon', item().key)}>

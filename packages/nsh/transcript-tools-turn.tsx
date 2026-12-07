@@ -10,6 +10,7 @@ import { nativeTurnErrorPresentation, nativeTurnModelName, type NativeReplyStatu
 import type { NativeBodyRow } from './transcript-body-model';
 import { language, t } from './i18n';
 import { androidMotionInFlight } from './glass-surface';
+import { NativeShimmerText } from './text-motion';
 import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_MS, STATUS_FADE_IN_MS, STATUS_FADE_OUT_MS } from '../ui/src/components/chat/lib/assistantStatusLabel';
 import { formatDuration } from '../ui/src/lib/formatDuration';
 
@@ -66,14 +67,37 @@ const replyOrbSize = 12;
 const replyOrbDot = 3.5 * replyOrbSize / 28;
 const replyOrbRadius = 10.5 * replyOrbSize / 28;
 
-function NativeReplyOrb() {
+function NativeReplyOrb(props: { current?: () => boolean }) {
+  const motion = createMotion();
+  effect(() => {
+    const active = (props.current?.() ?? true) && !reduceMotion() && !androidMotionInFlight();
+    if (active) {
+      void motion.play(
+        {
+          keyframes: [
+            { offset: 0, rotate: 0, scale: 1 },
+            { offset: 0.25, rotate: 90, scale: 0.92 },
+            { offset: 0.5, rotate: 180, scale: 1 },
+            { offset: 0.75, rotate: 270, scale: 0.92 },
+            { offset: 1, rotate: 360, scale: 1 },
+          ],
+        },
+        { duration: 4800, easing: 'linear', iterations: 'infinite' },
+      );
+    } else {
+      motion.reset();
+    }
+  });
+  cleanup(() => motion.stop());
   return <View testID="session-reply-orb" style={{ width: replyOrbSize, height: replyOrbSize }} accessible={false} accessibilityElementsHidden>
-    <Each of={[0, 1, 2, 3, 4, 5, 6, 7]}>{index => {
-      const angle = index() * Math.PI / 4 - Math.PI / 2;
-      const center = (replyOrbSize - replyOrbDot) / 2;
-      return <View style={{ position: 'absolute', left: center + Math.cos(angle) * replyOrbRadius, top: center + Math.sin(angle) * replyOrbRadius,
-        width: replyOrbDot, height: replyOrbDot, borderRadius: replyOrbDot / 2, backgroundColor: token('muted-foreground') }} />;
-    }}</Each>
+    <View style={{ width: replyOrbSize, height: replyOrbSize, ...motion.style }}>
+      <Each of={[0, 1, 2, 3, 4, 5, 6, 7]}>{index => {
+        const angle = index() * Math.PI / 4 - Math.PI / 2;
+        const center = (replyOrbSize - replyOrbDot) / 2;
+        return <View style={{ position: 'absolute', left: center + Math.cos(angle) * replyOrbRadius, top: center + Math.sin(angle) * replyOrbRadius,
+          width: replyOrbDot, height: replyOrbDot, borderRadius: replyOrbDot / 2, backgroundColor: token('muted-foreground') }} />;
+      }}</Each>
+    </View>
   </View>;
 }
 
@@ -199,10 +223,11 @@ export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeo
   // With the preceding block's 4pt, the 20pt status and 24pt footer both occupy 38pt.
   return <View class="pt-0.5 pb-3"><View testID="session-reply-status" class="min-h-5 flex-row items-center gap-1.5" accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'}
     accessibilityLabel={retryLabel() || status()?.label} accessible>
-    <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb /></View>
+    <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb current={props.current} /></View>
     <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
-      <Text class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label"
-        style={{ ...nativeChatTextStyle('meta'), numberOfLines: retryLabel() ? undefined : 1 }}>{retryLabel() || props.presentation.paintedLabel()}</Text>
+      <NativeShimmerText class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label"
+        active={!retryLabel()} text={retryLabel() || props.presentation.paintedLabel()}
+        style={{ ...nativeChatTextStyle('meta'), numberOfLines: retryLabel() ? undefined : 1 }} current={props.current} />
       <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), opacity: .7, fontWeight: '300', fontVariant: ['tabular-nums'], flexShrink: 0 }}>{elapsed()}</Text></If>
     </View>
   </View></View>;

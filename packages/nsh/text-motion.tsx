@@ -2,8 +2,13 @@ import { cleanup, computed, createAnimatedValue, createMotion, effect, lifecycle
 import { androidMotionInFlight } from './glass-surface';
 import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, numberCells } from './text-motion-model';
 
-/** Motions only while the app is on screen and the user allows motion. */
-const active = () => lifecycle() === 'active' && !reduceMotion();
+/** Motions only while the app is visible on screen and the user allows motion.
+ * On desktop (macOS/Windows), an unfocused but visible window (`inactive`) still animates
+ * like Electron; only `background` pauses motion. */
+const active = () =>
+  (platform.os === 'macos' || platform.os === 'windows'
+    ? lifecycle() !== 'background'
+    : lifecycle() === 'active') && !reduceMotion();
 
 /**
  * Web renders live labels with a highlight sweeping across the glyphs
@@ -18,23 +23,144 @@ export function NativeShimmerText(props: {
   class?: string;
   /** Typography of the label; its colour stays the one the call site already uses. */
   style?: TextStyle;
+  /** Optional base colour used while shimmering (falls back to style.color / muted-foreground). */
+  shimmerBaseColor?: TextStyle['color'];
+  /** Optional highlight colour for the sweeping light band (falls back to foreground). */
+  highlightColor?: TextStyle['color'];
   testID?: string;
   /** Host generation / chat fence, so a retired row never animates. */
   current?: () => boolean;
 }) {
   const on = () => props.active && active() && !androidMotionInFlight() && (props.current?.() ?? true);
-  if (platform.os === 'android') {
-    // A native opacity animation keeps the live label legible without a per-frame shader readback.
+  if (platform.os === 'macos') {
+    // True left-to-right sweeping highlight band matching Electron `.animate-text-shimmer` (1.7s linear)
+    // using a GPU-composited CAGradientLayer `maskImage` + counter-translated highlight copy.
+    // Layer 1 stays in normal flow so glyphs are never hidden by AppKit ShaderEffect readback.
+    const measuredWidth = signal(0);
+    const sweepX = createAnimatedValue(0);
+    const counterX = createAnimatedValue(0);
+    const bandWidth = () => Math.max(44, Math.round(measuredWidth() * 0.56));
+    effect(() => {
+      const running = on();
+      const width = measuredWidth();
+      if (!running || width <= 0) {
+        sweepX.set(0);
+        counterX.set(0);
+        return;
+      }
+      const band = Math.max(44, Math.round(width * 0.56));
+      sweepX.set(-band);
+      counterX.set(band);
+      void sweepX.keyframes([-band, width], {
+        duration: SHIMMER_DURATION,
+        easing: 'linear',
+        iterations: 'infinite',
+      });
+      void counterX.keyframes([band, -width], {
+        duration: SHIMMER_DURATION,
+        easing: 'linear',
+        iterations: 'infinite',
+      });
+      return () => {
+        void sweepX.stop();
+        void counterX.stop();
+      };
+    });
+    cleanup(() => {
+      void sweepX.stop();
+      void counterX.stop();
+    });
+
+    const outerStyle = () => {
+      const s = props.style;
+      const hasMinW0 = typeof props.class === 'string' && props.class.includes('min-w-0');
+      return {
+        position: 'relative' as const,
+        overflow: 'hidden' as const,
+        ...(s?.flex !== undefined ? { flex: s.flex } : {}),
+        ...(s?.flexGrow !== undefined ? { flexGrow: s.flexGrow } : {}),
+        ...(s?.width !== undefined ? { width: s.width } : {}),
+        ...(s?.minWidth !== undefined ? { minWidth: s.minWidth } : hasMinW0 ? { minWidth: 0 } : {}),
+        ...(s?.maxWidth !== undefined ? { maxWidth: s.maxWidth } : {}),
+        flexShrink: s?.flexShrink ?? 1,
+      };
+    };
+
+    const innerTextStyle = (overrideColor?: TextStyle['color']): TextStyle => {
+      const s = props.style;
+      const fillsWidth = s?.flex !== undefined || s?.width !== undefined;
+      const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, ...rest } = s ?? {};
+      return {
+        ...rest,
+        ...(fillsWidth ? { width: '100%' } : {}),
+        ...(overrideColor ? { color: overrideColor } : {}),
+      };
+    };
+
+    return (
+      <View
+        style={outerStyle()}
+        onLayout={event => {
+          const w = Math.ceil(event.bounds.size.width);
+          if (w > 0 && Math.abs(w - untracked(measuredWidth)) >= 1) {
+            measuredWidth.set(w);
+          }
+        }}
+      >
+        <Text
+          testID={props.testID}
+          class={props.class}
+          style={innerTextStyle(on() ? props.shimmerBaseColor : undefined)}
+        >
+          {props.text}
+        </Text>
+        <If when={on() && measuredWidth() > 0}>
+          <View
+            accessible={false}
+            accessibilityElementsHidden
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              bottom: 0,
+              width: bandWidth(),
+              overflow: 'hidden',
+              pointerEvents: 'none',
+              maskImage: 'linear-gradient(to right, #00000000 0%, #000000ff 50%, #00000000 100%)',
+              transform: [{ translateX: sweepX }],
+            }}
+          >
+            <View
+              style={{
+                width: measuredWidth(),
+                transform: [{ translateX: counterX }],
+              }}
+            >
+              <Text
+                class={props.class}
+                style={innerTextStyle(props.highlightColor ?? token('foreground'))}
+              >
+                {props.text}
+              </Text>
+            </View>
+          </View>
+        </If>
+      </View>
+    );
+  }
+  if (platform.os === 'android' || platform.os === 'windows') {
+    // A native opacity pulse keeps live labels crisp and legible without per-frame shader readback.
     const opacity = createAnimatedValue(1);
     effect(() => {
       if (!on()) { opacity.set(1); return; }
       const base = typeof props.style?.opacity === 'number' ? props.style.opacity : 1;
-      void opacity.keyframes([base, base * .64, base], {
+      void opacity.keyframes([base, base * .54, base], {
         duration: SHIMMER_DURATION, easing: 'easeInOut', iterations: 'infinite',
       });
       return () => { void opacity.stop(); };
     });
-    return <Text testID={props.testID} class={props.class} style={{ flexShrink: 1, ...props.style, ...(on() ? { opacity } : {}) }}>{props.text}</Text>;
+    cleanup(() => { void opacity.stop(); });
+    return <Text testID={props.testID} class={props.class} style={{ flexShrink: 1, ...props.style, ...(on() && props.shimmerBaseColor ? { color: props.shimmerBaseColor } : {}), ...(on() ? { opacity } : {}) }}>{props.text}</Text>;
   }
   const progress = createAnimatedValue(0);
   effect(() => {

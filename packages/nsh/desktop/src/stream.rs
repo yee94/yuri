@@ -1,0 +1,712 @@
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use nsh_engine::HostChannel;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use crate::relay::{
+    RelayTunnel, RelayWsMessage, close_relay_ws, send_relay_ws_binary, send_relay_ws_text,
+};
+use crate::store::SavedConnection;
+
+pub struct SseParser {
+    line: Vec<u8>,
+    event_lines: Vec<String>,
+    prev_cr: bool,
+    first_line: bool,
+}
+
+impl SseParser {
+    pub fn new() -> Self {
+        Self {
+            line: Vec::new(),
+            event_lines: Vec::new(),
+            prev_cr: false,
+            first_line: true,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8], mut emit: impl FnMut(String)) {
+        for &b in bytes {
+            if self.prev_cr && b == b'\n' {
+                self.prev_cr = false;
+                continue;
+            }
+            self.prev_cr = false;
+            if b == b'\n' || b == b'\r' {
+                self.prev_cr = b == b'\r';
+                let mut text = String::from_utf8_lossy(&self.line).into_owned();
+                self.line.clear();
+                if self.first_line {
+                    self.first_line = false;
+                    if let Some(stripped) = text.strip_prefix('\u{feff}') {
+                        text = stripped.to_owned();
+                    }
+                }
+                if text.is_empty() {
+                    if !self.event_lines.is_empty() {
+                        let data = self.event_lines.join("\n");
+                        self.event_lines.clear();
+                        if !data.is_empty() {
+                            emit(data);
+                        }
+                    }
+                } else if let Some(rest) = text.strip_prefix("data:") {
+                    let content = rest.strip_prefix(' ').unwrap_or(rest);
+                    self.event_lines.push(content.to_owned());
+                }
+            } else if self.line.len() < 2_000_000 {
+                self.line.push(b);
+            }
+        }
+    }
+}
+
+fn shared_sse_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .build();
+        config.into()
+    })
+}
+
+fn is_urgent_sse_payload(data: &str) -> bool {
+    data.contains("\"session.status\"")
+        || data.contains("\"session.idle\"")
+        || data.contains("\"session.error\"")
+        || data.contains("\"permission.")
+        || data.contains("\"question.")
+        || data.contains("\"form.")
+}
+
+pub fn spawn_event_stream(
+    rt: tokio::runtime::Handle,
+    host: HostChannel,
+    connection: SavedConnection,
+    relay: Option<RelayTunnel>,
+    path: String,
+    key: String,
+    expected_host: Value,
+    owner_id: Option<String>,
+) -> tokio::task::JoinHandle<()> {
+    rt.spawn(async move {
+        let mut backoff_ms: u64 = 400;
+        loop {
+            let send_reconnected = || {
+                let mut msg = json!({
+                    "type": "reconnected",
+                    "key": key,
+                    "expectedHost": expected_host,
+                });
+                if let Some(ref oid) = owner_id
+                    && let Some(obj) = msg.as_object_mut()
+                {
+                    obj.insert("ownerID".into(), json!(oid));
+                }
+                let _ = host.send("runtime.event", msg);
+            };
+            let flush_batch = |batch: &mut Vec<String>| {
+                if batch.is_empty() {
+                    return;
+                }
+                if batch.len() == 1 {
+                    let data = batch.pop().unwrap_or_default();
+                    let mut msg = json!({
+                        "data": data,
+                        "key": key,
+                        "expectedHost": expected_host,
+                    });
+                    if let Some(ref oid) = owner_id
+                        && let Some(obj) = msg.as_object_mut()
+                    {
+                        obj.insert("ownerID".into(), json!(oid));
+                    }
+                    let _ = host.send("runtime.event", msg);
+                } else {
+                    let items: Vec<String> = std::mem::take(batch);
+                    let mut msg = json!({
+                        "items": items,
+                        "key": key,
+                        "expectedHost": expected_host,
+                    });
+                    if let Some(ref oid) = owner_id
+                        && let Some(obj) = msg.as_object_mut()
+                    {
+                        obj.insert("ownerID".into(), json!(oid));
+                    }
+                    let _ = host.send("runtime.events", msg);
+                }
+            };
+
+            let result: Result<(), &'static str> = if let Some(ref tunnel) = relay {
+                let mut headers = HashMap::new();
+                headers.insert("accept".into(), "text/event-stream".into());
+                if !connection.token.is_empty() {
+                    headers.insert(
+                        "authorization".into(),
+                        format!("Bearer {}", connection.token),
+                    );
+                }
+                match tunnel.open_sse(&path, headers).await {
+                    Ok((head_rx, mut chunks, done_rx)) => {
+                        match tokio::time::timeout(Duration::from_secs(15), head_rx).await {
+                            Ok(Ok(200)) => {
+                                send_reconnected();
+                                backoff_ms = 400;
+                                let mut parser = SseParser::new();
+                                let mut batch: Vec<String> = Vec::with_capacity(32);
+                                let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
+                                flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                                loop {
+                                    tokio::select! {
+                                        maybe_chunk = chunks.recv() => {
+                                            let Some(chunk) = maybe_chunk else { break; };
+                                            let mut urgent = false;
+                                            parser.push(&chunk, |data| {
+                                                if is_urgent_sse_payload(&data) {
+                                                    urgent = true;
+                                                }
+                                                batch.push(data);
+                                            });
+                                            if urgent || batch.len() >= 32 {
+                                                flush_batch(&mut batch);
+                                            }
+                                        }
+                                        _ = flush_tick.tick(), if !batch.is_empty() => {
+                                            flush_batch(&mut batch);
+                                        }
+                                    }
+                                }
+                                flush_batch(&mut batch);
+                                match done_rx.await {
+                                    Ok(Ok(resp)) if resp.status == 401 || resp.status == 403 => {
+                                        Err("unauthorized")
+                                    }
+                                    _ => Ok(()),
+                                }
+                            }
+                            Ok(Ok(401 | 403)) => Err("unauthorized"),
+                            _ => Ok(()),
+                        }
+                    }
+                    Err(err) if err.contains("relay_auth_failed") => Err("relay_auth"),
+                    Err(_) => Ok(()),
+                }
+            } else {
+                let full_url = format!("{}{}", connection.url.trim_end_matches('/'), path);
+                let token = connection.token.clone();
+                let (chunk_tx, mut chunk_rx) = mpsc::channel::<Vec<u8>>(256);
+                let (status_tx, status_rx) = tokio::sync::oneshot::channel::<Result<u16, String>>();
+
+                let reader_handle = tokio::task::spawn_blocking(move || {
+                    let agent = shared_sse_agent();
+                    let mut req = agent.get(&full_url).header("Accept", "text/event-stream");
+                    if !token.is_empty() {
+                        req = req.header("Authorization", &format!("Bearer {token}"));
+                    }
+                    match req.call() {
+                        Ok(mut resp) => {
+                            let code = resp.status().as_u16();
+                            let _ = status_tx.send(Ok(code));
+                            if code != 200 {
+                                return;
+                            }
+                            let mut reader = resp.body_mut().as_reader();
+                            let mut buf = [0u8; 8192];
+                            while let Ok(n) = reader.read(&mut buf) {
+                                if n == 0 {
+                                    break;
+                                }
+                                if chunk_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let _ = status_tx.send(Err(err.to_string()));
+                        }
+                    }
+                });
+
+                match status_rx.await {
+                    Ok(Ok(200)) => {
+                        send_reconnected();
+                        backoff_ms = 400;
+                        let mut parser = SseParser::new();
+                        let mut batch: Vec<String> = Vec::with_capacity(32);
+                        let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
+                        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        loop {
+                            tokio::select! {
+                                maybe_chunk = chunk_rx.recv() => {
+                                    let Some(chunk) = maybe_chunk else { break; };
+                                    let mut urgent = false;
+                                    parser.push(&chunk, |data| {
+                                        if is_urgent_sse_payload(&data) {
+                                            urgent = true;
+                                        }
+                                        batch.push(data);
+                                    });
+                                    if urgent || batch.len() >= 32 {
+                                        flush_batch(&mut batch);
+                                    }
+                                }
+                                _ = flush_tick.tick(), if !batch.is_empty() => {
+                                    flush_batch(&mut batch);
+                                }
+                            }
+                        }
+                        flush_batch(&mut batch);
+                        let _ = reader_handle.await;
+                        Ok(())
+                    }
+                    Ok(Ok(401 | 403)) => {
+                        reader_handle.abort();
+                        Err("unauthorized")
+                    }
+                    _ => {
+                        reader_handle.abort();
+                        Ok(())
+                    }
+                }
+            };
+
+            let mut disc = json!({
+                "key": key,
+                "expectedHost": expected_host,
+            });
+            if let Some(ref oid) = owner_id
+                && let Some(obj) = disc.as_object_mut()
+            {
+                obj.insert("ownerID".into(), json!(oid));
+            }
+            match result {
+                Err(reason) => {
+                    if let Some(obj) = disc.as_object_mut() {
+                        obj.insert("reason".into(), json!(reason));
+                    }
+                    let _ = host.send("runtime.disconnected", disc);
+                    break;
+                }
+                Ok(()) => {
+                    let _ = host.send("runtime.disconnected", disc);
+                }
+            }
+
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            backoff_ms = (backoff_ms * 2).min(8_000);
+        }
+    })
+}
+
+fn encode_terminal_control(payload: Value) -> Vec<u8> {
+    let json_bytes = payload.to_string().into_bytes();
+    let mut out = Vec::with_capacity(1 + json_bytes.len());
+    out.push(0x01);
+    out.extend_from_slice(&json_bytes);
+    out
+}
+
+enum TerminalControlFrame {
+    Data(String),
+    Event(Value),
+    Ignore,
+}
+
+fn decode_terminal_control(bytes: &[u8]) -> Option<TerminalControlFrame> {
+    if bytes.first().copied() != Some(0x01) {
+        return None;
+    }
+    let parsed = serde_json::from_slice::<Value>(&bytes[1..]).ok()?;
+    let tag = parsed.get("t").and_then(Value::as_str)?;
+    match tag {
+        "d" => {
+            let chunk = parsed.get("d").and_then(Value::as_str).unwrap_or("");
+            if chunk.is_empty() {
+                Some(TerminalControlFrame::Ignore)
+            } else {
+                Some(TerminalControlFrame::Data(chunk.to_owned()))
+            }
+        }
+        "ok" | "po" => Some(TerminalControlFrame::Ignore),
+        "r" | "bok" => Some(TerminalControlFrame::Event(json!({
+            "type": "ready",
+            "runtime": parsed.get("runtime").and_then(Value::as_str),
+            "ptyBackend": parsed.get("ptyBackend").and_then(Value::as_str),
+        }))),
+        "x" => Some(TerminalControlFrame::Event(json!({
+            "type": "exit",
+            "exitCode": parsed
+                .get("exitCode")
+                .or_else(|| parsed.get("c"))
+                .and_then(Value::as_i64),
+            "signal": parsed.get("signal"),
+        }))),
+        "e" => Some(TerminalControlFrame::Event(json!({
+            "type": "error",
+            "code": parsed.get("c").and_then(Value::as_str).unwrap_or("TERMINAL_ERROR"),
+            "fatal": parsed.get("f").and_then(Value::as_bool).unwrap_or(false),
+            "message": parsed
+                .get("m")
+                .or_else(|| parsed.get("c"))
+                .and_then(Value::as_str)
+                .unwrap_or("terminal_error"),
+        }))),
+        _ => None,
+    }
+}
+
+pub struct TerminalSession {
+    pub tx: mpsc::UnboundedSender<String>,
+    pub expected_host_id: String,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub async fn open_terminal_socket(
+    host: HostChannel,
+    connection: SavedConnection,
+    relay: Option<RelayTunnel>,
+    session_id: String,
+    expected_host: Value,
+    url_token: Option<String>,
+) -> Result<TerminalSession, String> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let emit_scope = expected_host.clone();
+    let host_id = connection.id.clone();
+    let sid = session_id.clone();
+    let bind_frame = encode_terminal_control(json!({
+        "t": "b",
+        "s": session_id,
+        "r": 0,
+        "v": 2,
+    }));
+    let ping_frame = encode_terminal_control(json!({ "t": "p", "v": 2 }));
+
+    if let Some(tunnel) = relay {
+        let token = url_token.ok_or_else(|| "terminal_url_token_required".to_owned())?;
+        let query = format!("yuri_url_token={token}");
+        let (ws_id, inner, mut msg_rx) = tunnel.open_ws("/api/terminal/ws", &query).await?;
+        send_relay_ws_binary(&inner, ws_id, &bind_frame)?;
+
+        let task = tokio::spawn(async move {
+            let inner_send = Arc::clone(&inner);
+            let writer = tokio::spawn(async move {
+                let mut hb = tokio::time::interval_at(
+                    tokio::time::Instant::now() + Duration::from_secs(20),
+                    Duration::from_secs(20),
+                );
+                loop {
+                    tokio::select! {
+                        _ = hb.tick() => {
+                            if send_relay_ws_binary(&inner_send, ws_id, &ping_frame).is_err() {
+                                break;
+                            }
+                        }
+                        item = rx.recv() => {
+                            let Some(raw_stdin) = item else { break; };
+                            if send_relay_ws_text(&inner_send, ws_id, &raw_stdin).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                close_relay_ws(&inner_send, ws_id);
+            });
+
+            let mut out_buf = String::new();
+            let mut flush_tick = tokio::time::interval(Duration::from_millis(12));
+            loop {
+                tokio::select! {
+                    _ = flush_tick.tick(), if !out_buf.is_empty() => {
+                        let chunk = std::mem::take(&mut out_buf);
+                        let _ = host.send(
+                            "terminal.event",
+                            json!({
+                                "hostID": host_id,
+                                "sessionId": sid,
+                                "expectedHost": emit_scope,
+                                "event": { "type": "data", "data": chunk },
+                            }),
+                        );
+                    }
+                    msg = msg_rx.recv() => {
+                        let Some(msg) = msg else { break; };
+                        match msg {
+                            // Server sends raw PTY output as Text frames in v2 protocol.
+                            RelayWsMessage::Text(text) => {
+                                out_buf.push_str(&text);
+                                if out_buf.len() >= 64 * 1024 {
+                                    let chunk = std::mem::take(&mut out_buf);
+                                    let _ = host.send(
+                                        "terminal.event",
+                                        json!({
+                                            "hostID": host_id,
+                                            "sessionId": sid,
+                                            "expectedHost": emit_scope,
+                                            "event": { "type": "data", "data": chunk },
+                                        }),
+                                    );
+                                }
+                            }
+                            // Server sends 0x01-prefixed JSON control + data frames as Binary in v2 protocol.
+                            RelayWsMessage::Binary(bytes) => {
+                                match decode_terminal_control(&bytes) {
+                                    Some(TerminalControlFrame::Data(text)) => {
+                                        out_buf.push_str(&text);
+                                        if out_buf.len() >= 64 * 1024 {
+                                            let chunk = std::mem::take(&mut out_buf);
+                                            let _ = host.send(
+                                                "terminal.event",
+                                                json!({
+                                                    "hostID": host_id,
+                                                    "sessionId": sid,
+                                                    "expectedHost": emit_scope,
+                                                    "event": { "type": "data", "data": chunk },
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    Some(TerminalControlFrame::Event(ev)) => {
+                                        if !out_buf.is_empty() {
+                                            let chunk = std::mem::take(&mut out_buf);
+                                            let _ = host.send(
+                                                "terminal.event",
+                                                json!({
+                                                    "hostID": host_id,
+                                                    "sessionId": sid,
+                                                    "expectedHost": emit_scope,
+                                                    "event": { "type": "data", "data": chunk },
+                                                }),
+                                            );
+                                        }
+                                        let _ = host.send(
+                                            "terminal.event",
+                                            json!({
+                                                "hostID": host_id,
+                                                "sessionId": sid,
+                                                "expectedHost": emit_scope,
+                                                "event": ev,
+                                            }),
+                                        );
+                                    }
+                                    Some(TerminalControlFrame::Ignore) | None => {}
+                                }
+                            }
+                            RelayWsMessage::Closed(_) => break,
+                        }
+                    }
+                }
+            }
+            if !out_buf.is_empty() {
+                let _ = host.send(
+                    "terminal.event",
+                    json!({
+                        "hostID": host_id,
+                        "sessionId": sid,
+                        "expectedHost": emit_scope,
+                        "event": { "type": "data", "data": out_buf },
+                    }),
+                );
+            }
+            writer.abort();
+            let _ = host.send(
+                "terminal.event",
+                json!({
+                    "hostID": host_id,
+                    "sessionId": sid,
+                    "expectedHost": emit_scope,
+                    "event": { "type": "closed" },
+                }),
+            );
+        });
+        return Ok(TerminalSession {
+            tx,
+            expected_host_id: connection.id,
+            task,
+        });
+    }
+
+    let base = connection.url.trim_end_matches('/');
+    let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return Err("invalid_terminal_url".to_owned());
+    };
+    let ws_url = match url_token {
+        Some(tok) if !tok.is_empty() => format!("{ws_base}/api/terminal/ws?yuri_url_token={tok}"),
+        _ => format!("{ws_base}/api/terminal/ws"),
+    };
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("terminal_ws_req: {e}"))?;
+    if let Ok(origin_hv) = base.parse() {
+        req.headers_mut().insert("Origin", origin_hv);
+    }
+    if !connection.token.is_empty()
+        && let Ok(hv) = format!("Bearer {}", connection.token).parse()
+    {
+        req.headers_mut().insert("Authorization", hv);
+    }
+
+    let (ws, _) = connect_async(req)
+        .await
+        .map_err(|e| format!("terminal_ws_connect: {e}"))?;
+    let (mut sink, mut stream) = ws.split();
+    sink.send(Message::Binary(bind_frame.into()))
+        .await
+        .map_err(|e| format!("terminal_ws_bind: {e}"))?;
+
+    let task = tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
+            let mut hb = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(20),
+                Duration::from_secs(20),
+            );
+            loop {
+                tokio::select! {
+                    _ = hb.tick() => {
+                        if sink.send(Message::Binary(ping_frame.clone().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    item = rx.recv() => {
+                        let Some(raw_stdin) = item else { break; };
+                        if sink.send(Message::Text(raw_stdin.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut out_buf = String::new();
+        let mut flush_tick = tokio::time::interval(Duration::from_millis(12));
+        loop {
+            tokio::select! {
+                _ = flush_tick.tick(), if !out_buf.is_empty() => {
+                    let chunk = std::mem::take(&mut out_buf);
+                    let _ = host.send(
+                        "terminal.event",
+                        json!({
+                            "hostID": host_id,
+                            "sessionId": sid,
+                            "expectedHost": emit_scope,
+                            "event": { "type": "data", "data": chunk },
+                        }),
+                    );
+                }
+                next_msg = stream.next() => {
+                    let Some(Ok(msg)) = next_msg else { break; };
+                    match msg {
+                        Message::Text(text) => {
+                            out_buf.push_str(&text);
+                            if out_buf.len() >= 64 * 1024 {
+                                let chunk = std::mem::take(&mut out_buf);
+                                let _ = host.send(
+                                    "terminal.event",
+                                    json!({
+                                        "hostID": host_id,
+                                        "sessionId": sid,
+                                        "expectedHost": emit_scope,
+                                        "event": { "type": "data", "data": chunk },
+                                    }),
+                                );
+                            }
+                        }
+                        Message::Binary(bytes) => {
+                            match decode_terminal_control(&bytes) {
+                                Some(TerminalControlFrame::Data(text)) => {
+                                    out_buf.push_str(&text);
+                                    if out_buf.len() >= 64 * 1024 {
+                                        let chunk = std::mem::take(&mut out_buf);
+                                        let _ = host.send(
+                                            "terminal.event",
+                                            json!({
+                                                "hostID": host_id,
+                                                "sessionId": sid,
+                                                "expectedHost": emit_scope,
+                                                "event": { "type": "data", "data": chunk },
+                                            }),
+                                        );
+                                    }
+                                }
+                                Some(TerminalControlFrame::Event(ev)) => {
+                                    if !out_buf.is_empty() {
+                                        let chunk = std::mem::take(&mut out_buf);
+                                        let _ = host.send(
+                                            "terminal.event",
+                                            json!({
+                                                "hostID": host_id,
+                                                "sessionId": sid,
+                                                "expectedHost": emit_scope,
+                                                "event": { "type": "data", "data": chunk },
+                                            }),
+                                        );
+                                    }
+                                    let _ = host.send(
+                                        "terminal.event",
+                                        json!({
+                                            "hostID": host_id,
+                                            "sessionId": sid,
+                                            "expectedHost": emit_scope,
+                                            "event": ev,
+                                        }),
+                                    );
+                                }
+                                Some(TerminalControlFrame::Ignore) | None => {}
+                            }
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !out_buf.is_empty() {
+            let _ = host.send(
+                "terminal.event",
+                json!({
+                    "hostID": host_id,
+                    "sessionId": sid,
+                    "expectedHost": emit_scope,
+                    "event": { "type": "data", "data": out_buf },
+                }),
+            );
+        }
+        writer.abort();
+        let _ = host.send(
+            "terminal.event",
+            json!({
+                "hostID": host_id,
+                "sessionId": sid,
+                "expectedHost": emit_scope,
+                "event": { "type": "closed" },
+            }),
+        );
+    });
+
+    Ok(TerminalSession {
+        tx,
+        expected_host_id: connection.id,
+        task,
+    })
+}
