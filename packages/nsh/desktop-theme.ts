@@ -376,13 +376,13 @@ export function desktopGlassTaskCardStyle(active: boolean, radius = 12): ViewSty
         borderRadius: radius,
         ...curve,
         borderWidth: 0,
-        backgroundColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.68)',
+        backgroundColor: dark ? 'rgba(255, 255, 255, 0.085)' : 'rgba(255, 255, 255, 0.68)',
         backgroundImage: dark
-          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.012) 100%)'
+          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.008) 100%)'
           : 'linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.54) 100%)',
         boxShadow: dark
-          ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 2px 10px rgba(0, 0, 0, 0.18)'
-          : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.94), 0 2px 8px rgba(15, 23, 42, 0.065)',
+          ? '0 2px 10px rgba(0, 0, 0, 0.16)'
+          : '0 2px 8px rgba(15, 23, 42, 0.06)',
       };
 }
 
