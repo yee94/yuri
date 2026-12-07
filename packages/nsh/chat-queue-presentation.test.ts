@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import ts from 'typescript';
 
@@ -164,3 +165,125 @@ test('quoted queue items unwrap the conversation quote header for preview', () =
     'expect(app.texts().some(text=>text.includes("Quoted from the conversation:"))).toBe(false);',
   ]);
 }, 40_000);
+
+test('desktop queue renders a full-width Liquid Glass card aligned with the composer without bottom overlap spacer', () => {
+  type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+  const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
+  const transpile = (file: string) => ts.transpileModule(readFileSync(path.join(directory, file), 'utf8'), {
+    fileName: file,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
+  }).outputText;
+  const loadDesktopQueue = (os: 'macos' | 'windows', scheme: 'dark' | 'light') => {
+    const plat = { os, desktop: true };
+    const nshStub = {
+      colorScheme: () => scheme,
+      computed: <T,>(fn: () => T) => fn,
+      lifecycle: () => 'active',
+      platform: plat,
+      reduceMotion: () => false,
+      Scroll: 'Scroll',
+      setColorScheme: () => {},
+      Text: 'Text',
+      token: (name: string) => `token:${name}`,
+      View: 'View',
+    };
+    const themeExports = {} as Record<string, unknown>;
+    vm.runInNewContext(transpile('desktop-theme.ts'), {
+      exports: themeExports,
+      module: { exports: themeExports },
+      require(id: string) {
+        if (id === 'nsh') return nshStub;
+        if (id === '../ui/src/lib/theme/baseTextColors') return { withBaseTextFloor: (c: string) => c };
+        if (id === './appearance') return { nativeAgentPaletteTokens: () => ({}), nativeAppearance: { current: () => null } };
+        throw new Error(`Unexpected desktop-theme import: ${id}`);
+      },
+    });
+    const queueExports = {} as typeof import('./chat-queue');
+    vm.runInNewContext(transpile('chat-queue.tsx'), {
+      exports: queueExports,
+      module: { exports: queueExports },
+      jsx,
+      Fragment: 'Fragment',
+      If: 'If',
+      Each: 'Each',
+      require(id: string) {
+        if (id === 'nsh') return nshStub;
+        if (id === 'nsh/base') return { Button: 'Button' };
+        if (id === '../ui/src/lib/messages/references/detect') return { buildMessageReferenceParts: () => null };
+        if (id === '../ui/src/stores/composerQuotes') return { splitQuotedConversationMessage: () => null };
+        if (id === './appearance') return { nativeAppearance: { current: () => null } };
+        if (id === './attachment-presentation') return { nativeAttachmentImage: () => false, nativeAttachmentName: () => '' };
+        if (id === './composer-attachments') return { restoreAttachmentCitations: (s: string) => s };
+        if (id === './composer-inline-chips') return { referenceChipColors: () => ({ primary: '#4C9DF3', skill: '#A3BE8C' }) };
+        if (id === './desktop-theme') return themeExports;
+        if (id === './i18n') return { t: (key: string) => key };
+        if (id === './model') return {
+          list: (v: unknown) => (Array.isArray(v) ? v : []),
+          record: (v: unknown) => (v && typeof v === 'object' ? v : {}),
+          text: (v: unknown) => (typeof v === 'string' ? v : ''),
+        };
+        if (id === './message-references') return { nativeReferenceLabel: () => '' };
+        if (id === './Icon') return { Icon: 'Icon' };
+        throw new Error(`Unexpected chat-queue import: ${id}`);
+      },
+    });
+    return queueExports;
+  };
+  const collect = (value: unknown): Node[] => {
+    if (Array.isArray(value)) return value.flatMap(collect);
+    if (!value || typeof value !== 'object' || !('props' in value)) return [];
+    const node = value as Node;
+    if (node.type === 'If') return node.props.when ? collect(node.children) : collect(node.props.else);
+    if (node.type === 'Each') {
+      const ofList = Array.isArray(node.props.of) ? node.props.of : [];
+      const render = node.children[0];
+      return typeof render === 'function' ? ofList.flatMap((item, i) => collect((render as (v: () => unknown, idx: () => number) => unknown)(() => item, () => i))) : [];
+    }
+    if (typeof node.type === 'function') return collect((node.type as (p: Record<string, unknown>) => unknown)(node.props));
+    return [node, ...collect(node.children)];
+  };
+  const chat = {
+    inbox: () => [{ id: 'q1', delivery: 'queue', payload: { text: '排队' } }],
+    pendingInboxAdmission: () => null,
+    queueError: () => '',
+    active: () => true,
+    queueBusy: () => '',
+    sending: () => false,
+    compactionBarrier: () => false,
+    queueEdit: () => ({ id: 'q1' }),
+    editInbox: async () => true,
+    steerInbox: async () => true,
+    cancelInbox: async () => true,
+  };
+
+  const macQueue = loadDesktopQueue('macos', 'dark');
+  const macNodes = collect(macQueue.NativeChatQueue({ chat }));
+  const shell = macNodes.find(n => n.props.testID === 'chat-queue-shell')!;
+  const row = macNodes.find(n => n.props.testID === 'queue-row-q1')!;
+  const editBtn = macNodes.find(n => n.props.testID === 'queue-edit-q1')!;
+  const steerBtn = macNodes.find(n => n.props.testID === 'queue-steer-q1')!;
+  expect(shell).toBeDefined();
+  expect(shell.props.class).toBeUndefined();
+  expect(shell.props.style).toMatchObject({
+    width: '100%',
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    glassEffect: 'regular',
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+  });
+  expect((shell.props.style as Record<string, unknown>).marginBottom).toBeUndefined();
+  expect(macNodes.some(n => (n.props.style as Record<string, unknown> | undefined)?.height === 16 && n.props.accessible === false)).toBe(false);
+  expect(row.props.style).toMatchObject({ paddingHorizontal: 10, borderRadius: 10, minHeight: 32, alignItems: 'center' });
+  expect(editBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });
+  expect(steerBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });
+
+  const recoveryNodes = collect(macQueue.NativeQueueEditRecovery({ chat: chat as never }));
+  const recovery = recoveryNodes.find(n => n.props.testID === 'queue-edit-recovery')!;
+  expect(recovery.props.style).toMatchObject({ width: '100%', borderRadius: 14, borderCurve: 'continuous', glassEffect: 'regular' });
+
+  const winQueue = loadDesktopQueue('windows', 'light');
+  const winShell = collect(winQueue.NativeChatQueue({ chat })).find(n => n.props.testID === 'chat-queue-shell')!;
+  expect(winShell.props.style).toMatchObject({ width: '100%', borderRadius: 16, backdropFilter: 'blur(20px)' });
+  expect((winShell.props.style as Record<string, unknown>).glassEffect).toBeUndefined();
+});

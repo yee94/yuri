@@ -63,6 +63,8 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     return () => { stopped = true; pollTimer.clear(); };
   });
 
+  const closeHost = () => { watchedTask = undefined; hostReleaseToken++; controller.cancelUpdate(); setS({ hostOpen: false, displayPlan: null, hostRelease: null }); };
+
   effect(() => {
     const task = updateTask();
     if (!s.hostOpen() || !pageCurrent() || !task || s.about().hostUpdate.status !== 'ready') return;
@@ -71,8 +73,6 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       untracked(() => { closeHost(); setS('toast', { kind: 'success', title: t('settings.yuri.about.hostUpdate.status.succeeded') }); });
     }
   });
-
-  const closeHost = () => { watchedTask = undefined; hostReleaseToken++; controller.cancelUpdate(); setS({ hostOpen: false, displayPlan: null, hostRelease: null }); };
   /** Display-only public metadata: unsupported Hosts return no plan, and Host plans may omit notes. Never executable. */
   const hostReleaseQuery = (): { key: string; kind: 'discover' | 'notes'; from: string; to?: string; channel: ReleaseChannel } | null => {
     if (!s.hostOpen() || !pageCurrent()) return null;

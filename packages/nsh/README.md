@@ -98,6 +98,8 @@ bun run --cwd packages/nsh desktop:build
 bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts packages/nsh/desktop-app.test.ts
 ```
 
+`desktop:dev` 可与已打开的 Yuri 并存：数据写入单独的 `com.yee94.yuri.nsh.dev` 目录（`YURI_NSH_DATA_DIR` 可改），其下 `yuri/` 作为本地服务的 `YURI_DATA_DIR`，所以首次启动没有项目和设置。OpenCode 服务已在运行时只挂接，不启动、重启或停止它，会话数据与其他客户端共享；该服务重启后需重新运行 `desktop:dev`。
+
 验证边界：macOS ARM64 Rust 宿主构建、`YuriNative.app` 打包（含 `validateNativeApplicationBundle` 资源与路径中立性校验）及 headless NSH 引擎集成测试已在本地通过；Windows Win32 原生编译/开窗、真机多显示器/IME/实窗视觉像素对比需在对应目标平台完成。
 
 ## 生产 OTA

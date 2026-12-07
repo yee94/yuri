@@ -654,6 +654,58 @@ pub fn pick_local_files(images_only: bool) -> Result<Vec<PathBuf>, String> {
     }
 }
 
+pub fn pick_local_directory() -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg("POSIX path of (choose folder)")
+            .output()
+            .map_err(|e| format!("picker_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let trimmed = if chosen == "/" {
+            chosen
+        } else {
+            chosen.trim_end_matches('/').to_owned()
+        };
+        if trimmed.is_empty() {
+            return Ok(Some(PathBuf::from("/")));
+        }
+        Ok(Some(PathBuf::from(trimmed)))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";
+        let output = Command::new("powershell")
+            .args(["-STA", "-NoProfile", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("picker_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PathBuf::from(chosen)))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Ok(None)
+    }
+}
+
 pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBuf>, String> {
     let safe_name = default_name
         .trim()

@@ -15,8 +15,8 @@ use url::Url;
 use crate::local_server::LocalServerManager;
 use crate::os::{
     app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
-    pick_local_files, platform_name, random_uuid, reveal_in_file_manager, save_text_file,
-    write_atomic_private,
+    pick_local_directory, pick_local_files, platform_name, random_uuid, reveal_in_file_manager,
+    save_text_file, write_atomic_private,
 };
 use crate::relay::RelayTunnel;
 use crate::store::{ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection};
@@ -2517,6 +2517,16 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
             }
             Ok(Err(e)) => call.reject(e),
             Err(e) => call.reject(format!("pick_file_join: {e}")),
+        }
+    });
+    handle_async(host, "desktop.pickDirectory", rt.clone(), |call| async move {
+        match tokio::task::spawn_blocking(pick_local_directory).await {
+            Ok(Ok(path_opt)) => {
+                let path = path_opt.map(|p| p.to_string_lossy().to_string());
+                call.resolve(json!({ "path": path }));
+            }
+            Ok(Err(e)) => call.reject(e),
+            Err(e) => call.reject(format!("pick_directory_join: {e}")),
         }
     });
 

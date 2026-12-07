@@ -1,14 +1,14 @@
-import { cleanup, computed, effect, host, Scroll, signal, Text, untracked, View } from 'nsh';
+import { batch, cleanup, computed, effect, host, Scroll, Text, untracked, View } from 'nsh';
 import { Button, Terminal, type TerminalRef } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { createActive, createDebouncedCallback, createKeySet, createStore, createTimeout } from './kit';
 import { record, text } from './model';
 import { app } from './state';
 import { nativeAppearance } from './appearance';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_SOLID_ACTIVE_STYLE,
-  desktopConfigurePanelLayout,
   DesktopSpinner,
 } from './desktop-motion';
 import {
@@ -18,6 +18,10 @@ import {
   schedulePersistDesktopLayout,
 } from './desktop-state';
 import { desktopPalette } from './desktop-theme';
+import {
+  desktopTerminalFocused,
+  subscribeDesktopShortcutCommand,
+} from './desktop-shortcuts';
 
 type DesktopTerminalTab = {
   id: string;
@@ -37,38 +41,93 @@ const MAX_PENDING_CHUNKS = 128;
  */
 export function DesktopTerminalDock() {
   const p = () => desktopPalette();
-  const tabs = signal<DesktopTerminalTab[]>([]);
-  const activeId = signal<string | null>(null);
+  const [dock, setDock] = createStore<{ tabs: DesktopTerminalTab[]; activeId: string | null }>({
+    tabs: [],
+    activeId: null,
+  });
+  const hoveredTabs = createKeySet<string>();
+  const alive = createActive(undefined, false);
+  const focusTimer = createTimeout();
+  const connectTimer = createTimeout();
   const refs = new Map<string, TerminalRef>();
   const pendingBuffers = new Map<string, string[]>();
   const lastSizeByTab = new Map<string, { cols: number; rows: number }>();
-  const resizeTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pendingConnects = new Map<string, { cwd: string; timer: ReturnType<typeof setTimeout> }>();
-  let alive = true;
+  const pendingResizes = new Map<string, { sessionId: string; cols: number; rows: number }>();
+  const pendingConnects = new Map<string, { cwd: string; dueAt: number }>();
   let connEpoch = 0;
-  let focusTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function clearFocusTimer() {
-    if (focusTimer !== undefined) {
-      clearTimeout(focusTimer);
-      focusTimer = undefined;
+  const flushResizes = createDebouncedCallback(() => {
+    if (!alive() || !host.available()) {
+      pendingResizes.clear();
+      return;
     }
+    const scope = app.runtimeScope();
+    const entries = [...pendingResizes.values()];
+    pendingResizes.clear();
+    for (const { sessionId, cols, rows } of entries) {
+      void host
+        .call('terminal.resize', {
+          expectedHost: scope,
+          sessionId,
+          cols,
+          rows,
+        })
+        .catch(() => {});
+    }
+  }, 60);
+
+  function patchTabs(
+    match: (item: DesktopTerminalTab) => boolean,
+    patch: Partial<DesktopTerminalTab>,
+  ) {
+    setDock('tabs', prev => prev.map(item => (match(item) ? { ...item, ...patch } : item)));
+  }
+
+  function scheduleNextPendingConnect() {
+    connectTimer.clear();
+    if (!pendingConnects.size) return;
+    let earliest = Infinity;
+    for (const entry of pendingConnects.values()) {
+      if (entry.dueAt < earliest) earliest = entry.dueAt;
+    }
+    connectTimer.schedule(() => {
+      if (!alive()) return;
+      const now = Date.now();
+      const ready: Array<[string, string]> = [];
+      for (const [id, entry] of pendingConnects) {
+        if (entry.dueAt <= now) {
+          pendingConnects.delete(id);
+          ready.push([id, entry.cwd]);
+        }
+      }
+      for (const [id, cwd] of ready) void connectTab(id, cwd);
+      scheduleNextPendingConnect();
+    }, Math.max(0, earliest - Date.now()));
   }
 
   function clearScheduledWork() {
-    clearFocusTimer();
-    for (const pending of pendingConnects.values()) clearTimeout(pending.timer);
+    focusTimer.clear();
+    connectTimer.clear();
     pendingConnects.clear();
-    for (const timer of resizeTimers.values()) clearTimeout(timer);
-    resizeTimers.clear();
+    flushResizes.cancel();
+    pendingResizes.clear();
     lastSizeByTab.clear();
   }
 
+  function detachAllTabs() {
+    if (!host.available()) return;
+    for (const tab of untracked(dock.tabs)) {
+      if (tab.sessionId) {
+        void host.call('terminal.detach', { sessionId: tab.sessionId }).catch(() => {});
+      }
+    }
+  }
+
   const directory = computed(() => desktopCurrentDirectory(app.projects()));
-  const activeTab = computed(() => tabs().find(item => item.id === activeId()) ?? tabs()[0] ?? null);
+  const activeTab = computed(() => dock.tabs().find(item => item.id === dock.activeId()) ?? dock.tabs()[0] ?? null);
 
   function writeToTab(sessionId: string, data: string) {
-    const tab = tabs().find(item => item.sessionId === sessionId);
+    const tab = untracked(dock.tabs).find(item => item.sessionId === sessionId);
     if (!tab) return;
     const ref = refs.get(tab.id);
     if (ref) {
@@ -82,7 +141,7 @@ export function DesktopTerminalDock() {
   }
 
   const unsub = host.on('terminal.event', raw => {
-    if (!alive) return;
+    if (!alive()) return;
     const msg = record(raw);
     const sid = text(msg.sessionId);
     const hostID = text(msg.hostID);
@@ -92,64 +151,46 @@ export function DesktopTerminalDock() {
     const evType = text(ev.type);
     if (!sid) return;
     if (evType === 'ready' || evType === 'connected') {
-      const target = tabs().find(item => item.sessionId === sid);
+      const target = untracked(dock.tabs).find(item => item.sessionId === sid);
       if (target && target.status !== 'ready') {
-        tabs.set(
-          tabs().map(item =>
-            item.sessionId === sid ? { ...item, status: 'ready', error: undefined } : item,
-          ),
-        );
+        patchTabs(item => item.sessionId === sid, { status: 'ready', error: undefined });
         const measured = lastSizeByTab.get(target.id);
         if (measured && (measured.cols !== 100 || measured.rows !== 24)) {
           scheduleResize(target.id, sid, measured.cols, measured.rows, true);
         }
-        if (activeTab()?.id === target.id && desktopState.bottomTerminalOpen()) {
+        if (untracked(activeTab)?.id === target.id && desktopState.bottomTerminalOpen()) {
           refs.get(target.id)?.focus();
         }
       }
     } else if (evType === 'data' || evType === 'output') {
       const chunk = text(ev.data);
-      const target = tabs().find(item => item.sessionId === sid);
+      const target = untracked(dock.tabs).find(item => item.sessionId === sid);
       if (target && target.status === 'connecting') {
-        tabs.set(
-          tabs().map(item =>
-            item.sessionId === sid ? { ...item, status: 'ready', error: undefined } : item,
-          ),
-        );
+        patchTabs(item => item.sessionId === sid, { status: 'ready', error: undefined });
       }
       if (chunk) writeToTab(sid, chunk);
     } else if (evType === 'error') {
       const errText = text(ev.message) || text(ev.code) || t('terminalView.error.startSessionFailed');
-      const fatal = ev.fatal === true;
-      if (fatal) {
-        tabs.set(
-          tabs().map(item =>
-            item.sessionId === sid ? { ...item, status: 'error', error: errText } : item,
-          ),
-        );
+      if (ev.fatal === true) {
+        patchTabs(item => item.sessionId === sid, { status: 'error', error: errText });
       }
     } else if (evType === 'closed' || evType === 'exit') {
-      tabs.set(
-        tabs().map(item =>
-          item.sessionId === sid ? { ...item, status: 'closed' } : item,
-        ),
-      );
+      patchTabs(item => item.sessionId === sid, { status: 'closed' });
     }
   });
   cleanup(unsub);
 
   async function connectTab(localId: string, cwd: string) {
     const myEpoch = connEpoch;
+    const isTabLive = () =>
+      alive() && myEpoch === connEpoch && untracked(dock.tabs).some(tab => tab.id === localId);
     const scope = app.runtimeScope();
     if (!scope || !host.available()) {
-      if (!alive || myEpoch !== connEpoch) return;
-      tabs.set(
-        tabs().map(item =>
-          item.id === localId
-            ? { ...item, status: 'error', error: t('terminalView.error.startSessionFailed') }
-            : item,
-        ),
-      );
+      if (!alive() || myEpoch !== connEpoch) return;
+      patchTabs(item => item.id === localId, {
+        status: 'error',
+        error: t('terminalView.error.startSessionFailed'),
+      });
       return;
     }
 
@@ -166,61 +207,47 @@ export function DesktopTerminalDock() {
       );
       const sid = text(created.sessionId) || text(created.id) || text(record(created.data).sessionId);
       createdSessionId = sid;
-      if (!alive || myEpoch !== connEpoch || !untracked(tabs).some(tab => tab.id === localId)) {
+      if (!isTabLive()) {
         if (sid && host.available()) {
           void host.call('terminal.close', { sessionId: sid }).catch(() => undefined);
         }
         return;
       }
       if (!sid) throw new Error('terminal_create_failed');
-      tabs.set(
-        tabs().map(item =>
-          item.id === localId ? { ...item, sessionId: sid, error: undefined } : item,
-        ),
-      );
+      patchTabs(item => item.id === localId, { sessionId: sid, error: undefined });
       await host.call('terminal.attach', {
         expectedHost: scope,
         sessionId: sid,
       });
-      if (!alive || myEpoch !== connEpoch || !untracked(tabs).some(tab => tab.id === localId)) {
+      if (!isTabLive()) {
         if (host.available()) {
           void host.call('terminal.close', { sessionId: sid }).catch(() => undefined);
         }
         return;
       }
       // Fallback ready transition once WS attach + bind succeeded (in case `bok` arrived before state commit)
-      tabs.set(
-        tabs().map(item =>
-          item.id === localId && item.status === 'connecting'
-            ? { ...item, status: 'ready', error: undefined }
-            : item,
-        ),
-      );
+      patchTabs(item => item.id === localId && item.status === 'connecting', {
+        status: 'ready',
+        error: undefined,
+      });
       const measured = lastSizeByTab.get(localId);
       if (measured && (measured.cols !== size.cols || measured.rows !== size.rows)) {
         scheduleResize(localId, sid, measured.cols, measured.rows, true);
       }
-      if (activeTab()?.id === localId && desktopState.bottomTerminalOpen()) {
+      if (untracked(activeTab)?.id === localId && desktopState.bottomTerminalOpen()) {
         refs.get(localId)?.focus();
       }
     } catch (err) {
-      if (!alive || myEpoch !== connEpoch || !untracked(tabs).some(tab => tab.id === localId)) {
+      if (!isTabLive()) {
         if (createdSessionId && host.available()) {
           void host.call('terminal.close', { sessionId: createdSessionId }).catch(() => undefined);
         }
         return;
       }
-      tabs.set(
-        tabs().map(item =>
-          item.id === localId
-            ? {
-                ...item,
-                status: 'error',
-                error: err instanceof Error ? err.message : String(err),
-              }
-            : item,
-        ),
-      );
+      patchTabs(item => item.id === localId, {
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -234,31 +261,16 @@ export function DesktopTerminalDock() {
       directory: cwd,
       status: 'connecting',
     };
-    tabs.set([...tabs(), nextTab]);
-    activeId.set(localId);
+    setDock(prev => ({ tabs: [...prev.tabs, nextTab], activeId: localId }));
     // Wait for <Terminal>'s first onResize so the PTY starts at the exact dock cell width
     // (avoiding wrapped startup lines); fall back after 180ms if layout doesn't emit yet.
-    const timer = setTimeout(() => {
-      if (!alive) return;
-      const pending = pendingConnects.get(localId);
-      if (!pending) return;
-      pendingConnects.delete(localId);
-      void connectTab(localId, pending.cwd);
-    }, 180);
-    pendingConnects.set(localId, { cwd, timer });
+    pendingConnects.set(localId, { cwd, dueAt: Date.now() + 180 });
+    scheduleNextPendingConnect();
   }
 
   async function restartTab(tab: DesktopTerminalTab) {
-    const pendingConnect = pendingConnects.get(tab.id);
-    if (pendingConnect) {
-      clearTimeout(pendingConnect.timer);
-      pendingConnects.delete(tab.id);
-    }
-    const resizeTimer = resizeTimers.get(tab.id);
-    if (resizeTimer !== undefined) {
-      clearTimeout(resizeTimer);
-      resizeTimers.delete(tab.id);
-    }
+    if (pendingConnects.delete(tab.id)) scheduleNextPendingConnect();
+    pendingResizes.delete(tab.id);
     if (tab.sessionId && host.available()) {
       void host
         .call('terminal.close', {
@@ -269,11 +281,11 @@ export function DesktopTerminalDock() {
     }
     refs.get(tab.id)?.reset();
     pendingBuffers.delete(tab.id);
-    tabs.set(
-      tabs().map(item =>
-        item.id === tab.id ? { ...item, sessionId: null, status: 'connecting', error: undefined } : item,
-      ),
-    );
+    patchTabs(item => item.id === tab.id, {
+      sessionId: null,
+      status: 'connecting',
+      error: undefined,
+    });
     await connectTab(tab.id, tab.directory || directory() || '.');
   }
 
@@ -281,21 +293,14 @@ export function DesktopTerminalDock() {
     refs.delete(tab.id);
     pendingBuffers.delete(tab.id);
     lastSizeByTab.delete(tab.id);
-    const pendingConnect = pendingConnects.get(tab.id);
-    if (pendingConnect) {
-      clearTimeout(pendingConnect.timer);
-      pendingConnects.delete(tab.id);
-    }
-    const timer = resizeTimers.get(tab.id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      resizeTimers.delete(tab.id);
-    }
-    const remaining = tabs().filter(item => item.id !== tab.id);
-    tabs.set(remaining);
-    if (activeId() === tab.id) {
-      activeId.set(remaining.at(-1)?.id ?? null);
-    }
+    hoveredTabs.delete(tab.id);
+    if (pendingConnects.delete(tab.id)) scheduleNextPendingConnect();
+    pendingResizes.delete(tab.id);
+    const remaining = untracked(dock.tabs).filter(item => item.id !== tab.id);
+    setDock({
+      tabs: remaining,
+      ...(untracked(dock.activeId) === tab.id ? { activeId: remaining.at(-1)?.id ?? null } : {}),
+    });
     if (tab.sessionId && host.available()) {
       void host
         .call('terminal.close', {
@@ -305,10 +310,11 @@ export function DesktopTerminalDock() {
         .catch(() => {});
     }
     if (remaining.length === 0) {
-      clearFocusTimer();
-      desktopConfigurePanelLayout(300);
-      desktopState.bottomTerminalOpen.set(false);
-      desktopState.bottomTerminalExpanded.set(false);
+      focusTimer.clear();
+      batch(() => {
+        desktopState.bottomTerminalOpen.set(false);
+        desktopState.bottomTerminalExpanded.set(false);
+      });
       schedulePersistDesktopLayout();
     }
   }
@@ -319,29 +325,14 @@ export function DesktopTerminalDock() {
     lastSizeByTab.set(tabId, { cols, rows });
     const pendingConnect = pendingConnects.get(tabId);
     if (pendingConnect && !sessionId) {
-      clearTimeout(pendingConnect.timer);
       pendingConnects.delete(tabId);
+      scheduleNextPendingConnect();
       void connectTab(tabId, pendingConnect.cwd);
       return;
     }
     if (!sessionId || !host.available()) return;
-    const existing = resizeTimers.get(tabId);
-    if (existing !== undefined) clearTimeout(existing);
-    resizeTimers.set(
-      tabId,
-      setTimeout(() => {
-        resizeTimers.delete(tabId);
-        if (!alive) return;
-        void host
-          .call('terminal.resize', {
-            expectedHost: app.runtimeScope(),
-            sessionId,
-            cols,
-            rows,
-          })
-          .catch(() => {});
-      }, 60),
-    );
+    pendingResizes.set(tabId, { sessionId, cols, rows });
+    flushResizes.run();
   }
 
   // Clear terminal tabs when Host connection switches
@@ -353,13 +344,9 @@ export function DesktopTerminalDock() {
       connEpoch++;
       untracked(() => {
         clearScheduledWork();
-        for (const tab of tabs()) {
-          if (tab.sessionId && host.available()) {
-            void host.call('terminal.detach', { sessionId: tab.sessionId }).catch(() => {});
-          }
-        }
-        tabs.set([]);
-        activeId.set(null);
+        detachAllTabs();
+        setDock.reset();
+        hoveredTabs.clear();
         refs.clear();
         pendingBuffers.clear();
       });
@@ -369,31 +356,65 @@ export function DesktopTerminalDock() {
 
   effect(() => {
     const open = desktopState.bottomTerminalOpen();
-    const curId = activeId();
-    clearFocusTimer();
-    if (open) {
+    const curId = dock.activeId();
+    focusTimer.clear();
+    if (!open) {
       untracked(() => {
-        if (tabs().length === 0) {
-          void spawnTab();
-        } else if (curId) {
-          focusTimer = setTimeout(() => {
-            focusTimer = undefined;
-            if (!alive || !desktopState.bottomTerminalOpen()) return;
-            refs.get(curId)?.focus();
-          }, 16);
-        }
+        desktopTerminalFocused.set(false);
+        if (curId) refs.get(curId)?.node?.blur();
       });
+      return;
     }
+    untracked(() => {
+      if (dock.tabs().length === 0) {
+        void spawnTab();
+      } else if (curId) {
+        focusTimer.schedule(() => {
+          if (!alive() || !desktopState.bottomTerminalOpen()) return;
+          refs.get(curId)?.focus();
+        }, 16);
+      }
+    });
   });
 
-  cleanup(() => {
-    alive = false;
-    clearScheduledWork();
-    for (const tab of tabs()) {
-      if (tab.sessionId && host.available()) {
-        void host.call('terminal.detach', { sessionId: tab.sessionId }).catch(() => {});
+  cleanup(
+    subscribeDesktopShortcutCommand(cmd => {
+      if (!alive()) return;
+      if (cmd === 'open-new-terminal') {
+        if (!desktopState.bottomTerminalOpen()) {
+          batch(() => {
+            desktopState.bottomTerminalOpen.set(true);
+            desktopState.activeMainTab.set('chat');
+          });
+          schedulePersistDesktopLayout();
+        }
+        void spawnTab();
+        return;
       }
-    }
+      if (!desktopState.bottomTerminalOpen()) return;
+      if (cmd === 'new-terminal-tab') {
+        void spawnTab();
+        return;
+      }
+      if (cmd === 'previous-terminal-tab' || cmd === 'next-terminal-tab') {
+        const list = untracked(dock.tabs);
+        if (list.length <= 1) return;
+        const idx = list.findIndex(item => item.id === untracked(dock.activeId));
+        const delta = cmd === 'next-terminal-tab' ? 1 : -1;
+        const nextTab = list[((idx >= 0 ? idx : 0) + delta + list.length) % list.length];
+        if (nextTab) {
+          setDock('activeId', nextTab.id);
+          refs.get(nextTab.id)?.focus();
+        }
+      }
+    }),
+  );
+
+  cleanup(() => {
+    desktopTerminalFocused.set(false);
+    clearScheduledWork();
+    detachAllTabs();
+    hoveredTabs.clear();
     refs.clear();
     pendingBuffers.clear();
   });
@@ -428,16 +449,15 @@ export function DesktopTerminalDock() {
             contentStyle={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Each of={tabs()} key={tab => tab.id}>
+              <Each of={dock.tabs()} key={tab => tab.id}>
                 {tabAccessor => {
-                  const hovered = signal(false);
                   const tab = () => tabAccessor();
                   const selected = () => activeTab()?.id === tab().id;
                   const connecting = () => tab().status === 'connecting';
                   return (
                     <View
-                      onMouseEnter={() => hovered.set(true)}
-                      onMouseLeave={() => hovered.set(false)}
+                      onMouseEnter={() => hoveredTabs.add(tab().id)}
+                      onMouseLeave={() => hoveredTabs.delete(tab().id)}
                       style={{
                         height: 26,
                         maxWidth: 210,
@@ -451,7 +471,7 @@ export function DesktopTerminalDock() {
                         gap: 4,
                         backgroundColor: selected()
                           ? p().selection
-                          : hovered()
+                          : hoveredTabs.has(tab().id)
                             ? p().hover
                             : 'transparent',
                         ...DESKTOP_BTN_TRANSITION,
@@ -472,7 +492,7 @@ export function DesktopTerminalDock() {
                         }}
                         hoverStyle={{ backgroundColor: selected() ? 'transparent' : p().hover }}
                         activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                        onPress={() => activeId.set(tab().id)}
+                        onPress={() => setDock('activeId', tab().id)}
                       >
                         <If
                           when={connecting()}
@@ -565,7 +585,6 @@ export function DesktopTerminalDock() {
             hoverStyle={{ backgroundColor: p().hover }}
             activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
             onPress={() => {
-              desktopConfigurePanelLayout(300);
               desktopState.bottomTerminalExpanded.set(!desktopState.bottomTerminalExpanded());
             }}
           >
@@ -598,6 +617,9 @@ export function DesktopTerminalDock() {
       {/* Active Terminal Viewport (Electron pl-4 pr-1.5 pt-3 pb-4) */}
       <View
         testID="desktop-terminal-viewport"
+        onFocus={() => desktopTerminalFocused.set(true)}
+        onBlur={() => desktopTerminalFocused.set(false)}
+        onPressDown={() => desktopTerminalFocused.set(true)}
         style={{
           flex: 1,
           paddingLeft: 16,
@@ -607,7 +629,7 @@ export function DesktopTerminalDock() {
           backgroundColor: p().background,
         }}
       >
-        <Each of={tabs()} key={tab => tab.id}>
+        <Each of={dock.tabs()} key={tab => tab.id}>
           {tabAccessor => {
             const tab = () => tabAccessor();
             const isSelected = () => activeTab()?.id === tab().id;
@@ -719,11 +741,7 @@ export function DesktopTerminalDock() {
                     onTitleChange={e => {
                       const nextTitle = e.title?.trim();
                       if (!nextTitle) return;
-                      tabs.set(
-                        tabs().map(item =>
-                          item.id === tab().id ? { ...item, title: nextTitle } : item,
-                        ),
-                      );
+                      patchTabs(item => item.id === tab().id, { title: nextTitle });
                     }}
                     onData={e => {
                       const current = tab();

@@ -1,0 +1,341 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { beforeAll, describe, expect, it } from 'vitest';
+import * as model from './model';
+import { normalizePath } from '../ui/src/lib/pathNormalization';
+import * as workspacePaths from '../ui/src/lib/workspacePaths';
+
+type PaletteExports = Pick<
+  typeof import('./desktop-command-palette'),
+  | 'parseRecentRepositoriesResponse'
+  | 'collectAddedProjectPaths'
+  | 'filterVisibleRecentRepositories'
+  | 'isDefaultDirectoryQuery'
+  | 'parentDirectoryPath'
+  | 'formatBrowseDirectoryDisplay'
+  | 'formatRecentRepositoryDisplay'
+  | 'buildAddProjectBrowseRows'
+  | 'resolveAddProjectTargetPath'
+  | 'nextHighlightIndex'
+  | 'mapAddProjectError'
+>;
+
+let mod: PaletteExports;
+
+beforeAll(() => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const source = readFileSync(path.join(dir, 'desktop-command-palette.tsx'), 'utf8');
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.React,
+      target: ts.ScriptTarget.ES2023,
+    },
+  }).outputText;
+
+  const projectDirectoryLocation = (input: string, home: string) => {
+    const normalize = (p: string) => normalizePath(p) ?? '';
+    const v = input.trim().replace(/\\/g, '/');
+    const abs = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
+    const sep = abs.lastIndexOf('/');
+    return {
+      target: abs ? normalize(abs) : '',
+      parent: abs.endsWith('/')
+        ? normalize(abs)
+        : sep === 0
+          ? '/'
+          : sep > 0
+            ? normalize(abs.slice(0, sep))
+            : '',
+      filter: abs.endsWith('/') ? '' : abs.slice(sep + 1),
+    };
+  };
+
+  const exportsObj: Record<string, unknown> = {};
+  const noop = () => {};
+  const signal = <T,>(initial: T) => {
+    let value = initial;
+    return Object.assign(() => value, {
+      set(next: T) {
+        value = next;
+      },
+    });
+  };
+  const imports: Record<string, unknown> = {
+    nsh: {
+      cleanup: noop,
+      computed: (fn: () => unknown) => fn,
+      effect: noop,
+      keymap: { bind: () => noop, label: (k: string) => k },
+      platform: { os: 'macos', desktop: true },
+      Scroll: noop,
+      signal,
+      Text: noop,
+      untracked: (fn: () => unknown) => fn(),
+      View: noop,
+    },
+    'nsh/base': { Button: noop, Input: noop },
+    './Icon': { Icon: noop },
+    './i18n': { t: (key: string) => key },
+    './kit': {
+      createActive: () => () => true,
+      createScopeLane: () => ({ lane: () => null, run: async () => undefined }),
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const getters = Object.fromEntries(
+          Object.entries(initial).map(([k, v]) => [k, signal(v)]),
+        );
+        return [getters, noop];
+      },
+    },
+    './runtime': { native: async () => ({}), bindRemoteRequest: () => async () => ({}) },
+    './settings': { SETTINGS_ENTRIES: [] },
+    './state': {
+      app: { projects: signal([]), sessions: signal([]), connection: signal(null), runtimeScope: () => null },
+      loadConnections: async () => {},
+      refresh: async () => {},
+      switchConnection: async () => {},
+    },
+    './model': model,
+    './projects-directory': {
+      createProjectDirectoryController: () => ({}),
+      projectDirectoryLocation,
+    },
+    '../ui/src/lib/pathNormalization': { normalizePath },
+    '../ui/src/lib/workspacePaths': workspacePaths,
+    './desktop-state': {
+      desktopOpenMainTab: noop,
+      desktopOpenNewSession: noop,
+      desktopOpenRightSidebar: noop,
+      desktopOpenSession: noop,
+      desktopOpenSettings: noop,
+      desktopOpenShortcutsHelp: noop,
+      desktopState: {},
+      desktopToggleBottomTerminal: noop,
+      desktopToggleContextPanel: noop,
+      desktopToggleSidebar: noop,
+    },
+    './desktop-motion': {
+      DESKTOP_BTN_TRANSITION: {},
+      DESKTOP_SOLID_ACTIVE_STYLE: {},
+      DesktopModalOverlay: noop,
+      DesktopSpinner: noop,
+    },
+    './desktop-theme': {
+      cycleDesktopTheme: noop,
+      desktopGlassActiveFill: () => '',
+      desktopGlassDividerColor: () => '',
+      desktopGlassHoverFill: () => '',
+      desktopGlassInsetFill: () => '',
+      desktopGlassModalStyle: () => ({}),
+      desktopGlassPopoverStyle: () => ({}),
+      desktopPalette: () => ({}),
+    },
+    './desktop-shortcuts': {
+      DesktopKbd: noop,
+      DesktopShortcutComboList: noop,
+      DesktopShortcutKbd: noop,
+    },
+    './desktop-shortcut-registry': {
+      desktopShortcutDisplayCombos: () => [],
+      desktopShortcutOverrides: () => ({}),
+      formatDesktopShortcutDisplay: () => '',
+      getEffectiveDesktopShortcutCombo: () => '',
+    },
+  };
+
+  vm.runInNewContext(compiled, {
+    exports: exportsObj,
+    require: (id: string) => {
+      if (!(id in imports)) throw new Error(`Unexpected import: ${id}`);
+      return imports[id];
+    },
+    console,
+  });
+
+  mod = exportsObj as PaletteExports;
+});
+
+describe('DesktopAddProjectDialog path resolution and display helpers', () => {
+  it('resolves target path prioritizing selected recent repository over input', () => {
+    expect(
+      mod.resolveAddProjectTargetPath({
+        selectedRecentPath: '/Users/alice/dev/yuri/',
+        input: '~/',
+        home: '/Users/alice',
+      }),
+    ).toBe('/Users/alice/dev/yuri');
+
+    expect(
+      mod.resolveAddProjectTargetPath({
+        selectedRecentPath: '',
+        input: '~/dev/yuri/',
+        home: '/Users/alice',
+      }),
+    ).toBe('/Users/alice/dev/yuri');
+
+    expect(
+      mod.resolveAddProjectTargetPath({
+        selectedRecentPath: '',
+        input: '~/',
+        home: '/Users/alice',
+      }),
+    ).toBe('/Users/alice');
+  });
+
+  it('detects default directory queries accurately', () => {
+    expect(mod.isDefaultDirectoryQuery('')).toBe(true);
+    expect(mod.isDefaultDirectoryQuery('   ')).toBe(true);
+    expect(mod.isDefaultDirectoryQuery('~')).toBe(true);
+    expect(mod.isDefaultDirectoryQuery('~/')).toBe(true);
+    expect(mod.isDefaultDirectoryQuery('~/projects')).toBe(false);
+    expect(mod.isDefaultDirectoryQuery('/tmp')).toBe(false);
+  });
+
+  it('formats browse paths, recent repo metadata, and parent directories', () => {
+    expect(mod.formatBrowseDirectoryDisplay('/Users/alice', '/Users/alice')).toBe('~/');
+    expect(mod.formatBrowseDirectoryDisplay('/Users/alice/dev/app/', '/Users/alice')).toBe(
+      '~/dev/app',
+    );
+    expect(mod.formatBrowseDirectoryDisplay('/opt/work', '/Users/alice')).toBe('/opt/work');
+
+    expect(mod.formatRecentRepositoryDisplay('/Users/alice/dev/yuri', '/Users/alice')).toEqual({
+      name: 'yuri',
+      parentDisplay: '~/dev',
+    });
+    expect(mod.formatRecentRepositoryDisplay('/Users/alice/yuri', '/Users/alice')).toEqual({
+      name: 'yuri',
+      parentDisplay: '~',
+    });
+    expect(mod.formatRecentRepositoryDisplay('/repo', '/Users/alice')).toEqual({
+      name: 'repo',
+      parentDisplay: '/',
+    });
+
+    expect(mod.parentDirectoryPath('/Users/alice/dev')).toBe('/Users/alice');
+    expect(mod.parentDirectoryPath('/Users')).toBe('/');
+    expect(mod.parentDirectoryPath('/')).toBe('/');
+  });
+});
+
+describe('DesktopAddProjectDialog recent repositories & already-added detection', () => {
+  it('parses and deduplicates recent repositories defensively', () => {
+    expect(
+      mod.parseRecentRepositoriesResponse({
+        repositories: [
+          { path: '/Users/alice/dev/a/', branch: 'main' },
+          { path: '/Users/alice/dev/a', branch: 'feat' },
+          { path: '  ', branch: 'ignored' },
+          { path: '/Users/alice/dev/b', branch: '' },
+          null,
+          42,
+        ],
+      }),
+    ).toEqual([
+      { path: '/Users/alice/dev/a', branch: 'main' },
+      { path: '/Users/alice/dev/b', branch: '' },
+    ]);
+
+    expect(
+      mod.parseRecentRepositoriesResponse({
+        data: { repositories: [{ path: '/work/c', branch: 'dev' }] },
+      }),
+    ).toEqual([{ path: '/work/c', branch: 'dev' }]);
+
+    expect(mod.parseRecentRepositoriesResponse({ invalid: true })).toEqual([]);
+  });
+
+  it('filters already-added projects and caps recent repositories to 5', () => {
+    const projects = [
+      { id: 'proj_1', path: '/Users/alice/dev/one/' },
+      { id: 'ws_1', path: '/Users/alice/dev/two', paths: ['/Users/alice/dev/two', '/Users/alice/dev/three'] },
+    ];
+    const repos = [
+      { path: '/Users/alice/dev/one', branch: 'main' },
+      { path: '/Users/alice/dev/two', branch: 'main' },
+      { path: '/Users/alice/dev/four', branch: 'main' },
+      { path: '/Users/alice/dev/five', branch: 'main' },
+      { path: '/Users/alice/dev/six', branch: 'main' },
+      { path: '/Users/alice/dev/seven', branch: 'main' },
+      { path: '/Users/alice/dev/eight', branch: 'main' },
+      { path: '/Users/alice/dev/nine', branch: 'main' },
+    ];
+
+    const visible = mod.filterVisibleRecentRepositories(repos, projects);
+    expect(visible.map(r => r.path)).toEqual([
+      '/Users/alice/dev/four',
+      '/Users/alice/dev/five',
+      '/Users/alice/dev/six',
+      '/Users/alice/dev/seven',
+      '/Users/alice/dev/eight',
+    ]);
+
+    const singleOnly = mod.collectAddedProjectPaths(projects, { includeWorkspaceMembers: false });
+    const allMembers = mod.collectAddedProjectPaths(projects, { includeWorkspaceMembers: true });
+    expect(singleOnly.has('/Users/alice/dev/one')).toBe(true);
+    expect(singleOnly.has('/Users/alice/dev/two')).toBe(false);
+    expect(allMembers.has('/Users/alice/dev/two')).toBe(true);
+    expect(allMembers.has('/Users/alice/dev/three')).toBe(true);
+  });
+});
+
+describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error mapping', () => {
+  it('builds browse rows with parent row and local already-added badges', () => {
+    const added = new Set(['/Users/alice/dev/existing']);
+    const localRows = mod.buildAddProjectBrowseRows({
+      parentPath: '/Users/alice/dev',
+      entries: [
+        { name: 'existing', path: '/Users/alice/dev/existing' },
+        { name: 'fresh', path: '/Users/alice/dev/fresh' },
+      ],
+      addedPaths: added,
+      isRemote: false,
+    });
+    expect(localRows).toEqual([
+      { type: 'up', key: 'browse:up', name: '..', path: '/Users/alice' },
+      { type: 'directory', key: 'dir:/Users/alice/dev/existing', name: 'existing', path: '/Users/alice/dev/existing', alreadyAdded: true },
+      { type: 'directory', key: 'dir:/Users/alice/dev/fresh', name: 'fresh', path: '/Users/alice/dev/fresh', alreadyAdded: false },
+    ]);
+
+    const rootRemoteRows = mod.buildAddProjectBrowseRows({
+      parentPath: '/',
+      entries: [{ name: 'existing', path: '/Users/alice/dev/existing' }],
+      addedPaths: added,
+      isRemote: true,
+    });
+    expect(rootRemoteRows).toEqual([
+      { type: 'directory', key: 'dir:/Users/alice/dev/existing', name: 'existing', path: '/Users/alice/dev/existing', alreadyAdded: false },
+    ]);
+  });
+
+  it('clamps keyboard highlight index cleanly', () => {
+    expect(mod.nextHighlightIndex(0, -1, 3)).toBe(0);
+    expect(mod.nextHighlightIndex(0, 1, 3)).toBe(1);
+    expect(mod.nextHighlightIndex(2, 1, 3)).toBe(2);
+    expect(mod.nextHighlightIndex(5, -1, 3)).toBe(1);
+    expect(mod.nextHighlightIndex(1, 1, 0)).toBe(0);
+  });
+
+  it('maps raw exception strings to localized keys while preserving known localized messages', () => {
+    expect(mod.mapAddProjectError('workspace.create.nameRequired', 'workspace')).toBe(
+      'workspace.create.nameRequired',
+    );
+    expect(mod.mapAddProjectError('directoryExplorerDialog.toast.cloneUrlRequired', 'clone')).toBe(
+      'directoryExplorerDialog.toast.cloneUrlRequired',
+    );
+    expect(mod.mapAddProjectError('Error: EACCES permission denied /root', 'browse')).toBe(
+      'directoryExplorerDialog.toast.unableToAccessDirectory',
+    );
+    expect(mod.mapAddProjectError('picker_failed: osascript exited 1', 'picker')).toBe(
+      'directoryExplorerDialog.toast.failedToSelectDirectory',
+    );
+    expect(mod.mapAddProjectError('TypeError: fetch failed', 'machine')).toBe(
+      'remoteProjects.host-unavailable',
+    );
+    expect(mod.mapAddProjectError('Invalid project catalog', 'add')).toBe(
+      'directoryExplorerDialog.toast.failedToAddProject',
+    );
+  });
+});

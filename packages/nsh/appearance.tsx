@@ -14,6 +14,7 @@ import { sameRuntimeScope } from './runtime-scope';
 import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './native-font-projection';
 
 export const nativeAppearance = { current: signal<AppliedNativeAppearance | null>(null), showReasoningTraces: signal(false), error: signal(''), saving: signal(false) };
+const isAppearanceForeground = () => (platform?.desktop === true ? lifecycle() !== 'background' : lifecycle() === 'active');
 let refreshAppearance: ((afterCurrent?: () => boolean) => Promise<void>) | undefined, activeSync: ReturnType<typeof createNativeAppearanceSync> | undefined;
 let writeRevision = 0, mounted = false, reconcileFontProjection: (() => void) | undefined;
 
@@ -98,14 +99,14 @@ export function NativeAppearanceSync() {
   const stopErrors = host.on('appearance.error', () => nativeAppearance.error.set('Native appearance reset failed'));
   const stopFonts = host.on('appearance.fonts', payload => {
     const event = nativeFontEvent(payload);
-    if (!event || lifecycle() !== 'active' || event.hostID !== app.connection()?.id || !app.runtimeScope()) return;
+    if (!event || !isAppearanceForeground() || event.hostID !== app.connection()?.id || !app.runtimeScope()) return;
     if (pendingFonts?.generation === epoch() && (event.fontRevision < pendingFonts.event.fontRevision || (event.fontRevision === pendingFonts.event.fontRevision && event.fontTicket < pendingFonts.event.fontTicket))) return;
     pendingFonts = { event, generation: epoch() }; reconcileFontProjection?.();
   });
 
   let scopeKey: string | undefined, readerKey: string | undefined;
   effect(() => {
-    const conn = app.connection(), active = lifecycle() === 'active', receipt = app.runtimeScope(), gen = epoch();
+    const conn = app.connection(), active = isAppearanceForeground(), receipt = app.runtimeScope(), gen = epoch();
     const scope = conn ? { hostID: conn.id, url: conn.url, generation: gen } : null, admitted = active && !!scope && receipt?.hostID === scope.hostID;
     untracked(() => {
       const nextKey = JSON.stringify(conn ? [conn.id, conn.url, conn.authorizationID, conn.transportID] : null);
@@ -123,7 +124,7 @@ export function NativeAppearanceSync() {
     if (!admitted || !scope || !sync || !capReader) return;
     const currentReader = () => {
       const s = app.connection();
-      return activeSync === sync && readerKey === capReader && lifecycle() === 'active' && gen === epoch() && sameRuntimeScope(receipt, app.runtimeScope())
+      return activeSync === sync && readerKey === capReader && isAppearanceForeground() && gen === epoch() && sameRuntimeScope(receipt, app.runtimeScope())
         && s?.id === conn?.id && s?.url === conn?.url && s?.authorizationID === conn?.authorizationID && s?.transportID === conn?.transportID;
     };
     untracked(() => { void sync.refresh(); });

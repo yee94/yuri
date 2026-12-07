@@ -1,0 +1,286 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTestNshRuntime } from './kit/test-signals';
+
+function transpile(file: string): string {
+  const full = path.join(path.dirname(fileURLToPath(import.meta.url)), file);
+  return ts.transpileModule(readFileSync(full, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2023,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'h',
+      jsxFragmentFactory: 'Fragment',
+    },
+  }).outputText;
+}
+
+type PanelMotion = {
+  open: () => boolean;
+  expanded: () => boolean;
+  animating: () => boolean;
+  settledClosed: () => boolean;
+  size: () => number | undefined;
+  minSize: () => number;
+  maxSize: () => number | undefined;
+  fixed: () => boolean;
+  setSlotRef: (ref: { animateLayout: (transition?: unknown) => void } | null) => void;
+  onSlotLayout: (event: { bounds: { size: { width: number; height: number } } }) => void;
+  slotStyle: () => Record<string, unknown>;
+  contentStyle: () => Record<string, unknown>;
+};
+
+function loadDesktopMotion(reduced: () => boolean) {
+  const rt = createTestNshRuntime();
+  const configureNext = vi.fn();
+  const nsh = {
+    ...rt,
+    View: 'View',
+    Text: 'Text',
+    reduceMotion: reduced,
+    lifecycle: rt.signal('active'),
+    keymap: { bind: () => () => {} },
+    createMotion: () => ({ style: {}, play: () => Promise.resolve(), stop: () => {}, reset: () => {} }),
+    LayoutAnimation: {
+      configureNext,
+      create: (duration: number, type?: string, property?: string) => ({ duration, type, property }),
+    },
+  };
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(transpile('desktop-motion.tsx'), {
+    exports,
+    h: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: props ?? {},
+      children,
+    }),
+    Fragment: 'Fragment',
+    If: 'If',
+    require: (id: string) => {
+      if (id === 'nsh') return nsh;
+      if (id === 'nsh/base') return { Button: 'Button' };
+      if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './i18n') return { t: (k: string) => k };
+      if (id === './desktop-theme') {
+        return {
+          desktopGlassHoverFill: () => 'transparent',
+          desktopGlassPillStyle: () => ({}),
+          desktopPalette: () => ({ dark: false, foreground: '#111', mutedForeground: '#666', primary: '#00f', error: '#f00', success: '#0f0', info: '#0af' }),
+        };
+      }
+      throw new Error(`Unexpected require: ${id}`);
+    },
+    setTimeout,
+    clearTimeout,
+  });
+
+  return {
+    rt,
+    configureNext,
+    createDesktopPanelMotion: exports.createDesktopPanelMotion as (options: {
+      axis: 'horizontal' | 'vertical';
+      open: () => boolean;
+      expanded?: () => boolean;
+      size: () => number;
+      minSize: number;
+      maxSize: number;
+      durationMs?: number;
+      skipAnimation?: () => boolean;
+    }) => PanelMotion,
+  };
+}
+
+describe('createDesktopPanelMotion', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('closes with node-scoped animateLayout, locks inner width during exit, then hides after settle', () => {
+    vi.useFakeTimers();
+    const { rt, configureNext, createDesktopPanelMotion } = loadDesktopMotion(() => false);
+    const sidebarOpen = rt.signal(true);
+    const sidebarWidth = rt.signal(260);
+    const animateLayout = vi.fn();
+
+    const panel = createDesktopPanelMotion({
+      axis: 'horizontal',
+      open: sidebarOpen,
+      size: sidebarWidth,
+      minSize: 220,
+      maxSize: 380,
+      durationMs: 200,
+    });
+    panel.setSlotRef({ animateLayout });
+    panel.onSlotLayout({ bounds: { size: { width: 260, height: 800 } } });
+
+    expect(panel.open()).toBe(true);
+    expect(panel.size()).toBe(260);
+    expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+
+    // Close sidebar: panel shrinks to 0 under scoped animateLayout without global LayoutAnimation.
+    sidebarOpen.set(false);
+    expect(configureNext).not.toHaveBeenCalled();
+    expect(animateLayout).toHaveBeenCalledTimes(1);
+    expect(animateLayout).toHaveBeenLastCalledWith({
+      type: 'bezier',
+      bezier: [0.22, 1, 0.36, 1],
+      duration: 200,
+    });
+    expect(panel.open()).toBe(false);
+    expect(panel.animating()).toBe(true);
+    expect(panel.settledClosed()).toBe(false);
+    expect(panel.size()).toBe(0);
+    expect(panel.minSize()).toBe(0);
+    expect(panel.maxSize()).toBe(0);
+    expect(panel.fixed()).toBe(true);
+    expect(panel.slotStyle().overflow).toBe('hidden');
+    expect(panel.slotStyle().pointerEvents).toBe('none');
+    // Inner content stays painted at its exact pre-close width so it slides cleanly with zero hole.
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 260,
+    });
+
+    // After settle, inner content drops to display: 'none' while panel stays at 0px for smooth re-open.
+    vi.advanceTimersByTime(230);
+    expect(panel.animating()).toBe(false);
+    expect(panel.settledClosed()).toBe(true);
+    expect(panel.contentStyle()).toEqual({ display: 'none' });
+
+    // Re-open sidebar: reveals from 0 -> 260 with locked width, then restores flexible fill after settle.
+    sidebarOpen.set(true);
+    expect(animateLayout).toHaveBeenCalledTimes(2);
+    expect(panel.open()).toBe(true);
+    expect(panel.animating()).toBe(true);
+    expect(panel.size()).toBe(260);
+    expect(panel.minSize()).toBe(220);
+    expect(panel.maxSize()).toBe(380);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 260,
+    });
+
+    vi.advanceTimersByTime(230);
+    expect(panel.animating()).toBe(false);
+    expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+  });
+
+  it('cancels pending settle when interrupted mid-close and supports concurrent sidebar + terminal exits without conflict', () => {
+    vi.useFakeTimers();
+    const { rt, configureNext, createDesktopPanelMotion } = loadDesktopMotion(() => false);
+    const sidebarOpen = rt.signal(true);
+    const terminalOpen = rt.signal(true);
+    const terminalExpanded = rt.signal(false);
+    const sidebarAnimate = vi.fn();
+    const terminalAnimate = vi.fn();
+
+    const sidebar = createDesktopPanelMotion({
+      axis: 'horizontal',
+      open: sidebarOpen,
+      size: () => 260,
+      minSize: 220,
+      maxSize: 380,
+      durationMs: 200,
+    });
+    const terminal = createDesktopPanelMotion({
+      axis: 'vertical',
+      open: terminalOpen,
+      expanded: terminalExpanded,
+      size: () => 260,
+      minSize: 80,
+      maxSize: 560,
+      durationMs: 220,
+    });
+    sidebar.setSlotRef({ animateLayout: sidebarAnimate });
+    terminal.setSlotRef({ animateLayout: terminalAnimate });
+    // Simulate closing an expanded terminal whose rendered height is larger than saved default.
+    terminal.onSlotLayout({ bounds: { size: { width: 1000, height: 640 } } });
+
+    // Close sidebar, then close terminal 60ms later: each scopes only its own ref.
+    sidebarOpen.set(false);
+    vi.advanceTimersByTime(60);
+    terminalOpen.set(false);
+
+    expect(configureNext).not.toHaveBeenCalled();
+    expect(sidebarAnimate).toHaveBeenCalledTimes(1);
+    expect(terminalAnimate).toHaveBeenCalledTimes(1);
+    // Terminal locks to actual rendered height (640) rather than jumping to 260 on frame 0.
+    expect(terminal.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      height: 640,
+    });
+
+    // Interrupt sidebar close at t=100ms (before 224ms settle).
+    vi.advanceTimersByTime(40);
+    sidebarOpen.set(true);
+    expect(sidebarAnimate).toHaveBeenCalledTimes(2);
+    expect(sidebar.settledClosed()).toBe(false);
+
+    // Advance past sidebar's original 224ms close deadline (t=230ms): cancelled close timer must not hide it.
+    vi.advanceTimersByTime(130);
+    expect(sidebar.open()).toBe(true);
+    expect(sidebar.settledClosed()).toBe(false);
+    expect(sidebar.animating()).toBe(true);
+    expect(sidebar.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 260,
+    });
+
+    // Advance past both panels' settle deadlines (t=330ms): sidebar restores flex fill, terminal hides cleanly.
+    vi.advanceTimersByTime(100);
+    expect(sidebar.open()).toBe(true);
+    expect(sidebar.animating()).toBe(false);
+    expect(sidebar.settledClosed()).toBe(false);
+    expect(sidebar.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+    expect(terminal.open()).toBe(false);
+    expect(terminal.settledClosed()).toBe(true);
+    expect(terminal.contentStyle()).toEqual({ display: 'none' });
+  });
+
+  it('commits immediately without animateLayout during hydration or reduced motion', () => {
+    const reduced = { value: false };
+    const { rt, createDesktopPanelMotion } = loadDesktopMotion(() => reduced.value);
+    const open = rt.signal(true);
+    let hydrating = true;
+    const animateLayout = vi.fn();
+
+    const panel = createDesktopPanelMotion({
+      axis: 'vertical',
+      open,
+      size: () => 260,
+      minSize: 80,
+      maxSize: 560,
+      skipAnimation: () => hydrating,
+    });
+    panel.setSlotRef({ animateLayout });
+
+    open.set(false);
+    expect(animateLayout).not.toHaveBeenCalled();
+    expect(panel.settledClosed()).toBe(true);
+    expect(panel.contentStyle()).toEqual({ display: 'none' });
+
+    hydrating = false;
+    reduced.value = true;
+    open.set(true);
+    expect(animateLayout).not.toHaveBeenCalled();
+    expect(panel.open()).toBe(true);
+    expect(panel.animating()).toBe(false);
+    expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+  });
+});

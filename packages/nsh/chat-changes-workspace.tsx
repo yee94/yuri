@@ -1,4 +1,4 @@
-import { cleanup, computed, lifecycle, platform, reduceMotion, Storage, Text, token, untracked, View, List } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, reduceMotion, Storage, Text, token, untracked, View, List } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
 import { NativeToast, type ToastMessage } from './error-notice';
@@ -18,7 +18,7 @@ type Owner = { reader: ChangesReader; state: () => ReturnType<ChangesReader['sta
 type PanelRow = { key: string; staged: boolean; kind: 'header'; count: number; paths: string[] } | { key: string; staged: boolean; kind: 'entry'; row: FlattenedTreeRow };
 const isDesktop = () => platform?.desktop === true;
 const iconAction = () => isDesktop()
-  ? 'h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40'
+  ? 'h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-accent active:bg-accent disabled:opacity-40'
   : 'size-8 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
 const action = () => isDesktop()
   ? 'h-8 px-2.5 flex-row items-center justify-center gap-1.5 rounded-md bg-secondary hover:bg-accent active:bg-accent disabled:opacity-40'
@@ -38,13 +38,23 @@ const iconBtn = (p: { testID?: string | (() => string); icon: Parameters<typeof 
   <Button testID={typeof p.testID === 'function' ? p.testID() : p.testID} class={p.extraClass ? `${iconAction()} ${p.extraClass}` : iconAction()} hitSlop={isDesktop() ? 2 : 4} disabled={p.disabled?.()} accessibilityLabel={typeof p.label === 'function' ? p.label() : p.label} onPress={p.onPress}><Icon name={typeof p.icon === 'function' ? p.icon() : p.icon} size={isDesktop() ? 14 : 15} color={token('muted-foreground')} /></Button>
 );
 
-export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext; onOpenDiff?: () => void }) {
-  const desktop = isDesktop();
+export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext; onOpenDiff?: () => void; onSelectFile?: (path: string, staged: boolean) => void; refreshRevision?: () => number }) {
+  const desktop = typeof platform !== 'undefined' && platform?.desktop === true;
   const { reader, state } = props.owner, remote = reader.source.remote;
   const request = remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest();
   const [ui, setUi] = createStore({ version: 0, tree: true, deferredLoaded: false, remotes: null as string[] | null, remoteError: '' });
   const collapsed = createKeySet<string>(), collapsedGroups = createKeySet<'staged' | 'working'>(), alive = createActive(undefined, false);
   let remoteSerial = 0;
+  let lastRefreshRevision = props.refreshRevision ? untracked(props.refreshRevision) : 0;
+  if (props.refreshRevision) {
+    effect(() => {
+      const rev = props.refreshRevision!();
+      if (rev !== lastRefreshRevision) {
+        lastRefreshRevision = rev;
+        untracked(() => { void reader.refresh(); });
+      }
+    });
+  }
   const current = () => alive() && props.active !== false && reader.current(), changed = () => untracked(() => setUi('version', ui.version() + 1));
   const hostID = app.runtimeScope()?.hostID ?? '', journal = changesWriteJournal(remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID, reader.source.directory, Storage);
   const actions = createChangesActions(reader, request, current, changed, journal), generation = createChangesGeneration(reader, request, current, changed, () => props.generationContext ?? {}, props.owner.draft);
@@ -128,13 +138,13 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
           <If when={first()}>{iconBtn({ testID: 'changes-revert-all', icon: 'arrow-go-back', label: t('gitView.changes.revertAll'), disabled, onPress: () => { void revert(paths()); } })}</If>
           {iconBtn({ testID: () => `changes-${item().staged ? 'unstage' : 'stage'}-all`, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageAllAria' : 'gitView.changes.stageAllAria'), disabled, onPress: () => { void actions.move(header()?.paths ?? [], item().staged); } })}
         </View></If>
-        <If when={!!dirRow()}><View class={desktop ? 'min-h-7 pr-2 flex-row items-center gap-0.5' : 'min-h-9 pr-2.5 flex-row items-center gap-0.5'} style={{ paddingLeft: (desktop ? 10 : 16) + (dirRow()?.depth ?? 0) * 14 }}>
-          <Button testID={`changes-directory-${item().staged}-${dirRow()?.directory.path ?? ''}`} class={desktop ? 'flex-1 min-h-7 px-1 rounded-md flex-row items-center gap-1.5 hover:bg-accent active:bg-accent' : 'flex-1 min-h-9 -ml-1.5 px-1.5 rounded-lg flex-row items-center gap-2 active:bg-accent'} accessibilityLabel={t(isCollapsed() ? 'gitView.changes.expandDirectoryAria' : 'gitView.changes.collapseDirectoryAria', { path: dirRow()?.directory.path ?? '' })} onPress={() => collapsed.toggle(dirKey())}><Icon name={isCollapsed() ? 'folder-3-fill' : 'folder-open-fill'} size={desktop ? 14 : 15} color={token('muted-foreground')} /><Text class={desktop ? 'flex-1 text-xs text-muted-foreground' : 'flex-1 text-sm text-muted-foreground'} style={{ numberOfLines: 1 }}>{dirRow()?.directory.name ?? ''}</Text><Text class="shrink-0 text-xs font-mono text-muted-foreground">{dirRow()?.directory.files.length ?? 0}</Text></Button>
+        <If when={!!dirRow()}><View class={desktop ? 'min-h-7 pr-1.5 flex-row items-center gap-0' : 'min-h-9 pr-2.5 flex-row items-center gap-0.5'} style={{ paddingLeft: (desktop ? 6 : 16) + (dirRow()?.depth ?? 0) * (desktop ? 12 : 14) }}>
+          <Button testID={`changes-directory-${item().staged}-${dirRow()?.directory.path ?? ''}`} class={desktop ? 'flex-1 min-w-0 min-h-7 px-1 rounded-md flex-row items-center gap-1.5 hover:bg-accent active:bg-accent' : 'flex-1 min-h-9 -ml-1.5 px-1.5 rounded-lg flex-row items-center gap-2 active:bg-accent'} accessibilityLabel={t(isCollapsed() ? 'gitView.changes.expandDirectoryAria' : 'gitView.changes.collapseDirectoryAria', { path: dirRow()?.directory.path ?? '' })} onPress={() => collapsed.toggle(dirKey())}><Icon name={isCollapsed() ? 'folder-3-fill' : 'folder-open-fill'} size={desktop ? 14 : 15} color={token('muted-foreground')} /><Text class={desktop ? 'flex-1 text-xs text-muted-foreground' : 'flex-1 text-sm text-muted-foreground'} style={{ numberOfLines: 1 }}>{dirRow()?.directory.name ?? ''}</Text><Text class="shrink-0 text-xs font-mono text-muted-foreground">{dirRow()?.directory.files.length ?? 0}</Text></Button>
           <If when={!item().staged}>{iconBtn({ icon: 'arrow-go-back', label: () => t('gitView.changes.revertDirectoryAria', { path: dirRow()?.directory.path ?? '' }), disabled, onPress: () => { void revert(dirPaths(), dirRow()?.directory.path); } })}</If>
           {iconBtn({ icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageDirectoryAria' : 'gitView.changes.stageDirectoryAria', { path: dirRow()?.directory.path ?? '' }), disabled, onPress: () => { void actions.move(dirPaths(), item().staged); } })}
         </View></If>
-        <If when={!!fileRow()}><View class={desktop ? 'min-h-7 pr-2 flex-row items-center gap-0.5' : 'min-h-10 pr-2.5 flex-row items-center gap-0.5'} style={{ paddingLeft: (desktop ? 10 : 16) + (fileRow()?.depth ?? 0) * 14 }}>
-          <Button testID={`changes-${item().staged ? 'staged' : 'working'}-${file()?.path ?? ''}`} class={desktop ? 'flex-1 min-h-7 px-1 rounded-md flex-row items-center gap-1.5 hover:bg-accent active:bg-accent disabled:opacity-40' : 'flex-1 min-h-10 -ml-1.5 px-1.5 rounded-lg flex-row items-center gap-2 active:bg-accent disabled:opacity-40'} disabled={status().pending} onPress={() => { if (file()) void reader.select(file()!.path, item().staged); }}><NativeFileTypeIcon path={file()?.path ?? ''} size={desktop ? 14 : 15} /><Text class="w-3.5 shrink-0 text-center text-xs font-mono font-medium" style={{ color: gitStatusColor(statusCode()) }}>{statusCode()}</Text><Text class={desktop ? 'flex-1 text-xs text-foreground' : 'flex-1 text-sm text-foreground'} style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{ui.tree() ? (file()?.path.split('/').pop() ?? '') : (file()?.path ?? '')}</Text><If when={(stats()?.insertions ?? 0) > 0}><Text class="shrink-0 text-xs font-mono text-success">+{stats()?.insertions}</Text></If><If when={(stats()?.deletions ?? 0) > 0}><Text class="shrink-0 text-xs font-mono text-destructive">−{stats()?.deletions}</Text></If></Button>
+        <If when={!!fileRow()}><View class={desktop ? 'min-h-7 pr-1.5 flex-row items-center gap-0' : 'min-h-10 pr-2.5 flex-row items-center gap-0.5'} style={{ paddingLeft: (desktop ? 6 : 16) + (fileRow()?.depth ?? 0) * (desktop ? 12 : 14) }}>
+          <Button testID={`changes-${item().staged ? 'staged' : 'working'}-${file()?.path ?? ''}`} class={desktop ? 'flex-1 min-w-0 min-h-7 px-1 rounded-md flex-row items-center gap-1.5 hover:bg-accent active:bg-accent disabled:opacity-40' : 'flex-1 min-h-10 -ml-1.5 px-1.5 rounded-lg flex-row items-center gap-2 active:bg-accent disabled:opacity-40'} disabled={status().pending} onPress={() => { if (!file()) return; if (props.onSelectFile) props.onSelectFile(file()!.path, item().staged); else void reader.select(file()!.path, item().staged); }}><NativeFileTypeIcon path={file()?.path ?? ''} size={desktop ? 14 : 15} /><Text class="w-3.5 shrink-0 text-center text-xs font-mono font-medium" style={{ color: gitStatusColor(statusCode()) }}>{statusCode()}</Text><Text class={desktop ? 'flex-1 text-xs text-foreground' : 'flex-1 text-sm text-foreground'} style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{ui.tree() ? (file()?.path.split('/').pop() ?? '') : (file()?.path ?? '')}</Text><If when={(stats()?.insertions ?? 0) > 0}><Text class="shrink-0 text-xs font-mono text-success">+{stats()?.insertions}</Text></If><If when={(stats()?.deletions ?? 0) > 0}><Text class="shrink-0 text-xs font-mono text-destructive">−{stats()?.deletions}</Text></If></Button>
           <If when={!item().staged}>{iconBtn({ testID: () => `changes-revert-${file()?.path ?? ''}`, icon: 'arrow-go-back', label: () => t('gitView.changes.revertFileAria', { path: file()?.path ?? '' }), disabled, onPress: () => { if (file()) void revert([file()!.path]); } })}</If>
           {iconBtn({ testID: () => `changes-${item().staged ? 'unstage' : 'stage'}-${file()?.path ?? ''}`, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageFileAria' : 'gitView.changes.stageFileAria', { path: file()?.path ?? '' }), disabled, onPress: () => { if (file()) void actions.move([file()!.path], item().staged); } })}
         </View></If>

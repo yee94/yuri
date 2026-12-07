@@ -1,44 +1,72 @@
-import { cleanup, computed, effect, keymap, List, openUrl, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Signal } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, List, openUrl, platform, Scroll, Text, token, untracked, View, WebView, windowSize, type JSX } from 'nsh';
 import {
   Button,
   DiffView,
   Editor,
   Input,
+  Popover,
   ResizablePanel,
   ResizablePanelGroup,
+  type DiffHunk,
+  type DiffViewRef,
 } from 'nsh/base';
 import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
-import { nativeAppearance } from './appearance';
+import { isImageFile } from '../ui/src/lib/toolHelpers';
+import { nativeAgentPaletteTokens, nativeAppearance, nativeChatTextStyle } from './appearance';
 import { nativeDiffLayout } from './chat-changes-layout';
+import {
+  changeGroups,
+  changesSnapshot,
+  HistoricalDiffUnavailable,
+  nativeChangeLocation,
+  nativeSourceHunks,
+  type ChangesSnapshot,
+  type HistoricalChange,
+} from './chat-changes-model';
+import { showNativeConfirm } from './confirm-dialog';
 import { deviceAppearance } from './device-appearance';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import {
+  createActive,
+  createKeySet,
+  createMutation,
+  createQuery,
+  createScopeLane,
+  createStore,
+  queryClient,
+  type ScopeLaneRequest,
+} from './kit';
 import { NativeMessageText } from './message-text';
-import { list, record, text } from './model';
+import { list, record, text, unwrap } from './model';
 import { createChangesOwner } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
 import { query, sessionPath } from './runtime';
-import { app, captureHostRequest, run } from './state';
+import { app, run } from './state';
 import {
+  desktopBumpGitStatus,
   desktopCloseContextTab,
   desktopCurrentDirectory,
   desktopOpenContextTab,
+  desktopOpenFileDiff,
   desktopOpenRightSidebar,
   desktopOpenSession,
   desktopState,
+  desktopUpdateDiffTabScope,
   schedulePersistDesktopLayout,
   type DesktopContextTab,
+  type DesktopDiffContextTab,
+  type DesktopDiffScope,
 } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DESKTOP_SPLIT_HANDLE_CLASS,
   DESKTOP_SPLIT_THUMB_CLASS,
-  desktopConfigurePanelLayout,
   DesktopSpinner,
 } from './desktop-motion';
-import { DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
+import { DESKTOP_GEOMETRY, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
@@ -125,117 +153,195 @@ function guessLanguage(filePath: string): string | undefined {
 type FsEntry = { name: string; path: string; isDirectory: boolean };
 type FlattenedFsRow = { entry: FsEntry; depth: number; expanded: boolean };
 
+function desktopConnKey(): string {
+  const conn = app.connection();
+  return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : 'none';
+}
+
+function parseFsEntries(raw: unknown): FsEntry[] {
+  const res = record(raw);
+  return list(res.entries ?? res.files ?? res.data)
+    .map(item => ({
+      name: text(item.name) || basename(text(item.path)),
+      path: text(item.path),
+      isDirectory: item.isDirectory === true || item.type === 'directory',
+    }))
+    .filter(item => !!item.path)
+    .sort((a, b) => (a.isDirectory !== b.isDirectory ? (a.isDirectory ? -1 : 1) : a.name.localeCompare(b.name)));
+}
+
+function extractFileContent(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  const res = record(raw);
+  if (typeof res.content === 'string') return res.content;
+  if (typeof res.text === 'string') return res.text;
+  if (typeof res.data === 'string') return res.data;
+  if (raw !== null && raw !== undefined && typeof raw === 'object') {
+    return JSON.stringify(raw, null, 2);
+  }
+  return '';
+}
+
+function WorkbenchIconButton(props: {
+  testID?: string;
+  accessibilityLabel: string;
+  size?: number;
+  radius?: number;
+  selected?: boolean;
+  disabled?: boolean;
+  opacity?: number;
+  backgroundColor?: string;
+  activeBackground?: string;
+  onPress: () => void;
+  children?: JSX.Element;
+}) {
+  const p = () => desktopPalette();
+  const dim = () => props.size ?? 24;
+  return (
+    <Button
+      testID={props.testID}
+      disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel}
+      style={{
+        width: dim(),
+        height: dim(),
+        borderRadius: props.radius ?? 6,
+        backgroundColor: props.selected ? p().selection : (props.backgroundColor ?? 'transparent'),
+        alignItems: 'center',
+        justifyContent: 'center',
+        ...(props.opacity !== undefined ? { opacity: props.opacity } : {}),
+        ...DESKTOP_BTN_TRANSITION,
+      }}
+      hoverStyle={{ backgroundColor: props.selected ? p().selection : p().hover }}
+      activeStyle={props.activeBackground ? { backgroundColor: props.activeBackground } : DESKTOP_SOLID_ACTIVE_STYLE}
+      onPress={props.onPress}
+    >
+      {props.children}
+    </Button>
+  );
+}
+
+function WorkbenchCenterState(props: { text?: string; spinner?: boolean; padding?: number; fontSize?: number }) {
+  const p = () => desktopPalette();
+  return (
+    <View
+      style={{
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        ...(props.padding !== undefined ? { padding: props.padding } : {}),
+      }}
+    >
+      <If when={props.spinner === true}>
+        <DesktopSpinner name="loader-4" size={16} color={p().mutedForeground} spinning />
+      </If>
+      <If when={!!props.text}>
+        <Text style={{ fontSize: props.fontSize ?? 13, color: p().mutedForeground }}>{props.text}</Text>
+      </If>
+    </View>
+  );
+}
+
+function DiffStatBadges(props: { insertions: number; deletions: number }) {
+  return (
+    <If when={props.insertions > 0 || props.deletions > 0}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+        <If when={props.insertions > 0}>
+          <Text style={{ fontSize: 11, color: String(token('success')) }}>+{props.insertions}</Text>
+        </If>
+        <If when={props.deletions > 0}>
+          <Text style={{ fontSize: 11, color: String(token('destructive')) }}>-{props.deletions}</Text>
+        </If>
+      </View>
+    </If>
+  );
+}
+
 function DesktopFilesTreePane(props: { directory: string }) {
   const p = () => desktopPalette();
-  const entries = signal<FsEntry[]>([]);
-  const expanded = signal<Map<string, FsEntry[]>>(new Map());
-  const loading = signal(false);
-  const error = signal('');
-  const filter = signal('');
-
-  const activeSignals = new Map<string, Signal<boolean>>();
-  let lastActiveTabId = untracked(() => desktopState.activeContextTabId());
-
-  function activeSignalForTab(tabId: string): Signal<boolean> {
-    let sig = activeSignals.get(tabId);
-    if (!sig) {
-      sig = signal(lastActiveTabId === tabId);
-      activeSignals.set(tabId, sig);
-    }
-    return sig;
-  }
+  const lane = createScopeLane({ requireLifecycleActive: false });
+  const [tree, setTree] = createStore<{ expandedChildren: Map<string, FsEntry[]>; filter: string }>({
+    expandedChildren: new Map(),
+    filter: '',
+  });
+  const expandedDirs = createKeySet<string>();
+  const loadingDirs = createKeySet<string>();
+  const activeTabs = createKeySet<string>(
+    untracked(desktopState.activeContextTabId) ? [untracked(desktopState.activeContextTabId)!] : [],
+  );
 
   effect(() => {
     const nextId = desktopState.activeContextTabId();
-    if (nextId === lastActiveTabId) return;
-    const prevId = lastActiveTabId;
-    lastActiveTabId = nextId;
     untracked(() => {
-      if (prevId) activeSignals.get(prevId)?.set(false);
-      if (nextId) activeSignals.get(nextId)?.set(true);
+      activeTabs.clear();
+      if (nextId) activeTabs.add(nextId);
     });
   });
 
-  cleanup(() => {
-    activeSignals.clear();
+  const rootQuery = createQuery<FsEntry[]>({
+    lane,
+    key: () => (props.directory ? ['desktop-fs-list', props.directory] : null),
+    initialData: [],
+    keepPreviousData: false,
+    staleTime: 10_000,
+    queryFn: async ({ request }) =>
+      parseFsEntries(await request(`/api/fs/list?path=${encodeURIComponent(props.directory)}`)),
   });
-
-  async function loadDir(dir: string): Promise<FsEntry[]> {
-    const req = captureHostRequest();
-    const res = record(await req(`/api/fs/list?path=${encodeURIComponent(dir)}`));
-    const items = list(res.entries ?? res.files ?? res.data);
-    return items
-      .map(item => ({
-        name: text(item.name) || basename(text(item.path)),
-        path: text(item.path),
-        isDirectory: item.isDirectory === true || item.type === 'directory',
-      }))
-      .filter(item => !!item.path)
-      .sort((a, b) => {
-        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
-  }
-
-  let rootSeq = 0;
-  cleanup(() => {
-    rootSeq++;
-  });
-
-  async function refreshRoot() {
-    const seq = ++rootSeq;
-    const dir = props.directory;
-    if (!dir) {
-      entries.set([]);
-      return;
-    }
-    loading.set(true);
-    error.set('');
-    try {
-      const loaded = await loadDir(dir);
-      if (seq !== rootSeq) return;
-      entries.set(loaded);
-      expanded.set(new Map());
-    } catch (err) {
-      if (seq !== rootSeq) return;
-      error.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (seq === rootSeq) loading.set(false);
-    }
-  }
 
   effect(() => {
     props.directory;
-    untracked(() => { void refreshRoot(); });
+    untracked(() => {
+      expandedDirs.clear();
+      setTree('expandedChildren', new Map());
+    });
   });
 
+  const refreshRoot = () => {
+    expandedDirs.clear();
+    setTree('expandedChildren', new Map());
+    queryClient.invalidateQueries([lane.identityKey, 'desktop-fs-list']);
+    void rootQuery.refetch(true);
+  };
+
   async function toggleFolder(entry: FsEntry) {
-    if (expanded().has(entry.path)) {
-      const next = new Map(expanded());
-      next.delete(entry.path);
-      expanded.set(next);
+    if (expandedDirs.peekHas(entry.path)) {
+      expandedDirs.delete(entry.path);
       return;
     }
-    const seq = rootSeq;
+    if (loadingDirs.peekHas(entry.path)) return;
+    const curLane = untracked(lane.lane);
+    if (!curLane?.current()) return;
+    const startDir = props.directory;
+    loadingDirs.add(entry.path);
     try {
-      const children = await loadDir(entry.path);
-      if (seq !== rootSeq) return;
-      const next = new Map(expanded());
+      const children = await queryClient.fetch<FsEntry[]>(
+        [lane.identityKey, 'desktop-fs-list', entry.path],
+        async () => parseFsEntries(await curLane.request(`/api/fs/list?path=${encodeURIComponent(entry.path)}`)),
+        { staleTime: 10_000 },
+      );
+      if (!curLane.current() || props.directory !== startDir) return;
+      const next = new Map(untracked(tree.expandedChildren));
       next.set(entry.path, children);
-      expanded.set(next);
+      batch(() => {
+        setTree('expandedChildren', next);
+        expandedDirs.add(entry.path);
+      });
     } catch {
       // Ignore unreadable directories.
+    } finally {
+      loadingDirs.delete(entry.path);
     }
   }
 
   const flattened = computed<FlattenedFsRow[]>(() => {
-    const q = filter().trim().toLowerCase();
-    const expandedMap = expanded();
+    const q = tree.filter().trim().toLowerCase();
+    const expandedSet = new Set(expandedDirs.values());
+    const childrenMap = tree.expandedChildren();
     const collect = (items: FsEntry[], depth: number): FlattenedFsRow[] => {
       const out: FlattenedFsRow[] = [];
       for (const entry of items) {
-        const children = entry.isDirectory ? expandedMap.get(entry.path) : undefined;
-        const isExpanded = children !== undefined;
+        const isExpanded = entry.isDirectory && expandedSet.has(entry.path);
+        const children = isExpanded ? childrenMap.get(entry.path) : undefined;
         const childRows = children ? collect(children, depth + 1) : [];
         const nameMatches = !q || entry.name.toLowerCase().includes(q);
         if (nameMatches || childRows.length > 0) {
@@ -245,7 +351,7 @@ function DesktopFilesTreePane(props: { directory: string }) {
       }
       return out;
     };
-    return collect(entries(), 0);
+    return collect(rootQuery.data() ?? [], 0);
   });
 
   return (
@@ -277,8 +383,8 @@ function DesktopFilesTreePane(props: { directory: string }) {
         >
           <Icon name="search" size={13} color={p().mutedForeground} />
           <Input
-            value={filter()}
-            onChange={e => filter.set(e.value)}
+            value={tree.filter()}
+            onChange={e => setTree('filter', e.value)}
             placeholder={t('filesView.tree.search.placeholder')}
             style={{
               flex: 1,
@@ -288,29 +394,21 @@ function DesktopFilesTreePane(props: { directory: string }) {
             }}
           />
         </View>
-        <Button
+        <WorkbenchIconButton
+          size={28}
           accessibilityLabel={t('filesView.tree.actions.refreshTitle')}
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 6,
-            alignItems: 'center',
-            justifyContent: 'center',
-            ...DESKTOP_BTN_TRANSITION,
-          }}
-          hoverStyle={{ backgroundColor: p().hover }}
-          activeStyle={{ backgroundColor: p().selection }}
-          onPress={() => { void refreshRoot(); }}
+          activeBackground={p().selection}
+          onPress={refreshRoot}
         >
-          <DesktopSpinner name="refresh" size={14} color={p().mutedForeground} spinning={loading()} />
-        </Button>
+          <DesktopSpinner name="refresh" size={14} color={p().mutedForeground} spinning={rootQuery.isFetching()} />
+        </WorkbenchIconButton>
       </View>
 
-      <If when={loading() && entries().length === 0}>
+      <If when={rootQuery.isFetching() && (rootQuery.data()?.length ?? 0) === 0}>
         <Text style={{ fontSize: 12, color: p().mutedForeground, padding: 12 }}>{t('common.loading')}</Text>
       </If>
-      <If when={!!error()}>
-        <Text style={{ fontSize: 12, color: p().error, padding: 12 }}>{error()}</Text>
+      <If when={!!rootQuery.error()}>
+        <Text style={{ fontSize: 12, color: p().error, padding: 12 }}>{rootQuery.error()}</Text>
       </If>
       <List
         testID="desktop-files-list"
@@ -324,8 +422,7 @@ function DesktopFilesTreePane(props: { directory: string }) {
           const item = () => itemAccessor();
           const activeFile = () => {
             const entry = item().entry;
-            if (entry.isDirectory) return false;
-            return activeSignalForTab(`file:${entry.path}`)();
+            return !entry.isDirectory && activeTabs.has(`file:${entry.path}`);
           };
           return (
             <Button
@@ -380,31 +477,8 @@ function DesktopFilesTreePane(props: { directory: string }) {
 }
 
 function DesktopGitDirectoryChanges(props: { directory: string }) {
-  let alive = true;
-  cleanup(() => {
-    alive = false;
-  });
-  const owner = createChangesOwner({ kind: 'workspace', directory: props.directory }, () => alive);
-
-  // Open selected changed file in native DiffView tab whenever user clicks a file in Git sidebar
-  let lastSelectedKey = '';
-  effect(() => {
-    const st = owner.state();
-    if (!st.path) return;
-    const key = `${st.path}:${st.staged ? 'staged' : 'unstaged'}`;
-    if (key === lastSelectedKey) return;
-    lastSelectedKey = key;
-    untracked(() => {
-      desktopOpenContextTab({
-        id: `diff:${props.directory}:${st.path}:${st.staged ? 's' : 'u'}`,
-        kind: 'diff',
-        title: basename(st.path),
-        directory: props.directory,
-        path: st.path,
-        staged: st.staged,
-      });
-    });
-  });
+  const alive = createActive(undefined, false);
+  const owner = createChangesOwner({ kind: 'workspace', directory: props.directory }, alive);
 
   return (
     <View style={{ flex: 1 }}>
@@ -412,15 +486,9 @@ function DesktopGitDirectoryChanges(props: { directory: string }) {
         owner={owner}
         active
         bottomInset={12}
-        onOpenDiff={() => {
-          const first = owner.state().snapshot?.files[0];
-          desktopOpenContextTab({
-            id: `diff:${props.directory}:${first?.path ?? ''}`,
-            kind: 'diff',
-            title: first?.path ? basename(first.path) : t('contextPanel.mode.workingDiff'),
-            directory: props.directory,
-            path: first?.path,
-          });
+        refreshRevision={() => desktopState.gitStatusRevision()}
+        onSelectFile={(filePath, staged) => {
+          desktopOpenFileDiff(props.directory, filePath, staged);
         }}
       />
     </View>
@@ -428,20 +496,13 @@ function DesktopGitDirectoryChanges(props: { directory: string }) {
 }
 
 function DesktopGitSidebarPane(props: { directory: string }) {
-  const p = () => desktopPalette();
   return (
     <View testID="desktop-git-sidebar" style={{ flex: 1, flexDirection: 'column' }}>
       <If
         when={!!props.directory}
-        else={() => (
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              {t('diffView.state.selectSessionDirectory')}
-            </Text>
-          </View>
-        )}
+        else={() => <WorkbenchCenterState text={t('diffView.state.selectSessionDirectory')} padding={16} fontSize={12} />}
       >
-        <Each of={props.directory ? [props.directory] : []} key={d => d}>
+        <Each of={props.directory ? [props.directory] : []} key={d => `${desktopConnKey()}:${d}`}>
           {dir => <DesktopGitDirectoryChanges directory={dir()} />}
         </Each>
       </If>
@@ -451,86 +512,98 @@ function DesktopGitSidebarPane(props: { directory: string }) {
 
 function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'file' }>; active: () => boolean }) {
   const p = () => desktopPalette();
-  const content = signal('');
-  const original = signal('');
-  const loading = signal(true);
-  const saving = signal(false);
-  const error = signal('');
-  const previewMarkdown = signal(false);
-  const pluginPhase = signal<DesktopGuiPluginPhase | 'idle'>('idle');
-  const pluginViewMode = signal<'preview' | 'source'>('preview');
-  let loadSeq = 0;
-  cleanup(() => {
-    loadSeq++;
+  const lane = createScopeLane({ requireLifecycleActive: false });
+  const [st, setSt] = createStore<{
+    content: string;
+    original: string;
+    previewMarkdown: boolean;
+    pluginPhase: DesktopGuiPluginPhase | 'idle';
+    pluginViewMode: 'preview' | 'source';
+  }>({
+    content: '',
+    original: '',
+    previewMarkdown: false,
+    pluginPhase: 'idle',
+    pluginViewMode: 'preview',
   });
 
-  const dirty = computed(() => content() !== original());
+  const fileQuery = createQuery<string>({
+    lane,
+    key: () => (props.tab.path ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path] : null),
+    keepPreviousData: false,
+    staleTime: 0,
+    queryFn: async ({ request }) => {
+      const params = new URLSearchParams({ path: props.tab.path });
+      if (props.tab.directory) params.set('directory', props.tab.directory);
+      return extractFileContent(await request(`/api/fs/read?${params.toString()}`));
+    },
+  });
+
+  let lastSyncedBaseline: string | undefined;
+  effect(() => {
+    props.tab.path;
+    props.tab.directory;
+    lastSyncedBaseline = undefined;
+    untracked(() => {
+      setSt({ pluginPhase: 'idle', pluginViewMode: 'preview' });
+    });
+  });
+
+  effect(() => {
+    if (!fileQuery.isReady()) return;
+    const loaded = fileQuery.data();
+    if (loaded === undefined || loaded === lastSyncedBaseline) return;
+    const isInitial = lastSyncedBaseline === undefined;
+    lastSyncedBaseline = loaded;
+    untracked(() => {
+      const isClean = untracked(st.content) === untracked(st.original);
+      setSt(isInitial || isClean ? { original: loaded, content: loaded } : { original: loaded });
+    });
+  });
+
+  const saveMutation = createMutation<string, string>({
+    lane,
+    mutationFn: async (nextContent, { request }) => {
+      await run(async () => {
+        const writeUrl = props.tab.directory
+          ? `/api/fs/write?${query(props.tab.directory)}`
+          : '/api/fs/write';
+        await request(writeUrl, 'POST', {
+          path: props.tab.path,
+          content: nextContent,
+        });
+      });
+      return nextContent;
+    },
+    onSuccess: saved => {
+      lastSyncedBaseline = saved;
+      fileQuery.setData(saved);
+      setSt('original', saved);
+    },
+  });
+
+  const dirty = computed(() => st.content() !== st.original());
+  const loading = () => fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
+  const saving = () => saveMutation.isPending();
   const isMarkdown = () => /\.(md|markdown)$/i.test(props.tab.path);
   const canTryGuiPlugin = computed(
     () => desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
   );
   const pluginMatched = computed(
-    () => pluginPhase() === 'mounted' || pluginPhase() === 'source',
+    () => st.pluginPhase() === 'mounted' || st.pluginPhase() === 'source',
   );
   const showGuiPluginPreview = computed(
     () =>
       canTryGuiPlugin() &&
-      pluginPhase() !== 'unmatched' &&
-      pluginPhase() !== 'error' &&
-      pluginPhase() !== 'closed',
+      st.pluginPhase() !== 'unmatched' &&
+      st.pluginPhase() !== 'error' &&
+      st.pluginPhase() !== 'closed',
   );
 
-  async function loadFile() {
-    const seq = ++loadSeq;
-    loading.set(true);
-    error.set('');
-    try {
-      const req = captureHostRequest();
-      const params = new URLSearchParams({ path: props.tab.path });
-      if (props.tab.directory) params.set('directory', props.tab.directory);
-      const raw = await req(`/api/fs/read?${params.toString()}`);
-      if (seq !== loadSeq) return;
-      let value = '';
-      if (typeof raw === 'string') {
-        value = raw;
-      } else {
-        const res = record(raw);
-        if (typeof res.content === 'string') value = res.content;
-        else if (typeof res.text === 'string') value = res.text;
-        else if (typeof res.data === 'string') value = res.data;
-        else if (raw !== null && raw !== undefined && typeof raw === 'object') {
-          value = JSON.stringify(raw, null, 2);
-        }
-      }
-      original.set(value);
-      content.set(value);
-    } catch (err) {
-      if (seq !== loadSeq) return;
-      error.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (seq === loadSeq) loading.set(false);
-    }
-  }
-
-  async function saveFile() {
+  const saveFile = () => {
     if (!dirty() || saving()) return;
-    saving.set(true);
-    try {
-      await run(async () => {
-        const req = captureHostRequest();
-        const writeUrl = props.tab.directory
-          ? `/api/fs/write?${query(props.tab.directory)}`
-          : '/api/fs/write';
-        await req(writeUrl, 'POST', {
-          path: props.tab.path,
-          content: content(),
-        });
-        original.set(content());
-      });
-    } finally {
-      saving.set(false);
-    }
-  }
+    saveMutation.mutate(untracked(st.content));
+  };
 
   const isVisibleActive = () =>
     props.active() &&
@@ -547,21 +620,11 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     const unbind = keymap.bind(
       'mod+s',
       () => {
-        if (dirty()) void saveFile();
+        if (dirty()) saveFile();
       },
       { when: 'always' },
     );
     cleanup(unbind);
-  });
-
-  effect(() => {
-    props.tab.path;
-    props.tab.directory;
-    untracked(() => {
-      pluginPhase.set('idle');
-      pluginViewMode.set('preview');
-      void loadFile();
-    });
   });
 
   return (
@@ -582,78 +645,62 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           {props.tab.path}
           {dirty() ? ' •' : ''}
         </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
           <If when={pluginMatched()}>
-            <Button
+            <WorkbenchIconButton
               testID="desktop-file-plugin-mode-toggle"
-              style={{
-                height: 24,
-                paddingHorizontal: 8,
-                borderRadius: 6,
-                backgroundColor: pluginViewMode() === 'preview' ? p().selection : p().buttonSolid,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{
-                backgroundColor:
-                  pluginViewMode() === 'preview' ? p().selection : p().buttonSolidHover,
-              }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              selected={st.pluginViewMode() === 'preview'}
+              accessibilityLabel={
+                st.pluginViewMode() === 'preview'
+                  ? t('guiPlugins.preview.viewSource')
+                  : t('contextPanel.mode.preview')
+              }
               onPress={() =>
-                pluginViewMode.set(pluginViewMode() === 'preview' ? 'source' : 'preview')
+                setSt('pluginViewMode', v => (v === 'preview' ? 'source' : 'preview'))
               }
             >
-              <Text style={{ fontSize: 11, color: p().foreground }}>
-                {pluginViewMode() === 'preview'
-                  ? t('guiPlugins.preview.viewSource')
-                  : t('contextPanel.mode.preview')}
-              </Text>
-            </Button>
+              <Icon
+                name={st.pluginViewMode() === 'preview' ? 'eye' : 'eye-off'}
+                size={14}
+                color={st.pluginViewMode() === 'preview' ? p().foreground : p().mutedForeground}
+              />
+            </WorkbenchIconButton>
           </If>
-          <If when={isMarkdown() && !(pluginMatched() && pluginViewMode() === 'preview')}>
-            <Button
-              style={{
-                height: 24,
-                paddingHorizontal: 8,
-                borderRadius: 6,
-                backgroundColor: previewMarkdown() ? p().selection : p().buttonSolid,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: previewMarkdown() ? p().selection : p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => previewMarkdown.set(!previewMarkdown())}
+          <If when={isMarkdown() && !(pluginMatched() && st.pluginViewMode() === 'preview')}>
+            <WorkbenchIconButton
+              selected={st.previewMarkdown()}
+              accessibilityLabel={
+                st.previewMarkdown()
+                  ? t('guiPlugins.preview.viewSource')
+                  : t('contextPanel.mode.preview')
+              }
+              onPress={() => setSt('previewMarkdown', v => !v)}
             >
-              <Text style={{ fontSize: 11, color: p().foreground }}>
-                {previewMarkdown()
-                  ? t('guiPlugins.preview.viewSource')
-                  : t('contextPanel.mode.preview')}
-              </Text>
-            </Button>
+              <Icon
+                name={st.previewMarkdown() ? 'eye' : 'eye-off'}
+                size={14}
+                color={st.previewMarkdown() ? p().foreground : p().mutedForeground}
+              />
+            </WorkbenchIconButton>
           </If>
-          <Button
-            testID="desktop-file-save-button"
-            disabled={!dirty() || saving()}
-            style={{
-              height: 24,
-              paddingHorizontal: 10,
-              borderRadius: 6,
-              backgroundColor: p().buttonSolid,
-              alignItems: 'center',
-              justifyContent: 'center',
-              opacity: dirty() ? 1 : 0.45,
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => { void saveFile(); }}
-          >
-            <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
-              {saving() ? t('filesView.editor.saving') : t('settings.plugins.page.action.save')}
-            </Text>
-          </Button>
+          <If when={dirty() || saving()}>
+            <WorkbenchIconButton
+              testID="desktop-file-save-button"
+              disabled={!dirty() || saving()}
+              opacity={saving() ? 0.65 : 1}
+              accessibilityLabel={
+                saving() ? t('filesView.editor.saving') : t('settings.plugins.page.action.save')
+              }
+              onPress={saveFile}
+            >
+              <DesktopSpinner
+                name={saving() ? 'loader-4' : 'save-3'}
+                size={14}
+                color={p().foreground}
+                spinning={saving()}
+              />
+            </WorkbenchIconButton>
+          </If>
         </View>
       </View>
 
@@ -662,7 +709,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           testID="desktop-file-gui-plugin-preview"
           style={{
             flex: 1,
-            display: pluginMatched() && pluginViewMode() === 'preview' ? 'flex' : 'none',
+            display: pluginMatched() && st.pluginViewMode() === 'preview' ? 'flex' : 'none',
           }}
         >
           <DesktopGuiPluginSurface
@@ -673,32 +720,30 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               sessionId: desktopState.activeChat()?.id,
             }}
             onPhaseChange={next => {
-              pluginPhase.set(next);
+              setSt('pluginPhase', next);
             }}
           />
         </View>
       </If>
 
-      <If when={!pluginMatched() || pluginViewMode() === 'source'}>
+      <If when={!pluginMatched() || st.pluginViewMode() === 'source'}>
         <If when={loading()}>
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ fontSize: 13, color: p().mutedForeground }}>{t('common.loading')}</Text>
-          </View>
+          <WorkbenchCenterState text={t('common.loading')} />
         </If>
 
-        <If when={!loading() && !!error()}>
+        <If when={!loading() && !!fileQuery.error()}>
           <View style={{ padding: 16 }}>
-            <Text style={{ fontSize: 13, color: p().error }}>{error()}</Text>
+            <Text style={{ fontSize: 13, color: p().error }}>{fileQuery.error()}</Text>
           </View>
         </If>
 
-        <If when={!loading() && !error()}>
+        <If when={!loading() && !fileQuery.error()}>
           <If
-            when={previewMarkdown() && isMarkdown()}
+            when={st.previewMarkdown() && isMarkdown()}
             else={() => (
               <Editor
-                value={content()}
-                onChange={e => content.set(e.value)}
+                value={st.content()}
+                onChange={e => setSt('content', e.value)}
                 language={guessLanguage(props.tab.path)}
                 fontSize={desktopEditorFontSize()}
                 lineNumbers
@@ -707,7 +752,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             )}
           >
             <Scroll style={{ flex: 1, padding: 20 }}>
-              <NativeMessageText markdown={content()} selectable />
+              <NativeMessageText markdown={st.content()} selectable />
             </Scroll>
           </If>
         </If>
@@ -716,171 +761,1285 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   );
 }
 
-function DesktopDiffTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'diff' }> }) {
+const DIFF_DATA_IMAGE_PATTERN = /^data:image\/[a-z0-9.+-]+;base64,/i;
+const VALID_TURN_STATUSES = new Set(['added', 'deleted', 'modified', 'renamed']);
+
+type DesktopDiffFileItem = {
+  path: string;
+  statusCode: string;
+  insertions: number;
+  deletions: number;
+  isNew: boolean;
+  repoDirectory?: string;
+  repoRelativePath?: string;
+  historical?: HistoricalChange;
+};
+
+type DesktopDiffBodyResult =
+  | { kind: 'ok'; data: HistoricalChange }
+  | { kind: 'unavailable' };
+
+type DesktopTurnSource = NonNullable<DesktopDiffContextTab['turnSource']>;
+
+function normalizeBinaryPatch(diff: HistoricalChange): HistoricalChange {
+  return typeof diff.patch === 'string' && isBinaryUnifiedPatch(diff.patch)
+    ? { ...diff, isBinary: true }
+    : diff;
+}
+
+async function fetchHydratedTurnFiles(
+  src: DesktopTurnSource,
+  req: ScopeLaneRequest,
+  current: () => boolean,
+): Promise<HistoricalChange[]> {
+  // If every entry already carries inline historical body (e.g. tool call patches) and stats, no extra list read is needed.
+  const alreadyComplete =
+    src.files.length > 0 &&
+    src.files.every(
+      f =>
+        hasUsableDiffBody(f) &&
+        (f.additions !== undefined || f.deletions !== undefined || f.status !== undefined),
+    );
+  if (alreadyComplete) return [...src.files];
+
+  const dirQ = query(src.directory);
+  let rows: unknown[] | null = null;
+  try {
+    const v2 = unwrap(
+      await req(`${sessionPath(src.sessionID, 'diff')}?${dirQ}&from=${encodeURIComponent(src.messageID)}`),
+    );
+    if (Array.isArray(v2) && v2.length > 0) rows = v2;
+  } catch {
+    /* Fallback to Yuri V1 changes endpoint below. */
+  }
+  if (!current()) return [...src.files];
+
+  if (!rows) {
+    try {
+      const v1 = record(
+        await req(
+          `/api/yuri/sessions/${encodeURIComponent(src.sessionID)}/changes?${dirQ}&messageID=${encodeURIComponent(src.messageID)}`,
+        ),
+      );
+      if (Array.isArray(v1.files)) rows = v1.files;
+    } catch {
+      /* Keep source.files as projected by the turn card. */
+    }
+  }
+  if (!current() || !rows || rows.length === 0) return [...src.files];
+
+  const fetchedByRelPath = new Map<string, HistoricalChange>();
+  for (const value of rows) {
+    const f = record(value);
+    const filePath = text(f.file);
+    if (!filePath) continue;
+    const statusRaw = text(f.status);
+    fetchedByRelPath.set(filePath, {
+      path: filePath,
+      additions: typeof f.additions === 'number' && Number.isFinite(f.additions) ? f.additions : 0,
+      deletions: typeof f.deletions === 'number' && Number.isFinite(f.deletions) ? f.deletions : 0,
+      ...(VALID_TURN_STATUSES.has(statusRaw) ? { status: statusRaw as HistoricalChange['status'] } : {}),
+      ...(typeof f.patch === 'string' ? { patch: f.patch } : {}),
+      ...(typeof f.before === 'string' ? { before: f.before } : {}),
+      ...(typeof f.after === 'string' ? { after: f.after } : {}),
+      ...(f.isBinary === true ? { isBinary: true } : {}),
+    });
+  }
+
+  const merged: HistoricalChange[] = [];
+  const seen = new Set<string>();
+  for (const existing of src.files) {
+    const rel = existing.repoRelativePath ?? existing.path;
+    const fetched = fetchedByRelPath.get(rel) ?? fetchedByRelPath.get(existing.path);
+    seen.add(rel);
+    seen.add(existing.path);
+    if (fetched) {
+      merged.push({
+        ...fetched,
+        ...existing,
+        additions: existing.additions ?? fetched.additions,
+        deletions: existing.deletions ?? fetched.deletions,
+        status: existing.status ?? fetched.status,
+        patch: existing.patch || fetched.patch,
+        before: existing.before !== undefined ? existing.before : fetched.before,
+        after: existing.after !== undefined ? existing.after : fetched.after,
+        isBinary: existing.isBinary ?? fetched.isBinary,
+      });
+    } else {
+      merged.push(existing);
+    }
+  }
+  for (const fetched of fetchedByRelPath.values()) {
+    if (!seen.has(fetched.path)) merged.push(fetched);
+  }
+  return merged;
+}
+
+async function fetchDiffBody(
+  item: DesktopDiffFileItem,
+  scope: DesktopDiffScope,
+  tabDirectory: string,
+  turnSource: DesktopTurnSource | null,
+  req: ScopeLaneRequest,
+  current: () => boolean,
+): Promise<DesktopDiffBodyResult> {
+  if (scope === 'turn') {
+    // Fast path for turn snapshots that already carry inline patch/before+after (e.g. tool patches / hydrated V2).
+    if (hasUsableDiffBody(item.historical)) {
+      return { kind: 'ok', data: normalizeBinaryPatch(item.historical) };
+    }
+    try {
+      if (!turnSource) throw new HistoricalDiffUnavailable('Turn snapshot unavailable');
+      const relPath = item.repoRelativePath ?? item.path;
+      let resolved: HistoricalChange | undefined;
+
+      if (turnSource.loadFile) {
+        const loaded = await turnSource.loadFile(item.path);
+        if (hasUsableDiffBody(loaded)) resolved = { ...loaded, path: item.path };
+      }
+      if (!current()) throw new Error('diff_body_stale');
+
+      if (!resolved) {
+        const enc = encodeURIComponent;
+        const q = `directory=${enc(turnSource.directory)}&messageID=${enc(turnSource.messageID)}`;
+        let diffObj: Record<string, unknown> = {};
+        try {
+          const body = record(await req(`/api/yuri/sessions/${enc(turnSource.sessionID)}/changes?${q}&file=${enc(relPath)}`));
+          diffObj = record(body.diff);
+        } catch (cause) {
+          if (![404, 405, 501].includes(Number(record(cause).status))) throw cause;
+        }
+        if (!current()) throw new Error('diff_body_stale');
+
+        if (!text(diffObj.file)) {
+          try {
+            const v2 = unwrap(
+              await req(`${sessionPath(turnSource.sessionID, 'diff')}?directory=${enc(turnSource.directory)}&from=${enc(turnSource.messageID)}`),
+            );
+            if (Array.isArray(v2)) {
+              const match = v2.find(v => text(record(v).file) === relPath);
+              if (match) diffObj = record(match);
+            }
+          } catch {
+            /* Fallback to legacy session diff below. */
+          }
+        }
+        if (!current()) throw new Error('diff_body_stale');
+
+        if (!text(diffObj.file)) {
+          const legacy = record(await req(`/api/session/${enc(turnSource.sessionID)}/diff?${q}`));
+          const match = Array.isArray(legacy.data)
+            ? legacy.data.find(v => text(record(v).file) === relPath)
+            : undefined;
+          diffObj = record(match);
+        }
+        if (!current()) throw new Error('diff_body_stale');
+
+        if (text(diffObj.file) !== relPath) {
+          throw new HistoricalDiffUnavailable('Historical diff body unavailable');
+        }
+        const st = text(diffObj.status);
+        resolved = {
+          path: item.path,
+          ...(typeof diffObj.patch === 'string' ? { patch: diffObj.patch } : {}),
+          ...(typeof diffObj.before === 'string' ? { before: diffObj.before } : {}),
+          ...(typeof diffObj.after === 'string' ? { after: diffObj.after } : {}),
+          ...(typeof diffObj.isBinary === 'boolean' ? { isBinary: diffObj.isBinary } : {}),
+          ...(VALID_TURN_STATUSES.has(st) ? { status: st as HistoricalChange['status'] } : {}),
+        };
+      }
+
+      if (!hasUsableDiffBody(resolved)) {
+        throw new HistoricalDiffUnavailable('Historical diff body unavailable');
+      }
+      return { kind: 'ok', data: normalizeBinaryPatch(resolved) };
+    } catch (cause) {
+      if (cause instanceof HistoricalDiffUnavailable || [400, 404].includes(Number(record(cause).status))) {
+        return { kind: 'unavailable' };
+      }
+      throw cause;
+    }
+  }
+
+  const dir = item.repoDirectory ?? tabDirectory;
+  const relPath = item.repoRelativePath ?? item.path;
+  const staged = scope === 'staged';
+  const enc = encodeURIComponent;
+  let resolved: HistoricalChange | null = null;
+  try {
+    const body = record(
+      await req(`/api/git/file-diff?directory=${enc(dir)}&path=${enc(relPath)}&staged=${staged}`),
+    );
+    if (typeof body.original === 'string' && typeof body.modified === 'string') {
+      resolved = {
+        path: item.path,
+        before: body.original,
+        after: body.modified,
+        isBinary: body.isBinary === true,
+      };
+    }
+  } catch {
+    /* Fallback to unified patch endpoint for legacy hosts or test fixtures. */
+  }
+  if (!current()) throw new Error('diff_body_stale');
+  if (!resolved) {
+    const params = new URLSearchParams({ directory: dir, path: relPath });
+    if (staged) params.set('staged', 'true');
+    const res = await req(`/api/git/diff?${params.toString()}`);
+    if (!current()) throw new Error('diff_body_stale');
+    const patch =
+      typeof res === 'string'
+        ? res
+        : text(record(res).diff) || text(record(res).patch) || '';
+    resolved = {
+      path: item.path,
+      patch,
+      isBinary: isBinaryUnifiedPatch(patch),
+    };
+  }
+  return { kind: 'ok', data: resolved };
+}
+
+function diffStatusColor(code: string, palette: ReturnType<typeof desktopPalette>): string {
+  const s = code.trim().charAt(0).toUpperCase();
+  if (s === 'A') return String(token('success'));
+  if (s === 'D') return String(token('destructive'));
+  if (s === 'M') return nativeAgentPaletteTokens()['--status-warning'] ?? palette.mutedForeground;
+  if (s === '?' || s === 'R' || s === 'C') {
+    return nativeAgentPaletteTokens()['--status-info'] ?? palette.mutedForeground;
+  }
+  return palette.mutedForeground;
+}
+
+function statusFromTurn(status?: string): string {
+  if (status === 'added') return 'A';
+  if (status === 'deleted') return 'D';
+  if (status === 'renamed') return 'R';
+  return 'M';
+}
+
+function statusFromGitFile(file: { index: string; working_dir: string }, staged: boolean): string {
+  const idx = file.index.trim();
+  const work = file.working_dir.trim();
+  if (staged && idx && idx !== '?') return idx.charAt(0).toUpperCase();
+  if (work) return work.charAt(0).toUpperCase();
+  return (idx || 'M').charAt(0).toUpperCase();
+}
+
+function hasUsableDiffBody(file?: HistoricalChange | null): file is HistoricalChange {
+  if (!file) return false;
+  if (file.isBinary === true) return true;
+  if (typeof file.patch === 'string' && file.patch.trim().length > 0) return true;
+  if (typeof file.before === 'string' && typeof file.after === 'string') return true;
+  return false;
+}
+
+function isBinaryUnifiedPatch(patch: string): boolean {
+  return /^(Binary files .+ differ|GIT binary patch)$/m.test(patch);
+}
+
+function resolveAbsoluteFilePath(directory: string, filePath: string): string {
+  if (!filePath) return directory;
+  if (filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath)) return filePath;
+  const base = directory.replace(/\/+$/, '');
+  const rel = filePath.replace(/^\/+/, '');
+  return base ? `${base}/${rel}` : rel;
+}
+
+function DesktopNativeDiffCanvas(props: {
+  diff: HistoricalChange;
+  layout: 'unified' | 'split';
+  wrap: boolean;
+  expandAll: boolean;
+  targetLine?: number;
+  isTurn: boolean;
+}) {
   const p = () => desktopPalette();
-  const rawPatch = signal('');
-  const resolvedPath = signal(props.tab.path ?? '');
-  const loading = signal(true);
-  const error = signal('');
-  const layout = signal<'unified' | 'split'>(untracked(preferredDiffLayout));
-  let userToggledLayout = false;
-  let diffSeq = 0;
-  cleanup(() => {
-    diffSeq++;
+  const alive = createActive(undefined, false);
+  let ref: DiffViewRef | undefined;
+  let laidOut = false;
+  let scrolledInitial = false;
+  let hunks: DiffHunk[] | undefined;
+
+  const maybeJump = () => {
+    if (!alive() || !ref || !hunks || !laidOut || scrolledInitial) return;
+    const loc = nativeChangeLocation(hunks, props.targetLine);
+    if (loc) {
+      scrolledInitial = true;
+      ref.goToHunk(loc.index);
+    }
+  };
+
+  const readHunks = async () => {
+    const view = ref;
+    if (!view) return;
+    try {
+      const next = await view.hunks();
+      if (alive() && ref === view) {
+        hunks = nativeSourceHunks(next, props.diff.patch);
+        maybeJump();
+      }
+    } catch {
+      /* Ignore transient diff layout reads. */
+    }
+  };
+
+  const isImg = () => isImageFile(props.diff.path);
+  const imageSides = () =>
+    [
+      { side: 'before' as const, value: props.diff.before },
+      { side: 'after' as const, value: props.diff.after },
+    ].filter(item => typeof item.value === 'string' && DIFF_DATA_IMAGE_PATTERN.test(item.value));
+
+  const codeFontSize = () => desktopDiffFontSize();
+  const codeLineHeight = () => Math.max(16, Math.round((20 * codeFontSize()) / 13));
+
+  return (
+    <View style={{ flex: 1, flexDirection: 'column' }}>
+      <If when={props.diff.isBinary === true}>
+        <WorkbenchCenterState text={t('diffView.binary.unavailable')} padding={20} />
+      </If>
+      <If when={props.diff.isBinary !== true && isImg()}>
+        <If
+          when={imageSides().length > 0}
+          else={() => <WorkbenchCenterState text={t('mobile.changes.diffDetail.imageUnavailable')} padding={20} />}
+        >
+          <Scroll style={{ flex: 1 }} contentStyle={{ padding: 16, gap: 16 }}>
+            <View
+              style={{
+                flexDirection: props.layout === 'split' ? 'row' : 'column',
+                gap: 16,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Each of={imageSides()} key={item => item.side}>
+                {sideAccessor => {
+                  const item = () => sideAccessor();
+                  return (
+                    <View style={{ flex: 1, alignItems: 'center', gap: 6 }}>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                        {t(
+                          item().side === 'before'
+                            ? 'diffView.image.original'
+                            : props.diff.before
+                              ? 'diffView.image.modified'
+                              : 'diffView.image.new',
+                        )}
+                      </Text>
+                      <Image
+                        src={item().value!}
+                        accessibilityLabel={t(
+                          item().side === 'before'
+                            ? 'diffView.image.originalAlt'
+                            : 'diffView.image.modifiedAlt',
+                          { path: props.diff.path },
+                        )}
+                        style={{
+                          width: props.layout === 'split' ? 320 : 480,
+                          height: 320,
+                          objectFit: 'contain',
+                        }}
+                      />
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </Scroll>
+        </If>
+      </If>
+      <If when={props.diff.isBinary !== true && !isImg()}>
+        <DiffView
+          testID="desktop-native-diff-view"
+          ref={v => {
+            ref = v;
+            void readHunks();
+          }}
+          patch={props.diff.patch || undefined}
+          oldValue={props.diff.patch ? undefined : props.diff.before ?? ''}
+          newValue={props.diff.patch ? undefined : props.diff.after ?? ''}
+          language={props.diff.path}
+          layout={props.layout}
+          inline="word"
+          indicators="classic"
+          contextLines={3}
+          expandAll={props.expandAll}
+          softWrap={props.wrap}
+          lineNumbers
+          background
+          fontFamily={nativeChatTextStyle('code').fontFamily}
+          fontSize={codeFontSize()}
+          lineHeight={codeLineHeight()}
+          classes={{
+            side: 'bg-background text-foreground',
+            content: 'select-text',
+            gutter: 'bg-background',
+            lineNumber: 'text-muted-foreground',
+            lineAdded: 'bg-success/10',
+            lineDeleted: 'bg-destructive/10',
+            wordAdded: 'bg-success/20',
+            wordDeleted: 'bg-destructive/20',
+            indicatorAdded: 'text-success',
+            indicatorDeleted: 'text-destructive',
+            separator: 'bg-secondary text-muted-foreground',
+          }}
+          style={{ flex: 1 }}
+          onStatsChange={() => {
+            void readHunks();
+          }}
+          onScroll={() => {
+            if (!laidOut) {
+              laidOut = true;
+              maybeJump();
+            }
+          }}
+        />
+      </If>
+    </View>
+  );
+}
+
+function DesktopFileDiffActionsPill(props: {
+  filePath: string;
+  staged: boolean;
+  busyAction: 'stage' | 'unstage' | 'discard' | null;
+  onAction: (action: 'stage' | 'unstage' | 'discard') => void;
+}) {
+  const p = () => desktopPalette();
+  const disabled = () => props.busyAction !== null;
+  return (
+    <View
+      testID="desktop-diff-file-actions"
+      style={{
+        position: 'absolute',
+        right: 12,
+        bottom: 12,
+        zIndex: 20,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        paddingHorizontal: 4,
+        paddingVertical: 3,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: p().border,
+        backgroundColor: p().elevated,
+        ...(platform.os === 'android'
+          ? {}
+          : { boxShadow: p().dark ? '0 4px 12px rgba(0, 0, 0, 0.35)' : '0 2px 8px rgba(0, 0, 0, 0.1)' }),
+      }}
+    >
+      <If when={props.staged}>
+        <WorkbenchIconButton
+          testID="desktop-diff-action-unstage"
+          disabled={disabled()}
+          radius={999}
+          accessibilityLabel={t('gitView.changes.unstageFileAria', { path: props.filePath })}
+          onPress={() => props.onAction('unstage')}
+        >
+          <DesktopSpinner
+            name={props.busyAction === 'unstage' ? 'loader-4' : 'arrow-go-back'}
+            size={13}
+            color={p().mutedForeground}
+            spinning={props.busyAction === 'unstage'}
+          />
+        </WorkbenchIconButton>
+      </If>
+      <If when={!props.staged}>
+        <WorkbenchIconButton
+          testID="desktop-diff-action-discard"
+          disabled={disabled()}
+          radius={999}
+          accessibilityLabel={t('gitView.changes.revertFileAria', { path: props.filePath })}
+          onPress={() => props.onAction('discard')}
+        >
+          <DesktopSpinner
+            name={props.busyAction === 'discard' ? 'loader-4' : 'arrow-go-back'}
+            size={13}
+            color={String(token('destructive'))}
+            spinning={props.busyAction === 'discard'}
+          />
+        </WorkbenchIconButton>
+        <WorkbenchIconButton
+          testID="desktop-diff-action-stage"
+          disabled={disabled()}
+          radius={999}
+          accessibilityLabel={t('gitView.changes.stageFileAria', { path: props.filePath })}
+          onPress={() => props.onAction('stage')}
+        >
+          <DesktopSpinner
+            name={props.busyAction === 'stage' ? 'loader-4' : 'add'}
+            size={14}
+            color={String(token('success'))}
+            spinning={props.busyAction === 'stage'}
+          />
+        </WorkbenchIconButton>
+      </If>
+    </View>
+  );
+}
+
+function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
+  const p = () => desktopPalette();
+  const isSingleFileView = () => props.tab.mode === 'file-diff';
+  const activeScope = (): DesktopDiffScope =>
+    props.tab.scope ?? (props.tab.staged ? 'staged' : 'working');
+
+  const lane = createScopeLane({
+    remote: props.tab.remote ?? props.tab.turnSource?.remote,
+    requireLifecycleActive: false,
   });
+
+  const [ui, setUi] = createStore<{
+    layout: 'unified' | 'split';
+    wrapLines: boolean;
+    loadFullFiles: boolean;
+    scopePopoverOpen: boolean;
+    // Expanded file path in stacked diff view (or target path in single-file view).
+    expandedPath: string | null;
+    busyFileAction: 'stage' | 'unstage' | 'discard' | null;
+  }>({
+    layout: untracked(preferredDiffLayout),
+    wrapLines: true,
+    loadFullFiles: false,
+    scopePopoverOpen: false,
+    expandedPath: untracked(() => props.tab.path ?? null),
+    busyFileAction: null,
+  });
+
+  let userToggledLayout = false;
 
   effect(() => {
     const preferred = preferredDiffLayout();
     if (!userToggledLayout) {
-      untracked(() => layout.set(preferred));
+      untracked(() => setUi('layout', preferred));
     }
   });
 
-  async function loadDiff() {
-    const seq = ++diffSeq;
-    loading.set(true);
-    error.set('');
-    try {
-      const req = captureHostRequest();
-      let targetPath = props.tab.path ?? '';
-      if (!targetPath) {
-        const statusRes = record(await req(`/api/git/status?${query(props.tab.directory)}`));
-        const files = list(statusRes.files);
-        targetPath = text(files[0]?.path);
-      }
-      if (seq !== diffSeq) return;
-      resolvedPath.set(targetPath);
-      if (!targetPath) {
-        rawPatch.set('');
+  // Resolve the active turn snapshot source: prefer the tab's pinned historical turn/tool
+  // snapshot, falling back to the active session's latest diff-bearing turn for the same directory.
+  const effectiveTurnSource = computed(() => {
+    if (props.tab.turnSource) return props.tab.turnSource;
+    const latest = desktopState.latestTurnChanges();
+    if (!latest) return null;
+    if (latest.directory === props.tab.directory) return latest;
+    return null;
+  });
+
+  const turnSourceKey = computed(() => {
+    const src = effectiveTurnSource();
+    if (!src) return '';
+    return JSON.stringify([src.directory, src.sessionID, src.messageID, src.revision ?? '', src.files.length]);
+  });
+
+  const statusQuery = createQuery<ChangesSnapshot | null>({
+    lane,
+    key: () => (props.tab.directory ? ['desktop-git-status', props.tab.directory] : null),
+    keepPreviousData: true,
+    staleTime: 0,
+    queryFn: async ({ request }) =>
+      changesSnapshot(await request(`/api/git/status?${query(props.tab.directory)}`)),
+  });
+
+  // Resolved turn snapshot list (hydrated from OpenCode V2 session/diff or V1 session/changes when needed).
+  const turnQuery = createQuery<HistoricalChange[]>({
+    lane,
+    key: () =>
+      activeScope() === 'turn' && turnSourceKey() ? ['desktop-turn-files', turnSourceKey()] : null,
+    keepPreviousData: false,
+    staleTime: 30_000,
+    queryFn: async ({ request, current }) => {
+      const src = untracked(effectiveTurnSource);
+      return src ? fetchHydratedTurnFiles(src, request, current) : [];
+    },
+  });
+
+  // Build working / staged / turn file lists and counts (aligned with Electron DiffView.tsx).
+  const gitFilesFor = (staged: boolean): DesktopDiffFileItem[] => {
+    const snap = statusQuery.data();
+    if (!snap) return [];
+    const group = changeGroups(snap).find(g => g.staged === staged);
+    const stats = snap.diffStats ?? {};
+    return (group?.files ?? []).map(f => {
+      const code = statusFromGitFile(f, staged);
+      return {
+        path: f.path,
+        statusCode: code,
+        insertions: stats[f.path]?.insertions ?? 0,
+        deletions: stats[f.path]?.deletions ?? 0,
+        isNew: code === 'A' || code === '?',
+      };
+    });
+  };
+
+  const workingFiles = computed<DesktopDiffFileItem[]>(() => gitFilesFor(false));
+  const stagedFiles = computed<DesktopDiffFileItem[]>(() => gitFilesFor(true));
+
+  const turnFiles = computed<DesktopDiffFileItem[]>(() => {
+    const src = effectiveTurnSource();
+    const listFiles = (turnQuery.isReady() ? turnQuery.data() : undefined) ?? src?.files ?? [];
+    return [...listFiles]
+      .filter(f => Boolean(f.path))
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .map(f => ({
+        path: f.path,
+        statusCode: statusFromTurn(f.status),
+        insertions: f.additions ?? 0,
+        deletions: f.deletions ?? 0,
+        isNew: f.status === 'added',
+        repoDirectory: f.repoDirectory,
+        repoRelativePath: f.repoRelativePath,
+        historical: f,
+      }));
+  });
+
+  const scopedFiles = computed<DesktopDiffFileItem[]>(() => {
+    const scope = activeScope();
+    if (isSingleFileView()) {
+      const target = props.tab.path ?? '';
+      if (!target) return [];
+      const sourceList = scope === 'staged' ? stagedFiles() : workingFiles();
+      const matched = sourceList.find(f => f.path === target);
+      if (matched) return [matched];
+      return [{ path: target, statusCode: 'M', insertions: 0, deletions: 0, isNew: false }];
+    }
+    if (scope === 'turn') return turnFiles();
+    if (scope === 'staged') return stagedFiles();
+    return workingFiles();
+  });
+
+  // Sync expandedPath when navigation target or scope changes.
+  let lastNavSyncKey = '';
+  effect(() => {
+    const scope = activeScope();
+    const target = props.tab.path ?? '';
+    const navKey = props.tab.navigationKey ?? 0;
+    const files = scopedFiles();
+    const syncKey = `${scope}:${target}:${navKey}:${files.length > 0 ? files[0].path : ''}`;
+    if (syncKey === lastNavSyncKey) return;
+    lastNavSyncKey = syncKey;
+    untracked(() => {
+      if (isSingleFileView()) {
+        setUi('expandedPath', target || files[0]?.path || null);
         return;
       }
-      const params = new URLSearchParams({ directory: props.tab.directory, path: targetPath });
-      if (props.tab.staged) params.set('staged', 'true');
-      const res = await req(`/api/git/diff?${params.toString()}`);
-      if (seq !== diffSeq) return;
-      const patch =
-        typeof res === 'string'
-          ? res
-          : text(record(res).diff) || text(record(res).patch) || '';
-      rawPatch.set(patch);
-    } catch (err) {
-      if (seq !== diffSeq) return;
-      error.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (seq === diffSeq) loading.set(false);
+      if (target && files.some(f => f.path === target)) {
+        setUi('expandedPath', target);
+        return;
+      }
+      const cur = ui.expandedPath();
+      if (cur && files.some(f => f.path === cur)) return;
+      setUi('expandedPath', files[0]?.path ?? null);
+    });
+  });
+
+  const activeFileItem = computed<DesktopDiffFileItem | null>(() => {
+    const files = scopedFiles();
+    if (isSingleFileView()) return files[0] ?? null;
+    const path = ui.expandedPath();
+    return path ? files.find(f => f.path === path) ?? null : null;
+  });
+
+  const inlineTurnDiff = computed<HistoricalChange | null>(() => {
+    if (activeScope() !== 'turn') return null;
+    const item = activeFileItem();
+    return hasUsableDiffBody(item?.historical) ? normalizeBinaryPatch(item!.historical!) : null;
+  });
+
+  const bodyQuery = createQuery<DesktopDiffBodyResult>({
+    lane,
+    key: () => {
+      const item = activeFileItem();
+      if (!item || inlineTurnDiff()) return null;
+      const scope = activeScope();
+      if (scope === 'turn') return ['desktop-diff-body', 'turn', turnSourceKey(), item.path];
+      return ['desktop-diff-body', 'git', props.tab.directory, scope, item.path];
+    },
+    keepPreviousData: false,
+    staleTime: 10_000,
+    queryFn: async ({ request, current }) => {
+      const item = untracked(activeFileItem);
+      if (!item) throw new Error('diff_item_missing');
+      return fetchDiffBody(
+        item,
+        untracked(activeScope),
+        props.tab.directory,
+        untracked(effectiveTurnSource),
+        request,
+        current,
+      );
+    },
+  });
+
+  // Refresh Git status and invalidate cached Git diffs whenever gitStatusRevision bumps.
+  let lastGitRev = untracked(desktopState.gitStatusRevision);
+  effect(() => {
+    const rev = desktopState.gitStatusRevision();
+    if (rev === lastGitRev) return;
+    lastGitRev = rev;
+    untracked(() => {
+      void statusQuery.refetch(true);
+      if (props.tab.directory) {
+        queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
+      }
+    });
+  });
+
+  const fileActionMutation = createMutation<
+    { item: DesktopDiffFileItem; action: 'stage' | 'unstage' | 'discard' },
+    void
+  >({
+    lane,
+    onMutate: ({ action }) => {
+      setUi('busyFileAction', action);
+    },
+    mutationFn: async ({ item, action }, { request }) => {
+      const dir = item.repoDirectory ?? props.tab.directory;
+      const rel = item.repoRelativePath ?? item.path;
+      const route = action === 'discard' ? 'revert' : action;
+      const body = action === 'discard' ? { path: rel, scope: 'working' } : { paths: [rel] };
+      await request(`/api/git/${route}?${query(dir)}`, 'POST', body);
+    },
+    onSuccess: async (_res, { item }) => {
+      queryClient.removeQueries([
+        lane.identityKey,
+        'desktop-diff-body',
+        'git',
+        props.tab.directory,
+        activeScope(),
+        item.path,
+      ]);
+      desktopBumpGitStatus();
+      await statusQuery.refetch(true);
+      if (lane.current() && untracked(activeFileItem)?.path === item.path) {
+        void bodyQuery.refetch(true);
+      }
+    },
+  });
+
+  const busyFileAction = () => (fileActionMutation.isPending() ? ui.busyFileAction() : null);
+
+  const openFileInWorkbench = (item: DesktopDiffFileItem) => {
+    const dir = item.repoDirectory ?? props.tab.directory;
+    const rel = item.repoRelativePath ?? item.path;
+    const abs = resolveAbsoluteFilePath(dir, rel);
+    desktopOpenContextTab({
+      id: `file:${abs}`,
+      kind: 'file',
+      title: basename(rel) || rel,
+      directory: dir,
+      path: abs,
+    });
+  };
+
+  async function handleFileAction(item: DesktopDiffFileItem, action: 'stage' | 'unstage' | 'discard') {
+    if (fileActionMutation.isPending() || activeScope() === 'turn') return;
+    if (action === 'discard') {
+      const confirmed = await showNativeConfirm({
+        title: t('gitView.changes.revertAllDialogTitle'),
+        description: t('gitView.changes.revertAllDescriptionSingle', { count: 1 }),
+        actions: [
+          { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+          { id: 'revert', label: t('gitView.changes.revertAll'), role: 'destructive' },
+        ],
+      });
+      if (!lane.current() || confirmed.action !== 'revert') return;
     }
+    fileActionMutation.mutate({ item, action });
   }
 
-  effect(() => {
-    props.tab.directory;
-    props.tab.path;
-    props.tab.staged;
-    untracked(() => { void loadDiff(); });
+  const refreshActive = () => {
+    if (activeScope() === 'turn') {
+      void turnQuery.refetch(true);
+    } else {
+      void statusQuery.refetch(true);
+    }
+    if (activeFileItem() && !inlineTurnDiff()) {
+      void bodyQuery.refetch(true);
+    }
+  };
+
+  const toggleLayout = () => {
+    userToggledLayout = true;
+    setUi('layout', v => (v === 'split' ? 'unified' : 'split'));
+  };
+
+  const currentScopeLabel = () => {
+    const scope = activeScope();
+    if (scope === 'staged') return `${t('diffView.scope.staged')}: ${stagedFiles().length}`;
+    if (scope === 'turn') return `${t('diffView.scope.lastTurn')}: ${turnFiles().length}`;
+    return `${t('diffView.scope.changed')}: ${workingFiles().length}`;
+  };
+
+  const isAnyLoading = () => statusQuery.isFetching() || turnQuery.isFetching() || bodyQuery.isFetching();
+
+  const resolvedDiff = (): HistoricalChange | undefined => {
+    const inline = inlineTurnDiff();
+    if (inline) return inline;
+    const res = bodyQuery.data();
+    return res?.kind === 'ok' ? res.data : undefined;
+  };
+
+  const renderDiffBody = (itemAccessor: () => DesktopDiffFileItem) => {
+    const scope = () => activeScope();
+    const diff = () => resolvedDiff();
+    const isUnavailable = () => !inlineTurnDiff() && bodyQuery.data()?.kind === 'unavailable';
+    const isBodyLoading = () => !diff() && !isUnavailable() && bodyQuery.isFetching();
+    const isBodyError = () => !diff() && !bodyQuery.isFetching() && (isUnavailable() || !!bodyQuery.error());
+    const showActions = () => scope() !== 'turn' && !isBodyLoading() && !!diff();
+
+    return (
+      <View style={{ flex: 1, position: 'relative', flexDirection: 'column' }}>
+        <If when={isBodyLoading()}>
+          <WorkbenchCenterState spinner />
+        </If>
+
+        <If when={isBodyError()}>
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 20 }}>
+            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+              {t(
+                isUnavailable()
+                  ? 'mobile.changes.diffDetail.historyUnavailable'
+                  : 'diffView.state.failedToLoadDiff',
+              )}
+            </Text>
+            <If when={!isUnavailable()}>
+              <WorkbenchIconButton
+                size={28}
+                backgroundColor={p().selection}
+                accessibilityLabel={t('diffView.actions.retry')}
+                onPress={() => { void bodyQuery.refetch(true); }}
+              >
+                <Icon name="refresh" size={14} color={p().foreground} />
+              </WorkbenchIconButton>
+            </If>
+          </View>
+        </If>
+
+        <If when={!!diff()}>
+          <Each of={diff() ? [diff()!] : []} key={d => d}>
+            {diffAccessor => {
+              const diffData = () => diffAccessor();
+              const isEmptyPatch = () =>
+                diffData().isBinary !== true &&
+                typeof diffData().patch === 'string' &&
+                !diffData().patch!.trim() &&
+                diffData().before === undefined &&
+                diffData().after === undefined;
+              return (
+                <If
+                  when={!isEmptyPatch()}
+                  else={() => (
+                    <WorkbenchCenterState
+                      padding={20}
+                      text={t(
+                        scope() === 'turn'
+                          ? 'diffView.state.noLastTurnChanges'
+                          : 'diffView.state.cleanWorkingTree',
+                      )}
+                    />
+                  )}
+                >
+                  <DesktopNativeDiffCanvas
+                    diff={diffData()}
+                    layout={ui.layout()}
+                    wrap={ui.wrapLines()}
+                    expandAll={scope() !== 'turn' && ui.loadFullFiles()}
+                    targetLine={props.tab.path === itemAccessor().path ? props.tab.targetLine : undefined}
+                    isTurn={scope() === 'turn'}
+                  />
+                </If>
+              );
+            }}
+          </Each>
+        </If>
+
+        <If when={showActions()}>
+          <DesktopFileDiffActionsPill
+            filePath={itemAccessor().path}
+            staged={scope() === 'staged'}
+            busyAction={busyFileAction()}
+            onAction={action => { void handleFileAction(itemAccessor(), action); }}
+          />
+        </If>
+      </View>
+    );
+  };
+
+  const renderFileHeaderRow = (item: () => DesktopDiffFileItem, isExpanded: () => boolean) => (
+    <View
+      testID={`desktop-diff-file-header-${item().path}`}
+      style={{
+        height: 32,
+        paddingHorizontal: 10,
+        borderBottomWidth: 1,
+        borderBottomColor: p().divider,
+        backgroundColor: isExpanded() ? p().hover : 'transparent',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        flexShrink: 0,
+      }}
+    >
+      <Button
+        style={{
+          flex: 1,
+          minWidth: 0,
+          height: 28,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+        }}
+        onPress={() => {
+          setUi('expandedPath', isExpanded() ? null : item().path);
+        }}
+      >
+        <Icon
+          name={isExpanded() ? 'arrow-down-s' : 'arrow-right-s'}
+          size={13}
+          color={p().mutedForeground}
+        />
+        <Text
+          style={{
+            width: 14,
+            textAlign: 'center',
+            fontSize: 11,
+            fontWeight: '600',
+            color: diffStatusColor(item().statusCode, p()),
+          }}
+        >
+          {item().statusCode}
+        </Text>
+        <NativeFileTypeIcon path={item().path} size={13} />
+        <Text
+          style={{
+            flex: 1,
+            fontSize: 12,
+            color: p().foreground,
+            numberOfLines: 1,
+            textOverflow: 'ellipsis-middle',
+          }}
+        >
+          {item().path}
+        </Text>
+      </Button>
+      <DiffStatBadges insertions={item().insertions} deletions={item().deletions} />
+      <WorkbenchIconButton
+        size={22}
+        radius={5}
+        accessibilityLabel={t('diffView.actions.openFilePreview')}
+        onPress={() => openFileInWorkbench(item())}
+      >
+        <Icon name="eye" size={13} color={p().mutedForeground} />
+      </WorkbenchIconButton>
+    </View>
+  );
+
+  // Split stacked files into headers before/at expanded file and headers after expanded file
+  // so the expanded file's native DiffView always owns full flex:1 virtualized viewport height.
+  const splitFileGroups = computed(() => {
+    const files = scopedFiles();
+    const cur = ui.expandedPath();
+    const idx = cur ? files.findIndex(f => f.path === cur) : -1;
+    if (idx < 0) return { upper: files, expanded: null as DesktopDiffFileItem | null, lower: [] as DesktopDiffFileItem[] };
+    return {
+      upper: files.slice(0, idx + 1),
+      expanded: files[idx],
+      lower: files.slice(idx + 1),
+    };
   });
 
   return (
     <View testID="desktop-diff-pane" style={{ flex: 1, flexDirection: 'column' }}>
+      {/* Electron-aligned toolbar: scope selector (or single-file header) on left, icon-only controls on right */}
       <View
         style={{
           height: 34,
-          paddingHorizontal: 12,
+          paddingHorizontal: 10,
           borderBottomWidth: 1,
           borderBottomColor: p().divider,
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 6,
+          flexShrink: 0,
         }}
       >
-        <Text style={{ fontSize: 12, color: p().mutedForeground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-          {resolvedPath() || props.tab.directory}
-        </Text>
-        <View style={{ flexDirection: 'row', gap: 4 }}>
-          <Button
-            style={{
-              height: 24,
-              paddingHorizontal: 8,
-              borderRadius: 6,
-              backgroundColor: layout() === 'unified' ? p().selection : 'transparent',
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: layout() === 'unified' ? p().selection : p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => {
-              userToggledLayout = true;
-              layout.set('unified');
-            }}
-          >
-            <Text style={{ fontSize: 11, color: p().foreground }}>
-              {t('settings.yuri.visual.option.diffLayout.inline.label')}
+        <If
+          when={isSingleFileView()}
+          else={() => (
+            <Popover
+              open={ui.scopePopoverOpen()}
+              placement="bottom"
+              align="start"
+              offset={4}
+              margin={8}
+              closeOnEscape
+              closeOnPressOutside
+              onOpenChange={e => setUi('scopePopoverOpen', e.open)}
+              popupStyle={{
+                ...desktopGlassPopoverStyle(10),
+                width: 176,
+                paddingVertical: 4,
+                paddingHorizontal: 4,
+                flexDirection: 'column',
+                gap: 2,
+              }}
+              trigger={
+                <Button
+                  testID="desktop-diff-scope-selector"
+                  accessibilityLabel={t('diffView.scope.selectorAria')}
+                  style={{
+                    height: 24,
+                    paddingHorizontal: 8,
+                    borderRadius: 6,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={{ backgroundColor: p().hover }}
+                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                  onPress={() => setUi('scopePopoverOpen', v => !v)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: p().foreground }}>
+                    {currentScopeLabel()}
+                  </Text>
+                  <Icon name="arrow-down-s" size={13} color={p().mutedForeground} />
+                </Button>
+              }
+            >
+              {(
+                [
+                  ['working', t('diffView.scope.changed'), () => workingFiles().length],
+                  ['staged', t('diffView.scope.staged'), () => stagedFiles().length],
+                  ['turn', t('diffView.scope.lastTurn'), () => turnFiles().length],
+                ] as const
+              ).map(([scopeId, label, countOf]) => {
+                const selected = () => activeScope() === scopeId;
+                return (
+                  <Button
+                    testID={`desktop-diff-scope-${scopeId}`}
+                    style={{
+                      height: 28,
+                      paddingHorizontal: 8,
+                      borderRadius: 6,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: selected() ? p().selection : 'transparent',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: selected() ? p().selection : p().hover }}
+                    onPress={() => {
+                      setUi('scopePopoverOpen', false);
+                      desktopUpdateDiffTabScope(props.tab.id, scopeId);
+                    }}
+                  >
+                    <View style={{ width: 14, alignItems: 'center', justifyContent: 'center' }}>
+                      <If when={selected()}>
+                        <Icon name="check" size={13} color={p().foreground} />
+                      </If>
+                    </View>
+                    <Text style={{ flex: 1, fontSize: 12, color: p().foreground }}>{label}</Text>
+                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>{countOf()}</Text>
+                  </Button>
+                );
+              })}
+            </Popover>
+          )}
+        >
+          <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <If when={!!activeFileItem()}>
+              <Text
+                style={{
+                  width: 14,
+                  textAlign: 'center',
+                  fontSize: 11,
+                  fontWeight: '600',
+                  color: diffStatusColor(activeFileItem()!.statusCode, p()),
+                }}
+              >
+                {activeFileItem()!.statusCode}
+              </Text>
+              <NativeFileTypeIcon path={activeFileItem()!.path} size={13} />
+            </If>
+            <Text
+              style={{
+                flex: 1,
+                fontSize: 12,
+                color: p().foreground,
+                numberOfLines: 1,
+                textOverflow: 'ellipsis-middle',
+              }}
+            >
+              {activeFileItem()?.path || props.tab.path || props.tab.directory}
             </Text>
-          </Button>
-          <Button
-            style={{
-              height: 24,
-              paddingHorizontal: 8,
-              borderRadius: 6,
-              backgroundColor: layout() === 'split' ? p().selection : 'transparent',
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: layout() === 'split' ? p().selection : p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => {
-              userToggledLayout = true;
-              layout.set('split');
-            }}
-          >
-            <Text style={{ fontSize: 11, color: p().foreground }}>
-              {t('settings.yuri.visual.option.diffLayout.sideBySide.label')}
-            </Text>
-          </Button>
-          <Button
+            <DiffStatBadges
+              insertions={activeFileItem()?.insertions ?? 0}
+              deletions={activeFileItem()?.deletions ?? 0}
+            />
+          </View>
+        </If>
+
+        {/* Right side: icon-only buttons matching Electron DiffView toolbar */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+          <If when={isSingleFileView() && !!activeFileItem()}>
+            <WorkbenchIconButton
+              testID="desktop-diff-open-file"
+              accessibilityLabel={t('diffView.actions.openFilePreview')}
+              onPress={() => {
+                const cur = activeFileItem();
+                if (cur) openFileInWorkbench(cur);
+              }}
+            >
+              <Icon name="eye" size={14} color={p().mutedForeground} />
+            </WorkbenchIconButton>
+          </If>
+          <If when={!isSingleFileView() && scopedFiles().length > 1}>
+            <WorkbenchIconButton
+              testID="desktop-diff-toggle-expand"
+              accessibilityLabel={
+                ui.expandedPath() ? t('diffView.actions.collapseAll') : t('diffView.actions.expandAll')
+              }
+              onPress={() => {
+                setUi('expandedPath', ui.expandedPath() ? null : (scopedFiles()[0]?.path ?? null));
+              }}
+            >
+              <Icon
+                name={ui.expandedPath() ? 'contract-up-down' : 'expand-up-down'}
+                size={14}
+                color={p().mutedForeground}
+              />
+            </WorkbenchIconButton>
+          </If>
+          <If when={activeScope() !== 'turn' && scopedFiles().length > 0}>
+            <WorkbenchIconButton
+              testID="desktop-diff-full-files"
+              selected={ui.loadFullFiles()}
+              accessibilityLabel={
+                ui.loadFullFiles()
+                  ? t('diffView.actions.disableFullFiles')
+                  : t('diffView.actions.loadFullFiles')
+              }
+              onPress={() => setUi('loadFullFiles', v => !v)}
+            >
+              <Icon
+                name="file-download"
+                size={14}
+                color={ui.loadFullFiles() ? p().foreground : p().mutedForeground}
+              />
+            </WorkbenchIconButton>
+          </If>
+          <If when={scopedFiles().length > 0}>
+            <WorkbenchIconButton
+              testID="desktop-diff-wrap-toggle"
+              selected={ui.wrapLines()}
+              accessibilityLabel={
+                ui.wrapLines()
+                  ? t('diffView.actions.disableLineWrap')
+                  : t('diffView.actions.enableLineWrap')
+              }
+              onPress={() => setUi('wrapLines', v => !v)}
+            >
+              <Icon
+                name="text-wrap"
+                size={14}
+                color={ui.wrapLines() ? p().foreground : p().mutedForeground}
+              />
+            </WorkbenchIconButton>
+            <WorkbenchIconButton
+              testID="desktop-diff-layout-toggle"
+              accessibilityLabel={
+                ui.layout() === 'split'
+                  ? t('settings.yuri.visual.option.diffLayout.inline.label')
+                  : t('settings.yuri.visual.option.diffLayout.sideBySide.label')
+              }
+              onPress={toggleLayout}
+            >
+              <Icon
+                name={ui.layout() === 'split' ? 'align-justify' : 'layout-column'}
+                size={14}
+                color={p().mutedForeground}
+              />
+            </WorkbenchIconButton>
+          </If>
+          <WorkbenchIconButton
+            testID="desktop-diff-refresh"
             accessibilityLabel={t('filesView.tree.actions.refreshTitle')}
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => { void loadDiff(); }}
+            onPress={refreshActive}
           >
-            <DesktopSpinner name="refresh" size={13} color={p().mutedForeground} spinning={loading()} />
-          </Button>
+            <DesktopSpinner name="refresh" size={13} color={p().mutedForeground} spinning={isAnyLoading()} />
+          </WorkbenchIconButton>
         </View>
       </View>
 
-      <If when={loading()}>
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-          <Text style={{ fontSize: 13, color: p().mutedForeground }}>{t('common.loading')}</Text>
-        </View>
-      </If>
-
-      <If when={!loading() && !!error()}>
-        <View style={{ padding: 16 }}>
-          <Text style={{ fontSize: 13, color: p().error }}>{error()}</Text>
-        </View>
-      </If>
-
-      <If when={!loading() && !error()}>
+      {/* Main diff body */}
+      <If when={scopedFiles().length === 0}>
         <If
-          when={!!rawPatch().trim()}
+          when={statusQuery.isFetching() || turnQuery.isFetching()}
           else={() => (
-            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-              <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-                {t('diffView.state.cleanWorkingTree')}
-              </Text>
-            </View>
+            <WorkbenchCenterState
+              padding={20}
+              text={t(
+                activeScope() === 'turn'
+                  ? 'diffView.state.noLastTurnChanges'
+                  : 'diffView.state.cleanWorkingTree',
+              )}
+            />
           )}
         >
-          <DiffView patch={rawPatch()} layout={layout()} fontSize={desktopDiffFontSize()} style={{ flex: 1 }} />
+          <WorkbenchCenterState spinner />
         </If>
+      </If>
+
+      <If when={scopedFiles().length > 0 && isSingleFileView()}>
+        <Each of={activeFileItem() ? [activeFileItem()!] : []} key={item => `${activeScope()}:${item.path}`}>
+          {itemAccessor => renderDiffBody(itemAccessor)}
+        </Each>
+      </If>
+
+      <If when={scopedFiles().length > 0 && !isSingleFileView()}>
+        <View style={{ flex: 1, flexDirection: 'column' }}>
+          <If when={splitFileGroups().upper.length > 0}>
+            <Scroll
+              style={
+                splitFileGroups().expanded
+                  ? { maxHeight: Math.min(192, splitFileGroups().upper.length * 32), flexShrink: 0 }
+                  : { flex: 1 }
+              }
+            >
+              <Each of={splitFileGroups().upper} key={item => item.path}>
+                {itemAccessor => renderFileHeaderRow(itemAccessor, () => ui.expandedPath() === itemAccessor().path)}
+              </Each>
+            </Scroll>
+          </If>
+
+          <If when={!!splitFileGroups().expanded}>
+            <Each
+              of={splitFileGroups().expanded ? [splitFileGroups().expanded!] : []}
+              key={item => `${activeScope()}:${turnSourceKey()}:${item.path}`}
+            >
+              {itemAccessor => renderDiffBody(itemAccessor)}
+            </Each>
+          </If>
+
+          <If when={splitFileGroups().lower.length > 0}>
+            <Scroll
+              style={{
+                maxHeight: Math.min(160, splitFileGroups().lower.length * 32),
+                flexShrink: 0,
+                borderTopWidth: 1,
+                borderTopColor: p().divider,
+              }}
+            >
+              <Each of={splitFileGroups().lower} key={item => item.path}>
+                {itemAccessor => renderFileHeaderRow(itemAccessor, () => false)}
+              </Each>
+            </Scroll>
+          </If>
+        </View>
       </If>
     </View>
   );
@@ -888,59 +2047,43 @@ function DesktopDiffTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
 function DesktopContextTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'context' }> }) {
   const p = () => desktopPalette();
-  const data = signal<Record<string, unknown> | null>(null);
-  const loading = signal(true);
-  const error = signal('');
-  const compacting = signal(false);
-  let alive = true;
-  let loadSeq = 0;
+  const lane = createScopeLane({ requireLifecycleActive: false });
 
-  cleanup(() => {
-    alive = false;
-    loadSeq++;
+  const sessionQuery = createQuery<Record<string, unknown>>({
+    lane,
+    key: () =>
+      props.tab.sessionId
+        ? ['desktop-context-session', props.tab.directory, props.tab.sessionId]
+        : null,
+    keepPreviousData: false,
+    staleTime: 0,
+    queryFn: async ({ request }) => {
+      const raw = record(
+        await request(`/api/session/${encodeURIComponent(props.tab.sessionId)}?${query(props.tab.directory)}`),
+      );
+      return record(raw.data ?? raw);
+    },
   });
 
-  async function load() {
-    const seq = ++loadSeq;
-    loading.set(true);
-    error.set('');
-    try {
-      const req = captureHostRequest();
-      const raw = record(
-        await req(`/api/session/${encodeURIComponent(props.tab.sessionId)}?${query(props.tab.directory)}`),
-      );
-      if (!alive || seq !== loadSeq) return;
-      data.set(record(raw.data ?? raw));
-    } catch (err) {
-      if (!alive || seq !== loadSeq) return;
-      data.set(null);
-      error.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (alive && seq === loadSeq) loading.set(false);
-    }
-  }
-
-  async function triggerCompact() {
-    if (compacting() || !props.tab.sessionId) return;
-    compacting.set(true);
-    try {
+  const compactMutation = createMutation<void, void>({
+    lane,
+    mutationFn: async (_input, { request }) => {
+      if (!props.tab.sessionId) return;
       await run(async () => {
-        const req = captureHostRequest();
-        await req(`${sessionPath(props.tab.sessionId, 'compact')}?${query(props.tab.directory)}`, 'POST', {
+        await request(`${sessionPath(props.tab.sessionId, 'compact')}?${query(props.tab.directory)}`, 'POST', {
           delivery: 'queue',
         });
       });
-      if (alive) void load();
-    } finally {
-      if (alive) compacting.set(false);
-    }
-  }
-
-  effect(() => {
-    props.tab.sessionId;
-    props.tab.directory;
-    untracked(() => { void load(); });
+    },
+    onSuccess: () => {
+      void sessionQuery.refetch(true);
+    },
   });
+
+  const data = () => sessionQuery.data() ?? null;
+  const loading = () => sessionQuery.isFetching();
+  const error = () => sessionQuery.error();
+  const compacting = () => compactMutation.isPending();
 
   const usage = () => record(data()?.contextUsage ?? data()?.usage);
   const usedTokens = () => {
@@ -1004,22 +2147,13 @@ function DesktopContextTabContent(props: { tab: Extract<DesktopContextTab, { kin
               {modelLabel() ? `${sessionTitle()} · ${modelLabel()}` : sessionTitle()}
             </Text>
           </View>
-          <Button
+          <WorkbenchIconButton
+            size={26}
             accessibilityLabel={t('filesView.tree.actions.refreshTitle')}
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => { void load(); }}
+            onPress={() => { void sessionQuery.refetch(true); }}
           >
             <DesktopSpinner name="refresh" size={13} color={p().mutedForeground} spinning={loading()} />
-          </Button>
+          </WorkbenchIconButton>
         </View>
 
         <If when={loading() && !data()}>
@@ -1111,63 +2245,33 @@ function DesktopContextTabContent(props: { tab: Extract<DesktopContextTab, { kin
 
             {/* Token breakdown metrics */}
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  padding: 10,
-                  borderRadius: 8,
-                  backgroundColor: p().background,
-                  borderWidth: 1,
-                  borderColor: p().divider,
-                  gap: 2,
-                }}
-              >
-                <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1 }}>
-                  {t('contextUsage.mobile.usedTokens')}
-                </Text>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
-                  {usedTokens() !== null ? formatContextTokens(usedTokens()!) : '—'}
-                </Text>
-              </View>
-              <View
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  padding: 10,
-                  borderRadius: 8,
-                  backgroundColor: p().background,
-                  borderWidth: 1,
-                  borderColor: p().divider,
-                  gap: 2,
-                }}
-              >
-                <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1 }}>
-                  {t('contextUsage.mobile.contextLimit')}
-                </Text>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
-                  {contextLimit() !== null ? formatContextTokens(contextLimit()!) : '—'}
-                </Text>
-              </View>
-              <View
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  padding: 10,
-                  borderRadius: 8,
-                  backgroundColor: p().background,
-                  borderWidth: 1,
-                  borderColor: p().divider,
-                  gap: 2,
-                }}
-              >
-                <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1 }}>
-                  {t('contextSidebar.window.freeSpace')}
-                </Text>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
-                  {freeTokens() !== null ? formatContextTokens(freeTokens()!) : '—'}
-                </Text>
-              </View>
+              {(
+                [
+                  [t('contextUsage.mobile.usedTokens'), usedTokens],
+                  [t('contextUsage.mobile.contextLimit'), contextLimit],
+                  [t('contextSidebar.window.freeSpace'), freeTokens],
+                ] as const
+              ).map(([label, readVal]) => (
+                <View
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: 10,
+                    borderRadius: 8,
+                    backgroundColor: p().background,
+                    borderWidth: 1,
+                    borderColor: p().divider,
+                    gap: 2,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1 }}>
+                    {label}
+                  </Text>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
+                    {readVal() !== null ? formatContextTokens(readVal()!) : '—'}
+                  </Text>
+                </View>
+              ))}
             </View>
 
             <If when={outputLimit() !== null}>
@@ -1217,7 +2321,7 @@ function DesktopContextTabContent(props: { tab: Extract<DesktopContextTab, { kin
               }}
               hoverStyle={{ backgroundColor: p().buttonSolidHover }}
               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => { void triggerCompact(); }}
+              onPress={() => { if (!compacting()) compactMutation.mutate(undefined); }}
             >
               <If
                 when={compacting()}
@@ -1339,17 +2443,21 @@ function DesktopBrowserTabContent(props: {
 }) {
   const p = () => desktopPalette();
   const initialUrl = props.tab.url ? normalizeBrowserUrl(props.tab.url) : '';
-  const addressInput = signal(initialUrl);
-  const currentUrl = signal(initialUrl);
-  const reloadNonce = signal(0);
-  const loadError = signal('');
+  const [browser, setBrowser] = createStore({
+    addressInput: initialUrl,
+    currentUrl: initialUrl,
+    reloadNonce: 0,
+    loadError: '',
+  });
 
   const navigate = (raw?: string) => {
-    const target = normalizeBrowserUrl(raw ?? addressInput());
-    loadError.set('');
-    addressInput.set(target);
-    currentUrl.set(target);
-    reloadNonce.set(reloadNonce() + 1);
+    const target = normalizeBrowserUrl(raw ?? browser.addressInput());
+    setBrowser(prev => ({
+      loadError: '',
+      addressInput: target,
+      currentUrl: target,
+      reloadNonce: prev.reloadNonce + 1,
+    }));
   };
 
   return (
@@ -1365,31 +2473,20 @@ function DesktopBrowserTabContent(props: {
           gap: 6,
         }}
       >
-        <Button
+        <WorkbenchIconButton
           accessibilityLabel={t('contextPanel.preview.actions.reload')}
-          style={{
-            width: 24,
-            height: 24,
-            borderRadius: 6,
-            alignItems: 'center',
-            justifyContent: 'center',
-            ...DESKTOP_BTN_TRANSITION,
-          }}
-          hoverStyle={{ backgroundColor: p().hover }}
-          activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
           onPress={() => {
-            if (currentUrl()) {
-              loadError.set('');
-              reloadNonce.set(reloadNonce() + 1);
+            if (browser.currentUrl()) {
+              setBrowser(prev => ({ loadError: '', reloadNonce: prev.reloadNonce + 1 }));
             }
           }}
         >
           <Icon name="refresh" size={13} color={p().mutedForeground} />
-        </Button>
+        </WorkbenchIconButton>
         <Input
           testID="desktop-browser-address-input"
-          value={addressInput()}
-          onChange={e => addressInput.set(e.value)}
+          value={browser.addressInput()}
+          onChange={e => setBrowser('addressInput', e.value)}
           onSubmit={() => navigate()}
           placeholder="http://localhost:3000"
           accessibilityLabel={t('contextPanel.browser.addressAria')}
@@ -1405,31 +2502,21 @@ function DesktopBrowserTabContent(props: {
             fontSize: 12,
           }}
         />
-        <If when={!!currentUrl()}>
-          <Button
+        <If when={!!browser.currentUrl()}>
+          <WorkbenchIconButton
             accessibilityLabel={t('contextPanel.preview.actions.openExternal')}
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
             onPress={() => {
-              const url = currentUrl();
+              const url = browser.currentUrl();
               if (url) void openUrl(url).catch(() => {});
             }}
           >
             <Icon name="external-link" size={13} color={p().mutedForeground} />
-          </Button>
+          </WorkbenchIconButton>
         </If>
       </View>
 
       <If
-        when={!!currentUrl()}
+        when={!!browser.currentUrl()}
         else={() => (
           <View
             style={{
@@ -1458,16 +2545,16 @@ function DesktopBrowserTabContent(props: {
         )}
       >
         <View style={{ flex: 1, position: 'relative' }}>
-          <Each of={[`${currentUrl()}#${reloadNonce()}`]} key={item => item}>
+          <Each of={[`${browser.currentUrl()}#${browser.reloadNonce()}`]} key={item => item}>
             {() => (
               <WebView
-                src={currentUrl()}
+                src={browser.currentUrl()}
                 style={{ flex: 1, width: '100%', height: '100%' }}
-                onError={() => loadError.set(t('common.unavailable'))}
+                onError={() => setBrowser('loadError', t('common.unavailable'))}
               />
             )}
           </Each>
-          <If when={!!loadError()}>
+          <If when={!!browser.loadError()}>
             <View
               style={{
                 position: 'absolute',
@@ -1482,7 +2569,7 @@ function DesktopBrowserTabContent(props: {
                 borderColor: p().border,
               }}
             >
-              <Text style={{ fontSize: 12, color: p().error }}>{loadError()}</Text>
+              <Text style={{ fontSize: 12, color: p().error }}>{browser.loadError()}</Text>
             </View>
           </If>
         </View>
@@ -1491,8 +2578,17 @@ function DesktopBrowserTabContent(props: {
   );
 }
 
+const TAB_KIND_ICON = {
+  diff: 'arrow-left-right',
+  context: 'file-list-2',
+  browser: 'global',
+  btw: 'chat-thread',
+  chat: 'chat-3',
+} as const;
+
 export function DesktopWorkbench() {
   const p = () => desktopPalette();
+  const connKey = computed(desktopConnKey);
   const directory = computed(() => desktopCurrentDirectory(app.projects()));
   const tabs = () => desktopState.contextTabs();
   const activeTab = computed(() => {
@@ -1574,17 +2670,7 @@ export function DesktopWorkbench() {
                           when={tab().kind === 'file'}
                           else={() => (
                             <Icon
-                              name={
-                                tab().kind === 'diff'
-                                  ? 'git-branch'
-                                  : tab().kind === 'context'
-                                    ? 'bar-chart-2'
-                                    : tab().kind === 'browser'
-                                      ? 'global'
-                                      : tab().kind === 'btw'
-                                        ? 'chat-thread'
-                                        : 'chat-3'
-                              }
+                              name={TAB_KIND_ICON[tab().kind as Exclude<DesktopContextTab['kind'], 'file'>]}
                               size={12}
                               color={selected() ? p().foreground : p().mutedForeground}
                             />
@@ -1607,22 +2693,14 @@ export function DesktopWorkbench() {
                           {tab().title}
                         </Text>
                       </Button>
-                      <Button
+                      <WorkbenchIconButton
+                        size={18}
+                        radius={4}
                         accessibilityLabel={t('contextPanel.tab.closeTabAria', { label: tab().title })}
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: 4,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: p().hover }}
-                        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                         onPress={() => desktopCloseContextTab(tab().id)}
                       >
                         <Icon name="close" size={11} color={p().mutedForeground} />
-                      </Button>
+                      </WorkbenchIconButton>
                     </View>
                   );
                 }}
@@ -1674,25 +2752,15 @@ export function DesktopWorkbench() {
               })}
             </View>
 
-            <Button
+            <WorkbenchIconButton
               testID="desktop-workbench-expand"
+              size={26}
               accessibilityLabel={
                 desktopState.contextPanelExpanded()
                   ? t('contextPanel.actions.collapsePanel')
                   : t('contextPanel.actions.expandPanel')
               }
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: 6,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
               onPress={() => {
-                desktopConfigurePanelLayout(200);
                 desktopState.contextPanelExpanded.set(!desktopState.contextPanelExpanded());
               }}
             >
@@ -1701,30 +2769,22 @@ export function DesktopWorkbench() {
                 size={14}
                 color={p().mutedForeground}
               />
-            </Button>
+            </WorkbenchIconButton>
 
-            <Button
+            <WorkbenchIconButton
               testID="desktop-workbench-close"
+              size={26}
               accessibilityLabel={t('contextPanel.actions.closePanel')}
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: 6,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
               onPress={() => {
-                desktopConfigurePanelLayout(200);
-                desktopState.contextPanelOpen.set(false);
-                desktopState.contextPanelExpanded.set(false);
+                batch(() => {
+                  desktopState.contextPanelOpen.set(false);
+                  desktopState.contextPanelExpanded.set(false);
+                });
                 schedulePersistDesktopLayout();
               }}
             >
               <Icon name="close" size={14} color={p().mutedForeground} />
-            </Button>
+            </WorkbenchIconButton>
 
             <DesktopWindowsWindowControls visible />
           </View>
@@ -1739,7 +2799,7 @@ export function DesktopWorkbench() {
           >
             <ResizablePanel visible={showDocPane()} minSize={240}>
               <View style={{ flex: 1 }}>
-                <Each of={tabs()} key={tab => tab.id}>
+                <Each of={tabs()} key={tab => `${connKey()}:${tab.id}`}>
                   {tabAccessor => {
                     const tab = () => tabAccessor();
                     const selected = () => activeTab()?.id === tab().id;
@@ -1795,7 +2855,9 @@ export function DesktopWorkbench() {
                 }}
               >
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'files' ? 'flex' : 'none' }}>
-                  <DesktopFilesTreePane directory={directory()} />
+                  <Each of={[connKey()]} key={k => k}>
+                    {() => <DesktopFilesTreePane directory={directory()} />}
+                  </Each>
                 </View>
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'git' ? 'flex' : 'none' }}>
                   <DesktopGitSidebarPane directory={directory()} />

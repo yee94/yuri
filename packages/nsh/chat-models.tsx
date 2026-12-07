@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, keymap, List, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, keymap, List, platform, safeArea, signal, Scroll, Text, token, untracked, View, type InputRef, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { NativeToast } from './error-notice';
@@ -20,7 +20,8 @@ import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 import { desktopOpenSettings } from './desktop-state';
-import { desktopGlassActiveFill, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill, desktopGlassKbdStyle } from './desktop-theme';
+import { desktopGlassActiveFill, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill } from './desktop-theme';
+import { DesktopKbd } from './desktop-shortcuts';
 
 const desktopRowInstantStyle = { transitionDuration: '0ms' as const };
 const desktopModelButtonStyle = { minHeight: 28, paddingVertical: 0, transitionDuration: '0ms' as const };
@@ -31,7 +32,10 @@ function DesktopGlassSearch(props: {
   testID: string;
   value: string;
   readonly?: boolean;
+  autoFocus?: boolean;
+  inputRef?: (ref: InputRef | null) => void;
   onChange: (event: { value: string }) => void;
+  onSubmit?: () => void;
   placeholder: string;
   accessibilityLabel: string;
   onClear: () => void;
@@ -51,10 +55,16 @@ function DesktopGlassSearch(props: {
     >
       <Icon name="search" size={14} color={token('muted-foreground')} />
       <Input
+        ref={r => {
+          props.inputRef?.(r);
+        }}
         testID={props.testID}
+        autoFocus={props.autoFocus}
         value={props.value}
         readonly={props.readonly}
+        submitBehavior="submit"
         onChange={props.onChange}
+        onSubmit={props.onSubmit}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         class="flex-1 bg-transparent text-foreground"
@@ -96,7 +106,7 @@ type ModelPickerSource =
   | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
 
 /** The picker renders the same controls for a draft, a session, and an assistant. */
-export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; onCycleAgent?: (dir: 1 | -1) => void | Promise<void>; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
+export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; onCycleAgent?: (dir: 1 | -1) => void | Promise<void>; focusSearchRef?: (focus: (() => void) | null) => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
   const tab = props.initialTab ?? 'model', desktop = platform?.desktop === true, compact = platform.os === 'android' && tab === 'model';
   const autoHeight = desktop && tab === 'agent' && props.embedded;
   const rowLayout = compact
@@ -257,6 +267,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const effectiveResolveVariant = (entry: PickerModel, showProvider = false) =>
     hasPendingVariant(entry) ? (pendingVariants()[modelKey(entry)] || undefined) : resolveVariant(entry, showProvider);
 
+  let desktopSelectHighlighted: (() => void) | undefined;
   if (desktop) {
     effect(() => { search(); untracked(() => highlightedIndex.set(0)); });
     effect(() => {
@@ -304,6 +315,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         void save({ agent: id });
       }
     };
+    desktopSelectHighlighted = selectHighlighted;
     const cycleAgent = (delta: -1 | 1) => {
       if (variantTarget()) return;
       if (props.onCycleAgent) {
@@ -323,13 +335,13 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     };
     effect(() => {
       if (!current() || !isActive() || variantTarget()) return;
-      cleanup(keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) }, { when: 'always', repeat: true }));
-      cleanup(keymap.bind({ enter: selectHighlighted }, { when: 'always' }));
+      cleanup(keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) }, { when: 'always', repeat: true, overFocused: true }));
+      cleanup(keymap.bind({ enter: selectHighlighted }, { when: 'always', overFocused: true }));
       if (props.embedded) {
-        cleanup(keymap.bind({ tab: () => cycleAgent(1), 'shift+tab': () => cycleAgent(-1) }, { when: 'always' }));
+        cleanup(keymap.bind({ tab: () => cycleAgent(1), 'shift+tab': () => cycleAgent(-1) }, { when: 'always', overFocused: true }));
       }
       if (tab === 'model' && highlightedHasVariants()) {
-        cleanup(keymap.bind({ left: () => cycleHighlightedVariant(-1), right: () => cycleHighlightedVariant(1) }, { when: 'always', repeat: true }));
+        cleanup(keymap.bind({ left: () => cycleHighlightedVariant(-1), right: () => cycleHighlightedVariant(1) }, { when: 'always', repeat: true, overFocused: true }));
       }
     });
   }
@@ -339,6 +351,17 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const showingModels = () => tab === 'model' && !variantTarget(), hasItems = () => tab === 'model' ? groups().length > 0 : agents().length > 0;
   const blockingError = () => !variantTarget() && !loading() && !!loadError() && !hasItems(), blockingCatalogEmpty = () => !variantTarget() && !loading() && !loadError() && !hasItems() && (tab === 'model' ? preferencesReady() && catalog.providersReady() : (catalog.agentsReady?.() ?? true));
   const blockingEmpty = () => blockingError() || blockingCatalogEmpty(), searchEmpty = () => !variantTarget() && !loading() && !blockingEmpty() && hasQuery() && (tab === 'model' ? results().length === 0 : filteredAgents().length === 0);
+  let searchInputRef: InputRef | null = null;
+  if (desktop && props.focusSearchRef) {
+    props.focusSearchRef(() => {
+      if (current() && isActive() && !variantTarget() && !blockingEmpty()) {
+        searchInputRef?.focus();
+      }
+    });
+    cleanup(() => {
+      props.focusSearchRef?.(null);
+    });
+  }
   const emptySpec = () => {
     if (blockingError()) return { kind: 'unavailable' as const, alert: true, testID: 'model-picker-error', message: t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed'), actionLabel: t('chat.questionDelegate.retry'), actionIcon: 'refresh' as const, actionTestID: 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { void retry(); } };
     if (blockingCatalogEmpty()) { const add = tab === 'model' && (!!props.onOpenProviders || desktop); return { kind: 'empty' as const, testID: 'model-picker-empty', message: t(tab === 'model' ? 'chat.modelControls.emptyCatalog' : 'chat.modelControls.emptyAgents'), actionLabel: t(add ? 'chat.modelControls.addNewProvider' : 'chat.questionDelegate.retry'), actionIcon: (add ? 'add' : 'refresh') as 'add' | 'refresh', actionTestID: add ? 'model-picker-open-providers' : 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { if (add) { if (props.onOpenProviders) props.onOpenProviders(); else { props.onDone(); desktopOpenSettings({ page: 'providers' }); } } else void retry(); } }; }
@@ -433,7 +456,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       <View class={`${inset} ${desktop ? '' : 'gap-2'}${usesGrabber && !variantTarget() ? ' pt-3' : ''}`} style={desktop ? { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 8 } : undefined}>
         <If when={!variantTarget() && !blockingEmpty()}>
           {desktop
-            ? <DesktopGlassSearch testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} onClear={() => { if (current()) updateSearch(''); }} />
+            ? <DesktopGlassSearch testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} autoFocus={isActive()} inputRef={r => { searchInputRef = r; }} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} onSubmit={() => desktopSelectHighlighted?.()} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} onClear={() => { if (current()) updateSearch(''); }} />
             : <NativeSheetSearch compact testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} registration={draft ? <NativeNewSessionInputAX field="selection" label={searchPlaceholder()} /> : undefined} clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} />}
         </If>
         <If when={partial() && tab === 'model'}><Text class={desktop ? 'px-1 pt-1.5 text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>{t('chat.modelControls.partialCatalog')}</Text></If>
@@ -491,22 +514,16 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       >
         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
           <View class="flex-row items-center gap-1">
-            <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, height: 18 }}>
-              <Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 12, fontWeight: '500' }}>↑↓</Text>
-            </View>
+            <DesktopKbd token="↑↓" variant="hint" />
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintNavigate').replace(/^↑↓\s*/, '')}</Text>
           </View>
           <View class="flex-row items-center gap-1">
-            <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, height: 18 }}>
-              <Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 12, fontWeight: '500' }}>Tab</Text>
-            </View>
+            <DesktopKbd token="Tab" variant="hint" />
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
           </View>
           <If when={highlightedHasVariants()}>
             <View class="flex-row items-center gap-1">
-              <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, height: 18 }}>
-                <Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 12, fontWeight: '500' }}>←→</Text>
-              </View>
+              <DesktopKbd token="←→" variant="hint" />
               <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintThinking').replace(/^←→\s*/, '')}</Text>
             </View>
           </If>
@@ -549,9 +566,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             gap: 6,
           }}
         >
-          <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, height: 18 }}>
-            <Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 12, fontWeight: '500' }}>Tab</Text>
-          </View>
+          <DesktopKbd token="Tab" variant="hint" />
           <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
         </View>
       </View>

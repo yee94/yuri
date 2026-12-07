@@ -1,4 +1,4 @@
-import { colorScheme, computed, lifecycle, platform, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { colorScheme, computed, lifecycle, platform, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
@@ -6,6 +6,15 @@ import { nativeAppearance } from './appearance';
 import { nativeAttachmentImage, nativeAttachmentName } from './attachment-presentation';
 import { restoreAttachmentCitations } from './composer-attachments';
 import { referenceChipColors } from './composer-inline-chips';
+import {
+  desktopColorWithAlpha,
+  desktopGlassActiveFill,
+  desktopGlassDividerColor,
+  desktopGlassHoverFill,
+  desktopGlassInsetFill,
+  desktopGlassPillStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { t } from './i18n';
 import { list, record, text, type Row } from './model';
 import { nativeReferenceLabel } from './message-references';
@@ -15,11 +24,18 @@ import { Icon } from './Icon';
 type Chat = ReturnType<typeof createChat>;
 type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
-const desktopAction = 'h-7 px-2.5 rounded-md text-xs bg-secondary hover:bg-accent disabled:opacity-40 items-center justify-center self-start';
 const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const, previewStyle = { numberOfLines: 1, lineHeight: 20 } as const;
+const desktopActionLabel = { fontSize: 12, lineHeight: 14, fontWeight: '500' } as const;
+const desktopPreviewBase = { fontSize: 13, lineHeight: 18, numberOfLines: 1, textOverflow: 'ellipsis' } as const;
+const desktopBtnTransition = {
+  transitionProperty: 'background-color, border-color, color, opacity, transform',
+  transitionDuration: '150ms' as const,
+  transitionTimingFunction: 'ease-out',
+} as const;
+const desktopPressActive: ViewStyle = { transform: [{ scale: 0.98 }] };
 const statusText = { queuing: ['chat.queuedMessage.queuing', 'chat.queuedMessage.queuingAria'], compacting: ['chat.queuedMessage.waitingForCompaction', 'chat.queuedMessage.waitingForCompactionAria'], steering: ['chat.queuedMessage.sending', 'chat.queuedMessage.sendingAria'] } as const;
 
-function QueuePreview(props: { id: string; payload: unknown; onSource: (view: ViewRef | null) => void }) {
+function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; onSource: (view: ViewRef | null) => void }) {
   const preview = computed(() => {
     const payload = record(props.payload), raw = text(payload.text), quoted = splitQuotedConversationMessage(raw), source = quoted ? (quoted.body.trim() || quoted.quotes[0] || '') : raw;
     const nl = source.search(/[\r\n\u2028\u2029]/), line = nl < 0 ? source : `${source.slice(0, nl)}...`, files = list(payload.files);
@@ -28,23 +44,40 @@ function QueuePreview(props: { id: string; payload: unknown; onSource: (view: Vi
     return { line, parts: parts ?? [], label: parts?.map(p => p.type === 'text' ? p.text : nativeReferenceLabel(p.decoration)).join('') ?? line, attachmentCount: parts?.some(p => p.type === 'reference' && (p.decoration.kind === 'image' || p.decoration.kind === 'attachment')) ? 0 : files.length };
   });
   const colors = computed(() => { const s = colorScheme(); return referenceChipColors(nativeAppearance.current()?.webTheme?.[s], s === 'dark'); });
-  return <View ref={props.onSource} class="flex-1 min-w-0 flex-row items-center gap-1" accessibilityLabel={preview().label || t('chat.queuedMessage.empty')}>
+  const textStyle = () => props.desktop ? { ...desktopPreviewBase, color: desktopPalette().foreground } : previewStyle;
+  return <View ref={props.onSource} class={props.desktop ? 'flex-1 min-w-0 flex-row items-center' : 'flex-1 min-w-0 flex-row items-center gap-1'} style={props.desktop ? { gap: 6 } : undefined} accessibilityLabel={preview().label || t('chat.queuedMessage.empty')}>
     <View testID={`queue-preview-${props.id}`} class="flex-1 min-w-0 flex-row items-center overflow-hidden">
-      <If when={preview().parts.length > 0} else={<Text class="flex-1 min-w-0 text-xs text-foreground" style={previewStyle}>{preview().line || t('chat.queuedMessage.empty')}</Text>}>
+      <If when={preview().parts.length > 0} else={<Text class={props.desktop ? 'flex-1 min-w-0' : 'flex-1 min-w-0 text-xs text-foreground'} style={textStyle()}>{preview().line || t('chat.queuedMessage.empty')}</Text>}>
         <Each of={preview().parts} key={(_p, i) => i}>{part => {
           const dec = () => { const v = part(); return v.type === 'reference' ? v.decoration : undefined; }, color = () => dec()?.kind === 'skill' ? colors().skill : colors().primary;
-          return <If when={!!dec()} else={<Text class="min-w-0 shrink text-xs text-foreground" style={previewStyle}>{part().type === 'text' ? (part() as { text: string }).text : ''}</Text>}>
-            <View testID={`queue-reference-${dec()?.kind}`} class="min-w-0 shrink flex-row items-center gap-0.5"><If when={!!dec()?.icon}><View class="shrink-0"><Icon name={dec()!.icon!} size={12} color={color()} /></View></If><Text class="min-w-0 shrink text-xs" style={{ ...previewStyle, color: color() }}>{nativeReferenceLabel(dec()!)}</Text></View>
+          return <If when={!!dec()} else={<Text class={props.desktop ? 'min-w-0 shrink' : 'min-w-0 shrink text-xs text-foreground'} style={textStyle()}>{part().type === 'text' ? (part() as { text: string }).text : ''}</Text>}>
+            <View testID={`queue-reference-${dec()?.kind}`} class="min-w-0 shrink flex-row items-center" style={{ gap: props.desktop ? 3 : 2 }}><If when={!!dec()?.icon}><View class="shrink-0"><Icon name={dec()!.icon!} size={props.desktop ? 13 : 12} color={color()} /></View></If><Text class={props.desktop ? 'min-w-0 shrink' : 'min-w-0 shrink text-xs'} style={{ ...(props.desktop ? desktopPreviewBase : previewStyle), color: color() }}>{nativeReferenceLabel(dec()!)}</Text></View>
           </If>;
         }}</Each>
       </If>
     </View>
-    <If when={preview().attachmentCount > 0}><View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}><Icon name="attachment-2" size={11} color={token('muted-foreground')} /><Text class="text-xs text-muted-foreground" style={{ lineHeight: 16 }}>{preview().attachmentCount}</Text></View></If>
+    <If when={preview().attachmentCount > 0}>
+      <If
+        when={!!props.desktop}
+        else={
+          <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
+            <Icon name="attachment-2" size={11} color={token('muted-foreground')} />
+            <Text class="text-xs text-muted-foreground" style={{ lineHeight: 16 }}>{preview().attachmentCount}</Text>
+          </View>
+        }
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, height: 20, paddingHorizontal: 6, borderRadius: 999, backgroundColor: desktopGlassInsetFill(), flexShrink: 0 }}>
+          <Icon name="attachment-2" size={11} color={desktopPalette().mutedForeground} />
+          <Text style={{ fontSize: 11, lineHeight: 13, fontWeight: '500', color: desktopPalette().mutedForeground, fontVariant: ['tabular-nums'] }}>{preview().attachmentCount}</Text>
+        </View>
+      </If>
+    </If>
   </View>;
 }
 
 export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
   const { chat } = props, disabled = () => !!chat.queueBusy() || chat.sending() || !chat.active();
+  const desktop = platform?.desktop === true;
   const items = computed(() => {
     const pending = chat.pendingInboxAdmission(), listItems = pending ? [...chat.inbox(), pending] : chat.inbox(), held = props.heldSource;
     if (!held || listItems.some(i => i.id === held.item.id)) return listItems;
@@ -53,6 +86,163 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
   });
   const hasQueue = () => items().length > 0 || !!chat.queueError();
   let listView: ViewRef | null = null; const viewport = () => listView;
+
+  if (desktop) {
+    const p = () => desktopPalette();
+    const curve = platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {};
+    const steerBorder = () => colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.06)';
+    return <If when={hasQueue() || !!props.trailingVisible}>
+      <View
+        testID="chat-queue-shell"
+        style={{
+          width: '100%',
+          ...desktopGlassPillStyle(16),
+          ...curve,
+          paddingHorizontal: 6,
+          paddingVertical: 5,
+          overflow: 'hidden',
+        }}
+      >
+        <View style={{ gap: 2 }}>
+          <If when={hasQueue()}><View testID="chat-queue" style={{ gap: 2 }}>
+            <If when={!!chat.queueError()}>
+              <Text role="alert" style={{ paddingHorizontal: 10, paddingVertical: 4, fontSize: 12, lineHeight: 16, color: p().error }}>
+                {t('chat.chatInput.toast.queueOperationFailed')}
+              </Text>
+            </If>
+            <Scroll testID="chat-queue-list" ref={v => { listView = v; }} style={{ maxHeight: 168 }} keyboardShouldPersistTaps="always">
+              <View style={{ gap: 2 }}>
+                <Each of={items()} key={i => text(i.id)}>{item => {
+                  const id = text(item().id), queuing = () => item() === chat.pendingInboxAdmission(), status = () => queuing() ? 'queuing' : chat.compactionBarrier() ? 'compacting' : item().delivery === 'steer' ? 'steering' : null, held = () => props.heldSource?.item.id === id;
+                  return <View
+                    testID={`queue-row-${text(item().id)}`}
+                    accessibilityElementsHidden={held()}
+                    style={{
+                      flexDirection: 'row',
+                      minWidth: 0,
+                      minHeight: 32,
+                      alignItems: 'center',
+                      gap: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 3,
+                      borderRadius: 10,
+                      ...desktopBtnTransition,
+                      ...(held() ? { pointerEvents: 'none' as const } : {}),
+                    }}
+                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                      <Button
+                        testID={`queue-reorder-disabled-${text(item().id)}`}
+                        disabled
+                        accessibilityLabel={t('chat.queuedMessage.reorderAria')}
+                        style={{ width: 14, height: 26, borderRadius: 6, alignItems: 'center', justifyContent: 'center', opacity: 0.38 }}
+                      >
+                        <Icon name="draggable" size={12} color={p().mutedForeground} />
+                      </Button>
+                      <Button
+                        testID={`queue-remove-${text(item().id)}`}
+                        class="disabled:opacity-40"
+                        style={{ width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', ...desktopBtnTransition }}
+                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        activeStyle={desktopPressActive}
+                        disabled={queuing() || disabled()}
+                        accessibilityLabel={t('chat.queuedMessage.removeAria')}
+                        onPress={() => { void chat.cancelInbox(text(item().id)); }}
+                      >
+                        <Icon name="delete-bin" size={13} color={p().mutedForeground} />
+                      </Button>
+                    </View>
+                    <QueuePreview id={id} payload={item().payload} desktop onSource={v => props.onFlightSource?.(id, v, viewport)} />
+                    <If when={status()} else={<View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <Button
+                        testID={`queue-edit-${text(item().id)}`}
+                        class="disabled:opacity-40"
+                        style={{
+                          height: 26,
+                          paddingHorizontal: 9,
+                          borderRadius: 999,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          backgroundColor: 'transparent',
+                          ...desktopBtnTransition,
+                        }}
+                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        activeStyle={desktopPressActive}
+                        disabled={disabled()}
+                        accessibilityLabel={t('chat.queuedMessage.edit')}
+                        onPress={async () => { if (await chat.editInbox(id)) props.onEdited?.(); }}
+                      >
+                        <Icon name="pencil" size={12} color={p().mutedForeground} />
+                        <Text style={{ ...desktopActionLabel, color: desktopColorWithAlpha(p().foreground, 0.78), textTransform: 'capitalize' }}>
+                          {t('chat.queuedMessage.edit')}
+                        </Text>
+                      </Button>
+                      <Button
+                        testID={`queue-steer-${text(item().id)}`}
+                        class="disabled:opacity-40"
+                        style={{
+                          height: 26,
+                          paddingHorizontal: 10,
+                          borderRadius: 999,
+                          borderWidth: 0.5,
+                          borderColor: steerBorder(),
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          backgroundColor: desktopGlassInsetFill(),
+                          ...desktopBtnTransition,
+                        }}
+                        hoverStyle={{ backgroundColor: desktopGlassActiveFill() }}
+                        activeStyle={desktopPressActive}
+                        disabled={disabled()}
+                        accessibilityLabel={t('chat.queuedMessage.send')}
+                        onPress={() => { void chat.steerInbox(id); }}
+                      >
+                        <Icon name="corner-down-left" size={12} color={p().foreground} />
+                        <Text style={{ ...desktopActionLabel, color: p().foreground, textTransform: 'capitalize' }}>
+                          {t('chat.queuedMessage.send')}
+                        </Text>
+                      </Button>
+                    </View>}>
+                      <View
+                        testID={`queue-${status()}-${text(item().id)}`}
+                        style={{
+                          height: 26,
+                          paddingHorizontal: 10,
+                          borderRadius: 999,
+                          backgroundColor: desktopGlassInsetFill(),
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          maxWidth: '50%',
+                          flexShrink: 0,
+                        }}
+                        accessibilityLabel={status() ? t(statusText[status()!][1]) : ''}
+                      >
+                        <View style={{ animationName: props.visible !== false && chat.active() && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 1000, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }}>
+                          <Icon name="loader-4" size={12} color={p().mutedForeground} />
+                        </View>
+                        <Text style={{ ...desktopActionLabel, color: p().mutedForeground, numberOfLines: 1, flexShrink: 1 }}>
+                          {status() ? t(statusText[status()!][0]) : ''}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>;
+                }}</Each>
+              </View>
+            </Scroll>
+          </View></If>
+          <If when={hasQueue() && props.trailingVisible}>
+            <View testID="chat-queue-goal-divider" style={{ height: 0.5, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 10, marginVertical: 4 }} />
+          </If>
+          <If when={props.trailingVisible}>{props.trailing}</If>
+        </View>
+      </View>
+    </If>;
+  }
+
   return <If when={hasQueue() || !!props.trailingVisible}>
     <View testID="chat-queue-shell" class="mx-2 rounded-t-2xl bg-card/85 px-2.5 pt-1.5 border border-b-0 border-border/50" style={{ marginBottom: -16 }}>
       <View class="gap-1 pb-1.5">
@@ -88,7 +278,53 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
 
 export function NativeQueueEditRecovery(props: { chat: Chat; onEdited?: () => void }) {
   const desktop = platform?.desktop === true;
+  if (desktop) {
+    const p = () => desktopPalette();
+    const curve = platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {};
+    return (
+      <If when={!!props.chat.queueEdit()}>
+        <View
+          testID="queue-edit-recovery"
+          style={{
+            width: '100%',
+            ...desktopGlassPillStyle(14),
+            ...curve,
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <Text role="alert" style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: p().mutedForeground }}>
+            {t('chat.chatInput.toast.queueOperationStatusUnknown')}
+          </Text>
+          <Button
+            testID="queue-edit-retry"
+            class="disabled:opacity-40"
+            style={{
+              height: 26,
+              paddingHorizontal: 10,
+              borderRadius: 999,
+              backgroundColor: desktopGlassInsetFill(),
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              ...desktopBtnTransition,
+            }}
+            hoverStyle={{ backgroundColor: desktopGlassActiveFill() }}
+            activeStyle={desktopPressActive}
+            disabled={!!props.chat.queueBusy() || props.chat.sending() || !props.chat.active()}
+            onPress={async () => { const edit = props.chat.queueEdit(); if (edit && await props.chat.editInbox(edit.id)) props.onEdited?.(); }}
+          >
+            <Text style={{ ...desktopActionLabel, color: p().foreground }}>{t('chat.questionDelegate.retry')}</Text>
+          </Button>
+        </View>
+      </If>
+    );
+  }
   return (
-    <If when={!!props.chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2"><Text role="alert" class="text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationStatusUnknown')}</Text><Button testID="queue-edit-retry" class={desktop ? desktopAction : action} disabled={!!props.chat.queueBusy() || props.chat.sending() || !props.chat.active()} onPress={async () => { const edit = props.chat.queueEdit(); if (edit && await props.chat.editInbox(edit.id)) props.onEdited?.(); }}><Text class={desktop ? 'text-xs text-foreground' : 'text-foreground'}>{t('chat.questionDelegate.retry')}</Text></Button></View></If>
+    <If when={!!props.chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2"><Text role="alert" class="text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationStatusUnknown')}</Text><Button testID="queue-edit-retry" class={action} disabled={!!props.chat.queueBusy() || props.chat.sending() || !props.chat.active()} onPress={async () => { const edit = props.chat.queueEdit(); if (edit && await props.chat.editInbox(edit.id)) props.onEdited?.(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></View></If>
   );
 }

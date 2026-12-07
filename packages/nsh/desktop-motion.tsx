@@ -1,4 +1,5 @@
 import {
+  batch,
   cleanup,
   createMotion,
   effect,
@@ -8,8 +9,12 @@ import {
   reduceMotion,
   signal,
   Text,
+  untracked,
   View,
   type JSX,
+  type LayoutAnimationAnimation,
+  type ViewRef,
+  type ViewStyle,
 } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
@@ -63,6 +68,265 @@ export function desktopConfigurePanelLayout(durationMs = 200) {
 export function desktopConfigureDisclosureLayout(durationMs = 200) {
   if (reduceMotion()) return;
   LayoutAnimation.configureNext(LayoutAnimation.create(durationMs, 'easeOut', 'opacity'));
+}
+
+function createAutoTimeout() {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    if (handle !== undefined) {
+      clearTimeout(handle);
+      handle = undefined;
+    }
+  };
+  const schedule = (fn: () => void, delayMs: number) => {
+    clear();
+    handle = setTimeout(() => {
+      handle = undefined;
+      fn();
+    }, Math.max(0, delayMs));
+  };
+  cleanup(clear);
+  return { schedule, clear };
+}
+
+function createPresenceMotion(options: {
+  open: () => boolean;
+  trigger?: () => unknown;
+  initialOpen?: boolean;
+  exitFallbackMs: number;
+  onBeforeEnter?: () => void;
+  onReset: () => void;
+  onEnter: () => void;
+  onExit: () => Promise<unknown>;
+  onCleanup: () => void;
+}) {
+  const mounted = signal(options.initialOpen ?? options.open());
+  const fallbackTimer = createAutoTimeout();
+  let seq = 0;
+
+  effect(() => {
+    options.trigger?.();
+    const isOpen = options.open();
+    const mySeq = ++seq;
+    fallbackTimer.clear();
+    if (isOpen) {
+      options.onBeforeEnter?.();
+      mounted.set(true);
+      if (reduceMotion()) {
+        options.onReset();
+        return;
+      }
+      options.onEnter();
+    } else if (untracked(mounted)) {
+      if (reduceMotion()) {
+        mounted.set(false);
+        return;
+      }
+      const finishExit = () => {
+        if (seq === mySeq && !untracked(options.open)) {
+          mounted.set(false);
+        }
+      };
+      fallbackTimer.schedule(finishExit, options.exitFallbackMs);
+      void options.onExit().then(() => {
+        fallbackTimer.clear();
+        finishExit();
+      });
+    }
+  });
+
+  cleanup(() => {
+    fallbackTimer.clear();
+    options.onCleanup();
+  });
+
+  return mounted;
+}
+
+export type DesktopPanelMotionOptions = {
+  axis: 'horizontal' | 'vertical';
+  open: () => boolean;
+  expanded?: () => boolean;
+  size: () => number;
+  minSize: number;
+  maxSize: number;
+  durationMs?: number;
+  skipAnimation?: () => boolean;
+};
+
+export type DesktopPanelMotion = {
+  /** Committed open flag driven after `slotRef.animateLayout` so panel props commit inside the scoped animation. */
+  open: () => boolean;
+  expanded: () => boolean;
+  animating: () => boolean;
+  /** True once a close transition has finished at 0px so inner content can safely drop to `display: 'none'`. */
+  settledClosed: () => boolean;
+  size: () => number | undefined;
+  minSize: () => number;
+  maxSize: () => number | undefined;
+  fixed: () => boolean;
+  setSlotRef: (ref: ViewRef | null) => void;
+  onSlotLayout: (event: { bounds: { size: { width: number; height: number } } }) => void;
+  slotStyle: () => ViewStyle;
+  contentStyle: () => ViewStyle;
+};
+
+/**
+ * Node-scoped smooth open/close/expand controller for desktop `ResizablePanel`s.
+ *
+ * Instead of hiding a `ResizablePanel` via `visible={false}` (`display: none`, which vanishes
+ * on frame 0 and flashes an empty/transparent hole behind the animating sibling) or calling
+ * window-global `LayoutAnimation.configureNext` (which conflicts across panels and disturbs
+ * unrelated lists), this collapses the panel's axis size to `0` while keeping `visible={true}`
+ * and clips fixed-size inner content under `slotRef.animateLayout(...)`. Once settled closed,
+ * the inner wrapper drops to `display: 'none'` at 0px for zero hidden compositing cost while
+ * keeping the panel frame non-zero on its cross-axis so re-opening also animates smoothly.
+ */
+export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): DesktopPanelMotion {
+  const durationMs = options.durationMs ?? 200;
+  const settleMs = durationMs + 24;
+  const initialOpen = untracked(options.open);
+  const initialExpanded = untracked(() => options.expanded?.() ?? false);
+
+  const panelOpen = signal(initialOpen);
+  const panelExpanded = signal(initialExpanded);
+  const animating = signal(false);
+  const frozenSize = signal<number | null>(null);
+
+  let measuredSize = 0;
+  let slotRef: ViewRef | null = null;
+  const settleTimer = createAutoTimeout();
+  let lastOpen = initialOpen;
+  let lastExpanded = initialExpanded;
+
+  effect(() => {
+    const nextOpen = options.open();
+    const nextExpanded = options.expanded?.() ?? false;
+    if (nextOpen === lastOpen && nextExpanded === lastExpanded) return;
+
+    const prevOpen = lastOpen;
+    const prevExpanded = lastExpanded;
+    lastOpen = nextOpen;
+    lastExpanded = nextExpanded;
+
+    untracked(() => {
+      settleTimer.clear();
+      const openChanged = nextOpen !== prevOpen;
+      const expandedChanged = nextExpanded !== prevExpanded;
+      const skip = reduceMotion() || Boolean(options.skipAnimation?.());
+
+      if (skip) {
+        batch(() => {
+          frozenSize.set(null);
+          panelOpen.set(nextOpen);
+          panelExpanded.set(nextExpanded);
+          animating.set(false);
+        });
+        return;
+      }
+
+      let lockSize: number | null = null;
+      if (openChanged) {
+        if (!nextOpen) {
+          lockSize = measuredSize > 0 ? measuredSize : options.size();
+        } else if (!nextExpanded) {
+          lockSize = options.size();
+        }
+      }
+
+      const transition: LayoutAnimationAnimation = {
+        type: 'bezier',
+        bezier: [0.22, 1, 0.36, 1],
+        duration: durationMs,
+      };
+      slotRef?.animateLayout(transition);
+
+      batch(() => {
+        frozenSize.set(lockSize);
+        panelOpen.set(nextOpen);
+        panelExpanded.set(nextExpanded);
+        animating.set(openChanged || expandedChanged);
+      });
+
+      settleTimer.schedule(() => {
+        batch(() => {
+          frozenSize.set(null);
+          animating.set(false);
+        });
+      }, settleMs);
+    });
+  });
+
+  cleanup(() => {
+    slotRef = null;
+  });
+
+  const open = () => panelOpen();
+  const expanded = () => panelExpanded();
+  const settledClosed = () => !panelOpen() && !animating();
+
+  return {
+    open,
+    expanded,
+    animating,
+    settledClosed,
+    size: () => {
+      if (!panelOpen()) return 0;
+      return panelExpanded() ? undefined : options.size();
+    },
+    minSize: () => (panelOpen() ? options.minSize : 0),
+    maxSize: () => {
+      if (!panelOpen()) return 0;
+      return panelExpanded() ? undefined : options.maxSize;
+    },
+    fixed: () => (!panelOpen() ? true : !panelExpanded()),
+    setSlotRef: ref => {
+      slotRef = ref;
+    },
+    onSlotLayout: event => {
+      const dim =
+        options.axis === 'horizontal' ? event.bounds.size.width : event.bounds.size.height;
+      if (untracked(panelOpen) && dim > 0) {
+        measuredSize = dim;
+      }
+    },
+    slotStyle: () => ({
+      flex: 1,
+      width: '100%',
+      height: '100%',
+      overflow: 'hidden',
+      position: 'relative',
+      pointerEvents: panelOpen() ? 'auto' : 'none',
+    }),
+    contentStyle: () => {
+      if (settledClosed()) {
+        return { display: 'none' };
+      }
+      const locked = frozenSize();
+      if (locked !== null && locked > 0) {
+        return options.axis === 'horizontal'
+          ? {
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: 0,
+              width: locked,
+            }
+          : {
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: locked,
+            };
+      }
+      return {
+        flex: 1,
+        width: '100%',
+        height: '100%',
+      };
+    },
+  };
 }
 
 /** Native spinning icon (`loader-4` / `refresh`) using `createMotion`, respecting `reduceMotion` and app lifecycle. */
@@ -126,11 +390,8 @@ export function DesktopModalOverlay(props: {
   children: JSX.Element | (() => JSX.Element);
 }) {
   const p = () => desktopPalette();
-  const mounted = signal(props.open());
   const backdropMotion = createMotion({ initial: { opacity: 0 } });
   const cardMotion = createMotion({ initial: { opacity: 0, scale: 0.98 } });
-  let seq = 0;
-  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
   effect(() => {
     if (!props.open()) return;
@@ -138,18 +399,14 @@ export function DesktopModalOverlay(props: {
     cleanup(unbind);
   });
 
-  effect(() => {
-    const isOpen = props.open();
-    const mySeq = ++seq;
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    if (isOpen) {
-      mounted.set(true);
-      if (reduceMotion()) {
-        backdropMotion.reset();
-        cardMotion.reset();
-        return;
-      }
+  const mounted = createPresenceMotion({
+    open: props.open,
+    exitFallbackMs: 200,
+    onReset: () => {
+      backdropMotion.reset();
+      cardMotion.reset();
+    },
+    onEnter: () => {
       void backdropMotion.play(
         { keyframes: [{ opacity: 0 }, { opacity: 1 }] },
         { duration: 150, easing: 'easeOut' },
@@ -158,21 +415,9 @@ export function DesktopModalOverlay(props: {
         { keyframes: [{ opacity: 0, scale: 0.98 }, { opacity: 1, scale: 1 }] },
         { duration: 150, easing: 'easeOut' },
       );
-    } else if (mounted()) {
-      if (reduceMotion()) {
-        mounted.set(false);
-        return;
-      }
-      const finishExit = () => {
-        if (seq === mySeq && !props.open()) {
-          mounted.set(false);
-        }
-      };
-      fallbackTimer = setTimeout(() => {
-        fallbackTimer = undefined;
-        finishExit();
-      }, 200);
-      void Promise.all([
+    },
+    onExit: () =>
+      Promise.all([
         backdropMotion.play(
           { keyframes: [{ opacity: 1 }, { opacity: 0 }] },
           { duration: 140, easing: 'easeIn' },
@@ -181,19 +426,11 @@ export function DesktopModalOverlay(props: {
           { keyframes: [{ opacity: 1, scale: 1 }, { opacity: 0, scale: 0.98 }] },
           { duration: 140, easing: 'easeIn' },
         ),
-      ]).then(() => {
-        clearTimeout(fallbackTimer);
-        fallbackTimer = undefined;
-        finishExit();
-      });
-    }
-  });
-
-  cleanup(() => {
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    backdropMotion.stop();
-    cardMotion.stop();
+      ]),
+    onCleanup: () => {
+      backdropMotion.stop();
+      cardMotion.stop();
+    },
   });
 
   return (
@@ -255,22 +492,12 @@ export function DesktopFadeSlide(props: {
   children: JSX.Element | (() => JSX.Element);
 }) {
   const offset = props.offsetY ?? 6;
-  const mounted = signal(props.open());
   const motion = createMotion({ initial: { opacity: 0, translateY: offset } });
-  let seq = 0;
-  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-
-  effect(() => {
-    const isOpen = props.open();
-    const mySeq = ++seq;
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    if (isOpen) {
-      mounted.set(true);
-      if (reduceMotion()) {
-        motion.reset();
-        return;
-      }
+  const mounted = createPresenceMotion({
+    open: props.open,
+    exitFallbackMs: 180,
+    onReset: () => motion.reset(),
+    onEnter: () => {
       void motion.play(
         {
           keyframes: [
@@ -280,42 +507,18 @@ export function DesktopFadeSlide(props: {
         },
         { duration: 150, easing: 'easeOut' },
       );
-    } else if (mounted()) {
-      if (reduceMotion()) {
-        mounted.set(false);
-        return;
-      }
-      const finishExit = () => {
-        if (seq === mySeq && !props.open()) {
-          mounted.set(false);
-        }
-      };
-      fallbackTimer = setTimeout(() => {
-        fallbackTimer = undefined;
-        finishExit();
-      }, 180);
-      void motion
-        .play(
-          {
-            keyframes: [
-              { opacity: 1, translateY: 0 },
-              { opacity: 0, translateY: offset },
-            ],
-          },
-          { duration: 120, easing: 'easeIn' },
-        )
-        .then(() => {
-          clearTimeout(fallbackTimer);
-          fallbackTimer = undefined;
-          finishExit();
-        });
-    }
-  });
-
-  cleanup(() => {
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    motion.stop();
+    },
+    onExit: () =>
+      motion.play(
+        {
+          keyframes: [
+            { opacity: 1, translateY: 0 },
+            { opacity: 0, translateY: offset },
+          ],
+        },
+        { duration: 120, easing: 'easeIn' },
+      ),
+    onCleanup: () => motion.stop(),
   });
 
   return (
@@ -334,60 +537,29 @@ export function DesktopToastHost(props: {
   onDismiss?: () => void;
 }) {
   const p = () => desktopPalette();
-  const visible = signal(false);
   const shown = signal<{ title: string; kind?: 'error' | 'info' | 'success' } | null>(null);
   const motion = createMotion({ initial: { opacity: 0, translateY: 10 } });
-  let seq = 0;
-  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
   const isOpen = () => Boolean(props.message && props.message.title.trim());
 
-  effect(() => {
-    const next = props.message;
-    const mySeq = ++seq;
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    if (next && next.title.trim()) {
-      shown.set(next);
-      visible.set(true);
-      if (reduceMotion()) {
-        motion.reset();
-        return;
-      }
+  const visible = createPresenceMotion({
+    open: isOpen,
+    trigger: () => props.message,
+    initialOpen: false,
+    exitFallbackMs: 210,
+    onBeforeEnter: () => shown.set(props.message),
+    onReset: () => motion.reset(),
+    onEnter: () => {
       void motion.play(
         { keyframes: [{ opacity: 0, translateY: 10 }, { opacity: 1, translateY: 0 }] },
         { duration: 180, easing: 'easeOut' },
       );
-    } else if (visible()) {
-      if (reduceMotion()) {
-        visible.set(false);
-        return;
-      }
-      const finishExit = () => {
-        if (seq === mySeq && !isOpen()) {
-          visible.set(false);
-        }
-      };
-      fallbackTimer = setTimeout(() => {
-        fallbackTimer = undefined;
-        finishExit();
-      }, 210);
-      void motion
-        .play(
-          { keyframes: [{ opacity: 1, translateY: 0 }, { opacity: 0, translateY: 8 }] },
-          { duration: 150, easing: 'easeIn' },
-        )
-        .then(() => {
-          clearTimeout(fallbackTimer);
-          fallbackTimer = undefined;
-          finishExit();
-        });
-    }
-  });
-
-  cleanup(() => {
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    motion.stop();
+    },
+    onExit: () =>
+      motion.play(
+        { keyframes: [{ opacity: 1, translateY: 0 }, { opacity: 0, translateY: 8 }] },
+        { duration: 150, easing: 'easeIn' },
+      ),
+    onCleanup: () => motion.stop(),
   });
 
   return (

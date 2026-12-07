@@ -38,6 +38,7 @@ import { createGoalController, createGoalTransport, planGoalSubmission, type Goa
 import { createTasksProjection, type NativeTask } from './chat-tasks-model';
 import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { createSessionWork, emptySessionWork } from './session-work';
+import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { language, t } from './i18n';
 const contactLanguage = () => {
   const selected = language();
@@ -125,6 +126,9 @@ let generation = 0, connectionRead = 0, reconnectPending = false, switching = fa
 const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(), chatOperationResumptions = new Set<() => boolean>();
 const runtimeReady = signal(false);
 export const sessionWork = signal(emptySessionWork);
+export const sessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+export const sessionIndexPins = signal<readonly string[]>([]);
+export const sessionIndexSupportsTaskSettle = signal(false);
 let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0;
 const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 }, dirtyDomains = new Set<Domain>();
 
@@ -307,6 +311,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
       if (changed || authorizationChanged) {
         app.projects.set([]); app.activeProjectId.set(null); app.sessions.set([]); app.bots.set([]); app.botsEnabled.set(false); app.tasks.set([]);
+        sessionIndexCheckouts.set(new Map()); sessionIndexPins.set([]); sessionIndexSupportsTaskSettle.set(false);
         app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
       }
       app.online.set(false); app.loading.set(false);
@@ -372,6 +377,19 @@ export async function refresh() {
       const raw = await request('/api/yuri/session-index');
       if (!catalogCurrent()) return;
       const value = sessionCatalogFrom(raw, app.sessions());
+      const indexRecord = record(raw);
+      sessionIndexCheckouts.set(
+        indexSessionCheckouts(
+          list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+          sessionIndexCheckouts(),
+        ),
+      );
+      if (Array.isArray(indexRecord.pinnedSessionIds)) {
+        sessionIndexPins.set(indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
+      }
+      if (typeof indexRecord.supportsTaskSettle === 'boolean') {
+        sessionIndexSupportsTaskSettle.set(indexRecord.supportsTaskSettle);
+      }
       app.sessions.set(value.sessions); catalogSources.sessions = value.sessions; sessionIssues = value.issues;
       return value.complete;
     },

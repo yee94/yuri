@@ -1,5 +1,5 @@
-import { cleanup, computed, platform, Scroll, signal, Text, View, windowSize } from 'nsh';
-import { AlertDialog, Button, Input } from 'nsh/base';
+import { cleanup, computed, platform, Scroll, Text, View, windowSize } from 'nsh';
+import { Button, Input } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import {
   AssistantAvatar,
@@ -17,13 +17,15 @@ import { AssistantDetails } from './assistants-details';
 import { assistantPanelColor } from './assistants-presentation';
 import { assistantPanelShadow, AssistantWallpaper } from './assistants-workspace';
 import { assistantChatTarget } from './assistants';
+import { showNativeConfirm } from './confirm-dialog';
 import { BotEditor, TaskEditor } from './features';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { createActive, createKeySet, createQuery, createScopeLane, createStore } from './kit';
 import { record, text, type Row } from './model';
 import { DesktopNavPageProvider } from './navigation-page';
 import { ScheduledTaskDetail } from './schedules';
-import { app, captureHostRequest, epoch, refresh, run } from './state';
+import { app, refresh, run } from './state';
 export { DesktopUsageView } from './desktop-usage';
 import { DesktopChat } from './desktop-chat';
 import {
@@ -128,7 +130,20 @@ function formatRunTimestamp(value: unknown): string {
   return text(value);
 }
 
+const desktopConnectionScopeKey = () => {
+  const conn = app.connection();
+  return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
+};
+
 export function DesktopAssistantsView() {
+  return (
+    <Each of={[desktopConnectionScopeKey()]} key={k => k}>
+      {() => <DesktopAssistantsViewBody />}
+    </Each>
+  );
+}
+
+function DesktopAssistantsViewBody() {
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
   const contacts = computed(() => assistantContacts(bots()));
@@ -150,23 +165,21 @@ export function DesktopAssistantsView() {
     return Math.min(280, Math.max(240, Math.round(w * 0.2)));
   });
 
-  const markingAllRead = signal(false);
-  const mutating = signal(false);
-  const headerHovered = signal(false);
-  let alive = true;
-  cleanup(() => {
-    alive = false;
-    clearDesktopAvatarPointer();
+  const lane = createScopeLane({ requireLifecycleActive: false });
+  const alive = createActive(undefined, false);
+  const [ui, setUi] = createStore({
+    markingAllRead: false,
+    mutating: false,
+    headerHovered: false,
+    pinnedHovered: false,
   });
+  const hoveredRows = createKeySet<string>();
+  cleanup(clearDesktopAvatarPointer);
 
-  function captureFence(): AssistantFence {
-    const capturedEpoch = epoch();
-    const request = captureHostRequest();
-    return {
-      current: () => alive && epoch() === capturedEpoch,
-      request,
-    };
-  }
+  const captureFence = (): AssistantFence | null => {
+    const currentLane = lane.lane();
+    return currentLane?.current() ? currentLane : null;
+  };
 
   const hasAnyUnread = computed(() => bots().some(bot => Number(bot.unreadCount) > 0));
   const hasActionableUnread = computed(() =>
@@ -194,9 +207,10 @@ export function DesktopAssistantsView() {
   }
 
   async function handleMarkAllRead() {
-    if (markingAllRead() || !hasActionableUnread()) return;
+    if (ui.markingAllRead() || !hasActionableUnread()) return;
     const fence = captureFence();
-    markingAllRead.set(true);
+    if (!fence) return;
+    setUi('markingAllRead', true);
     try {
       await run(async () => {
         const failed = await markAssistantCatalogRead(fence, app.bots());
@@ -206,14 +220,15 @@ export function DesktopAssistantsView() {
         if (failed) throw new Error(t('assistants.unread.markAllFailed'));
       });
     } finally {
-      if (alive) markingAllRead.set(false);
+      if (alive()) setUi('markingAllRead', false);
     }
   }
 
   async function handleTogglePin(bot: Row) {
-    if (mutating()) return;
+    if (ui.mutating()) return;
     const fence = captureFence();
-    mutating.set(true);
+    if (!fence) return;
+    setUi('mutating', true);
     try {
       await run(async () => {
         const saved = await mutateAssistant(fence, bot, { pinned: bot.pinnedAt == null });
@@ -222,14 +237,15 @@ export function DesktopAssistantsView() {
         await refresh();
       });
     } finally {
-      if (alive) mutating.set(false);
+      if (alive()) setUi('mutating', false);
     }
   }
 
   async function handleDeleteAssistant(bot: Row) {
-    if (mutating()) return;
+    if (ui.mutating()) return;
     const fence = captureFence();
-    const answer = await AlertDialog.show({
+    if (!fence) return;
+    const answer = await showNativeConfirm({
       title: t('assistants.settings.delete'),
       description: t('assistants.settings.deleteConfirm', { name: text(bot.name) || text(bot.id) }),
       actions: [
@@ -238,7 +254,7 @@ export function DesktopAssistantsView() {
       ],
     });
     if (!fence.current() || answer.action !== 'delete') return;
-    mutating.set(true);
+    setUi('mutating', true);
     try {
       await run(async () => {
         await mutateAssistant(fence, bot, null);
@@ -253,7 +269,7 @@ export function DesktopAssistantsView() {
         await refresh();
       });
     } finally {
-      if (alive) mutating.set(false);
+      if (alive()) setUi('mutating', false);
     }
   }
 
@@ -364,7 +380,7 @@ export function DesktopAssistantsView() {
             >
               <Button
                 testID="desktop-assistants-mark-all-read"
-                disabled={markingAllRead() || !hasActionableUnread()}
+                disabled={ui.markingAllRead() || !hasActionableUnread()}
                 accessibilityLabel={t('assistants.unread.markAll')}
                 style={{
                   width: 32,
@@ -373,7 +389,7 @@ export function DesktopAssistantsView() {
                   backgroundColor: 'transparent',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  opacity: markingAllRead() || !hasActionableUnread() ? 0.4 : 1,
+                  opacity: ui.markingAllRead() || !hasActionableUnread() ? 0.4 : 1,
                   ...DESKTOP_BTN_TRANSITION,
                 }}
                 hoverStyle={{ backgroundColor: p().hover }}
@@ -424,7 +440,6 @@ export function DesktopAssistantsView() {
                 const unread = () => Number(record(pinned()).unreadCount ?? 0);
                 const working = () => pinned().working === true || !!pinned().activeContactTurn;
                 const selectedBg = () => desktopGlassActiveFill();
-                const pinnedHovered = signal(false);
                 return (
                   <View
                     accessibilityLabel={t('assistants.list.pinned')}
@@ -433,8 +448,8 @@ export function DesktopAssistantsView() {
                     <Button
                       testID={`desktop-assistant-pinned-${text(pinned().id)}`}
                       onContextMenu={() => showAssistantContextMenu(pinned())}
-                      onMouseEnter={() => pinnedHovered.set(true)}
-                      onMouseLeave={() => pinnedHovered.set(false)}
+                      onMouseEnter={() => setUi('pinnedHovered', true)}
+                      onMouseLeave={() => setUi('pinnedHovered', false)}
                       style={{
                         width: 112,
                         borderRadius: 18,
@@ -460,7 +475,7 @@ export function DesktopAssistantsView() {
                           blinkOnMount
                           interactive
                           followPointer
-                          hovered={pinnedHovered()}
+                          hovered={ui.pinnedHovered()}
                           size={64}
                         />
                         <If when={working()}>
@@ -525,16 +540,16 @@ export function DesktopAssistantsView() {
               <Each of={contacts().others} key={b => text(b.id)}>
                 {botAccessor => {
                   const bot = () => botAccessor();
-                  const selected = () => text(selectedBot()?.id) === text(bot().id);
+                  const botId = () => text(bot().id);
+                  const selected = () => text(selectedBot()?.id) === botId();
                   const unread = () => Number(record(bot()).unreadCount ?? 0);
                   const working = () => bot().working === true || !!bot().activeContactTurn;
-                  const rowHovered = signal(false);
                   return (
                     <Button
-                      testID={`desktop-assistant-row-${text(bot().id)}`}
+                      testID={`desktop-assistant-row-${botId()}`}
                       onContextMenu={() => showAssistantContextMenu(bot())}
-                      onMouseEnter={() => rowHovered.set(true)}
-                      onMouseLeave={() => rowHovered.set(false)}
+                      onMouseEnter={() => hoveredRows.add(botId())}
+                      onMouseLeave={() => hoveredRows.delete(botId())}
                       style={{
                         minHeight: 74,
                         borderRadius: 18,
@@ -551,7 +566,7 @@ export function DesktopAssistantsView() {
                       onPress={() => {
                         desktopState.creatingBot.set(false);
                         desktopState.editingBot.set(null);
-                        desktopState.selectedAssistantId.set(text(bot().id));
+                        desktopState.selectedAssistantId.set(botId());
                       }}
                     >
                       <View style={{ position: 'relative', width: 44, height: 44, flexShrink: 0 }}>
@@ -559,7 +574,7 @@ export function DesktopAssistantsView() {
                           bot={bot()}
                           active
                           interactive
-                          hovered={rowHovered()}
+                          hovered={hoveredRows.has(botId())}
                           size={44}
                         />
                         <If when={working()}>
@@ -779,8 +794,8 @@ export function DesktopAssistantsView() {
                 <Button
                   testID="desktop-assistant-header-identity"
                   accessibilityLabel={t('assistants.conversation.openSettings')}
-                  onMouseEnter={() => headerHovered.set(true)}
-                  onMouseLeave={() => headerHovered.set(false)}
+                  onMouseEnter={() => setUi('headerHovered', true)}
+                  onMouseLeave={() => setUi('headerHovered', false)}
                   style={{
                     flexDirection: 'column',
                     alignItems: 'center',
@@ -810,7 +825,7 @@ export function DesktopAssistantsView() {
                       blinkOnMount
                       interactive
                       followPointer
-                      hovered={headerHovered()}
+                      hovered={ui.headerHovered()}
                       size={56}
                     />
                   </View>
@@ -848,46 +863,55 @@ export function DesktopAssistantsView() {
 }
 
 export function DesktopSchedulesView() {
-  const p = () => desktopPalette();
-  const tab = signal<'tasks' | 'history'>('tasks');
-  const filter = signal<'all' | 'active' | 'paused'>('all');
-  const search = signal('');
-  const historyRuns = signal<Row[]>([]);
-  const historyLoading = signal(false);
-  const editingScheduleTask = signal<Row | null>(null);
-  const mutatingTaskKey = signal<string | null>(null);
+  return (
+    <Each of={[desktopConnectionScopeKey()]} key={k => k}>
+      {() => <DesktopSchedulesViewBody />}
+    </Each>
+  );
+}
 
-  let historySeq = 0;
-  cleanup(() => {
-    historySeq++;
+function DesktopSchedulesViewBody() {
+  const p = () => desktopPalette();
+  const lane = createScopeLane({ requireLifecycleActive: false });
+  const alive = createActive(undefined, false);
+  const [state, setState] = createStore({
+    tab: 'tasks' as 'tasks' | 'history',
+    filter: 'all' as 'all' | 'active' | 'paused',
+    search: '',
+    editingScheduleTask: null as Row | null,
+    mutatingTaskKey: null as string | null,
+  });
+  const hoveredTasks = createKeySet<string>();
+
+  const historyQuery = createQuery<Row[]>({
+    lane,
+    key: () => (state.tab() === 'history' ? ['desktop-schedules-history'] : null),
+    staleTime: 0,
+    initialData: [],
+    keepPreviousData: true,
+    queryFn: async ({ request }) => {
+      try {
+        const res = record(await request('/api/yuri/scheduled-task-runs?limit=40'));
+        return Array.isArray(res.runs) ? (res.runs as Row[]) : [];
+      } catch {
+        return [];
+      }
+    },
   });
 
-  async function loadHistory() {
-    const seq = ++historySeq;
-    historyLoading.set(true);
-    try {
-      const req = captureHostRequest();
-      const res = record(await req('/api/yuri/scheduled-task-runs?limit=40'));
-      if (seq !== historySeq) return;
-      historyRuns.set(Array.isArray(res.runs) ? (res.runs as Row[]) : []);
-    } catch {
-      if (seq !== historySeq) return;
-      historyRuns.set([]);
-    } finally {
-      if (seq === historySeq) historyLoading.set(false);
-    }
-  }
+  const historyRuns = () => historyQuery.data() ?? [];
+  const historyLoading = () => historyQuery.isFetching();
 
   function openCreateDrawer() {
     desktopConfigurePanelLayout(200);
-    editingScheduleTask.set(null);
+    setState('editingScheduleTask', null);
     desktopState.selectedScheduleTask.set(null);
     desktopState.creatingScheduleTask.set(true);
   }
 
   function openSelectDrawer(item: Row) {
     desktopConfigurePanelLayout(200);
-    editingScheduleTask.set(null);
+    setState('editingScheduleTask', null);
     desktopState.creatingScheduleTask.set(false);
     desktopState.selectedScheduleTask.set(item);
   }
@@ -896,13 +920,13 @@ export function DesktopSchedulesView() {
     desktopConfigurePanelLayout(200);
     desktopState.creatingScheduleTask.set(false);
     desktopState.selectedScheduleTask.set(item);
-    editingScheduleTask.set(item);
+    setState('editingScheduleTask', item);
   }
 
   function closeDrawer() {
     desktopConfigurePanelLayout(200);
     desktopState.creatingScheduleTask.set(false);
-    editingScheduleTask.set(null);
+    setState('editingScheduleTask', null);
     desktopState.selectedScheduleTask.set(null);
   }
 
@@ -911,17 +935,18 @@ export function DesktopSchedulesView() {
     const task = record(item.task);
     const taskId = text(task.id);
     const key = `${projectId}:${taskId}`;
-    if (!projectId || !taskId || mutatingTaskKey() === key) return;
-    mutatingTaskKey.set(key);
+    const currentLane = lane.lane();
+    if (!projectId || !taskId || state.mutatingTaskKey() === key || !currentLane?.current()) return;
+    setState('mutatingTaskKey', key);
     try {
       await run(async () => {
-        const req = captureHostRequest();
         const res = record(
-          await req(
+          await currentLane.request(
             `/api/projects/${encodeURIComponent(projectId)}/scheduled-tasks/${encodeURIComponent(taskId)}/run`,
             'POST',
           ),
         );
+        if (!currentLane.current()) return;
         void refresh();
         const sessionId = text(res.sessionId);
         const directory = app.projects().find(proj => proj.id === projectId)?.path;
@@ -935,7 +960,7 @@ export function DesktopSchedulesView() {
         }
       });
     } finally {
-      if (mutatingTaskKey() === key) mutatingTaskKey.set(null);
+      if (alive() && state.mutatingTaskKey() === key) setState('mutatingTaskKey', null);
     }
   }
 
@@ -944,25 +969,26 @@ export function DesktopSchedulesView() {
     const task = record(item.task);
     const taskId = text(task.id);
     const key = `${projectId}:${taskId}`;
-    if (!projectId || !taskId || mutatingTaskKey() === key) return;
+    const currentLane = lane.lane();
+    if (!projectId || !taskId || state.mutatingTaskKey() === key || !currentLane?.current()) return;
     const nextEnabled = task.enabled === false;
-    mutatingTaskKey.set(key);
+    setState('mutatingTaskKey', key);
     try {
       await run(async () => {
-        const req = captureHostRequest();
-        await req(`/api/projects/${encodeURIComponent(projectId)}/scheduled-tasks`, 'PATCH', {
+        await currentLane.request(`/api/projects/${encodeURIComponent(projectId)}/scheduled-tasks`, 'PATCH', {
           task: { id: taskId, enabled: nextEnabled },
         });
+        if (!currentLane.current()) return;
         await refresh();
       });
     } finally {
-      if (mutatingTaskKey() === key) mutatingTaskKey.set(null);
+      if (alive() && state.mutatingTaskKey() === key) setState('mutatingTaskKey', null);
     }
   }
 
   const filteredTasks = computed(() => {
-    const q = search().trim().toLowerCase();
-    const f = filter();
+    const q = state.search().trim().toLowerCase();
+    const f = state.filter();
     return app.tasks().filter(item => {
       const task = record(item.task);
       const enabled = task.enabled !== false;
@@ -980,7 +1006,7 @@ export function DesktopSchedulesView() {
 
   const showDrawer = () =>
     desktopState.creatingScheduleTask() ||
-    editingScheduleTask() !== null ||
+    state.editingScheduleTask() !== null ||
     desktopState.selectedScheduleTask() !== null;
 
   return (
@@ -1036,29 +1062,29 @@ export function DesktopSchedulesView() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: 6,
-                  backgroundColor: tab() === id ? p().background : 'transparent',
-                  ...(platform.os !== 'android' && tab() === id && !p().dark
+                  backgroundColor: state.tab() === id ? p().background : 'transparent',
+                  ...(platform.os !== 'android' && state.tab() === id && !p().dark
                     ? { boxShadow: '0 1px 2px rgba(0, 0, 0, 0.08)' }
                     : {}),
                   ...DESKTOP_BTN_TRANSITION,
                 }}
-                hoverStyle={{ backgroundColor: tab() === id ? p().background : desktopGlassHoverFill() }}
+                hoverStyle={{ backgroundColor: state.tab() === id ? p().background : desktopGlassHoverFill() }}
                 activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                 onPress={() => {
-                  tab.set(id);
-                  if (id === 'history') void loadHistory();
+                  setState('tab', id);
+                  if (id === 'history') void historyQuery.refetch(true);
                 }}
               >
                 <Icon
                   name={icon}
                   size={14}
-                  color={tab() === id ? p().foreground : p().mutedForeground}
+                  color={state.tab() === id ? p().foreground : p().mutedForeground}
                 />
                 <Text
                   style={{
                     fontSize: 12,
-                    fontWeight: tab() === id ? '500' : '400',
-                    color: tab() === id ? p().foreground : p().mutedForeground,
+                    fontWeight: state.tab() === id ? '500' : '400',
+                    color: state.tab() === id ? p().foreground : p().mutedForeground,
                   }}
                 >
                   {label}
@@ -1067,7 +1093,7 @@ export function DesktopSchedulesView() {
             ))}
           </View>
 
-          <If when={tab() === 'tasks'}>
+          <If when={state.tab() === 'tasks'}>
             <View
               desktop={{ windowDrag: false }}
               style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
@@ -1087,18 +1113,18 @@ export function DesktopSchedulesView() {
                       borderRadius: 8,
                       alignItems: 'center',
                       justifyContent: 'center',
-                      backgroundColor: filter() === id ? desktopGlassActiveFill() : 'transparent',
+                      backgroundColor: state.filter() === id ? desktopGlassActiveFill() : 'transparent',
                       ...DESKTOP_BTN_TRANSITION,
                     }}
-                    hoverStyle={{ backgroundColor: filter() === id ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                    hoverStyle={{ backgroundColor: state.filter() === id ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                    onPress={() => filter.set(id)}
+                    onPress={() => setState('filter', id)}
                   >
                     <Text
                       style={{
                         fontSize: 12,
-                        fontWeight: filter() === id ? '500' : '400',
-                        color: filter() === id ? p().foreground : p().mutedForeground,
+                        fontWeight: state.filter() === id ? '500' : '400',
+                        color: state.filter() === id ? p().foreground : p().mutedForeground,
                       }}
                     >
                       {label}
@@ -1147,15 +1173,15 @@ export function DesktopSchedulesView() {
             >
               <Icon name="search" size={14} color={p().mutedForeground} />
               <Input
-                value={search()}
-                onChange={e => search.set(e.value)}
+                value={state.search()}
+                onChange={e => setState('search', e.value)}
                 placeholder={t('sessions.scheduledTasks.workspace.search.placeholder')}
                 style={{ flex: 1, fontSize: 12, color: p().foreground }}
               />
             </View>
           </If>
 
-          <If when={tab() === 'history'}>
+          <If when={state.tab() === 'history'}>
             <View
               desktop={{ windowDrag: false }}
               style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' }}
@@ -1175,7 +1201,7 @@ export function DesktopSchedulesView() {
                 }}
                 hoverStyle={{ backgroundColor: p().hover }}
                 activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                onPress={() => { void loadHistory(); }}
+                onPress={() => { void historyQuery.refetch(true); }}
               >
                 <If
                   when={historyLoading()}
@@ -1194,7 +1220,7 @@ export function DesktopSchedulesView() {
         <Scroll style={{ flex: 1, width: '100%' }}>
           <View style={{ alignItems: 'center', paddingHorizontal: 24, paddingBottom: 20 }}>
             <View style={{ width: '100%', maxWidth: 848, gap: 4 }}>
-              <If when={tab() === 'tasks'}>
+              <If when={state.tab() === 'tasks'}>
                 <If
                   when={filteredTasks().length > 0}
                   else={() => (
@@ -1209,16 +1235,16 @@ export function DesktopSchedulesView() {
                 >
                   <Each of={filteredTasks()} key={item => text(record(item.task).id)}>
                     {itemAccessor => {
-                      const hovered = signal(false);
                       const item = () => itemAccessor();
                       const task = () => record(item().task);
                       const projectId = () => text(item().projectId);
                       const taskId = () => text(task().id);
                       const rowKey = () => `${projectId()}:${taskId()}`;
+                      const hovered = () => hoveredTasks.has(rowKey());
                       const enabled = () => task().enabled !== false;
                       const lastStatus = () => text(record(task().state).lastStatus);
                       const isRunning = () => enabled() && lastStatus() === 'running';
-                      const isBusy = () => mutatingTaskKey() === rowKey();
+                      const isBusy = () => state.mutatingTaskKey() === rowKey();
                       const selected = () =>
                         text(record(desktopState.selectedScheduleTask()?.task).id) === taskId();
                       const statusRingColor = () => {
@@ -1231,8 +1257,8 @@ export function DesktopSchedulesView() {
 
                       return (
                         <View
-                          onMouseEnter={() => hovered.set(true)}
-                          onMouseLeave={() => hovered.set(false)}
+                          onMouseEnter={() => hoveredTasks.add(rowKey())}
+                          onMouseLeave={() => hoveredTasks.delete(rowKey())}
                           style={{
                             minHeight: 46,
                             paddingHorizontal: 10,
@@ -1403,7 +1429,7 @@ export function DesktopSchedulesView() {
                 </If>
               </If>
 
-              <If when={tab() === 'history'}>
+              <If when={state.tab() === 'history'}>
                 <If when={historyLoading()}>
                   <View
                     style={{
@@ -1511,8 +1537,8 @@ export function DesktopSchedulesView() {
             <Text style={{ fontSize: 14, fontWeight: '600', color: p().foreground }}>
               {desktopState.creatingScheduleTask()
                 ? t('sessions.scheduledTasks.dialog.actions.newTask')
-                : editingScheduleTask()
-                  ? `${t('sessions.scheduledTasks.dialog.actions.edit')}: ${text(record(editingScheduleTask()?.task).name) || t('sessions.scheduledTasks.dialog.title')}`
+                : state.editingScheduleTask()
+                  ? `${t('sessions.scheduledTasks.dialog.actions.edit')}: ${text(record(state.editingScheduleTask()?.task).name) || t('sessions.scheduledTasks.dialog.title')}`
                   : text(record(desktopState.selectedScheduleTask()?.task).name) || t('sessions.scheduledTasks.dialog.title')}
             </Text>
             <Button
@@ -1533,25 +1559,25 @@ export function DesktopSchedulesView() {
             </Button>
           </View>
           <View style={{ flex: 1 }}>
-            <If when={desktopState.creatingScheduleTask() || editingScheduleTask() !== null}>
+            <If when={desktopState.creatingScheduleTask() || state.editingScheduleTask() !== null}>
               <Each
-                of={[editingScheduleTask() ? text(record(editingScheduleTask()?.task).id) : 'new']}
+                of={[state.editingScheduleTask() ? text(record(state.editingScheduleTask()?.task).id) : 'new']}
                 key={k => k}
               >
                 {() => (
                   <TaskEditor
-                    item={editingScheduleTask() ?? undefined}
+                    item={state.editingScheduleTask() ?? undefined}
                     onDone={() => {
                       desktopConfigurePanelLayout(200);
                       desktopState.creatingScheduleTask.set(false);
-                      editingScheduleTask.set(null);
+                      setState('editingScheduleTask', null);
                       void run(refresh);
                     }}
                   />
                 )}
               </Each>
             </If>
-            <If when={!desktopState.creatingScheduleTask() && editingScheduleTask() === null && desktopState.selectedScheduleTask() !== null}>
+            <If when={!desktopState.creatingScheduleTask() && state.editingScheduleTask() === null && desktopState.selectedScheduleTask() !== null}>
               <Each
                 of={desktopState.selectedScheduleTask() ? [desktopState.selectedScheduleTask()!] : []}
                 key={item => text(record(item.task).id)}

@@ -92,6 +92,11 @@ function resolveWebServerEntry() {
   throw new Error(`Unable to locate @yuriai/web server entrypoint from ${__dirname}`);
 }
 
+// The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
+// server's uncaughtException logger, which writes again and spins forever.
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
+
 async function main() {
   const appDataDir = resolveAppDataDir();
   fs.mkdirSync(appDataDir, { recursive: true });

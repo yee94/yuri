@@ -129,6 +129,7 @@
       "desktop.getInstalledApps",
       "desktop.saveFile",
       "desktop.pickFile",
+      "desktop.pickDirectory",
       "desktop.localServer.status",
       "desktop.localServer.ensure",
       "desktop.localServer.restart",

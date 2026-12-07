@@ -11,7 +11,7 @@ export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().t
 
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
 export type Project = { id: string; name: string; path: string; paths?: string[]; label?: string; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
-export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
+export type Session = { id: string; title: string; directory: string; updated: number; created?: number; settledAt?: number; archivedAt?: number; parentID?: string; projectID?: string; metadata?: Row };
 /** A remote project a new session drafts into; kept here so pure model consumers never load the remote catalog's runtime graph. */
 export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string }>;
 export type ChatTarget = { id: string; title: string; directory: string } & ({ kind: 'session'; remote?: RemoteRuntimeTarget; remoteProject?: RemoteProjectDraftTarget } | { kind: 'assistant'; remote?: never; remoteProject?: never });
@@ -113,13 +113,30 @@ export const projectsFrom = (settings: unknown): Project[] => list(record(unwrap
   };
 }).filter(p => p.id && p.path);
 
+export function sessionActivityAt(session: Pick<Session, 'updated' | 'created' | 'metadata'>): number {
+  const activity = record(record(record(session.metadata).yuri).titleRefresh).activityUpdatedAt;
+  if (typeof activity === 'number' && Number.isFinite(activity) && activity > 0) return activity;
+  if (typeof session.updated === 'number' && Number.isFinite(session.updated) && session.updated > 0) return session.updated;
+  if (typeof session.created === 'number' && Number.isFinite(session.created) && session.created > 0) return session.created;
+  return 0;
+}
+
 export function sessionsFrom(snapshot: unknown): Session[] {
   const v = record(snapshot);
   if (v.available !== true || !Array.isArray(v.directories)) throw new Error('Session index unavailable');
-  return list(v.directories).flatMap(d => list(d.sessions).map(s => ({
-    id: text(s.id), title: text(s.title), directory: text(d.directory), updated: Number(record(s.time).updated) || 0,
-    parentID: text(s.parentID) || undefined, ...(text(s.projectID) ? { projectID: text(s.projectID) } : {}), ...(s.metadata ? { metadata: record(s.metadata) } : {}),
-  }))).filter(s => !s.parentID).sort((a, b) => b.updated - a.updated);
+  return list(v.directories).flatMap(d => list(d.sessions).map(s => {
+    const time = record(s.time);
+    const created = typeof time.created === 'number' && Number.isFinite(time.created) && time.created > 0 ? time.created : undefined;
+    const settledAt = typeof time.settled === 'number' && Number.isFinite(time.settled) && time.settled > 0 ? time.settled : undefined;
+    const archivedAt = typeof time.archived === 'number' && Number.isFinite(time.archived) && time.archived > 0 ? time.archived : undefined;
+    return {
+      id: text(s.id), title: text(s.title), directory: text(d.directory), updated: Number(time.updated) || 0,
+      ...(created !== undefined ? { created } : {}),
+      ...(settledAt !== undefined ? { settledAt } : {}),
+      ...(archivedAt !== undefined ? { archivedAt } : {}),
+      parentID: text(s.parentID) || undefined, ...(text(s.projectID) ? { projectID: text(s.projectID) } : {}), ...(s.metadata ? { metadata: record(s.metadata) } : {}),
+    };
+  })).filter(s => !s.parentID).sort((a, b) => b.updated - a.updated);
 }
 
 export function messageFrom(raw: Row): Message | null {

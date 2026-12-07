@@ -1,5 +1,7 @@
 import { colorScheme, computed, platform, setColorScheme, token, type ViewStyle } from 'nsh';
-import { nativeAgentPaletteTokens } from './appearance';
+import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
+import type { Theme } from '../ui/src/types/theme';
+import { nativeAgentPaletteTokens, nativeAppearance } from './appearance';
 
 export type DesktopPalette = Readonly<{
   dark: boolean;
@@ -7,6 +9,7 @@ export type DesktopPalette = Readonly<{
   foreground: string;
   sidebar: string;
   sidebarInk: string;
+  sidebarMutedForeground: string;
   card: string;
   elevated: string;
   muted: string;
@@ -32,8 +35,89 @@ export type DesktopPalette = Readonly<{
   error: string;
   info: string;
   voiceActive: string;
+  /** Task/session unread indicator blue (`--session-unread-fill: oklch(0.62 0.2 255)` in Electron). */
+  sessionUnread: string;
+  /** Numeric unread counter pill red (used for assistant unread count badge). */
   unreadBadge: string;
 }>;
+
+/** Exact Electron `--session-unread-fill: oklch(0.62 0.2 255)` converted to sRGB. */
+const ELECTRON_SESSION_UNREAD_FILL = '#2E7CF6';
+
+function parseColorRgba(color: string | undefined | null): [number, number, number, number] | null {
+  if (!color || typeof color !== 'string') return null;
+  const trimmed = color.trim();
+  if (trimmed.startsWith('#')) {
+    const raw = trimmed.slice(1);
+    if (raw.length === 3 || raw.length === 4) {
+      const r = parseInt(raw[0] + raw[0], 16);
+      const g = parseInt(raw[1] + raw[1], 16);
+      const b = parseInt(raw[2] + raw[2], 16);
+      const a = raw.length === 4 ? parseInt(raw[3] + raw[3], 16) / 255 : 1;
+      if ([r, g, b].some(Number.isNaN) || Number.isNaN(a)) return null;
+      return [r, g, b, a];
+    }
+    if (raw.length === 6 || raw.length === 8) {
+      const r = parseInt(raw.slice(0, 2), 16);
+      const g = parseInt(raw.slice(2, 4), 16);
+      const b = parseInt(raw.slice(4, 6), 16);
+      const a = raw.length === 8 ? parseInt(raw.slice(6, 8), 16) / 255 : 1;
+      if ([r, g, b].some(Number.isNaN) || Number.isNaN(a)) return null;
+      return [r, g, b, a];
+    }
+    return null;
+  }
+  const match = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
+  if (!match) return null;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  const a = match[4] === undefined ? 1 : Number(match[4]);
+  if ([r, g, b, a].some(v => !Number.isFinite(v))) return null;
+  return [
+    Math.max(0, Math.min(255, Math.round(r))),
+    Math.max(0, Math.min(255, Math.round(g))),
+    Math.max(0, Math.min(255, Math.round(b))),
+    Math.max(0, Math.min(1, a)),
+  ];
+}
+
+function formatRgba(r: number, g: number, b: number, a: number): string {
+  const alpha = Math.max(0, Math.min(1, a));
+  const rounded = Math.round(alpha * 1000) / 1000;
+  return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${rounded})`;
+}
+
+/** Normalizes 8-digit hex theme tokens (`#ffffff1d`) to CSS `rgba(...)` for consistent native rendering. */
+function normalizeDesktopColor(color: string | undefined | null, fallback: string): string {
+  if (!color || typeof color !== 'string' || !color.trim()) return fallback;
+  const trimmed = color.trim();
+  const parsed = parseColorRgba(trimmed);
+  if (!parsed) return trimmed;
+  const [r, g, b, a] = parsed;
+  if (a < 0.999) return formatRgba(r, g, b, a);
+  return trimmed;
+}
+
+/** Applies an explicit alpha to a hex or rgb(a) theme color (matching Electron `rgb(r g b / alpha)`). */
+export function desktopColorWithAlpha(color: string, alpha: number): string {
+  const parsed = parseColorRgba(color);
+  if (!parsed) return color;
+  return formatRgba(parsed[0], parsed[1], parsed[2], alpha);
+}
+
+/** Mixes two colors by `weightA` (0..1) — mirrors Electron `.dark .yuri-session-sidebar` white lift. */
+function mixDesktopColor(colorA: string, colorB: string, weightA: number): string {
+  const a = parseColorRgba(colorA);
+  const b = parseColorRgba(colorB);
+  if (!a || !b) return colorA;
+  const w = Math.max(0, Math.min(1, weightA));
+  const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  const r = a[0] * w + b[0] * (1 - w);
+  const g = a[1] * w + b[1] * (1 - w);
+  const bl = a[2] * w + b[2] * (1 - w);
+  return `#${toHex(r)}${toHex(g)}${toHex(bl)}`.toUpperCase();
+}
 
 /** Exact Electron defaults: `carbonfox-light` and `cursor-dark`. */
 export const ELECTRON_LIGHT_PALETTE: DesktopPalette = Object.freeze({
@@ -42,6 +126,7 @@ export const ELECTRON_LIGHT_PALETTE: DesktopPalette = Object.freeze({
   foreground: '#212121',
   sidebar: '#F4F4F4',
   sidebarInk: '#212121',
+  sidebarMutedForeground: '#868585',
   card: '#F4F4F7',
   elevated: '#FFFFFF',
   muted: '#F4F4F4',
@@ -67,6 +152,7 @@ export const ELECTRON_LIGHT_PALETTE: DesktopPalette = Object.freeze({
   error: '#DA1E28',
   info: '#0043CE',
   voiceActive: '#38CD80',
+  sessionUnread: ELECTRON_SESSION_UNREAD_FILL,
   unreadBadge: '#F95252',
 });
 
@@ -75,11 +161,12 @@ export const ELECTRON_DARK_PALETTE: DesktopPalette = Object.freeze({
   background: '#1A1A1A',
   foreground: '#DEDEDE',
   sidebar: '#141414',
-  sidebarInk: '#EDEDED',
+  sidebarInk: '#F1F1F1',
+  sidebarMutedForeground: '#A9A9A9',
   card: '#202020',
   elevated: '#242424',
   muted: '#262626',
-  mutedForeground: '#8A8A8A',
+  mutedForeground: '#848484',
   border: 'rgba(255, 255, 255, 0.075)',
   divider: 'rgba(255, 255, 255, 0.055)',
   hover: 'rgba(255, 255, 255, 0.06)',
@@ -101,12 +188,118 @@ export const ELECTRON_DARK_PALETTE: DesktopPalette = Object.freeze({
   error: '#BF616A',
   info: '#81A1C1',
   voiceActive: '#3BCC80',
+  sessionUnread: ELECTRON_SESSION_UNREAD_FILL,
   unreadBadge: '#F95252',
 });
+
+/**
+ * Projects a canonical Web/Electron `Theme` snapshot into the desktop palette,
+ * matching `packages/ui/src/lib/theme/cssGenerator.ts` and `.dark .yuri-session-sidebar`.
+ */
+function resolveDesktopPaletteFromTheme(
+  rawTheme: Theme,
+  base: DesktopPalette,
+): DesktopPalette {
+  const theme = withBaseTextFloor(rawTheme);
+  const dark = theme.metadata.variant === 'dark';
+  const surface = theme.colors.surface;
+  const interactive = theme.colors.interactive;
+  const primary = theme.colors.primary;
+  const status = theme.colors.status;
+  const chat = theme.colors.chat;
+
+  const background = normalizeDesktopColor(surface.background, base.background);
+  const foreground = normalizeDesktopColor(surface.foreground, base.foreground);
+  const sidebar = normalizeDesktopColor(surface.muted, base.sidebar);
+  const mutedForeground = normalizeDesktopColor(surface.mutedForeground, base.mutedForeground);
+  const elevated = normalizeDesktopColor(surface.elevated, base.elevated);
+  const subtle = normalizeDesktopColor(surface.subtle, elevated);
+  // Mirror Electron `.dark .yuri-session-sidebar`: lift ink toward white so labels
+  // stay crisp over dark charcoal / macOS vibrancy while preserving custom theme hues.
+  const sidebarInk = dark ? mixDesktopColor(foreground, '#FFFFFF', 0.42) : foreground;
+  const sidebarMutedForeground = dark
+    ? mixDesktopColor(mutedForeground, '#FFFFFF', 0.70)
+    : mutedForeground;
+
+  const border = normalizeDesktopColor(interactive.border, base.border);
+  const divider = desktopColorWithAlpha(
+    foreground,
+    dark ? 0.06 : 0.07,
+  );
+  const hover = normalizeDesktopColor(
+    interactive.hover,
+    desktopColorWithAlpha(foreground, dark ? 0.06 : 0.04),
+  );
+  const selection = normalizeDesktopColor(
+    interactive.selection,
+    desktopColorWithAlpha(foreground, dark ? 0.11 : 0.075),
+  );
+  const selectionForeground = normalizeDesktopColor(
+    interactive.selectionForeground,
+    dark ? '#FFFFFF' : foreground,
+  );
+  const cardSurface =
+    elevated.toLowerCase() === sidebar.toLowerCase()
+      ? mixDesktopColor(background, foreground, dark ? 0.96 : 0.97)
+      : elevated;
+  const composerSurface =
+    dark
+      ? mixDesktopColor(background, foreground, 0.93)
+      : background;
+  const composerSurfaceHover =
+    dark
+      ? mixDesktopColor(background, foreground, 0.90)
+      : background;
+  const buttonSolid = mixDesktopColor(background, foreground, dark ? 0.90 : 0.95);
+  const buttonSolidHover = mixDesktopColor(background, foreground, dark ? 0.85 : 0.90);
+
+  return {
+    dark,
+    background,
+    foreground,
+    sidebar,
+    sidebarInk,
+    sidebarMutedForeground,
+    card: cardSurface,
+    elevated,
+    muted: sidebar,
+    mutedForeground,
+    border,
+    divider,
+    hover,
+    selection,
+    selectionForeground,
+    primary: normalizeDesktopColor(primary.base, base.primary),
+    primaryForeground: normalizeDesktopColor(primary.foreground, base.primaryForeground),
+    focusRing: normalizeDesktopColor(interactive.focusRing, base.focusRing),
+    userBubble: normalizeDesktopColor(
+      chat?.userMessageBackground,
+      dark ? mixDesktopColor(background, foreground, 0.94) : subtle,
+    ),
+    composerSurface,
+    composerSurfaceHover,
+    composerBorder: border,
+    workspaceSurface: dark ? mixDesktopColor(background, foreground, 0.96) : background,
+    workspaceRing: border,
+    buttonSolid,
+    buttonSolidHover,
+    success: normalizeDesktopColor(status.success, base.success),
+    warning: normalizeDesktopColor(status.warning, base.warning),
+    error: normalizeDesktopColor(status.error, base.error),
+    info: normalizeDesktopColor(status.info, base.info),
+    voiceActive: base.voiceActive,
+    sessionUnread: ELECTRON_SESSION_UNREAD_FILL,
+    unreadBadge: base.unreadBadge,
+  };
+}
 
 const memoizedDesktopPalette = computed<DesktopPalette>(() => {
   const dark = colorScheme() === 'dark';
   const base = dark ? ELECTRON_DARK_PALETTE : ELECTRON_LIGHT_PALETTE;
+  const webTheme = nativeAppearance.current()?.webTheme?.[dark ? 'dark' : 'light'];
+  if (webTheme) {
+    return resolveDesktopPaletteFromTheme(webTheme, base);
+  }
   const hostBg = token('background');
   const hostFg = token('foreground');
   const agentTokens = nativeAgentPaletteTokens();
@@ -353,13 +546,14 @@ export function desktopGlassSegmentThumbStyle(radius = 999): ViewStyle {
 
 /**
  * Sidebar translucent vibrancy overlay matching Electron's `--sidebar-vibrancy-overlay`
- * (`0.42` dark / `0.52` light) over macOS's native `NSVisualEffectView` (`backdrop: 'sidebar'`).
+ * (`0.42` dark / `0.52` light) derived from the active theme's `sidebar` (`surface.muted`)
+ * over macOS's native `NSVisualEffectView` (`sidebar` material).
  */
 export function desktopSidebarSurfaceStyle(): ViewStyle {
   const p = desktopPalette();
   if (isMacDesktop()) {
     return {
-      backgroundColor: p.dark ? 'rgba(20, 20, 20, 0.42)' : 'rgba(244, 244, 244, 0.52)',
+      backgroundColor: desktopColorWithAlpha(p.sidebar, p.dark ? 0.42 : 0.52),
     };
   }
   return {
@@ -368,11 +562,11 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
 }
 
 /**
- * Borderless Liquid Glass surface for desktop sidebar task cards (idle vs active).
- * Deliberately avoids harsh wireframe borders and skips blur/shadows on Android.
+ * Flat neutral surface for desktop sidebar task cards (idle vs active), matching Electron's
+ * `SessionRowLayout` (`rounded-lg`, borderless, no gradient or drop shadow).
  */
-export function desktopGlassTaskCardStyle(active: boolean, radius = 12): ViewStyle {
-  const dark = colorScheme() === 'dark';
+export function desktopGlassTaskCardStyle(active: boolean, radius = 8): ViewStyle {
+  const p = desktopPalette();
   const curve =
     platform.os === 'android'
       ? {}
@@ -387,38 +581,31 @@ export function desktopGlassTaskCardStyle(active: boolean, radius = 12): ViewSty
       backgroundColor: 'transparent',
     };
   }
-  return platform.os === 'android'
-    ? {
-        borderRadius: radius,
-        borderWidth: 0,
-        backgroundColor: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(33, 33, 33, 0.075)',
-      }
-    : {
-        borderRadius: radius,
-        ...curve,
-        borderWidth: 0,
-        backgroundColor: dark ? 'rgba(255, 255, 255, 0.085)' : 'rgba(255, 255, 255, 0.68)',
-        backgroundImage: dark
-          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.008) 100%)'
-          : 'linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.54) 100%)',
-        boxShadow: dark
-          ? '0 2px 10px rgba(0, 0, 0, 0.16)'
-          : '0 2px 8px rgba(15, 23, 42, 0.06)',
-      };
+  return {
+    borderRadius: radius,
+    ...curve,
+    borderWidth: 0,
+    backgroundColor: desktopColorWithAlpha(p.sidebarInk, 0.06),
+  };
 }
 
-/** Subtle translucent hover fill for desktop sidebar task cards over vibrant glass. */
+/** Subtle neutral hover fill for desktop sidebar task cards matching Electron. */
 export function desktopGlassTaskCardHoverBg(active: boolean): string {
-  const dark = colorScheme() === 'dark';
+  const p = desktopPalette();
   if (active) {
-    return dark ? 'rgba(255, 255, 255, 0.115)' : 'rgba(255, 255, 255, 0.78)';
+    return desktopColorWithAlpha(p.sidebarInk, p.dark ? 0.08 : 0.075);
   }
-  return dark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.38)';
+  return desktopColorWithAlpha(p.sidebarInk, 0.04);
 }
+
+let desktopThemePreference: 'light' | 'dark' | 'system' | null = null;
 
 export function cycleDesktopTheme() {
-  const current = colorScheme();
-  setColorScheme(current === 'dark' ? 'light' : 'dark');
+  const current = desktopThemePreference ?? (colorScheme() === 'dark' ? 'dark' : 'light');
+  const next: 'light' | 'dark' | 'system' =
+    current === 'light' ? 'dark' : current === 'dark' ? 'system' : 'light';
+  desktopThemePreference = next;
+  setColorScheme(next);
 }
 
 export const DESKTOP_GEOMETRY = Object.freeze({

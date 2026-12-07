@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Image, lifecycle, signal, untracked, View } from 'nsh';
+import { cleanup, computed, effect, Image, lifecycle, platform, signal, untracked, View } from 'nsh';
 import type { JSX } from 'nsh/types';
 import { id, type Project } from './model';
 import { scheduleResourceRead } from './resources-request';
@@ -10,13 +10,22 @@ type ProjectMark = Pick<Project, 'id' | 'iconImage'> & { remote?: RemoteRuntimeT
 type Flight = { scope: RuntimeScope; readers: number; requestId?: string; result: Promise<string | null> };
 let cache: { revision: number; images: Map<string, string>; characters: number; flights: Map<string, Flight> } | undefined;
 
+const isDesktopIconRuntime = () => {
+  try {
+    return platform?.desktop === true;
+  } catch {
+    return false;
+  }
+};
+const isIconForeground = () => (isDesktopIconRuntime() ? lifecycle() !== 'background' : lifecycle() === 'active');
+
 function subscribe(scope: RuntimeScope, revision: number, key: string, projectID: string, updatedAt: number, remote?: RemoteRuntimeTarget) {
   if (cache?.revision !== revision) cache = { revision, images: new Map(), characters: 0, flights: new Map() };
   const owner = cache, cached = owner.images.get(key);
   if (cached) return { result: Promise.resolve(cached), release: () => {} };
   let flight = owner.flights.get(key);
   if (!flight || !sameRuntimeScope(flight.scope, scope)) {
-    const current = () => owner === cache && app.hostDisplayRevision() === revision && lifecycle() === 'active' && sameRuntimeScope(scope, app.runtimeScope()) && pending.readers > 0;
+    const current = () => owner === cache && app.hostDisplayRevision() === revision && isIconForeground() && sameRuntimeScope(scope, app.runtimeScope()) && pending.readers > 0;
     const result = scheduleResourceRead(current, async () => {
       const requestId = pending.requestId = id();
       const source = await native<unknown>('resources.read', { source: { kind: 'projectIcon', projectID, updatedAt, ...(remote ? { remote } : {}) }, expectedHost: scope, requestId });
@@ -47,7 +56,7 @@ export function NativeProjectIcon(props: { project?: ProjectMark; active: boolea
     const current = () => live && identity() === key;
     effect(() => {
       const scope = app.runtimeScope();
-      if (!scope || !props.active || lifecycle() !== 'active' || !current() || untracked(source)) return;
+      if (!scope || !props.active || !isIconForeground() || !current() || untracked(source)) return;
       const sub = subscribe(scope, rev, key, pid, ver, remote); let reading = true;
       void sub.result.then(v => { if (reading && current()) source.set(v); });
       return () => { reading = false; sub.release(); };

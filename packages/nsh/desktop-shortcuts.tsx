@@ -1,9 +1,12 @@
-import { host, lifecycle, platform, signal, Text, untracked, View } from 'nsh';
+import { host, lifecycle, platform, signal, Text, untracked, View, type ViewStyle } from 'nsh';
+import { Icon } from './Icon';
 import { t } from './i18n';
 import type { Session } from './model';
 import {
-  desktopGlassKbdStyle,
-  desktopGlassPillStyle,
+  formatDesktopShortcutDisplay,
+  getEffectiveDesktopShortcutCombo,
+} from './desktop-shortcut-registry';
+import {
   desktopPalette,
 } from './desktop-theme';
 
@@ -17,7 +20,14 @@ export type DesktopShortcutCommand =
   | 'compact-session'
   | 'open-draft-project-picker'
   | 'open-draft-branch-picker'
-  | 'toggle-services-menu';
+  | 'toggle-services-menu'
+  | 'focus-input'
+  | 'abort-active-run'
+  | 'toggle-dictation'
+  | 'open-new-terminal'
+  | 'new-terminal-tab'
+  | 'previous-terminal-tab'
+  | 'next-terminal-tab';
 
 type ShortcutListener = (cmd: DesktopShortcutCommand) => void;
 const commandListeners = new Set<ShortcutListener>();
@@ -43,6 +53,12 @@ export function subscribeDesktopShortcutCommand(listener: ShortcutListener): () 
 /** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
 export const desktopVisibleSessionSlots = signal<readonly Session[]>([]);
 
+/** Tracks whether the bottom terminal dock currently owns keyboard focus (for terminal-scoped shortcuts). */
+export const desktopTerminalFocused = signal(false);
+
+/** Suspends global desktop keymap handlers while the user is recording a shortcut in Settings. */
+export const desktopShortcutCaptureActive = signal(false);
+
 /** O(1) lookup of a session's 1..9 shortcut slot (null if outside top 9). */
 export function desktopSessionSlotNumber(sessionId: string): number | null {
   const slots = desktopVisibleSessionSlots();
@@ -52,42 +68,310 @@ export function desktopSessionSlotNumber(sessionId: string): number | null {
   return null;
 }
 
+// ---- Shared Shortcut Keycap Components (aligned with packages/ui/src/components/ui/kbd.tsx) ----
+
+type ShortcutIconName = Parameters<typeof Icon>[0]['name'];
+
+const SHORTCUT_TOKEN_ICONS: Readonly<Record<string, ShortcutIconName>> = {
+  '⌘': 'command',
+  cmd: 'command',
+  command: 'command',
+  meta: 'command',
+  '↵': 'corner-down-left',
+  enter: 'corner-down-left',
+  return: 'corner-down-left',
+  '↑': 'arrow-up',
+  arrowup: 'arrow-up',
+  up: 'arrow-up',
+  '↓': 'arrow-down',
+  arrowdown: 'arrow-down',
+  down: 'arrow-down',
+  '←': 'arrow-left',
+  arrowleft: 'arrow-left',
+  left: 'arrow-left',
+  '→': 'arrow-right',
+  arrowright: 'arrow-right',
+  right: 'arrow-right',
+  '⇧': 'arrow-up',
+  shift: 'arrow-up',
+};
+
+/** Splits a display shortcut string (e.g. "⌘ + ⇧ + M", "⌘ + +", "Ctrl+X") into individual keycap tokens. */
+export function parseDesktopShortcutTokens(shortcut: string): string[] {
+  const trimmed = shortcut.trim();
+  if (!trimmed) return [];
+  if (trimmed === '+') return ['+'];
+
+  const tokens: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '+') {
+      const part = current.trim();
+      if (part) {
+        tokens.push(part);
+        current = '';
+      } else {
+        tokens.push('+');
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) tokens.push(tail);
+  return tokens;
+}
+
+/** Resolves the sprite icon name for a hint-variant keycap token (matching Web `kbd.tsx`). */
+export function desktopShortcutIconForToken(token: string): ShortcutIconName | null {
+  return SHORTCUT_TOKEN_ICONS[token.trim().toLowerCase()] ?? null;
+}
+
+function formatKeycapText(token: string): string {
+  return /^[a-z]$/i.test(token) ? token.toUpperCase() : token;
+}
+
+/**
+ * Single keyboard keycap pill aligned with Web `Kbd` (`variant="hint"` borderless capsule vs `variant="default"`).
+ */
+export function DesktopKbd(props: {
+  token: string;
+  variant?: 'default' | 'hint';
+  tone?: 'default' | 'selection';
+  style?: ViewStyle;
+}) {
+  const p = () => desktopPalette();
+  const variant = () => props.variant ?? 'hint';
+  const tone = () => props.tone ?? 'default';
+  const iconName = () =>
+    variant() === 'hint' ? desktopShortcutIconForToken(props.token) : null;
+  const displayText = () => formatKeycapText(props.token);
+  const compact = () => !!iconName() || displayText().length <= 1;
+
+  const inkColor = () => {
+    if (tone() === 'selection') return p().selectionForeground;
+    if (variant() === 'hint') {
+      return p().dark ? 'rgba(222, 222, 222, 0.50)' : 'rgba(33, 33, 33, 0.54)';
+    }
+    return p().dark ? 'rgba(222, 222, 222, 0.88)' : 'rgba(33, 33, 33, 0.85)';
+  };
+
+  const chipStyle = (): ViewStyle => {
+    const isHint = variant() === 'hint';
+    const isSelected = tone() === 'selection';
+    if (isHint) {
+      return {
+        height: 18,
+        minWidth: compact() ? 18 : 20,
+        paddingHorizontal: compact() ? 5 : 6,
+        borderRadius: 999,
+        borderWidth: 0,
+        backgroundColor: isSelected
+          ? p().selection
+          : p().dark
+            ? 'rgba(255, 255, 255, 0.065)'
+            : 'rgba(33, 33, 33, 0.06)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+        ...props.style,
+      };
+    }
+    return {
+      height: 20,
+      minWidth: 20,
+      paddingHorizontal: 6,
+      borderRadius: 6,
+      borderWidth: 0.5,
+      borderColor: isSelected
+        ? p().selection
+        : p().dark
+          ? 'rgba(255, 255, 255, 0.12)'
+          : 'rgba(0, 0, 0, 0.10)',
+      backgroundColor: isSelected
+        ? p().selection
+        : p().dark
+          ? 'rgba(255, 255, 255, 0.08)'
+          : 'rgba(0, 0, 0, 0.055)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+      ...props.style,
+    };
+  };
+
+  return (
+    <View style={chipStyle()} accessible={false}>
+      <If
+        when={!!iconName()}
+        else={() => (
+          <Text
+            style={{
+              fontSize: variant() === 'hint' ? 10 : 10.5,
+              fontWeight: variant() === 'hint' ? '500' : '600',
+              lineHeight: variant() === 'hint' ? 12 : 13,
+              color: inkColor(),
+            }}
+          >
+            {displayText()}
+          </Text>
+        )}
+      >
+        <Icon name={iconName()!} size={10} strokeWidth={1.9} color={inkColor()} />
+      </If>
+    </View>
+  );
+}
+
+/**
+ * Renders a shortcut combination as a horizontal sequence of independent keycap pills joined by "+".
+ * Matches Web `ShortcutKbd` (`packages/ui/src/components/ui/kbd.tsx`).
+ */
+export function DesktopShortcutKbd(props: {
+  shortcut: string;
+  variant?: 'default' | 'hint';
+  tone?: 'default' | 'selection';
+  style?: ViewStyle;
+}) {
+  const p = () => desktopPalette();
+  const variant = () => props.variant ?? 'hint';
+  const tokens = () => parseDesktopShortcutTokens(props.shortcut);
+  const plusColor = () =>
+    variant() === 'hint'
+      ? p().dark
+        ? 'rgba(222, 222, 222, 0.36)'
+        : 'rgba(33, 33, 33, 0.40)'
+      : p().mutedForeground;
+
+  return (
+    <If when={tokens().length > 0}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          flexShrink: 0,
+          ...props.style,
+        }}
+      >
+        <Each of={tokens()} key={(tok, idx) => `${tok}-${idx}`}>
+          {(tok, idx) => (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <If when={idx() > 0}>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: variant() === 'hint' ? '400' : '600',
+                    lineHeight: 12,
+                    color: plusColor(),
+                  }}
+                >
+                  +
+                </Text>
+              </If>
+              <DesktopKbd token={tok()} variant={variant()} tone={props.tone} />
+            </View>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+/**
+ * Renders one or more alternative shortcut combinations separated by "or" (e.g. `⌘ + ⇧ + [ 或 ⌘ + ↑`).
+ */
+export function DesktopShortcutComboList(props: {
+  combos: readonly string[];
+  variant?: 'default' | 'hint';
+  joiner?: string;
+}) {
+  const p = () => desktopPalette();
+  const list = () => (props.combos ?? []).filter(Boolean);
+  const joiner = () => props.joiner ?? t('helpDialog.keyCombiner.or');
+  const joinerColor = () =>
+    p().dark ? 'rgba(222, 222, 222, 0.48)' : 'rgba(33, 33, 33, 0.52)';
+
+  return (
+    <If when={list().length > 0}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'flex-end',
+          flexWrap: 'wrap',
+          gap: 6,
+          flexShrink: 0,
+        }}
+      >
+        <Each of={list()} key={(combo, idx) => `${combo}-${idx}`}>
+          {(combo, idx) => (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <If when={idx() > 0}>
+                <Text style={{ fontSize: 11, color: joinerColor() }}>{joiner()}</Text>
+              </If>
+              <DesktopShortcutKbd shortcut={combo()} variant={props.variant ?? 'hint'} />
+            </View>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
 // ---- Delayed Primary Modifier (Cmd / Ctrl) Hold Controller (500ms, matching Electron useDelayedModKeyHeld) ----
+
+type TimerOptions = {
+  schedule?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  cancel?: (id: ReturnType<typeof setTimeout>) => void;
+};
+
+function createInjectableTimeout(options?: TimerOptions) {
+  const scheduleFn = options?.schedule ?? ((cb, ms) => setTimeout(cb, ms));
+  const cancelFn = options?.cancel ?? (id => clearTimeout(id));
+  let handle: ReturnType<typeof setTimeout> | null = null;
+
+  const clear = () => {
+    if (handle !== null) {
+      cancelFn(handle);
+      handle = null;
+    }
+  };
+  const schedule = (cb: () => void, ms: number) => {
+    clear();
+    handle = scheduleFn(() => {
+      handle = null;
+      cb();
+    }, ms);
+  };
+  return { schedule, clear };
+}
 
 export const desktopModHintsVisible = signal(false);
 
-export function createDelayedModHintController(options: {
-  setVisible: (visible: boolean) => void;
-  delayMs?: number;
-  schedule?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  cancel?: (id: ReturnType<typeof setTimeout>) => void;
-}) {
+export function createDelayedModHintController(
+  options: TimerOptions & {
+    setVisible: (visible: boolean) => void;
+    delayMs?: number;
+  },
+) {
   const delayMs = options.delayMs ?? DESKTOP_MOD_HINT_DELAY_MS;
-  const schedule = options.schedule ?? ((cb, ms) => setTimeout(cb, ms));
-  const cancel = options.cancel ?? (id => clearTimeout(id));
+  const timer = createInjectableTimeout(options);
   let held = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const clearTimer = () => {
-    if (timer !== null) {
-      cancel(timer);
-      timer = null;
-    }
-  };
 
   return {
     press() {
       if (held) return;
       held = true;
-      clearTimer();
-      timer = schedule(() => {
-        timer = null;
+      timer.schedule(() => {
         if (held) options.setVisible(true);
       }, delayMs);
     },
     release() {
       held = false;
-      clearTimer();
+      timer.clear();
       options.setVisible(false);
     },
     isHeld: () => held,
@@ -120,9 +404,9 @@ export function ensureDesktopModifierMonitor(): void {
         const p = payload as Record<string, unknown>;
         const primary = p.primary === true;
         const anyOther =
-          (platform?.os === 'macos'
+          platform?.os === 'macos'
             ? p.control === true || p.alt === true || p.shift === true
-            : p.alt === true || p.shift === true || p.command === true);
+            : p.alt === true || p.shift === true || p.command === true;
         if (primary && !anyOther) {
           notifyDesktopPrimaryModifier(true);
         } else {
@@ -137,33 +421,20 @@ export function ensureDesktopModifierMonitor(): void {
 
 // ---- Ctrl+X Leader Key State Machine (2000ms timeout, matching Electron useLeaderKeyStore) ----
 
-export function createDesktopLeaderController(options?: {
-  timeoutMs?: number;
-  schedule?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  cancel?: (id: ReturnType<typeof setTimeout>) => void;
-}) {
+export function createDesktopLeaderController(
+  options?: TimerOptions & { timeoutMs?: number },
+) {
   const timeoutMs = options?.timeoutMs ?? DESKTOP_LEADER_TIMEOUT_MS;
-  const schedule = options?.schedule ?? ((cb, ms) => setTimeout(cb, ms));
-  const cancel = options?.cancel ?? (id => clearTimeout(id));
+  const timer = createInjectableTimeout(options);
   const pending = signal(false);
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let token = 0;
-
-  const clearTimer = () => {
-    if (timer !== null) {
-      cancel(timer);
-      timer = null;
-    }
-  };
 
   return {
     pending,
     arm() {
       const currentToken = ++token;
-      clearTimer();
       pending.set(true);
-      timer = schedule(() => {
-        timer = null;
+      timer.schedule(() => {
         if (token === currentToken) {
           pending.set(false);
         }
@@ -171,7 +442,7 @@ export function createDesktopLeaderController(options?: {
     },
     clear() {
       token++;
-      clearTimer();
+      timer.clear();
       if (untracked(pending)) pending.set(false);
     },
   };
@@ -187,16 +458,17 @@ const LEADER_CORE_ACTIONS = [
 ] as const;
 
 /**
- * Floating Liquid Glass HUD rendered directly above the desktop composer
- * while the `Ctrl+X` leader chord window is armed (matching Electron `LeaderKeyHint.tsx`).
+ * Subtle floating pending-state HUD anchored above the desktop composer without occupying
+ * layout height while the leader chord window is armed (matching Electron `LeaderKeyHint.tsx`).
  */
 export function DesktopLeaderKeyHint(props: {
   showProjectAction?: boolean;
   showBranchAction?: boolean;
 }) {
   const p = () => desktopPalette();
-  const isMac = platform?.os === 'macos';
-  const leaderLabel = isMac ? '⌃X' : 'Ctrl+X';
+  const leaderDisplay = () =>
+    formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('leader_key') || 'ctrl+x');
+  const leaderTokens = () => parseDesktopShortcutTokens(leaderDisplay());
 
   const actions = () => [
     ...LEADER_CORE_ACTIONS,
@@ -204,60 +476,124 @@ export function DesktopLeaderKeyHint(props: {
     ...(props.showBranchAction ? [{ key: 'B', labelKey: 'chat.leaderKey.action.branch' as const }] : []),
   ];
 
+  const keycapBg = () =>
+    p().dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(33, 33, 33, 0.06)';
+  const keycapColor = () =>
+    p().dark ? 'rgba(138, 138, 138, 0.65)' : 'rgba(134, 133, 133, 0.65)';
+
+  const renderSubtleKeycap = (label: string) => (
+    <View
+      accessible={false}
+      style={{
+        height: 20,
+        minWidth: 20,
+        paddingHorizontal: 6,
+        borderRadius: 6,
+        borderWidth: 0,
+        backgroundColor: keycapBg(),
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 11,
+          fontWeight: '500',
+          lineHeight: 12,
+          color: keycapColor(),
+        }}
+      >
+        {formatKeycapText(label)}
+      </Text>
+    </View>
+  );
+
   return (
     <If when={desktopLeaderKey.pending() && lifecycle() === 'active'}>
       <View
-        testID="desktop-leader-key-hint"
-        accessibilityLabel={t('chat.leaderKey.pendingAria')}
+        testID="desktop-leader-key-hint-anchor"
         style={{
-          alignSelf: 'center',
-          marginBottom: 8,
-          paddingHorizontal: 10,
-          paddingVertical: 5,
-          flexDirection: 'row',
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: -42,
+          height: 36,
+          justifyContent: 'flex-end',
           alignItems: 'center',
-          gap: 7,
           pointerEvents: 'none',
-          ...desktopGlassPillStyle(12),
+          zIndex: 20,
         }}
       >
         <View
+          testID="desktop-leader-key-hint"
+          accessibilityLabel={t('chat.leaderKey.pendingAria')}
           style={{
-            ...desktopGlassKbdStyle(),
-            paddingHorizontal: 6,
-            height: 20,
-            opacity: 0.72,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: p().border,
+            backgroundColor: p().elevated,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            pointerEvents: 'none',
+            ...(platform.os === 'android'
+              ? {}
+              : {
+                  boxShadow: p().dark
+                    ? '0 1px 2px rgba(0, 0, 0, 0.25)'
+                    : '0 1px 2px rgba(0, 0, 0, 0.06)',
+                }),
           }}
         >
-          <Text style={{ fontSize: 11, fontWeight: '600', color: p().foreground }}>
-            {leaderLabel}
-          </Text>
-        </View>
-        <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
-        <Each of={actions()} key={item => item.key}>
-          {(item, index) => (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <If when={index() > 0}>
-                <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
-              </If>
-              <View
-                style={{
-                  ...desktopGlassKbdStyle(),
-                  minWidth: 19,
-                  height: 19,
-                  paddingHorizontal: 5,
-                }}
-              >
-                <Text style={{ fontSize: 10.5, fontWeight: '600', color: p().foreground }}>
-                  {item().key}
-                </Text>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              opacity: 0.35,
+              flexShrink: 0,
+            }}
+          >
+            <Each of={leaderTokens()} key={(tok, idx) => `${tok}-${idx}`}>
+              {(tok, idx) => (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <If when={idx() > 0}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '600',
+                        lineHeight: 12,
+                        color: p().mutedForeground,
+                      }}
+                    >
+                      +
+                    </Text>
+                  </If>
+                  {renderSubtleKeycap(tok())}
+                </View>
+              )}
+            </Each>
+          </View>
+          <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
+          <Each of={actions()} key={item => item.key}>
+            {(item, index) => (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <If when={index() > 0}>
+                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
+                </If>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  {renderSubtleKeycap(item().key)}
+                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                    {t(item().labelKey)}
+                  </Text>
+                </View>
               </View>
-              <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
-                {t(item().labelKey)}
-              </Text>
-            </View>
-          )}
-        </Each>
+            )}
+          </Each>
+        </View>
       </View>
     </If>
   );

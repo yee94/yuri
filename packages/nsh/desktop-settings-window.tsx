@@ -1,13 +1,15 @@
-import { computed, effect, keymap, Scroll, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button, Input, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
+import { cleanup, computed, effect, platform, Scroll, Text, untracked, View } from 'nsh';
+import { Button, Input, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import { retentionController } from './app-navigation';
 import { AssistantAvatarDirtyProvider } from './assistants-avatar';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { AssistantDetails } from './assistants-details';
+import { showNativeConfirm } from './confirm-dialog';
 import { NativeConnectionEditor } from './connection-editor';
 import { BotEditor } from './features';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { createActive, createScopeLane, createStore } from './kit';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { text, type Row } from './model';
 import { DesktopNavPageProvider } from './navigation-page';
@@ -18,7 +20,7 @@ import { SettingsCompactPaneProvider } from './settings-controls';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
-import { app, captureHostRequest, loadConnections, refresh, run, switchConnection } from './state';
+import { app, loadConnections, refresh, run, switchConnection } from './state';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_SOLID_ACTIVE_STYLE,
@@ -33,10 +35,30 @@ import {
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
-  desktopGlassKbdStyle,
   desktopGlassModalStyle,
   desktopPalette,
 } from './desktop-theme';
+import {
+  DesktopShortcutKbd,
+  desktopShortcutCaptureActive,
+} from './desktop-shortcuts';
+import {
+  DESKTOP_UNASSIGNED_SHORTCUT,
+  applyDesktopShortcutBinding,
+  desktopShortcutCombosConflict,
+  desktopShortcutOverrides,
+  findDesktopShortcutConflicts,
+  formatDesktopShortcutDisplay,
+  getCustomizableDesktopShortcutActions,
+  getEffectiveDesktopShortcutCombos,
+  isDesktopShortcutCustomized,
+  normalizeDesktopCombo,
+  nshKeyEventToShortcutCombo,
+  resetAllDesktopShortcutBindings,
+  resetDesktopShortcutBinding,
+  type DesktopShortcutAction,
+  type DesktopShortcutCombo,
+} from './desktop-shortcut-registry';
 
 type DesktopSettingsGroupID = 'personalization' | 'workspace' | 'opencode' | 'content' | 'system';
 type DesktopSettingsNavID = SettingsPageID | 'shortcuts';
@@ -122,15 +144,51 @@ type QuotaCredentialsTarget = {
   directory?: string;
 };
 
+const desktopSettingsConnectionKey = () => {
+  const conn = app.connection();
+  return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
+};
+
 export function DesktopSettingsWindow() {
+  const [shell, setShell] = createStore({ navWidth: 216 });
+
+  return (
+    <DesktopModalOverlay
+      testID="desktop-settings-window"
+      open={() => desktopState.settingsOpen()}
+      onClose={() => desktopState.settingsOpen.set(false)}
+      zIndex={80}
+      padding={28}
+    >
+      {() => (
+        <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
+          {() => (
+            <DesktopSettingsWindowBody
+              navWidth={shell.navWidth}
+              setNavWidth={next => setShell('navWidth', next)}
+            />
+          )}
+        </Each>
+      )}
+    </DesktopModalOverlay>
+  );
+}
+
+function DesktopSettingsWindowBody(props: {
+  navWidth: () => number;
+  setNavWidth: (next: number) => void;
+}) {
   const p = () => desktopPalette();
-  const search = signal('');
-  const reloading = signal(false);
-  const editingConnectionId = signal<string | null>(null);
-  const quotaCredentialsTarget = signal<QuotaCredentialsTarget | null>(null);
-  const shortcutsActive = signal(false);
-  const collectionNav = signal<SettingsCollectionNavigation>({ blocked: false, back: () => undefined });
-  const navWidth = signal(216);
+  const lane = createScopeLane({ active: () => desktopState.settingsOpen(), requireLifecycleActive: false });
+  const alive = createActive(undefined, false);
+  const [ui, setUi] = createStore({
+    search: '',
+    reloading: false,
+    editingConnectionId: null as string | null,
+    quotaCredentialsTarget: null as QuotaCredentialsTarget | null,
+    shortcutsActive: false,
+    collectionNav: { blocked: false, back: () => undefined } as SettingsCollectionNavigation,
+  });
 
   const activeRoute = () => desktopState.settingsRoute();
   const directory = () => desktopCurrentDirectory(app.projects());
@@ -138,9 +196,7 @@ export function DesktopSettingsWindow() {
   effect(() => {
     if (!desktopState.settingsOpen()) {
       untracked(() => {
-        search.set('');
-        editingConnectionId.set(null);
-        quotaCredentialsTarget.set(null);
+        setUi({ search: '', editingConnectionId: null, quotaCredentialsTarget: null });
       });
     }
   });
@@ -152,19 +208,21 @@ export function DesktopSettingsWindow() {
     void r.create;
     void r.directory;
     untracked(() => {
-      shortcutsActive.set(false);
-      collectionNav.set({ blocked: false, back: () => undefined });
+      setUi({
+        shortcutsActive: false,
+        collectionNav: { blocked: false, back: () => undefined },
+      });
     });
   });
 
   const fieldMatches = computed(() => {
-    const q = search().trim();
+    const q = ui.search().trim();
     if (!q) return [];
     return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE).slice(0, 16);
   });
 
   const filteredGroups = computed(() => {
-    const q = search().trim().toLowerCase();
+    const q = ui.search().trim().toLowerCase();
     const matchedPages = new Set<string>(fieldMatches().map(item => item.page));
     return GROUP_ORDER.map(([groupKey, groupTitleKey]) => {
       const groupTitle = t(groupTitleKey);
@@ -184,9 +242,9 @@ export function DesktopSettingsWindow() {
 
   const isSubEntity = () => Boolean(activeRoute().entity || activeRoute().create);
   const isCustomDesktopPane = () =>
-    shortcutsActive() || activeRoute().page === 'instances' || activeRoute().page === 'assistants';
+    ui.shortcutsActive() || activeRoute().page === 'instances' || activeRoute().page === 'assistants';
   const isMasterDetailPage = () => !isCustomDesktopPane() && MASTER_DETAIL_PAGES.has(activeRoute().page);
-  const isSubOverlayOpen = () => editingConnectionId() !== null || quotaCredentialsTarget() !== null;
+  const isSubOverlayOpen = () => ui.editingConnectionId() !== null || ui.quotaCredentialsTarget() !== null;
 
   function clearMasterDetailSelection() {
     const r = activeRoute();
@@ -194,7 +252,7 @@ export function DesktopSettingsWindow() {
   }
 
   function handleManageQuotaCredentials(provider: QuotaCredentialProvider, providerName: string, dir?: string) {
-    quotaCredentialsTarget.set({ provider, providerName, directory: dir ?? directory() });
+    setUi('quotaCredentialsTarget', { provider, providerName, directory: dir ?? directory() });
   }
 
   function handleBack() {
@@ -207,7 +265,7 @@ export function DesktopSettingsWindow() {
   }
 
   function handleBreadcrumbBack() {
-    const nav = collectionNav();
+    const nav = ui.collectionNav();
     if (nav.blocked) {
       nav.back();
       return;
@@ -216,27 +274,22 @@ export function DesktopSettingsWindow() {
   }
 
   async function reloadOpenCode() {
-    if (reloading()) return;
-    reloading.set(true);
+    if (ui.reloading()) return;
+    const currentLane = lane.lane();
+    if (!currentLane?.current()) return;
+    setUi('reloading', true);
     try {
-      const req = captureHostRequest();
       await run(async () => {
-        await req('/api/config/reload', 'POST', {});
+        await currentLane.request('/api/config/reload', 'POST', {});
+        if (!currentLane.current()) return;
         await refresh();
       });
     } finally {
-      reloading.set(false);
+      if (alive()) setUi('reloading', false);
     }
   }
 
   return (
-    <DesktopModalOverlay
-      testID="desktop-settings-window"
-      open={() => desktopState.settingsOpen()}
-      onClose={() => desktopState.settingsOpen.set(false)}
-      zIndex={80}
-      padding={28}
-    >
       <View
         style={{
           ...desktopGlassModalStyle(20),
@@ -256,13 +309,13 @@ export function DesktopSettingsWindow() {
         >
           {/* Resizable Left Category Navigation Sidebar (Electron 216px, 176–280px) */}
           <ResizablePanel
-            size={navWidth()}
+            size={props.navWidth()}
             minSize={176}
             maxSize={280}
             fixed
             onResize={e => {
               const next = Math.round(e.size);
-              if (next !== untracked(navWidth)) navWidth.set(next);
+              if (next !== untracked(props.navWidth)) props.setNavWidth(next);
             }}
           >
             <View
@@ -290,17 +343,17 @@ export function DesktopSettingsWindow() {
               <Icon name="search" size={14} color={p().mutedForeground} />
               <Input
                 testID="desktop-settings-search"
-                value={search()}
-                onChange={e => search.set(e.value)}
+                value={ui.search()}
+                onChange={e => setUi('search', e.value)}
                 placeholder={t('settings.view.search.placeholder')}
                 style={{ flex: 1, fontSize: 12, color: p().foreground }}
               />
-              <If when={search().length > 0}>
+              <If when={ui.search().length > 0}>
                 <Button
                   accessibilityLabel={t('settings.view.search.clear')}
                   style={{ width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
                   hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                  onPress={() => search.set('')}
+                  onPress={() => setUi('search', '')}
                 >
                   <Icon name="close" size={12} color={p().mutedForeground} />
                 </Button>
@@ -328,9 +381,11 @@ export function DesktopSettingsWindow() {
                       }}
                       hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                       onPress={() => {
-                        editingConnectionId.set(null);
-                        quotaCredentialsTarget.set(null);
-                        shortcutsActive.set(false);
+                        setUi({
+                          editingConnectionId: null,
+                          quotaCredentialsTarget: null,
+                          shortcutsActive: false,
+                        });
                         desktopState.settingsRoute.set({
                           page: item().page as SettingsPageID,
                           target: item().id,
@@ -368,8 +423,8 @@ export function DesktopSettingsWindow() {
                       {item => {
                         const selected = () =>
                           item().page === 'shortcuts'
-                            ? shortcutsActive()
-                            : !shortcutsActive() && activeRoute().page === item().page;
+                            ? ui.shortcutsActive()
+                            : !ui.shortcutsActive() && activeRoute().page === item().page;
                         return (
                           <Button
                             testID={`desktop-settings-nav-${item().page}`}
@@ -385,13 +440,19 @@ export function DesktopSettingsWindow() {
                             }}
                             hoverStyle={{ backgroundColor: selected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                             onPress={() => {
-                              editingConnectionId.set(null);
-                              quotaCredentialsTarget.set(null);
                               if (item().page === 'shortcuts') {
-                                shortcutsActive.set(true);
+                                setUi({
+                                  editingConnectionId: null,
+                                  quotaCredentialsTarget: null,
+                                  shortcutsActive: true,
+                                });
                                 return;
                               }
-                              shortcutsActive.set(false);
+                              setUi({
+                                editingConnectionId: null,
+                                quotaCredentialsTarget: null,
+                                shortcutsActive: false,
+                              });
                               desktopState.settingsRoute.set({
                                 page: item().page as SettingsPageID,
                                 directory: directory(),
@@ -427,7 +488,7 @@ export function DesktopSettingsWindow() {
 
           <View style={{ padding: 10, borderTopWidth: 0.5, borderTopColor: desktopGlassDividerColor() }}>
               <Button
-                disabled={reloading()}
+                disabled={ui.reloading()}
                 style={{
                   height: 32,
                   paddingHorizontal: 10,
@@ -443,9 +504,9 @@ export function DesktopSettingsWindow() {
                 activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
                 onPress={() => { void reloadOpenCode(); }}
               >
-                <DesktopSpinner name="restart" size={14} color={p().mutedForeground} spinning={reloading()} />
+                <DesktopSpinner name="restart" size={14} color={p().mutedForeground} spinning={ui.reloading()} />
                 <Text style={{ fontSize: 12, fontWeight: '600', color: p().foreground }}>
-                  {reloading() ? t('common.loading') : t('settings.view.actions.reloadOpenCode')}
+                  {ui.reloading() ? t('common.loading') : t('settings.view.actions.reloadOpenCode')}
                 </Text>
               </Button>
           </View>
@@ -478,30 +539,30 @@ export function DesktopSettingsWindow() {
               </Button>
 
               <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
-                <If when={editingConnectionId() !== null}>
-                  <Each of={editingConnectionId() ? [editingConnectionId()!] : []} key={id => id}>
+                <If when={ui.editingConnectionId() !== null}>
+                  <Each of={ui.editingConnectionId() ? [ui.editingConnectionId()!] : []} key={id => id}>
                     {idAccessor => (
                       <DesktopNavPageProvider
-                        onPop={() => editingConnectionId.set(null)}
+                        onPop={() => setUi('editingConnectionId', null)}
                         backTestID="desktop-settings-connection-back"
                       >
                         <NativeConnectionEditor
                           id={idAccessor()}
                           active
                           current={() => desktopState.settingsOpen()}
-                          onCancel={() => editingConnectionId.set(null)}
+                          onCancel={() => setUi('editingConnectionId', null)}
                           onSaved={snapshot => {
                             app.connections.set(snapshot.connections);
-                            editingConnectionId.set(null);
+                            setUi('editingConnectionId', null);
                           }}
                         />
                       </DesktopNavPageProvider>
                     )}
                   </Each>
                 </If>
-                <If when={editingConnectionId() === null && quotaCredentialsTarget() !== null}>
+                <If when={ui.editingConnectionId() === null && ui.quotaCredentialsTarget() !== null}>
                   <Each
-                    of={quotaCredentialsTarget() ? [quotaCredentialsTarget()!] : []}
+                    of={ui.quotaCredentialsTarget() ? [ui.quotaCredentialsTarget()!] : []}
                     key={target => `${target.provider}:${target.directory ?? ''}`}
                   >
                     {targetAccessor => (
@@ -511,25 +572,25 @@ export function DesktopSettingsWindow() {
                           providerName={targetAccessor().providerName}
                           directory={targetAccessor().directory}
                           active={desktopState.settingsOpen()}
-                          onBack={() => quotaCredentialsTarget.set(null)}
+                          onBack={() => setUi('quotaCredentialsTarget', null)}
                         />
                       </DesktopNavPageProvider>
                     )}
                   </Each>
                 </If>
-                <If when={!isSubOverlayOpen() && shortcutsActive()}>
+                <If when={!isSubOverlayOpen() && ui.shortcutsActive()}>
                   <DesktopShortcutsSettingsPane />
                 </If>
-                <If when={!isSubOverlayOpen() && !shortcutsActive() && activeRoute().page === 'instances'}>
+                <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}>
                   <DesktopHostsSettingsPane
-                    onEdit={id => editingConnectionId.set(id)}
+                    onEdit={id => setUi('editingConnectionId', id)}
                     onAddHost={() => {
                       desktopState.settingsOpen.set(false);
                       desktopState.addConnectionDialogOpen.set(true);
                     }}
                   />
                 </If>
-                <If when={!isSubOverlayOpen() && !shortcutsActive() && activeRoute().page === 'assistants'}>
+                <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'assistants'}>
                   <DesktopAssistantsSettingsPane directory={directory()} route={activeRoute} />
                 </If>
                 <If when={!isSubOverlayOpen() && isMasterDetailPage()}>
@@ -538,12 +599,12 @@ export function DesktopSettingsWindow() {
                     directory={directory}
                     onOpen={next => desktopState.settingsRoute.set(next)}
                     onClearDetail={clearMasterDetailSelection}
-                    onCollectionNavigation={next => collectionNav.set(next)}
+                    onCollectionNavigation={next => setUi('collectionNav', next)}
                     onConnect={() => {
                       desktopState.settingsOpen.set(false);
                       desktopState.addConnectionDialogOpen.set(true);
                     }}
-                    onEditConnection={id => editingConnectionId.set(id)}
+                    onEditConnection={id => setUi('editingConnectionId', id)}
                     onManageQuotaCredentials={handleManageQuotaCredentials}
                   />
                 </If>
@@ -618,12 +679,12 @@ export function DesktopSettingsWindow() {
                             active
                             onOpen={next => desktopState.settingsRoute.set(next)}
                             onBack={handleBack}
-                            onCollectionNavigation={next => collectionNav.set(next)}
+                            onCollectionNavigation={next => setUi('collectionNav', next)}
                             onConnect={() => {
                               desktopState.settingsOpen.set(false);
                               desktopState.addConnectionDialogOpen.set(true);
                             }}
-                            onEditConnection={id => editingConnectionId.set(id)}
+                            onEditConnection={id => setUi('editingConnectionId', id)}
                             onManageQuotaCredentials={handleManageQuotaCredentials}
                           />
                         )}
@@ -636,7 +697,6 @@ export function DesktopSettingsWindow() {
           </ResizablePanel>
         </ResizablePanelGroup>
       </View>
-    </DesktopModalOverlay>
   );
 }
 
@@ -790,101 +850,590 @@ function DesktopSettingsMasterDetailLayout(props: {
   );
 }
 
+const SHORTCUT_ACTION_FALLBACK_I18N: Readonly<Record<string, I18nKey>> = {
+  archive_session: 'sessions.sidebar.bulkActions.archive',
+  toggle_dictation: 'chat.dictation.start',
+  leader_key: 'helpDialog.section.leaderChords',
+};
+
+function shortcutComboSearchText(combo: DesktopShortcutCombo): string {
+  const normalized = normalizeDesktopCombo(combo);
+  const mac = platform?.os === 'macos';
+  const words = normalized.split('+').flatMap(part => {
+    if (part === 'mod') return mac ? ['cmd', 'command'] : ['ctrl', 'control'];
+    if (part === 'ctrl') return ['ctrl', 'control'];
+    if (part === 'alt') return ['alt', 'option'];
+    return [part];
+  });
+  return `${formatDesktopShortcutDisplay(combo)} ${normalized} ${words.join(' ')}`;
+}
+
+function parseQueryAsCombo(query: string): DesktopShortcutCombo | null {
+  if (!query.includes('+')) return null;
+  const normalized = normalizeDesktopCombo(query.replace(/\s+/g, ''));
+  return normalized.includes('+') ? normalized : null;
+}
+
 function DesktopShortcutsSettingsPane() {
   const p = () => desktopPalette();
-  const sections = (): Array<{ title: string; rows: Array<[string, string]> }> => [
-    {
-      title: t('helpDialog.section.navigationCommands'),
-      rows: [
-        [t('helpDialog.item.openCommandPalette'), keymap.label('mod+p')],
-        [t('helpDialog.item.toggleSessionSidebar'), keymap.label('mod+b')],
-        [t('helpDialog.item.toggleSidebarView'), keymap.label('mod+e')],
-        [`${t('helpDialog.item.switchSession')} (1–9)`, keymap.label('mod+1')],
-      ],
-    },
-    {
-      title: t('helpDialog.section.panels'),
-      rows: [
-        [t('helpDialog.item.toggleRightSidebar'), keymap.label('mod+\\')],
-        [t('helpDialog.item.openRightSidebarFilesTab'), keymap.label('mod+shift+f')],
-        [t('helpDialog.item.openRightSidebarGitTab'), keymap.label('mod+shift+g')],
-        [t('helpDialog.item.toggleTerminal'), keymap.label('mod+j')],
-        [t('filesView.editor.saveFile'), keymap.label('mod+s')],
-        [t('helpDialog.item.closeContextPanelTab'), keymap.label('mod+w')],
-      ],
-    },
-    {
-      title: t('helpDialog.section.interface'),
-      rows: [
-        [t('helpDialog.item.createNewSession'), keymap.label('mod+n')],
-        [t('helpDialog.item.openSettings'), keymap.label('mod+,')],
-        [t('helpDialog.item.cycleTheme'), keymap.label('mod+/')],
-        [t('helpDialog.item.showKeyboardShortcuts'), keymap.label('mod+.')],
-      ],
-    },
-  ];
+  const [state, setState] = createStore({
+    query: '',
+    recording: false,
+    recorded: null as DesktopShortcutCombo | null,
+    editing: null as { id: string; index: number; draft: DesktopShortcutCombo | null } | null,
+  });
+
+  effect(() => {
+    desktopShortcutCaptureActive.set(state.recording() || state.editing() !== null);
+  });
+  cleanup(() => {
+    desktopShortcutCaptureActive.set(false);
+  });
+
+  const actions = getCustomizableDesktopShortcutActions();
+
+  const labelOf = (action: DesktopShortcutAction): string => {
+    const fallback = SHORTCUT_ACTION_FALLBACK_I18N[action.id];
+    if (fallback) return t(fallback);
+    const key = `settings.yuri.keyboardShortcuts.action.${action.id}.label` as I18nKey;
+    const translated = t(key);
+    return translated === key ? action.label : translated;
+  };
+
+  type ShortcutRowModel = {
+    action: DesktopShortcutAction;
+    label: string;
+    combos: DesktopShortcutCombo[];
+    customized: boolean;
+    conflictLabels: string[];
+    searchText: string;
+  };
+
+  const rows = computed<ShortcutRowModel[]>(() => {
+    const overrides = desktopShortcutOverrides();
+    return actions.map(action => {
+      const combos = [...getEffectiveDesktopShortcutCombos(action, overrides)].filter(Boolean);
+      const conflicts = new Map<string, DesktopShortcutAction>();
+      for (const combo of combos) {
+        for (const other of findDesktopShortcutConflicts(action, combo, overrides)) {
+          conflicts.set(other.id, other);
+        }
+      }
+      const label = labelOf(action);
+      return {
+        action,
+        label,
+        combos,
+        customized: isDesktopShortcutCustomized(action, overrides),
+        conflictLabels: [...conflicts.values()].map(labelOf),
+        searchText: [label, action.label, action.id, ...combos.map(shortcutComboSearchText)]
+          .join(' ')
+          .toLowerCase(),
+      };
+    });
+  });
+
+  const visibleRows = computed(() => {
+    const q = state.query();
+    const rec = state.recorded();
+    const editingId = state.editing()?.id;
+    const queryCombo = parseQueryAsCombo(q);
+    const tokens = q.trim().toLowerCase().split(/[\s+]+/).filter(Boolean);
+    return rows().filter(row => {
+      if (row.action.id === editingId) return true;
+      if (rec) return row.combos.some(combo => desktopShortcutCombosConflict(combo, rec));
+      if (queryCombo) return row.combos.some(combo => desktopShortcutCombosConflict(combo, queryCombo));
+      return tokens.every(tok => row.searchText.includes(tok));
+    });
+  });
+
+  const hasOverrides = computed(() => Object.keys(desktopShortcutOverrides()).length > 0);
+  const searchActive = computed(() => state.query().length > 0 || state.recorded() !== null);
+
+  function stopRecording() {
+    setState({ recording: false, recorded: null });
+  }
+
+  function clearSearch() {
+    setState({ query: '', recorded: null, recording: false });
+  }
+
+  function saveEditing() {
+    const cur = state.editing();
+    if (!cur?.draft) return;
+    const target = actions.find(a => a.id === cur.id);
+    if (!target) return;
+    applyDesktopShortcutBinding(target, cur.draft, cur.index);
+    setState('editing', null);
+  }
 
   return (
     <Scroll
       testID="desktop-settings-shortcuts-pane"
       style={{ flex: 1, backgroundColor: 'transparent' }}
-      contentStyle={{ paddingHorizontal: 28, paddingTop: 22, paddingBottom: 32, gap: 18, width: '100%' }}
+      contentStyle={{ paddingHorizontal: 28, paddingTop: 22, paddingBottom: 32, gap: 16, width: '100%' }}
     >
-      <View style={{ gap: 4, paddingRight: 32 }}>
-        <Text style={{ fontSize: 18, fontWeight: '600', color: p().foreground }}>
-          {t('settings.page.shortcuts.title')}
-        </Text>
-        <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-          {t('helpDialog.description')}
-        </Text>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, paddingRight: 28 }}>
+        <View style={{ gap: 4, flex: 1, minWidth: 0 }}>
+          <Text style={{ fontSize: 18, fontWeight: '600', color: p().foreground }}>
+            {t('settings.yuri.keyboardShortcuts.title')}
+          </Text>
+          <Text style={{ fontSize: 13, color: p().mutedForeground }}>
+            {t('settings.yuri.keyboardShortcuts.tooltip')}
+          </Text>
+        </View>
+        <Button
+          testID="desktop-shortcuts-reset-all"
+          disabled={!hasOverrides()}
+          style={{
+            height: 28,
+            paddingHorizontal: 10,
+            borderRadius: 8,
+            backgroundColor: desktopGlassInsetFill(),
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: hasOverrides() ? 1 : 0.45,
+            flexShrink: 0,
+            ...DESKTOP_BTN_TRANSITION,
+          }}
+          hoverStyle={hasOverrides() ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+          onPress={() => {
+            resetAllDesktopShortcutBindings();
+            setState('editing', null);
+          }}
+        >
+          <Text style={{ fontSize: 12, color: p().foreground }}>
+            {t('settings.yuri.keyboardShortcuts.actions.resetAll')}
+          </Text>
+        </Button>
       </View>
 
-      <View style={{ gap: 16 }}>
-        {sections().map(section => (
-          <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground, paddingHorizontal: 4 }}>
-              {section.title}
-            </Text>
-            <View
-              style={{
-                borderRadius: 12,
-                borderWidth: 0.5,
-                borderColor: desktopGlassDividerColor(),
-                backgroundColor: desktopGlassInsetFill(),
-                overflow: 'hidden',
+      <View
+        style={{
+          borderRadius: 12,
+          borderWidth: 0.5,
+          borderColor: desktopGlassDividerColor(),
+          backgroundColor: desktopGlassInsetFill(),
+          overflow: 'hidden',
+        }}
+      >
+        {/* Search & Record-to-Filter Bar */}
+        <View
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderBottomWidth: 0.5,
+            borderBottomColor: desktopGlassDividerColor(),
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <Icon name="search" size={14} color={p().mutedForeground} />
+          <If
+            when={state.recording()}
+            else={() => (
+              <Input
+                testID="desktop-shortcuts-search-input"
+                value={state.query()}
+                onChange={e => setState('query', e.value)}
+                placeholder={t('settings.yuri.keyboardShortcuts.search.placeholder')}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: 28,
+                  fontSize: 13,
+                  color: p().foreground,
+                }}
+              />
+            )}
+          >
+            <Input
+              testID="desktop-shortcuts-record-search"
+              autoFocus
+              readonly
+              caret={false}
+              captureKeys="all"
+              value={
+                state.recorded()
+                  ? formatDesktopShortcutDisplay(state.recorded()!)
+                  : t('settings.yuri.keyboardShortcuts.field.pressKeys')
+              }
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  stopRecording();
+                  return;
+                }
+                const combo = nshKeyEventToShortcutCombo(e);
+                if (combo) setState('recorded', combo);
               }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 28,
+                fontSize: 13,
+                color: state.recorded() ? p().foreground : p().mutedForeground,
+              }}
+            />
+          </If>
+          <If when={searchActive()}>
+            <Button
+              testID="desktop-shortcuts-search-clear"
+              accessibilityLabel={t('settings.yuri.keyboardShortcuts.search.clear')}
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 6,
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={clearSearch}
             >
-              {section.rows.map(([label, combo], idx) => (
+              <Icon name="close" size={13} color={p().mutedForeground} />
+            </Button>
+          </If>
+          <Button
+            testID="desktop-shortcuts-record-toggle"
+            accessibilityLabel={t('settings.yuri.keyboardShortcuts.search.recordKeys')}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: state.recording() ? desktopGlassActiveFill() : 'transparent',
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ backgroundColor: state.recording() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+            onPress={() => {
+              if (state.recording()) stopRecording();
+              else setState({ editing: null, recorded: null, recording: true });
+            }}
+          >
+            <Icon
+              name="keyboard"
+              size={14}
+              color={state.recording() ? p().foreground : p().mutedForeground}
+            />
+          </Button>
+        </View>
+
+        <If
+          when={visibleRows().length > 0}
+          else={() => (
+            <View style={{ paddingVertical: 28, paddingHorizontal: 16, alignItems: 'center' }}>
+              <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+                {t('settings.yuri.keyboardShortcuts.empty')}
+              </Text>
+            </View>
+          )}
+        >
+          <Each of={visibleRows()} key={row => row.action.id}>
+            {(rowAccessor, idx) => {
+              const row = () => rowAccessor();
+              const isEditing = () => state.editing()?.id === row().action.id;
+              const draft = () => (isEditing() ? state.editing()?.draft ?? null : null);
+              const draftConflicts = () => {
+                const d = draft();
+                if (!d) return [];
+                return findDesktopShortcutConflicts(row().action, d, desktopShortcutOverrides()).map(labelOf);
+              };
+              const canSave = () => {
+                const cur = state.editing();
+                if (!cur || cur.id !== row().action.id || !cur.draft) return false;
+                return normalizeDesktopCombo(cur.draft) !== normalizeDesktopCombo(row().combos[cur.index] ?? '');
+              };
+
+              return (
                 <View
+                  testID={`desktop-shortcut-row-${row().action.id}`}
                   style={{
-                    minHeight: 40,
+                    minHeight: 42,
                     paddingHorizontal: 14,
-                    paddingVertical: 8,
-                    borderTopWidth: idx > 0 ? 0.5 : 0,
+                    paddingVertical: 9,
+                    borderTopWidth: idx() > 0 ? 0.5 : 0,
                     borderTopColor: desktopGlassDividerColor(),
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
+                    gap: 6,
                   }}
                 >
-                  <Text style={{ fontSize: 13, color: p().foreground, flex: 1 }}>{label}</Text>
                   <View
                     style={{
-                      ...desktopGlassKbdStyle(),
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
                     }}
                   >
-                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                      {combo}
-                    </Text>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text style={{ fontSize: 13, color: p().foreground }}>{row().label}</Text>
+                      <If when={row().action.context === 'terminal'}>
+                        <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                          {t('settings.yuri.keyboardShortcuts.context.terminal')}
+                        </Text>
+                      </If>
+                      <If when={!isEditing() && row().conflictLabels.length > 0}>
+                        <Text style={{ fontSize: 11, color: p().warning }}>
+                          {t('settings.yuri.keyboardShortcuts.conflict.alsoUsedBy', {
+                            actions: row().conflictLabels.join(', '),
+                          })}
+                        </Text>
+                      </If>
+                    </View>
+
+                    <If
+                      when={isEditing()}
+                      else={() => (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          <If when={row().customized}>
+                            <Button
+                              testID={`desktop-shortcut-reset-${row().action.id}`}
+                              accessibilityLabel={t('settings.common.actions.reset')}
+                              style={{
+                                width: 24,
+                                height: 24,
+                                borderRadius: 6,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                ...DESKTOP_BTN_TRANSITION,
+                              }}
+                              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                              onPress={() => resetDesktopShortcutBinding(row().action.id)}
+                            >
+                              <Icon name="arrow-go-back" size={13} color={p().mutedForeground} />
+                            </Button>
+                          </If>
+                          <If
+                            when={row().combos.length > 0}
+                            else={() => (
+                              <Button
+                                testID={`desktop-shortcut-edit-${row().action.id}-0`}
+                                accessibilityLabel={t('settings.yuri.keyboardShortcuts.edit.aria', {
+                                  action: row().label,
+                                })}
+                                style={{
+                                  height: 26,
+                                  paddingHorizontal: 8,
+                                  borderRadius: 7,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  ...DESKTOP_BTN_TRANSITION,
+                                }}
+                                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                onPress={() => {
+                                  stopRecording();
+                                  setState('editing', { id: row().action.id, index: 0, draft: null });
+                                }}
+                              >
+                                <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
+                                  {t('settings.yuri.keyboardShortcuts.field.unassigned')}
+                                </Text>
+                              </Button>
+                            )}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                              {row().combos.map((combo, comboIdx) => (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                  {comboIdx > 0 ? (
+                                    <View
+                                      style={{
+                                        width: 1,
+                                        height: 12,
+                                        backgroundColor: desktopGlassDividerColor(),
+                                      }}
+                                    />
+                                  ) : null}
+                                  <Button
+                                    testID={`desktop-shortcut-edit-${row().action.id}-${comboIdx}`}
+                                    accessibilityLabel={t('settings.yuri.keyboardShortcuts.edit.aria', {
+                                      action: row().label,
+                                    })}
+                                    style={{
+                                      minHeight: 26,
+                                      paddingHorizontal: 6,
+                                      paddingVertical: 3,
+                                      borderRadius: 7,
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      ...DESKTOP_BTN_TRANSITION,
+                                    }}
+                                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                    onPress={() => {
+                                      stopRecording();
+                                      setState('editing', { id: row().action.id, index: comboIdx, draft: null });
+                                    }}
+                                  >
+                                    <DesktopShortcutKbd
+                                      shortcut={formatDesktopShortcutDisplay(combo)}
+                                      variant="hint"
+                                    />
+                                  </Button>
+                                </View>
+                              ))}
+                            </View>
+                          </If>
+                        </View>
+                      )}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <View
+                          style={{
+                            position: 'relative',
+                            minWidth: 116,
+                            height: 28,
+                            paddingHorizontal: 8,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: p().primary,
+                            backgroundColor: desktopGlassActiveFill(),
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <If
+                            when={!!draft()}
+                            else={() => (
+                              <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
+                                {t('settings.yuri.keyboardShortcuts.field.pressKeys')}
+                              </Text>
+                            )}
+                          >
+                            <DesktopShortcutKbd
+                              shortcut={formatDesktopShortcutDisplay(draft()!)}
+                              variant="default"
+                              tone="selection"
+                            />
+                          </If>
+                          <Input
+                            testID={`desktop-shortcut-capture-${row().action.id}`}
+                            autoFocus
+                            readonly
+                            caret={false}
+                            captureKeys="all"
+                            value=""
+                            onKeyDown={e => {
+                              if (
+                                e.key === 'Escape' &&
+                                !e.modifiers.platform &&
+                                !e.modifiers.control &&
+                                !e.modifiers.alt &&
+                                !e.modifiers.shift
+                              ) {
+                                setState('editing', null);
+                                return;
+                              }
+                              if (
+                                e.key === 'Enter' &&
+                                !e.modifiers.platform &&
+                                !e.modifiers.control &&
+                                !e.modifiers.alt &&
+                                !e.modifiers.shift
+                              ) {
+                                if (canSave()) saveEditing();
+                                return;
+                              }
+                              const captured = nshKeyEventToShortcutCombo(e);
+                              if (captured) {
+                                setState('editing', {
+                                  id: row().action.id,
+                                  index: state.editing()?.index ?? 0,
+                                  draft: captured,
+                                });
+                              }
+                            }}
+                            style={{
+                              position: 'absolute',
+                              top: 0,
+                              right: 0,
+                              bottom: 0,
+                              left: 0,
+                              opacity: 0.01,
+                            }}
+                          />
+                        </View>
+                        <Button
+                          testID={`desktop-shortcut-save-${row().action.id}`}
+                          disabled={!canSave()}
+                          style={{
+                            height: 26,
+                            paddingHorizontal: 9,
+                            borderRadius: 7,
+                            backgroundColor: p().buttonSolid,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: canSave() ? 1 : 0.45,
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={canSave() ? { backgroundColor: p().buttonSolidHover } : undefined}
+                          onPress={saveEditing}
+                        >
+                          <Text style={{ fontSize: 11.5, color: p().foreground }}>
+                            {draftConflicts().length > 0
+                              ? t('settings.yuri.keyboardShortcuts.actions.overwrite')
+                              : t('settings.common.actions.saveChanges')}
+                          </Text>
+                        </Button>
+                        <Button
+                          testID={`desktop-shortcut-unassign-${row().action.id}`}
+                          accessibilityLabel={t('settings.yuri.keyboardShortcuts.actions.unassign')}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          onPress={() => {
+                            const idxNow = state.editing()?.index ?? 0;
+                            applyDesktopShortcutBinding(row().action, DESKTOP_UNASSIGNED_SHORTCUT, idxNow);
+                            setState('editing', null);
+                          }}
+                        >
+                          <Icon name="delete-bin" size={13} color={p().mutedForeground} />
+                        </Button>
+                        <Button
+                          testID={`desktop-shortcut-cancel-${row().action.id}`}
+                          accessibilityLabel={t('settings.common.actions.cancel')}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          onPress={() => setState('editing', null)}
+                        >
+                          <Icon name="close" size={13} color={p().mutedForeground} />
+                        </Button>
+                      </View>
+                    </If>
                   </View>
+
+                  <If when={isEditing()}>
+                    <View style={{ gap: 2 }}>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                        {t('settings.yuri.keyboardShortcuts.edit.hint')}
+                      </Text>
+                      <If when={draftConflicts().length > 0}>
+                        <Text style={{ fontSize: 11, color: p().warning }}>
+                          {t('settings.yuri.keyboardShortcuts.conflict.alsoUsedBy', {
+                            actions: draftConflicts().join(', '),
+                          })}
+                        </Text>
+                      </If>
+                    </View>
+                  </If>
                 </View>
-              ))}
-            </View>
-          </View>
-        ))}
+              );
+            }}
+          </Each>
+        </If>
       </View>
     </Scroll>
   );
@@ -896,23 +1445,23 @@ function DesktopAssistantsSettingsPane(props: {
 }) {
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
+  const alive = createActive(undefined, false);
   const initialRoute = untracked(props.route);
-  const selectedId = signal<string | null>(initialRoute.entity ?? null);
-  const creating = signal(initialRoute.create === true);
-  const editorDirty = signal(false);
-  const confirmingDiscard = signal(false);
+  const [state, setState] = createStore({
+    selectedId: (initialRoute.entity ?? null) as string | null,
+    creating: initialRoute.create === true,
+    editorDirty: false,
+    confirmingDiscard: false,
+  });
 
   effect(() => {
     const r = props.route();
     if (r.page !== 'assistants') return;
     untracked(() => {
       if (r.create === true) {
-        creating.set(true);
-        editorDirty.set(false);
+        setState({ creating: true, editorDirty: false });
       } else if (r.entity) {
-        creating.set(false);
-        selectedId.set(r.entity);
-        editorDirty.set(false);
+        setState({ creating: false, selectedId: r.entity, editorDirty: false });
       }
     });
   });
@@ -920,37 +1469,37 @@ function DesktopAssistantsSettingsPane(props: {
   effect(() => {
     if (!desktopState.settingsOpen()) {
       untracked(() => {
-        editorDirty.set(false);
+        setState('editorDirty', false);
       });
     }
   });
 
   const selectedBot = computed<Row | null>(() => {
-    const id = selectedId();
+    const id = state.selectedId();
     const items = bots();
     return (id ? items.find(b => text(b.id) === id) : undefined) ?? items[0] ?? null;
   });
 
   const editorKey = computed(() => {
-    if (creating()) return 'new';
+    if (state.creating()) return 'new';
     const bot = selectedBot();
     return bot ? `bot:${text(bot.id)}` : '';
   });
 
   effect(() => {
     editorKey();
-    untracked(() => editorDirty.set(false));
+    untracked(() => setState('editorDirty', false));
   });
 
   async function confirmSwitch(apply: () => void) {
-    if (confirmingDiscard()) return;
-    if (!editorDirty()) {
+    if (state.confirmingDiscard()) return;
+    if (!state.editorDirty()) {
       apply();
       return;
     }
-    confirmingDiscard.set(true);
+    setState('confirmingDiscard', true);
     try {
-      const answer = await AlertDialog.show({
+      const answer = await showNativeConfirm({
         title: t('filesView.unsaved.title'),
         description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'),
         actions: [
@@ -958,27 +1507,26 @@ function DesktopAssistantsSettingsPane(props: {
           { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
         ],
       });
-      if (answer.action === 'discard') {
-        editorDirty.set(false);
+      if (alive() && answer.action === 'discard') {
+        setState('editorDirty', false);
         apply();
       }
     } finally {
-      confirmingDiscard.set(false);
+      if (alive()) setState('confirmingDiscard', false);
     }
   }
 
   function requestCreate() {
-    if (creating()) return;
+    if (state.creating()) return;
     void confirmSwitch(() => {
-      creating.set(true);
+      setState('creating', true);
     });
   }
 
   function requestSelectBot(botId: string) {
-    if (!creating() && text(selectedBot()?.id) === botId) return;
+    if (!state.creating() && text(selectedBot()?.id) === botId) return;
     void confirmSwitch(() => {
-      creating.set(false);
-      selectedId.set(botId);
+      setState({ creating: false, selectedId: botId });
     });
   }
 
@@ -1026,7 +1574,7 @@ function DesktopAssistantsSettingsPane(props: {
               width: 26,
               height: 26,
               borderRadius: 6,
-              backgroundColor: creating() ? p().selection : p().buttonSolid,
+              backgroundColor: state.creating() ? p().selection : p().buttonSolid,
               alignItems: 'center',
               justifyContent: 'center',
               ...DESKTOP_BTN_TRANSITION,
@@ -1053,7 +1601,7 @@ function DesktopAssistantsSettingsPane(props: {
             <Each of={bots()} key={b => text(b.id)}>
               {botAccessor => {
                 const bot = () => botAccessor();
-                const isSelected = () => !creating() && text(selectedBot()?.id) === text(bot().id);
+                const isSelected = () => !state.creating() && text(selectedBot()?.id) === text(bot().id);
                 return (
                   <Button
                     testID={`desktop-settings-assistant-row-${text(bot().id)}`}
@@ -1113,11 +1661,11 @@ function DesktopAssistantsSettingsPane(props: {
           const isEditKey =
             (!mod && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter')) ||
             (mod && ['v', 'x', 'z'].includes(e.key.toLowerCase()));
-          if (isEditKey) editorDirty.set(true);
+          if (isEditKey) setState('editorDirty', true);
         }}
       >
         <If
-          when={creating() || selectedBot() !== null}
+          when={state.creating() || selectedBot() !== null}
           else={() => (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 }}>
               <Text style={{ fontSize: 13, color: p().mutedForeground }}>
@@ -1147,11 +1695,11 @@ function DesktopAssistantsSettingsPane(props: {
           )}
         >
           <DesktopNavPageProvider suppressBack>
-            <AssistantAvatarDirtyProvider onDirty={() => editorDirty.set(true)}>
+            <AssistantAvatarDirtyProvider onDirty={() => setState('editorDirty', true)}>
               <Each of={editorKey() ? [editorKey()] : []} key={k => k}>
                 {() => (
                   <If
-                    when={creating()}
+                    when={state.creating()}
                     else={() => (
                       <If when={selectedBot() !== null}>
                         <AssistantDetails
@@ -1167,11 +1715,11 @@ function DesktopAssistantsSettingsPane(props: {
                             void run(refresh);
                           }}
                           onDone={() => {
-                            editorDirty.set(false);
+                            setState('editorDirty', false);
                             const editedId = text(selectedBot()?.id);
                             void run(refresh).then(() => {
-                              if (editedId && !app.bots().some(b => text(b.id) === editedId)) {
-                                selectedId.set(null);
+                              if (alive() && editedId && !app.bots().some(b => text(b.id) === editedId)) {
+                                setState('selectedId', null);
                               }
                             });
                           }}
@@ -1185,9 +1733,7 @@ function DesktopAssistantsSettingsPane(props: {
                       headerBackVisible={false}
                       defaultContext={props.directory ? { directory: props.directory } : undefined}
                       onDone={() => {
-                        editorDirty.set(false);
-                        creating.set(false);
-                        selectedId.set(null);
+                        setState({ editorDirty: false, creating: false, selectedId: null });
                         void run(refresh);
                       }}
                     />
@@ -1207,7 +1753,8 @@ function DesktopHostsSettingsPane(props: {
   onAddHost: () => void;
 }) {
   const p = () => desktopPalette();
-  const busyId = signal<string | null>(null);
+  const alive = createActive(undefined, false);
+  const [state, setState] = createStore({ busyId: null as string | null });
 
   return (
     <Scroll
@@ -1259,7 +1806,7 @@ function DesktopHostsSettingsPane(props: {
           {(conn, idx) => {
             const isSelected = () => app.connection()?.id === conn().id;
             const isLocal = () => conn().id === 'local';
-            const isBusy = () => busyId() === conn().id;
+            const isBusy = () => state.busyId() === conn().id;
             return (
               <View
                 style={{
@@ -1329,11 +1876,11 @@ function DesktopHostsSettingsPane(props: {
                       }}
                       hoverStyle={{ backgroundColor: p().buttonSolidHover }}
                       onPress={() => {
-                        busyId.set(conn().id);
+                        setState('busyId', conn().id);
                         const action = isLocal()
                           ? native('desktop.localServer.ensure', { select: true }).then(() => switchConnection('local'))
                           : switchConnection(conn().id);
-                        void action.finally(() => busyId.set(null));
+                        void action.finally(() => { if (alive()) setState('busyId', null); });
                       }}
                     >
                       <Text style={{ fontSize: 12, color: p().foreground }}>
@@ -1368,11 +1915,11 @@ function DesktopHostsSettingsPane(props: {
                       }}
                       hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                       onPress={() => {
-                        busyId.set(conn().id);
+                        setState('busyId', conn().id);
                         void native('connection.remove', { id: conn().id })
                           .then(() => loadConnections())
                           .catch(() => {})
-                          .finally(() => busyId.set(null));
+                          .finally(() => { if (alive()) setState('busyId', null); });
                       }}
                     >
                       <Icon name="delete-bin" size={14} color={p().error} />

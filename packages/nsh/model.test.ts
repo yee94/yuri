@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, inboxFrom, messageFrom, messagesFrom, remoteChatEventFrom, runtimeEventFrom, slashCommand, type ChatTarget, type RuntimeEvent } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, inboxFrom, messageFrom, messagesFrom, remoteChatEventFrom, runtimeEventFrom, sessionActivityAt, sessionsFrom, slashCommand, type ChatTarget, type RuntimeEvent } from './model';
 
 describe('native protocol projections', () => {
   it('strips native version suffixes, preserves identity/clocks, and drops sync replicas', () => {
@@ -84,5 +84,50 @@ describe('native protocol projections', () => {
     expect(remoteChatEventFrom(update(target.id), target.directory, target)?.type).toBe('session.updated');
     expect(remoteChatEventFrom(update('other'), target.directory, target)).toBeNull();
     expect(remoteChatEventFrom(update(target.id), '/other', target)).toBeNull();
+  });
+  it('preserves session settledAt/archivedAt/created timestamps and resolves activityUpdatedAt precedence', () => {
+    const rows = sessionsFrom({
+      available: true,
+      directories: [{
+        directory: '/worktrees/s_1',
+        sessions: [
+          {
+            id: 's_active',
+            title: 'Active task',
+            projectID: 'git_hash_yuri',
+            time: { created: 100, updated: 200 },
+            metadata: { yuri: { titleRefresh: { activityUpdatedAt: 900 }, workspaceId: 'path_yuri' } },
+          },
+          {
+            id: 's_settled',
+            title: 'Settled task',
+            time: { created: 50, updated: 300, settled: 400 },
+          },
+          {
+            id: 's_archived',
+            title: 'Archived task',
+            time: { created: 40, updated: 250, archived: 500 },
+          },
+          {
+            id: 's_sub',
+            title: 'Subtask',
+            parentID: 's_active',
+            time: { updated: 999 },
+          },
+        ],
+      }],
+    });
+    expect(rows.map(r => r.id)).toEqual(['s_settled', 's_archived', 's_active']);
+    const active = rows.find(r => r.id === 's_active')!;
+    const settled = rows.find(r => r.id === 's_settled')!;
+    const archived = rows.find(r => r.id === 's_archived')!;
+    expect(active).toMatchObject({ created: 100, updated: 200, projectID: 'git_hash_yuri' });
+    expect(active.settledAt).toBeUndefined();
+    expect(active.archivedAt).toBeUndefined();
+    expect(settled.settledAt).toBe(400);
+    expect(archived.archivedAt).toBe(500);
+    expect(sessionActivityAt(active)).toBe(900);
+    expect(sessionActivityAt(settled)).toBe(300);
+    expect(sessionActivityAt({ updated: 0, created: 123 })).toBe(123);
   });
 });

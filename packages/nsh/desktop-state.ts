@@ -1,4 +1,5 @@
-import { batch, signal, Storage } from 'nsh';
+import { batch, Storage, untracked, type Signal } from 'nsh';
+import { createKeySet, createStore, type StoreUpdater } from './kit/store';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
@@ -8,10 +9,13 @@ import {
   type GuiPluginWireRequest,
 } from './gui-plugin-transport';
 import { record, type ChatTarget, type Project, type Row, type Session } from './model';
+import type { ChangesSource } from './chat-changes-model';
+import type { RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { SettingsRoute } from './settings';
 import type { UsageInsightsSegment } from './usage-insights-core';
-import { desktopConfigureDisclosureLayout, desktopConfigurePanelLayout } from './desktop-motion';
+import { desktopConfigureDisclosureLayout } from './desktop-motion';
+import type { DesktopLastDraftTarget } from './desktop-draft-target';
 import { DESKTOP_GEOMETRY } from './desktop-theme';
 
 export type DesktopMainTab = 'chat' | 'assistant' | 'schedule' | 'usage' | 'plugin';
@@ -26,9 +30,27 @@ export type DesktopContextUsage = Readonly<{
   pending: boolean;
 }>;
 
+export type DesktopDiffScope = 'working' | 'staged' | 'turn';
+
+export type DesktopDiffContextTab = {
+  id: string;
+  kind: 'diff';
+  title: string;
+  directory: string;
+  mode?: 'diff' | 'file-diff';
+  scope?: DesktopDiffScope;
+  path?: string;
+  staged?: boolean;
+  targetLine?: number;
+  turnSource?: Extract<ChangesSource, { kind: 'turn' }>;
+  sessionID?: string;
+  remote?: RemoteRuntimeTarget;
+  navigationKey?: number;
+};
+
 export type DesktopContextTab =
   | { id: string; kind: 'file'; title: string; directory: string; path: string }
-  | { id: string; kind: 'diff'; title: string; directory: string; path?: string; staged?: boolean }
+  | DesktopDiffContextTab
   | { id: string; kind: 'context'; title: string; sessionId: string; directory: string }
   | { id: string; kind: 'browser'; title: string; directory: string; url?: string }
   | { id: string; kind: 'btw'; title: string; sessionId: string; directory: string }
@@ -37,6 +59,20 @@ export type DesktopContextTab =
 export type DesktopServicesTab = 'instance' | 'usage' | 'mcp';
 
 const STORAGE_KEY = 'yuri.nsh.desktop.layout.v1';
+const LAST_DRAFT_TARGET_STORAGE_KEY = 'yuri.nsh.desktop.lastDraftTarget.v1';
+
+export const DESKTOP_ZOOM_MIN = 0.5;
+export const DESKTOP_ZOOM_MAX = 3;
+export const DESKTOP_ZOOM_STEP = 0.1;
+export const DESKTOP_ZOOM_DEFAULT = 1;
+
+export function clampDesktopZoomFactor(factor: number): number {
+  if (!Number.isFinite(factor)) return DESKTOP_ZOOM_DEFAULT;
+  return Math.min(
+    DESKTOP_ZOOM_MAX,
+    Math.max(DESKTOP_ZOOM_MIN, Math.round(factor * 100) / 100),
+  );
+}
 
 type PersistedDesktopLayout = {
   sidebarOpen?: boolean;
@@ -52,6 +88,7 @@ type PersistedDesktopLayout = {
   workStatusPanelEnabled?: boolean;
   collapsedProjects?: string[];
   pinnedSessionIds?: string[];
+  zoomFactor?: number;
 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -59,174 +96,350 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-export const desktopState = {
+type SignalStore<T extends Record<string, unknown>> = { [K in keyof T]: Signal<T[K]> };
+
+function createModuleTimeout() {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    if (handle !== undefined) {
+      clearTimeout(handle);
+      handle = undefined;
+    }
+  };
+  const schedule = (fn: () => void, delayMs: number) => {
+    clear();
+    handle = setTimeout(() => {
+      handle = undefined;
+      fn();
+    }, Math.max(0, delayMs));
+  };
+  return { schedule, clear };
+}
+
+function createModuleDebounce(fn: () => void, waitMs: number) {
+  const timer = createModuleTimeout();
+  return { run: () => timer.schedule(fn, waitMs), cancel: timer.clear };
+}
+
+function syncKeySet(target: ReturnType<typeof createKeySet<string>>, next: Iterable<string>) {
+  const desired = new Set(next);
+  batch(() => {
+    for (const prev of untracked(target.values)) {
+      if (!desired.has(prev)) target.delete(prev);
+    }
+    for (const key of desired) target.add(key);
+  });
+}
+
+function createMirroredKeySet(rawSignal: Signal<Set<string>>) {
+  const inner = createKeySet<string>();
+  const mirrorToSignal = () => rawSignal.set(new Set(untracked(inner.values)));
+  const keySet = {
+    has: inner.has,
+    peekHas: inner.peekHas,
+    values: inner.values,
+    size: inner.size,
+    add(key: string) {
+      if (inner.peekHas(key)) return;
+      batch(() => { inner.add(key); mirrorToSignal(); });
+    },
+    delete(key: string) {
+      if (!inner.peekHas(key)) return;
+      batch(() => { inner.delete(key); mirrorToSignal(); });
+    },
+    toggle(key: string) {
+      let next = false;
+      batch(() => { next = inner.toggle(key); mirrorToSignal(); });
+      return next;
+    },
+    clear() {
+      if (untracked(inner.values).length === 0) return;
+      batch(() => { inner.clear(); mirrorToSignal(); });
+    },
+  };
+  const setFromExternal = (next: Set<string>) => {
+    batch(() => {
+      syncKeySet(inner, next);
+      rawSignal.set(new Set(next));
+    });
+  };
+  const bridged = (() => rawSignal()) as Signal<Set<string>>;
+  bridged.set = setFromExternal;
+  bridged.update = fn => setFromExternal(fn(untracked(rawSignal)));
+  return { keySet, signal: bridged, syncFromExternal: (next: Set<string>) => syncKeySet(inner, next) };
+}
+
+const [rawDesktopState, setRawDesktopState] = createStore({
   // Primary navigation (Electron MainLayout)
-  activeMainTab: signal<DesktopMainTab>('chat'),
-  activeChat: signal<ChatTarget | null>(null),
-  newSessionDraftOpen: signal(true),
-  draftProject: signal<Project | null>(null),
-  draftDirectory: signal<string>(''),
-  activeProjectId: signal<string | null>(null),
+  activeMainTab: 'chat' as DesktopMainTab,
+  activeChat: null as ChatTarget | null,
+  newSessionDraftOpen: true,
+  draftProject: null as Project | null,
+  draftDirectory: '',
+  draftDirectoryExplicit: false,
+  draftSourceSessionId: null as string | null,
+  lastSessionDirectory: '',
+  lastDraftTarget: null as DesktopLastDraftTarget | null,
+  activeProjectId: null as string | null,
 
   // Left sidebar
-  sidebarOpen: signal(true),
-  sidebarWidth: signal<number>(DESKTOP_GEOMETRY.sidebarDefaultWidth),
-  sidebarView: signal<DesktopSidebarView>('projects'),
-  sidebarSearchOpen: signal(false),
-  sidebarSearchQuery: signal(''),
-  collapsedProjects: signal<Set<string>>(new Set()),
-  pinnedSessionIds: signal<Set<string>>(new Set()),
-  settledShelfOpen: signal(false),
+  sidebarOpen: true,
+  sidebarWidth: DESKTOP_GEOMETRY.sidebarDefaultWidth as number,
+  sidebarView: 'projects' as DesktopSidebarView,
+  sidebarSearchOpen: false,
+  sidebarSearchQuery: '',
+  collapsedProjects: new Set<string>(),
+  pinnedSessionIds: new Set<string>(),
+  settledShelfOpen: false,
 
   // Right workbench (ContextPanel + inner RightSidebar)
-  contextPanelOpen: signal(false),
-  contextPanelExpanded: signal(false),
-  contextPanelWidth: signal<number>(DESKTOP_GEOMETRY.contextPanelDefaultWidth),
-  contextTabs: signal<DesktopContextTab[]>([]),
-  activeContextTabId: signal<string | null>(null),
-  rightSidebarOpen: signal(true),
-  rightSidebarTab: signal<DesktopRightSidebarTab>('files'),
-  rightSidebarWidth: signal<number>(DESKTOP_GEOMETRY.rightSidebarDefaultWidth),
+  contextPanelOpen: false,
+  contextPanelExpanded: false,
+  contextPanelWidth: DESKTOP_GEOMETRY.contextPanelDefaultWidth as number,
+  contextTabs: [] as DesktopContextTab[],
+  activeContextTabId: null as string | null,
+  rightSidebarOpen: true,
+  rightSidebarTab: 'files' as DesktopRightSidebarTab,
+  rightSidebarWidth: DESKTOP_GEOMETRY.rightSidebarDefaultWidth as number,
+  latestTurnChanges: null as Extract<ChangesSource, { kind: 'turn' }> | null,
+  gitStatusRevision: 0,
 
   // Bottom Terminal Dock
-  bottomTerminalOpen: signal(false),
-  bottomTerminalExpanded: signal(false),
-  bottomTerminalHeight: signal<number>(DESKTOP_GEOMETRY.bottomTerminalDefaultHeight),
+  bottomTerminalOpen: false,
+  bottomTerminalExpanded: false,
+  bottomTerminalHeight: DESKTOP_GEOMETRY.bottomTerminalDefaultHeight as number,
 
   // Work-status column / overlay (aligned with Electron WorkStatusPanel)
-  workStatusPanelEnabled: signal(true),
-  workStatusOverlayOpen: signal(false),
+  workStatusPanelEnabled: true,
+  workStatusOverlayOpen: false,
+
+  // Desktop viewport zoom (aligned with Electron Cmd+ / Cmd- / Cmd+0)
+  zoomFactor: DESKTOP_ZOOM_DEFAULT as number,
 
   // Exclusive view selections
-  activePluginPageKey: signal<string | null>(null),
-  usageInsightsTab: signal<UsageInsightsSegment>('overview'),
-  selectedAssistantId: signal<string | null>(null),
-  selectedScheduleTask: signal<Row | null>(null),
-  creatingScheduleTask: signal(false),
-  editingBot: signal<Row | null>(null),
-  creatingBot: signal(false),
+  activePluginPageKey: null as string | null,
+  usageInsightsTab: 'overview' as UsageInsightsSegment,
+  selectedAssistantId: null as string | null,
+  selectedScheduleTask: null as Row | null,
+  creatingScheduleTask: false,
+  editingBot: null as Row | null,
+  creatingBot: false,
 
   // Modals & Popovers
-  settingsOpen: signal(false),
-  settingsRoute: signal<SettingsRoute>({ page: 'appearance' }),
-  commandPaletteOpen: signal(false),
-  shortcutsHelpOpen: signal(false),
-  servicesMenuOpen: signal(false),
-  servicesTab: signal<DesktopServicesTab>('instance'),
-  addProjectDialogOpen: signal(false),
-  addConnectionDialogOpen: signal(false),
-  sessionSwitcherOpen: signal(false),
+  settingsOpen: false,
+  settingsRoute: { page: 'appearance' } as SettingsRoute,
+  commandPaletteOpen: false,
+  shortcutsHelpOpen: false,
+  servicesMenuOpen: false,
+  servicesTab: 'instance' as DesktopServicesTab,
+  addProjectDialogOpen: false,
+  addConnectionDialogOpen: false,
+  sessionSwitcherOpen: false,
 
   // Session actions feedback
-  renamingSessionId: signal<string | null>(null),
-  renameDraft: signal(''),
-  toast: signal<{ title: string; kind: 'success' | 'error' | 'info' } | null>(null),
-  sessionSyncRevision: signal<Record<string, number>>({}),
+  renamingSessionId: null as string | null,
+  renameDraft: '',
+  toast: null as { title: string; kind: 'success' | 'error' | 'info' } | null,
+  sessionSyncRevision: {} as Record<string, number>,
+});
+
+type DesktopStateFields = ReturnType<typeof setRawDesktopState.peek>;
+const rawDesktopSignals = rawDesktopState as unknown as SignalStore<DesktopStateFields>;
+const collapsedMirror = createMirroredKeySet(rawDesktopSignals.collapsedProjects);
+const pinnedMirror = createMirroredKeySet(rawDesktopSignals.pinnedSessionIds);
+
+export const desktopCollapsedProjectKeys = collapsedMirror.keySet;
+export const desktopPinnedSessionKeys = pinnedMirror.keySet;
+
+export const desktopState: SignalStore<DesktopStateFields> = {
+  ...rawDesktopSignals,
+  collapsedProjects: collapsedMirror.signal,
+  pinnedSessionIds: pinnedMirror.signal,
 };
 
-let toastTimer: ReturnType<typeof setTimeout> | undefined;
+export const setDesktopState = ((
+  keyOrPartial: keyof DesktopStateFields | Partial<DesktopStateFields> | ((prev: DesktopStateFields) => Partial<DesktopStateFields>),
+  value?: unknown,
+) => {
+  const prevCollapsed = untracked(rawDesktopState.collapsedProjects);
+  const prevPinned = untracked(rawDesktopState.pinnedSessionIds);
+  if (typeof keyOrPartial === 'string') {
+    (setRawDesktopState as (k: keyof DesktopStateFields, v: unknown) => void)(keyOrPartial, value);
+  } else {
+    setRawDesktopState(keyOrPartial);
+  }
+  const nextCollapsed = untracked(rawDesktopState.collapsedProjects);
+  const nextPinned = untracked(rawDesktopState.pinnedSessionIds);
+  if (nextCollapsed !== prevCollapsed) collapsedMirror.syncFromExternal(nextCollapsed);
+  if (nextPinned !== prevPinned) pinnedMirror.syncFromExternal(nextPinned);
+}) as StoreUpdater<DesktopStateFields>;
+setDesktopState.reset = (next?: Partial<DesktopStateFields>) => {
+  setRawDesktopState.reset(next);
+  collapsedMirror.syncFromExternal(untracked(rawDesktopState.collapsedProjects));
+  pinnedMirror.syncFromExternal(untracked(rawDesktopState.pinnedSessionIds));
+};
+setDesktopState.peek = setRawDesktopState.peek;
+
+function invalidateDesktopQueries(matcher: (key: readonly unknown[]) => boolean) {
+  void import('./kit/query')
+    .then(mod => mod.queryClient.invalidateQueries(matcher))
+    .catch(() => {});
+}
+
+const toastTimer = createModuleTimeout();
 
 export function desktopShowToast(
   title: string,
   kind: 'success' | 'error' | 'info' = 'info',
 ) {
-  if (toastTimer !== undefined) clearTimeout(toastTimer);
-  desktopState.toast.set({ title, kind });
-  toastTimer = setTimeout(() => {
-    toastTimer = undefined;
-    desktopState.toast.set(null);
-  }, 3200);
+  setDesktopState('toast', { title, kind });
+  toastTimer.schedule(() => setDesktopState('toast', null), 3200);
 }
 
 export function desktopDismissToast() {
-  if (toastTimer !== undefined) clearTimeout(toastTimer);
-  toastTimer = undefined;
-  desktopState.toast.set(null);
+  toastTimer.clear();
+  setDesktopState('toast', null);
 }
 
 export function desktopBumpSessionSync(sessionId: string) {
-  const prev = desktopState.sessionSyncRevision();
-  desktopState.sessionSyncRevision.set({
+  setDesktopState('sessionSyncRevision', prev => ({
     ...prev,
     [sessionId]: (prev[sessionId] ?? 0) + 1,
-  });
+  }));
+  invalidateDesktopQueries(key => key.includes(sessionId));
 }
 
-let persistTimer: ReturnType<typeof setTimeout> | undefined;
+const persistDesktopLayout = createModuleDebounce(() => {
+  const s = setDesktopState.peek();
+  const payload: PersistedDesktopLayout = {
+    sidebarOpen: s.sidebarOpen,
+    sidebarWidth: s.sidebarWidth,
+    sidebarView: s.sidebarView,
+    contextPanelOpen: s.contextPanelOpen,
+    contextPanelWidth: s.contextPanelWidth,
+    rightSidebarOpen: s.rightSidebarOpen,
+    rightSidebarTab: s.rightSidebarTab,
+    rightSidebarWidth: s.rightSidebarWidth,
+    bottomTerminalOpen: s.bottomTerminalOpen,
+    bottomTerminalHeight: s.bottomTerminalHeight,
+    workStatusPanelEnabled: s.workStatusPanelEnabled,
+    collapsedProjects: [...untracked(desktopCollapsedProjectKeys.values)],
+    pinnedSessionIds: [...untracked(desktopPinnedSessionKeys.values)],
+    zoomFactor: s.zoomFactor,
+  };
+  void Storage.setItem(STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
+}, 200);
+
+export function desktopSetZoomFactor(factor: number): number {
+  const next = clampDesktopZoomFactor(factor);
+  if (untracked(desktopState.zoomFactor) !== next) {
+    setDesktopState('zoomFactor', next);
+    schedulePersistDesktopLayout();
+  }
+  return next;
+}
+
+export function desktopZoomIn(): number {
+  return desktopSetZoomFactor(untracked(desktopState.zoomFactor) + DESKTOP_ZOOM_STEP);
+}
+
+export function desktopZoomOut(): number {
+  return desktopSetZoomFactor(untracked(desktopState.zoomFactor) - DESKTOP_ZOOM_STEP);
+}
+
+export function desktopResetZoom(): number {
+  return desktopSetZoomFactor(DESKTOP_ZOOM_DEFAULT);
+}
 
 export function schedulePersistDesktopLayout() {
-  if (persistTimer !== undefined) clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    persistTimer = undefined;
-    const payload: PersistedDesktopLayout = {
-      sidebarOpen: desktopState.sidebarOpen(),
-      sidebarWidth: desktopState.sidebarWidth(),
-      sidebarView: desktopState.sidebarView(),
-      contextPanelOpen: desktopState.contextPanelOpen(),
-      contextPanelWidth: desktopState.contextPanelWidth(),
-      rightSidebarOpen: desktopState.rightSidebarOpen(),
-      rightSidebarTab: desktopState.rightSidebarTab(),
-      rightSidebarWidth: desktopState.rightSidebarWidth(),
-      bottomTerminalOpen: desktopState.bottomTerminalOpen(),
-      bottomTerminalHeight: desktopState.bottomTerminalHeight(),
-      workStatusPanelEnabled: desktopState.workStatusPanelEnabled(),
-      collapsedProjects: [...desktopState.collapsedProjects()],
-      pinnedSessionIds: [...desktopState.pinnedSessionIds()],
-    };
-    void Storage.setItem(STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
-  }, 200);
+  persistDesktopLayout.run();
+}
+
+let layoutHydrating = 0;
+
+/** True while `hydrateDesktopLayout` is restoring persisted panel state on startup. */
+export function isDesktopLayoutHydrating(): boolean {
+  return layoutHydrating > 0;
+}
+
+export function desktopSetLastDraftTarget(target: DesktopLastDraftTarget | null) {
+  const prev = untracked(desktopState.lastDraftTarget);
+  const next = target
+    ? {
+        projectId: target.projectId ?? null,
+        directory: target.directory ?? null,
+      }
+    : null;
+  if (
+    prev?.projectId === next?.projectId &&
+    prev?.directory === next?.directory &&
+    Boolean(prev) === Boolean(next)
+  ) {
+    return;
+  }
+  setDesktopState('lastDraftTarget', next);
+  if (next) {
+    void Storage.setItem(LAST_DRAFT_TARGET_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+  }
 }
 
 export async function hydrateDesktopLayout() {
   try {
-    const raw = await Storage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const data = JSON.parse(raw) as PersistedDesktopLayout;
-    batch(() => {
-      if (typeof data.sidebarOpen === 'boolean') desktopState.sidebarOpen.set(data.sidebarOpen);
+    const [raw, rawDraftTarget] = await Promise.all([
+      Storage.getItem(STORAGE_KEY),
+      Storage.getItem(LAST_DRAFT_TARGET_STORAGE_KEY),
+    ]);
+    const patch: Partial<DesktopStateFields> = {};
+    if (rawDraftTarget) {
+      try {
+        const parsed = JSON.parse(rawDraftTarget) as { projectId?: unknown; directory?: unknown };
+        const projectId = typeof parsed?.projectId === 'string' && parsed.projectId.trim() ? parsed.projectId.trim() : null;
+        const directory = typeof parsed?.directory === 'string' && parsed.directory.trim() ? parsed.directory.trim() : null;
+        if (projectId || directory) {
+          patch.lastDraftTarget = { projectId, directory };
+        }
+      } catch {
+        // Ignore malformed persisted draft target.
+      }
+    }
+    if (raw) {
+      const data = JSON.parse(raw) as PersistedDesktopLayout;
+      if (typeof data.sidebarOpen === 'boolean') patch.sidebarOpen = data.sidebarOpen;
       if (typeof data.sidebarWidth === 'number') {
-        desktopState.sidebarWidth.set(
-          clamp(data.sidebarWidth, DESKTOP_GEOMETRY.sidebarMinWidth, DESKTOP_GEOMETRY.sidebarMaxWidth),
-        );
+        patch.sidebarWidth = clamp(data.sidebarWidth, DESKTOP_GEOMETRY.sidebarMinWidth, DESKTOP_GEOMETRY.sidebarMaxWidth);
       }
-      if (data.sidebarView === 'tasks' || data.sidebarView === 'projects') {
-        desktopState.sidebarView.set(data.sidebarView);
-      }
-      if (typeof data.contextPanelOpen === 'boolean') desktopState.contextPanelOpen.set(data.contextPanelOpen);
+      if (data.sidebarView === 'tasks' || data.sidebarView === 'projects') patch.sidebarView = data.sidebarView;
+      if (typeof data.contextPanelOpen === 'boolean') patch.contextPanelOpen = data.contextPanelOpen;
       if (typeof data.contextPanelWidth === 'number') {
-        desktopState.contextPanelWidth.set(
-          clamp(data.contextPanelWidth, DESKTOP_GEOMETRY.contextPanelMinWidth, DESKTOP_GEOMETRY.contextPanelMaxWidth),
-        );
+        patch.contextPanelWidth = clamp(data.contextPanelWidth, DESKTOP_GEOMETRY.contextPanelMinWidth, DESKTOP_GEOMETRY.contextPanelMaxWidth);
       }
-      if (typeof data.rightSidebarOpen === 'boolean') desktopState.rightSidebarOpen.set(data.rightSidebarOpen);
-      if (data.rightSidebarTab === 'files' || data.rightSidebarTab === 'git') {
-        desktopState.rightSidebarTab.set(data.rightSidebarTab);
-      }
+      if (typeof data.rightSidebarOpen === 'boolean') patch.rightSidebarOpen = data.rightSidebarOpen;
+      if (data.rightSidebarTab === 'files' || data.rightSidebarTab === 'git') patch.rightSidebarTab = data.rightSidebarTab;
       if (typeof data.rightSidebarWidth === 'number') {
-        desktopState.rightSidebarWidth.set(
-          clamp(data.rightSidebarWidth, DESKTOP_GEOMETRY.rightSidebarMinWidth, DESKTOP_GEOMETRY.rightSidebarMaxWidth),
-        );
+        patch.rightSidebarWidth = clamp(data.rightSidebarWidth, DESKTOP_GEOMETRY.rightSidebarMinWidth, DESKTOP_GEOMETRY.rightSidebarMaxWidth);
       }
-      if (typeof data.bottomTerminalOpen === 'boolean') desktopState.bottomTerminalOpen.set(data.bottomTerminalOpen);
-      if (typeof data.workStatusPanelEnabled === 'boolean') {
-        desktopState.workStatusPanelEnabled.set(data.workStatusPanelEnabled);
-      }
+      if (typeof data.bottomTerminalOpen === 'boolean') patch.bottomTerminalOpen = data.bottomTerminalOpen;
+      if (typeof data.workStatusPanelEnabled === 'boolean') patch.workStatusPanelEnabled = data.workStatusPanelEnabled;
       if (typeof data.bottomTerminalHeight === 'number') {
-        desktopState.bottomTerminalHeight.set(
-          clamp(
-            data.bottomTerminalHeight,
-            DESKTOP_GEOMETRY.bottomTerminalMinHeight,
-            DESKTOP_GEOMETRY.bottomTerminalMaxHeight,
-          ),
-        );
+        patch.bottomTerminalHeight = clamp(data.bottomTerminalHeight, DESKTOP_GEOMETRY.bottomTerminalMinHeight, DESKTOP_GEOMETRY.bottomTerminalMaxHeight);
       }
       if (Array.isArray(data.collapsedProjects)) {
-        desktopState.collapsedProjects.set(new Set(data.collapsedProjects.filter((v): v is string => typeof v === 'string')));
+        patch.collapsedProjects = new Set(data.collapsedProjects.filter((v): v is string => typeof v === 'string'));
       }
       if (Array.isArray(data.pinnedSessionIds)) {
-        desktopState.pinnedSessionIds.set(new Set(data.pinnedSessionIds.filter((v): v is string => typeof v === 'string')));
+        patch.pinnedSessionIds = new Set(data.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
       }
-    });
+      if (typeof data.zoomFactor === 'number') {
+        patch.zoomFactor = clampDesktopZoomFactor(data.zoomFactor);
+      }
+    }
+    if (Object.keys(patch).length === 0) return;
+    layoutHydrating++;
+    try {
+      setDesktopState(patch);
+    } finally {
+      layoutHydrating--;
+    }
   } catch {
     // Ignore malformed persisted layout state.
   }
@@ -234,136 +447,252 @@ export async function hydrateDesktopLayout() {
 
 export function desktopOpenSession(session: Session | ChatTarget) {
   const target: ChatTarget = 'kind' in session ? session : { ...session, kind: 'session' };
-  batch(() => {
-    desktopState.activeMainTab.set('chat');
-    desktopState.newSessionDraftOpen.set(false);
-    desktopState.activeChat.set(target);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.commandPaletteOpen.set(false);
+  setDesktopState({
+    activeMainTab: 'chat',
+    newSessionDraftOpen: false,
+    activeChat: target,
+    draftSourceSessionId: null,
+    ...(target.kind === 'session' && !target.remote && target.directory ? { lastSessionDirectory: target.directory } : {}),
+    sessionSwitcherOpen: false,
+    commandPaletteOpen: false,
   });
 }
 
 export function desktopOpenNewSession(project?: Project | null, directory?: string) {
-  batch(() => {
-    desktopState.activeMainTab.set('chat');
-    desktopState.activeChat.set(null);
-    desktopState.newSessionDraftOpen.set(true);
-    if (project !== undefined) {
-      desktopState.draftProject.set(project);
-      if (project) desktopState.activeProjectId.set(project.id);
+  const prevChat = untracked(desktopState.activeChat);
+  const patch: Partial<DesktopStateFields> = {
+    activeMainTab: 'chat',
+    activeChat: null,
+    newSessionDraftOpen: true,
+    sessionSwitcherOpen: false,
+    commandPaletteOpen: false,
+  };
+  if (project !== undefined) {
+    patch.draftProject = project;
+    patch.draftSourceSessionId = null;
+    if (project) patch.activeProjectId = project.id;
+    if (directory !== undefined) {
+      patch.draftDirectory = directory;
+      patch.draftDirectoryExplicit = Boolean(directory);
+    } else {
+      patch.draftDirectory = project ? project.path : '';
+      patch.draftDirectoryExplicit = false;
     }
-    if (directory !== undefined) desktopState.draftDirectory.set(directory);
-    else if (project) desktopState.draftDirectory.set(project.path);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.commandPaletteOpen.set(false);
-  });
+  } else if (directory !== undefined) {
+    patch.draftProject = null;
+    patch.draftSourceSessionId = null;
+    patch.draftDirectory = directory;
+    patch.draftDirectoryExplicit = Boolean(directory);
+  } else if (prevChat?.kind === 'session' && !prevChat.remote && prevChat.directory) {
+    // Align with Electron openNewSessionDraft: live conversation directory
+    // (including worktree/branch checkout) wins over stale draft/active project.
+    patch.draftProject = null;
+    patch.draftSourceSessionId = prevChat.id;
+    patch.draftDirectory = prevChat.directory;
+    patch.draftDirectoryExplicit = true;
+  } else if (!untracked(desktopState.draftDirectory) && !untracked(desktopState.draftProject)) {
+    const fallbackSessionDir = untracked(desktopState.lastSessionDirectory);
+    if (fallbackSessionDir) {
+      patch.draftProject = null;
+      patch.draftSourceSessionId = null;
+      patch.draftDirectory = fallbackSessionDir;
+      patch.draftDirectoryExplicit = true;
+    }
+  }
+  setDesktopState(patch);
 }
 
 export function desktopOpenMainTab(tab: DesktopMainTab) {
-  batch(() => {
-    desktopState.activeMainTab.set(tab);
-    desktopState.commandPaletteOpen.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
+  setDesktopState({
+    activeMainTab: tab,
+    commandPaletteOpen: false,
+    sessionSwitcherOpen: false,
   });
 }
 
 export function desktopOpenPluginPage(pageKey: string) {
-  batch(() => {
-    desktopState.activePluginPageKey.set(pageKey);
-    desktopState.activeMainTab.set('plugin');
-    desktopState.commandPaletteOpen.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
+  setDesktopState({
+    activePluginPageKey: pageKey,
+    activeMainTab: 'plugin',
+    commandPaletteOpen: false,
+    sessionSwitcherOpen: false,
   });
 }
 
+let diffNavigationSeq = 0;
+
+function diffBasename(filePath: string): string {
+  const norm = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+export function desktopBumpGitStatus() {
+  setDesktopState('gitStatusRevision', prev => prev + 1);
+  invalidateDesktopQueries(key =>
+    key.some(part => part === 'git' || part === 'git-status' || part === 'desktop-git' || part === 'changes'),
+  );
+}
+
+export function desktopOpenFileDiff(
+  directory: string,
+  filePath: string,
+  staged = false,
+  remote?: RemoteRuntimeTarget,
+) {
+  const cleanPath = filePath.trim();
+  if (!directory || !cleanPath) return;
+  desktopOpenContextTab({
+    id: `file-diff:${directory}:${cleanPath}:${staged ? 's' : 'u'}`,
+    kind: 'diff',
+    mode: 'file-diff',
+    scope: staged ? 'staged' : 'working',
+    title: diffBasename(cleanPath) || cleanPath,
+    directory,
+    path: cleanPath,
+    staged,
+    ...(remote ? { remote } : {}),
+    navigationKey: ++diffNavigationSeq,
+  });
+}
+
+export function desktopOpenTurnDiff(
+  turnSource: Extract<ChangesSource, { kind: 'turn' }>,
+  title: string,
+) {
+  if (!turnSource.directory) return;
+  desktopOpenContextTab({
+    id: `diff:${turnSource.directory}`,
+    kind: 'diff',
+    mode: 'diff',
+    scope: 'turn',
+    title,
+    directory: turnSource.directory,
+    path: turnSource.path,
+    targetLine: turnSource.targetLine,
+    turnSource,
+    sessionID: turnSource.sessionID,
+    ...(turnSource.remote ? { remote: turnSource.remote } : {}),
+    navigationKey: ++diffNavigationSeq,
+  });
+}
+
+export function desktopOpenWorkingDiff(
+  directory: string,
+  title: string,
+  options?: {
+    path?: string;
+    staged?: boolean;
+    scope?: DesktopDiffScope;
+    targetLine?: number;
+    sessionID?: string;
+    remote?: RemoteRuntimeTarget;
+  },
+) {
+  if (!directory) return;
+  const scope = options?.scope ?? (options?.staged ? 'staged' : 'working');
+  desktopOpenContextTab({
+    id: `diff:${directory}`,
+    kind: 'diff',
+    mode: 'diff',
+    scope,
+    title,
+    directory,
+    path: options?.path,
+    staged: scope === 'staged',
+    targetLine: options?.targetLine,
+    sessionID: options?.sessionID,
+    ...(options?.remote ? { remote: options.remote } : {}),
+    navigationKey: ++diffNavigationSeq,
+  });
+}
+
+export function desktopUpdateDiffTabScope(tabId: string, scope: DesktopDiffScope) {
+  const existing = untracked(desktopState.contextTabs);
+  const idx = existing.findIndex(item => item.id === tabId && item.kind === 'diff');
+  if (idx < 0) return;
+  const current = existing[idx] as DesktopDiffContextTab;
+  const next = [...existing];
+  next[idx] = {
+    ...current,
+    scope,
+    staged: scope === 'staged',
+    navigationKey: ++diffNavigationSeq,
+  };
+  setDesktopState('contextTabs', next);
+}
+
 export function desktopOpenContextTab(tab: DesktopContextTab) {
-  if (!desktopState.contextPanelOpen()) desktopConfigurePanelLayout(200);
-  else desktopConfigureDisclosureLayout(200);
-  batch(() => {
-    const existing = desktopState.contextTabs();
-    const index = existing.findIndex(item => item.id === tab.id);
-    if (index >= 0) {
-      const next = [...existing];
-      next[index] = tab;
-      desktopState.contextTabs.set(next);
-    } else {
-      const capped = existing.length >= 12 ? existing.slice(existing.length - 11) : existing;
-      desktopState.contextTabs.set([...capped, tab]);
-    }
-    desktopState.activeContextTabId.set(tab.id);
-    desktopState.contextPanelOpen.set(true);
-    desktopState.activeMainTab.set('chat');
+  const existing = untracked(desktopState.contextTabs);
+  const index = existing.findIndex(item => item.id === tab.id);
+  const contextTabs =
+    index >= 0
+      ? existing.map((item, i) => (i === index ? tab : item))
+      : [...(existing.length >= 12 ? existing.slice(existing.length - 11) : existing), tab];
+  setDesktopState({
+    contextTabs,
+    activeContextTabId: tab.id,
+    contextPanelOpen: true,
+    activeMainTab: 'chat',
   });
   schedulePersistDesktopLayout();
 }
 
 export function desktopCloseContextTab(tabId: string) {
-  const remainingCount = desktopState.contextTabs().filter(tab => tab.id !== tabId).length;
-  if (remainingCount === 0 && !desktopState.rightSidebarOpen()) {
-    desktopConfigurePanelLayout(200);
-  } else {
-    desktopConfigureDisclosureLayout(200);
-  }
-  batch(() => {
-    const remaining = desktopState.contextTabs().filter(tab => tab.id !== tabId);
-    desktopState.contextTabs.set(remaining);
-    if (desktopState.activeContextTabId() === tabId) {
-      desktopState.activeContextTabId.set(remaining.at(-1)?.id ?? null);
-    }
-    if (remaining.length === 0 && !desktopState.rightSidebarOpen()) {
-      desktopState.contextPanelOpen.set(false);
-    }
+  const s = setDesktopState.peek();
+  const remaining = s.contextTabs.filter(tab => tab.id !== tabId);
+  const closePanel = remaining.length === 0 && !s.rightSidebarOpen;
+  setDesktopState({
+    contextTabs: remaining,
+    ...(s.activeContextTabId === tabId ? { activeContextTabId: remaining.at(-1)?.id ?? null } : {}),
+    ...(closePanel ? { contextPanelOpen: false, contextPanelExpanded: false } : {}),
   });
   schedulePersistDesktopLayout();
 }
 
 export function desktopOpenRightSidebar(tab: DesktopRightSidebarTab) {
-  desktopConfigurePanelLayout(200);
-  batch(() => {
-    const alreadyOpen =
-      desktopState.contextPanelOpen() &&
-      desktopState.rightSidebarOpen() &&
-      desktopState.rightSidebarTab() === tab;
-    if (alreadyOpen) {
-      desktopState.rightSidebarOpen.set(false);
-      if (desktopState.contextTabs().length === 0) {
-        desktopState.contextPanelOpen.set(false);
-      }
-    } else {
-      desktopState.rightSidebarTab.set(tab);
-      desktopState.rightSidebarOpen.set(true);
-      desktopState.contextPanelOpen.set(true);
-      desktopState.activeMainTab.set('chat');
-    }
-  });
+  const s = setDesktopState.peek();
+  const alreadyOpen = s.contextPanelOpen && s.rightSidebarOpen && s.rightSidebarTab === tab;
+  if (alreadyOpen) {
+    setDesktopState({
+      rightSidebarOpen: false,
+      ...(s.contextTabs.length === 0 ? { contextPanelOpen: false, contextPanelExpanded: false } : {}),
+    });
+  } else {
+    setDesktopState({
+      rightSidebarTab: tab,
+      rightSidebarOpen: true,
+      contextPanelOpen: true,
+      activeMainTab: 'chat',
+    });
+  }
   schedulePersistDesktopLayout();
 }
 
 export function desktopToggleSidebar() {
-  desktopConfigurePanelLayout(200);
-  desktopState.sidebarOpen.set(!desktopState.sidebarOpen());
+  setDesktopState('sidebarOpen', prev => !prev);
   schedulePersistDesktopLayout();
 }
 
 export function desktopToggleContextPanel() {
-  desktopConfigurePanelLayout(200);
-  const next = !desktopState.contextPanelOpen();
-  batch(() => {
-    desktopState.contextPanelOpen.set(next);
-    if (next && desktopState.contextTabs().length === 0 && !desktopState.rightSidebarOpen()) {
-      desktopState.rightSidebarOpen.set(true);
-    }
+  const s = setDesktopState.peek();
+  const next = !s.contextPanelOpen;
+  setDesktopState({
+    contextPanelOpen: next,
+    ...(!next
+      ? { contextPanelExpanded: false }
+      : s.contextTabs.length === 0 && !s.rightSidebarOpen
+        ? { rightSidebarOpen: true }
+        : {}),
   });
   schedulePersistDesktopLayout();
 }
 
 export function desktopToggleBottomTerminal() {
-  desktopConfigurePanelLayout(300);
-  batch(() => {
-    const next = !desktopState.bottomTerminalOpen();
-    desktopState.bottomTerminalOpen.set(next);
-    if (!next) desktopState.bottomTerminalExpanded.set(false);
-    if (next) desktopState.activeMainTab.set('chat');
+  const next = !untracked(desktopState.bottomTerminalOpen);
+  setDesktopState({
+    bottomTerminalOpen: next,
+    ...(!next ? { bottomTerminalExpanded: false } : { activeMainTab: 'chat' }),
   });
   schedulePersistDesktopLayout();
 }
@@ -373,36 +702,28 @@ export function desktopWorkStatusFits(viewportWidth: number): boolean {
 }
 
 export function desktopToggleWorkStatus(fits: boolean) {
-  if (!fits) {
-    batch(() => {
-      if (!desktopState.workStatusPanelEnabled()) {
-        desktopState.workStatusPanelEnabled.set(true);
-      }
-      desktopState.workStatusOverlayOpen.set(!desktopState.workStatusOverlayOpen());
-    });
-    schedulePersistDesktopLayout();
-    return;
-  }
-  batch(() => {
-    desktopState.workStatusOverlayOpen.set(false);
-    desktopState.workStatusPanelEnabled.set(!desktopState.workStatusPanelEnabled());
-  });
+  const s = setDesktopState.peek();
+  setDesktopState(
+    !fits
+      ? { workStatusPanelEnabled: true, workStatusOverlayOpen: !s.workStatusOverlayOpen }
+      : { workStatusOverlayOpen: false, workStatusPanelEnabled: !s.workStatusPanelEnabled },
+  );
   schedulePersistDesktopLayout();
 }
 
-export function desktopToggleBrowserTab(directory: string, title: string, url?: string) {
-  const tabId = `browser:${directory || 'default'}`;
-  const isAlreadyActive =
-    desktopState.contextPanelOpen() &&
-    desktopState.activeContextTabId() === tabId;
-  if (isAlreadyActive) {
-    desktopConfigurePanelLayout(200);
-    desktopState.contextPanelOpen.set(false);
+function toggleExclusiveContextTab(tab: DesktopContextTab) {
+  const s = setDesktopState.peek();
+  if (s.contextPanelOpen && s.activeContextTabId === tab.id) {
+    setDesktopState({ contextPanelOpen: false, contextPanelExpanded: false });
     schedulePersistDesktopLayout();
     return;
   }
-  desktopOpenContextTab({
-    id: tabId,
+  desktopOpenContextTab(tab);
+}
+
+export function desktopToggleBrowserTab(directory: string, title: string, url?: string) {
+  toggleExclusiveContextTab({
+    id: `browser:${directory || 'default'}`,
     kind: 'browser',
     title,
     directory,
@@ -411,18 +732,8 @@ export function desktopToggleBrowserTab(directory: string, title: string, url?: 
 }
 
 export function desktopToggleContextUsageTab(sessionId: string, directory: string, title: string) {
-  const tabId = `context:${sessionId}`;
-  const isAlreadyActive =
-    desktopState.contextPanelOpen() &&
-    desktopState.activeContextTabId() === tabId;
-  if (isAlreadyActive) {
-    desktopConfigurePanelLayout(200);
-    desktopState.contextPanelOpen.set(false);
-    schedulePersistDesktopLayout();
-    return;
-  }
-  desktopOpenContextTab({
-    id: tabId,
+  toggleExclusiveContextTab({
+    id: `context:${sessionId}`,
     kind: 'context',
     title,
     sessionId,
@@ -432,18 +743,12 @@ export function desktopToggleContextUsageTab(sessionId: string, directory: strin
 
 export function desktopToggleProjectCollapsed(projectId: string) {
   desktopConfigureDisclosureLayout(200);
-  const next = new Set(desktopState.collapsedProjects());
-  if (next.has(projectId)) next.delete(projectId);
-  else next.add(projectId);
-  desktopState.collapsedProjects.set(next);
+  desktopCollapsedProjectKeys.toggle(projectId);
   schedulePersistDesktopLayout();
 }
 
 export function desktopToggleSessionPinned(sessionId: string) {
-  const next = new Set(desktopState.pinnedSessionIds());
-  if (next.has(sessionId)) next.delete(sessionId);
-  else next.add(sessionId);
-  desktopState.pinnedSessionIds.set(next);
+  desktopPinnedSessionKeys.toggle(sessionId);
   schedulePersistDesktopLayout();
 }
 
@@ -457,84 +762,44 @@ export function desktopHasOpenModal(): boolean {
   );
 }
 
+const CLOSED_MODALS: Partial<DesktopStateFields> = {
+  settingsOpen: false,
+  commandPaletteOpen: false,
+  shortcutsHelpOpen: false,
+  addProjectDialogOpen: false,
+  addConnectionDialogOpen: false,
+  sessionSwitcherOpen: false,
+  servicesMenuOpen: false,
+};
+
 export function desktopCloseAllModals() {
-  batch(() => {
-    desktopState.settingsOpen.set(false);
-    desktopState.commandPaletteOpen.set(false);
-    desktopState.shortcutsHelpOpen.set(false);
-    desktopState.addProjectDialogOpen.set(false);
-    desktopState.addConnectionDialogOpen.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.servicesMenuOpen.set(false);
-    desktopState.workStatusOverlayOpen.set(false);
-  });
+  setDesktopState({ ...CLOSED_MODALS, workStatusOverlayOpen: false });
 }
 
 export function desktopOpenCommandPalette(open?: boolean) {
-  const next = open ?? !desktopState.commandPaletteOpen();
-  batch(() => {
-    if (next) {
-      desktopState.settingsOpen.set(false);
-      desktopState.shortcutsHelpOpen.set(false);
-      desktopState.addProjectDialogOpen.set(false);
-      desktopState.addConnectionDialogOpen.set(false);
-      desktopState.sessionSwitcherOpen.set(false);
-      desktopState.servicesMenuOpen.set(false);
-    }
-    desktopState.commandPaletteOpen.set(next);
-  });
+  const next = open ?? !untracked(desktopState.commandPaletteOpen);
+  setDesktopState(next ? { ...CLOSED_MODALS, commandPaletteOpen: true } : { commandPaletteOpen: false });
 }
 
 export function desktopOpenShortcutsHelp(open?: boolean) {
-  const next = open ?? !desktopState.shortcutsHelpOpen();
-  batch(() => {
-    if (next) {
-      desktopState.settingsOpen.set(false);
-      desktopState.commandPaletteOpen.set(false);
-      desktopState.addProjectDialogOpen.set(false);
-      desktopState.addConnectionDialogOpen.set(false);
-      desktopState.sessionSwitcherOpen.set(false);
-      desktopState.servicesMenuOpen.set(false);
-    }
-    desktopState.shortcutsHelpOpen.set(next);
-  });
+  const next = open ?? !untracked(desktopState.shortcutsHelpOpen);
+  setDesktopState(next ? { ...CLOSED_MODALS, shortcutsHelpOpen: true } : { shortcutsHelpOpen: false });
 }
 
 export function desktopOpenAddProject() {
-  batch(() => {
-    desktopState.settingsOpen.set(false);
-    desktopState.commandPaletteOpen.set(false);
-    desktopState.shortcutsHelpOpen.set(false);
-    desktopState.addConnectionDialogOpen.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.servicesMenuOpen.set(false);
-    desktopState.addProjectDialogOpen.set(true);
-  });
+  setDesktopState({ ...CLOSED_MODALS, addProjectDialogOpen: true });
 }
 
 export function desktopOpenAddConnection() {
-  batch(() => {
-    desktopState.settingsOpen.set(false);
-    desktopState.commandPaletteOpen.set(false);
-    desktopState.shortcutsHelpOpen.set(false);
-    desktopState.addProjectDialogOpen.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.servicesMenuOpen.set(false);
-    desktopState.addConnectionDialogOpen.set(true);
-  });
+  setDesktopState({ ...CLOSED_MODALS, addConnectionDialogOpen: true });
 }
 
 export function desktopOpenSettings(route: SettingsRoute = { page: 'appearance' }) {
-  batch(() => {
-    desktopState.settingsRoute.set(route);
-    desktopState.settingsOpen.set(true);
-    desktopState.commandPaletteOpen.set(false);
-    desktopState.shortcutsHelpOpen.set(false);
-    desktopState.addProjectDialogOpen.set(false);
-    desktopState.addConnectionDialogOpen.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.servicesMenuOpen.set(false);
-    desktopState.workStatusOverlayOpen.set(false);
+  setDesktopState({
+    ...CLOSED_MODALS,
+    workStatusOverlayOpen: false,
+    settingsRoute: route,
+    settingsOpen: true,
   });
 }
 
@@ -548,26 +813,30 @@ export function desktopCurrentDirectory(projects: readonly Project[]): string {
 }
 
 export function desktopResetForHostSwitch() {
-  batch(() => {
-    desktopState.activeMainTab.set('chat');
-    desktopState.activeChat.set(null);
-    desktopState.newSessionDraftOpen.set(true);
-    desktopState.draftProject.set(null);
-    desktopState.draftDirectory.set('');
-    desktopState.activeProjectId.set(null);
-    desktopState.contextTabs.set([]);
-    desktopState.activeContextTabId.set(null);
-    desktopState.activePluginPageKey.set(null);
-    desktopState.selectedAssistantId.set(null);
-    desktopState.selectedScheduleTask.set(null);
-    desktopState.creatingScheduleTask.set(false);
-    desktopState.editingBot.set(null);
-    desktopState.creatingBot.set(false);
-    desktopState.sessionSwitcherOpen.set(false);
-    desktopState.servicesMenuOpen.set(false);
-    desktopState.workStatusOverlayOpen.set(false);
-    desktopState.renamingSessionId.set(null);
-    desktopState.renameDraft.set('');
+  setDesktopState({
+    activeMainTab: 'chat',
+    activeChat: null,
+    newSessionDraftOpen: true,
+    draftProject: null,
+    draftDirectory: '',
+    draftDirectoryExplicit: false,
+    draftSourceSessionId: null,
+    lastSessionDirectory: '',
+    lastDraftTarget: null,
+    activeProjectId: null,
+    contextTabs: [],
+    activeContextTabId: null,
+    activePluginPageKey: null,
+    selectedAssistantId: null,
+    selectedScheduleTask: null,
+    creatingScheduleTask: false,
+    editingBot: null,
+    creatingBot: false,
+    sessionSwitcherOpen: false,
+    servicesMenuOpen: false,
+    workStatusOverlayOpen: false,
+    renamingSessionId: null,
+    renameDraft: '',
   });
 }
 

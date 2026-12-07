@@ -1,7 +1,8 @@
 import { cleanup, Clipboard, effect, openUrl, platform, signal, Text, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
+import { YuriMark } from './branding';
 import { Icon } from './Icon';
-import { t } from './i18n';
+import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
 import { loadConnections, refresh } from './state';
 import { DesktopConnectionSurface } from './desktop-command-palette';
@@ -11,17 +12,141 @@ import {
   desktopConfigureDisclosureLayout,
   DesktopSpinner,
 } from './desktop-motion';
-import { desktopPalette } from './desktop-theme';
-import { NativeShimmerText } from './text-motion';
+import { DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
 
 const INSTALL_COMMAND = 'curl -fsSL https://opencode.ai/v2/install | bash';
 const DOCS_URL = 'https://opencode.ai/docs';
 const POLL_INTERVAL_MS = 2500;
 const AUTO_RETRY_INTERVAL_MS = 10_000;
 
-export type DesktopBootPhase = 'starting-local' | 'ready' | 'needs-opencode' | 'local-error';
+export type DesktopBootPhase =
+  | 'booting'
+  | 'starting-local'
+  | 'starting-opencode'
+  | 'connecting-remote'
+  | 'syncing'
+  | 'remote-error'
+  | 'ready'
+  | 'needs-opencode'
+  | 'local-error';
 
-export function DesktopStartupSplash(props: { statusText?: string }) {
+export type DesktopStartupBootstrapKey = 'connecting' | 'connectingRemote' | 'startingApi';
+
+export type DesktopStartupSplashAction = Readonly<{
+  testID: string;
+  label: string;
+  primary?: boolean;
+  onPress: () => void;
+}>;
+
+/** Mirrors `packages/ui/src/lib/i18n/bootstrap.ts` without importing Web-only path aliases. */
+const DESKTOP_STARTUP_BOOTSTRAP_MESSAGES: Readonly<
+  Record<string, Readonly<Record<DesktopStartupBootstrapKey, string>>>
+> = {
+  en: {
+    connecting: 'Connecting…',
+    connectingRemote: 'Connecting to remote instance…',
+    startingApi: 'Starting OpenCode API…',
+  },
+  fr: {
+    connecting: 'Connexion…',
+    connectingRemote: 'Connexion à l’instance distante…',
+    startingApi: 'Démarrage de l’API OpenCode…',
+  },
+  'zh-CN': {
+    connecting: '正在连接…',
+    connectingRemote: '正在连接远程实例…',
+    startingApi: '正在启动 OpenCode API…',
+  },
+  'zh-TW': {
+    connecting: '正在連線…',
+    connectingRemote: '正在連線至遠端執行個體…',
+    startingApi: '正在啟動 OpenCode API…',
+  },
+  uk: {
+    connecting: 'Підключення…',
+    connectingRemote: 'Підключення до віддаленого екземпляра…',
+    startingApi: 'Запуск OpenCode API…',
+  },
+  es: {
+    connecting: 'Conectando…',
+    connectingRemote: 'Conectando con la instancia remota…',
+    startingApi: 'Iniciando la API de OpenCode…',
+  },
+  'pt-BR': {
+    connecting: 'Conectando…',
+    connectingRemote: 'Conectando à instância remota…',
+    startingApi: 'Iniciando a API do OpenCode…',
+  },
+  ko: {
+    connecting: '연결 중…',
+    connectingRemote: '원격 인스턴스에 연결 중…',
+    startingApi: 'OpenCode API 시작 중…',
+  },
+  pl: {
+    connecting: 'Łączenie…',
+    connectingRemote: 'Łączenie ze zdalną instancją…',
+    startingApi: 'Uruchamianie API OpenCode…',
+  },
+  ja: {
+    connecting: '接続中…',
+    connectingRemote: 'リモートインスタンスに接続中…',
+    startingApi: 'OpenCode API を起動中…',
+  },
+};
+
+export function desktopStartupBootstrapMessage(
+  key: DesktopStartupBootstrapKey,
+  locale = effectiveLocale(),
+): string {
+  return (
+    DESKTOP_STARTUP_BOOTSTRAP_MESSAGES[locale]?.[key] ??
+    DESKTOP_STARTUP_BOOTSTRAP_MESSAGES.en[key]
+  );
+}
+
+export function isDesktopSplashPhase(phase: DesktopBootPhase): boolean {
+  return (
+    phase === 'booting' ||
+    phase === 'starting-local' ||
+    phase === 'starting-opencode' ||
+    phase === 'connecting-remote' ||
+    phase === 'syncing' ||
+    phase === 'remote-error'
+  );
+}
+
+export function resolveDesktopStartupStatus(
+  phase: DesktopBootPhase,
+  options?: { remoteHostLabel?: string; locale?: string },
+): string {
+  const host = options?.remoteHostLabel?.trim() ?? '';
+  switch (phase) {
+    case 'booting':
+      return desktopStartupBootstrapMessage('connecting', options?.locale);
+    case 'starting-local':
+      return `${t('desktopHostSwitcher.sshPhase.startingServer')}…`;
+    case 'starting-opencode':
+      return desktopStartupBootstrapMessage('startingApi', options?.locale);
+    case 'connecting-remote':
+      return host
+        ? t('desktopHostSwitcher.startup.connectingTo', { host }).replace(/\.{3}$/, '…')
+        : desktopStartupBootstrapMessage('connectingRemote', options?.locale);
+    case 'syncing':
+      return `${t('sessions.startupSync.title')}…`;
+    case 'remote-error':
+      return host
+        ? t('desktopHostSwitcher.toast.instanceUnreachable', { host })
+        : t('onboarding.desktopRecovery.remoteUnreachable.title');
+    default:
+      return '';
+  }
+}
+
+export function DesktopStartupSplash(props: {
+  statusText?: string;
+  actions?: readonly DesktopStartupSplashAction[];
+}) {
   const p = () => desktopPalette();
   return (
     <View
@@ -33,33 +158,137 @@ export function DesktopStartupSplash(props: { statusText?: string }) {
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: p().background,
-        gap: 16,
+        position: 'relative',
       }}
     >
+      {/* Hidden-titlebar drag strip so the window stays draggable during startup */}
       <View
+        desktop={{ windowDrag: true }}
         style={{
-          width: 64,
-          height: 64,
-          borderRadius: 18,
-          backgroundColor: p().muted,
-          borderWidth: 1,
-          borderColor: p().border,
-          alignItems: 'center',
-          justifyContent: 'center',
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: DESKTOP_GEOMETRY.headerHeight,
         }}
-      >
-        <Icon name="sparkling" size={30} color={p().foreground} />
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <DesktopSpinner size={14} color={p().mutedForeground} />
-        <NativeShimmerText
-          active
-          text={props.statusText || `${t('desktopHostSwitcher.sshPhase.startingServer')}…`}
-          class="text-[13px] text-muted-foreground"
-        />
-      </View>
+      />
+
+      {/* Electron-aligned centered 120×120 Yuri portrait mark; never shifts when status changes */}
+      <YuriMark pixelSize={120} testID="desktop-startup-splash-logo" />
+
+      {/* Single-line status caption anchored 24px below the centered 120px mark (60 + 24 = 84px) */}
+      <If when={!!props.statusText || (props.actions?.length ?? 0) > 0}>
+        <View
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: '50%',
+            marginTop: 84,
+            paddingHorizontal: 24,
+            alignItems: 'center',
+            gap: 16,
+          }}
+        >
+          <If when={!!props.statusText}>
+            <Text
+              testID="desktop-startup-splash-status"
+              style={{
+                maxWidth: 360,
+                fontSize: 13,
+                lineHeight: 18,
+                color: p().mutedForeground,
+                textAlign: 'center',
+                numberOfLines: 1,
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {props.statusText ?? ''}
+            </Text>
+          </If>
+          <If when={(props.actions?.length ?? 0) > 0}>
+            <View
+              testID="desktop-startup-splash-actions"
+              style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+              }}
+            >
+              <Each of={props.actions ?? []} key={action => action.testID}>
+                {action => (
+                  <Button
+                    testID={action().testID}
+                    style={{
+                      height: 32,
+                      paddingHorizontal: 14,
+                      borderRadius: 8,
+                      borderWidth: action().primary ? 0 : 1,
+                      borderColor: p().border,
+                      backgroundColor: action().primary ? p().buttonSolid : 'transparent',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{
+                      backgroundColor: action().primary ? p().buttonSolidHover : p().hover,
+                    }}
+                    activeStyle={action().primary ? DESKTOP_SOLID_ACTIVE_STYLE : undefined}
+                    onPress={() => action().onPress()}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: action().primary ? '500' : '400',
+                        color: p().foreground,
+                      }}
+                    >
+                      {action().label}
+                    </Text>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </If>
+        </View>
+      </If>
     </View>
   );
+}
+
+type OpenCodeStatus = { openCodeRunning?: boolean; isOpenCodeReady?: boolean };
+
+function isOpenCodeAvailable(res: OpenCodeStatus | null | undefined): boolean {
+  return Boolean(res?.openCodeRunning || res?.isOpenCodeReady);
+}
+
+async function probeLocalOpenCode(shouldRetry: () => boolean): Promise<boolean> {
+  const check = (await native('desktop.localServer.checkOpenCode')) as OpenCodeStatus | null;
+  if (isOpenCodeAvailable(check)) return true;
+  if (!shouldRetry()) return false;
+  const retried = (await native('desktop.localServer.retryOpenCode')) as OpenCodeStatus | null;
+  return isOpenCodeAvailable(retried);
+}
+
+function createAutoTimeout() {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    if (handle !== undefined) {
+      clearTimeout(handle);
+      handle = undefined;
+    }
+  };
+  const schedule = (fn: () => void, delayMs: number) => {
+    clear();
+    handle = setTimeout(() => {
+      handle = undefined;
+      fn();
+    }, Math.max(0, delayMs));
+  };
+  cleanup(clear);
+  return { schedule, clear };
 }
 
 /**
@@ -83,33 +312,29 @@ export function DesktopOnboardingChooser(props: {
   const binaryPath = signal('');
   const checkError = signal('');
 
-  let pollTimer: ReturnType<typeof setTimeout> | undefined;
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let alive = true;
+  cleanup(() => { alive = false; });
+  const pollTimer = createAutoTimeout();
+  const copyTimer = createAutoTimeout();
   let lastRetryAt = 0;
+  let pollRun = 0;
 
   // Auto-poll local OpenCode readiness every 2.5s while on the Local tab (matches Electron ChooserScreen).
   effect(() => {
-    clearTimeout(pollTimer);
+    pollTimer.clear();
+    const runId = ++pollRun;
     if (props.mode !== 'needs-opencode' || activeTab() !== 'local') return;
-    let cancelled = false;
+    const isCurrent = () => alive && pollRun === runId;
     const tick = async () => {
-      if (cancelled) return;
+      if (!isCurrent()) return;
       try {
-        let res = (await native('desktop.localServer.checkOpenCode')) as {
-          openCodeRunning?: boolean;
-          isOpenCodeReady?: boolean;
-        };
-        let available = Boolean(res?.openCodeRunning || res?.isOpenCodeReady);
-        const now = Date.now();
-        if (!available && now - lastRetryAt >= AUTO_RETRY_INTERVAL_MS) {
+        const available = await probeLocalOpenCode(() => {
+          const now = Date.now();
+          if (now - lastRetryAt < AUTO_RETRY_INTERVAL_MS) return false;
           lastRetryAt = now;
-          res = (await native('desktop.localServer.retryOpenCode')) as {
-            openCodeRunning?: boolean;
-            isOpenCodeReady?: boolean;
-          };
-          available = Boolean(res?.openCodeRunning || res?.isOpenCodeReady);
-        }
-        if (cancelled) return;
+          return true;
+        });
+        if (!isCurrent()) return;
         if (available) {
           props.onLocalReady();
           return;
@@ -117,30 +342,20 @@ export function DesktopOnboardingChooser(props: {
       } catch {
         // Keep polling while user installs OpenCode.
       }
-      if (!cancelled) {
-        pollTimer = setTimeout(() => { void tick(); }, POLL_INTERVAL_MS);
-      }
+      if (isCurrent()) pollTimer.schedule(() => { void tick(); }, POLL_INTERVAL_MS);
     };
-    pollTimer = setTimeout(() => { void tick(); }, POLL_INTERVAL_MS);
+    pollTimer.schedule(() => { void tick(); }, POLL_INTERVAL_MS);
     return () => {
-      cancelled = true;
-      clearTimeout(pollTimer);
+      pollRun++;
+      pollTimer.clear();
     };
-  });
-
-  cleanup(() => {
-    clearTimeout(pollTimer);
-    clearTimeout(copyTimer);
   });
 
   async function handleCopyInstall() {
     await Clipboard.writeText(INSTALL_COMMAND).catch(() => {});
+    if (!alive) return;
     copied.set(true);
-    clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      copyTimer = undefined;
-      copied.set(false);
-    }, 2000);
+    copyTimer.schedule(() => copied.set(false), 2000);
   }
 
   async function handleManualCheck() {
@@ -148,34 +363,21 @@ export function DesktopOnboardingChooser(props: {
     checking.set(true);
     checkError.set('');
     try {
-      let res = (await native('desktop.localServer.checkOpenCode')) as {
-        openCodeRunning?: boolean;
-        isOpenCodeReady?: boolean;
-      };
-      let available = Boolean(res?.openCodeRunning || res?.isOpenCodeReady);
-      if (!available) {
-        res = (await native('desktop.localServer.retryOpenCode')) as {
-          openCodeRunning?: boolean;
-          isOpenCodeReady?: boolean;
-        };
-        available = Boolean(res?.openCodeRunning || res?.isOpenCodeReady);
-      }
-      if (available) {
-        props.onLocalReady();
-      } else {
-        checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
-      }
+      const available = await probeLocalOpenCode(() => true);
+      if (!alive) return;
+      if (available) props.onLocalReady();
+      else checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
     } catch {
-      checkError.set(t('onboarding.localSetup.errors.detectionFailed'));
+      if (alive) checkError.set(t('onboarding.localSetup.errors.detectionFailed'));
     } finally {
-      checking.set(false);
+      if (alive) checking.set(false);
     }
   }
 
   async function handleBrowseBinary() {
     try {
       const picked = (await native('desktop.pickFile')) as { path?: string | null };
-      if (picked?.path && picked.path.trim()) {
+      if (alive && picked?.path && picked.path.trim()) {
         binaryPath.set(picked.path.trim());
       }
     } catch {
@@ -191,16 +393,14 @@ export function DesktopOnboardingChooser(props: {
     try {
       const res = (await native('desktop.localServer.setOpenCodeBinary', {
         opencodeBinary: trimmed,
-      })) as { openCodeRunning?: boolean; isOpenCodeReady?: boolean };
-      if (res?.openCodeRunning || res?.isOpenCodeReady) {
-        props.onLocalReady();
-      } else {
-        checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
-      }
+      })) as OpenCodeStatus | null;
+      if (!alive) return;
+      if (isOpenCodeAvailable(res)) props.onLocalReady();
+      else checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
     } catch (err) {
-      checkError.set(err instanceof Error ? err.message : String(err));
+      if (alive) checkError.set(err instanceof Error ? err.message : String(err));
     } finally {
-      applying.set(false);
+      if (alive) applying.set(false);
     }
   }
 
