@@ -1,6 +1,7 @@
 import { cleanup, colorScheme, effect, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSwitch as Switch } from './native-switch';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet } from './native-sheet';
 import { NativeToast } from './error-notice';
 import { Icon } from './Icon';
@@ -22,11 +23,11 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
   const tone = (v: ChatMcpStatus | undefined) => v?.status === 'connected' ? token('success') : v?.status === 'failed' ? token('destructive') : v?.status === 'needs_auth' || v?.status === 'needs_client_registration' ? nativeAppearance.current()?.webTheme?.[colorScheme()].colors.status?.warning ?? token('muted-foreground') : token('muted-foreground');
 
   return <NativeSheet testID="chat-mcp-sheet" open={props.open} detents={[.98]} onOpen={() => setSheet('interactive', true)} onOpenChange={e => props.onOpenChange(e.open)} onClose={() => { const create = sheet.createAfterClose(); setSheet({ interactive: false, createAfterClose: false }); if (create && props.active && operations.displayCurrent()) props.onCreate(); }} popupClass="bg-background gap-2">
-    <View class="flex-row items-center gap-2 px-4">
+    <View class="min-h-14 flex-row items-center gap-2 px-4">
       <Text class="flex-1 text-base font-semibold text-foreground">{t('mcpDropdown.title')}</Text>
-      <Button testID="chat-mcp-create" class="size-11 items-center justify-center" disabled={!operations.current()} accessibilityLabel={t('settings.mcp.sidebar.actions.addServerTitle')} onPress={() => { if (operations.current()) { setSheet('createAfterClose', true); props.onOpenChange(false); } }}><Icon name="add" size={20} /></Button>
-      <Button testID="chat-mcp-refresh" class="size-11 items-center justify-center disabled:opacity-40" disabled={!operations.current() || state().loading} accessibilityLabel={t('mcpDropdown.actions.refreshAria')} onPress={() => { void model.refresh(); }}><Icon name="refresh" size={20} /></Button>
-      <Button testID="chat-mcp-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={20} /></Button>
+      <Button testID="chat-mcp-create" class={navigationIconActionClass('sheet')} disabled={!operations.current()} accessibilityLabel={t('settings.mcp.sidebar.actions.addServerTitle')} onPress={() => { if (operations.current()) { setSheet('createAfterClose', true); props.onOpenChange(false); } }}><Icon name="add" size={18} /></Button>
+      <Button testID="chat-mcp-refresh" class={navigationIconActionClass('sheet')} disabled={!operations.current() || state().loading} accessibilityLabel={t('mcpDropdown.actions.refreshAria')} onPress={() => { void model.refresh(); }}><Icon name="refresh" size={18} /></Button>
+      <Button testID="chat-mcp-close" class={navigationIconActionClass('sheet')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={18} /></Button>
     </View>
     <NativeToast testID="chat-mcp-error" active={props.open && props.active} message={state().errors.length && !state().unconfirmed.length ? { kind: 'error', title: t('native.feedback.operation') } : null} />
     <If when={state().unconfirmed.length > 0}><Text testID="chat-mcp-unconfirmed" role="alert" class="text-sm text-muted-foreground px-4">{t('mcpDropdown.status.unconfirmed')}</Text></If>

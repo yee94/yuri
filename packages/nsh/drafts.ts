@@ -145,9 +145,9 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
     const rem = prev.filter(v => v !== file);
     batch(() => { if (target.kind === 'session' && !rem.some(v => v.name.toLowerCase() === file.name.toLowerCase())) setDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope }); attachments.set(rem); });
   };
-  const editAttachmentCitations = (next: string) => {
+  const editAttachmentCitations = (next: string, options?: { expandDeletion?: boolean }) => {
     if (target.kind !== 'session') return null;
-    const files = untracked(attachments), edited = files.length ? reconcileAttachmentCitations(untracked(document), next, files) : null;
+    const files = untracked(attachments), edited = files.length ? reconcileAttachmentCitations(untracked(document), next, files, options) : null;
     if (edited) batch(() => { setDraftText(edited.text); attachments.set(edited.files); });
     return edited;
   };

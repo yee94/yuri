@@ -67,12 +67,12 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
 }
 
 /** No network, subscriptions or lifecycle ownership in a message row. */
-export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; current?: () => boolean }) {
+export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; buttonClass?: string; iconSize?: number; current?: () => boolean }) {
   const active = () => props.speech.state().messageID === props.messageID && ['loading', 'playing'].includes(props.speech.state().status);
   const visible = () => props.speech.state().settings?.visible && !!props.text.trim();
   const label = () => t(props.file ? (active() ? 'filesView.tts.stopSpeaking' : 'filesView.tts.readAloud') : (active() ? 'chat.messageBody.tts.stopSpeaking' : 'chat.messageBody.tts.readAloud'));
-  const testID = () => `speech-${props.messageID}`, cls = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent', sty = { overflow: 'visible' } as const;
-  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} visible={props.current?.() !== false} size={platform.os === 'android' && !props.file ? 14 : 16} color={props.color} />;
+  const testID = () => `speech-${props.messageID}`, cls = () => props.buttonClass ?? 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent', hitSlop = () => (props.buttonClass ? undefined : 10), sty = { overflow: 'visible' } as const;
+  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} visible={props.current?.() !== false} size={props.iconSize ?? (platform.os === 'android' && !props.file ? 14 : 16)} color={props.color} />;
   const menu = computed(() => { const c = !visible() || active() || props.current?.() === false ? undefined : props.speech.capture(); return c?.canResume(props.messageID, props.text) ? [{ controller: c, messageID: props.messageID, text: props.text, state: props.speech.state() }] : []; });
   const targetCurrent = (id: string, text: string) => props.current?.() !== false && id === props.messageID && text === props.text;
   const press = async () => {
@@ -83,8 +83,8 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
     const { messageID, text } = props;
     await c.play(messageID, text, false, 'manual', props.current ? () => targetCurrent(messageID, text) : undefined);
   };
-  return <If when={visible()}><View class="flex-row items-center gap-1">
-    <If when={menu().length === 0}><Button testID={testID()} class={cls} style={sty} hitSlop={10} accessibilityLabel={label()} onPress={() => { void press().catch(() => {}); }}>{icon()}</Button></If>
+  return <If when={visible()}><View class="flex-row shrink-0 items-center">
+    <If when={menu().length === 0}><Button testID={testID()} class={cls()} style={sty} hitSlop={hitSlop()} accessibilityLabel={label()} onPress={() => { void press().catch(() => {}); }}>{icon()}</Button></If>
     <Each of={menu()}>{entry => {
       const selected = entry(), items = () => [{ id: 'resume', label: t('chat.messageBody.tts.resume'), icon: 'play' }, { id: 'restart', label: t('chat.messageBody.tts.restart'), icon: 'arrow.counterclockwise' }];
       const select = (id: string) => {
@@ -93,8 +93,8 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
         void c.play(messageID, text, id === 'restart', 'manual', props.current ? () => targetCurrent(messageID, text) : undefined).catch(() => {});
       };
       return platform.os === 'ios' || platform.os === 'android'
-        ? <MenuButton testID={testID()} class={cls} style={sty} accessibilityLabel={label()} items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>
-        : <Menu placement="top" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none" trigger={<View testID={testID()} role="button" focusable class={cls} style={sty} hitSlop={10} accessibilityLabel={label()}>{icon()}</View>}>
+        ? <MenuButton testID={testID()} class={cls()} style={sty} accessibilityLabel={label()} items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>
+        : <Menu placement="top" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none" trigger={<View testID={testID()} role="button" focusable class={cls()} style={sty} hitSlop={hitSlop()} accessibilityLabel={label()}>{icon()}</View>}>
             <Each of={items()} key={i => i.id}>{item => <MenuItem class="min-h-11 justify-center rounded-lg px-3 hover:bg-accent active:bg-accent" onSelect={() => select(item().id)}><Text class="text-sm text-card-foreground">{item().label}</Text></MenuItem>}</Each>
           </Menu>;
     }}</Each>

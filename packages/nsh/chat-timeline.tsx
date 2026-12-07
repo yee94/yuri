@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, keyboardFrame, keymap, List, locale, safeArea, signal, Text, untracked, View, type ListRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeToast, type ToastMessage } from './error-notice';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
 import { Icon } from './Icon';
@@ -72,7 +73,7 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
   const move = (offset: number) => { if (!disabled() && ids().length) { const rows = ids(), i = (Math.max(0, rows.indexOf(selected()!)) + offset + rows.length) % rows.length; selected.set(rows[i]); list()?.scrollToIndex({ index: i, animated: false, viewPosition: .5 }); } };
   effect(() => { state(); if (presentation.interactive() && !composing()) cleanup(keymap.bind({ up: () => move(-1), down: () => move(1), enter: () => { if (!disabled() && selected()) void goto(selected()!); }, escape: presentation.close }, { when: 'always', repeat: true })); });
   return <View class="flex-1 p-4 gap-3" style={{ ...nativeDensity().select.content, paddingBottom: 0 }}>
-    <View class="flex-row items-center gap-2" style={nativeDensity().select.header}><Text class="flex-1 text-foreground font-semibold" style={nativeTextStyle('uiLabel')}>{t('chat.timeline.title')}</Text><Button testID="chat-timeline-close" disabled={disabled()} class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={presentation.close}><Icon name="close" size={20} /></Button></View>
+    <View class="flex-row items-center gap-2" style={nativeDensity().select.header}><Text class="flex-1 text-foreground font-semibold" style={nativeTextStyle('uiLabel')}>{t('chat.timeline.title')}</Text><Button testID="chat-timeline-close" disabled={disabled()} class={navigationIconActionClass('sheet')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={presentation.close}><Icon name="close" size={18} /></Button></View>
     <NativeSheetSearch testID="chat-timeline-search" value={search()} disabled={disabled()} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} onChange={e => { if (!disabled()) { search.set(e.value); selected.set(null); } }} onClear={() => { if (!disabled()) { search.set(''); selected.set(null); } }} onCompositionChange={e => { if (presentation.interactive()) composing.set(e.composing); }} />
     <If when={props.more() || !!props.historyError()}><Button testID="chat-timeline-older" disabled={disabled() || props.olderLoading()} class="min-h-11 items-center justify-center bg-secondary rounded-xl" style={nativeDensity().forms.quiet} onPress={() => { void older(); }}><Text class="text-foreground">{t(props.historyError() ? 'chat.questionDelegate.retry' : 'chat.history.loadOlder')}</Text></Button></If>
     <NativeToast testID="chat-timeline-error" active={presentation.interactive()} message={props.historyError() ? { kind: 'error', title: t('chat.history.loadOlderFailed') } as ToastMessage : state().error ? { kind: 'error', title: t('native.feedback.operation') } as ToastMessage : null} />

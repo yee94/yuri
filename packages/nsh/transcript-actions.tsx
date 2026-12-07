@@ -76,7 +76,7 @@ export function NativeFailedUserActions(props: { message: () => Message; editDis
 }
 
 /** Keep mounted with the chat (not inside the hidden reverted tail) to retain redo. */
-export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; startedAt?: number; speech?: NativeSpeech; provisional?: boolean; concealed?: boolean; class?: string; style?: ViewStyle }) {
+export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; startedAt?: number; backgroundCount?: number; current?: () => boolean; speech?: NativeSpeech; provisional?: boolean; concealed?: boolean; class?: string; style?: ViewStyle }) {
   const binding = computed(() => { const options = props.history.props(props.message); return { options, scope: options.scope, actions: createTranscriptActions(options) }; });
   const options = () => binding().options, message = () => props.message(), pending = signal(false), copied = signal(false), alive = createActive(() => true, false);
   // Virtualization/revert may remove this row while the page-owned operation settles.
@@ -90,7 +90,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const isEditCommitting = () => isSession() && isUser() && props.history.committingEdit?.() === message().id;
   const isEditStaged = () => isSession() && isUser() && !isEditCommitting() && props.history.stagedEdit?.() === message().id;
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'} accessibilityElementsHidden={props.provisional} style={props.provisional || props.concealed || props.style ? { ...props.style, ...(props.provisional ? { pointerEvents: 'none' as const } : undefined), ...(props.concealed ? { opacity: 0 } : undefined) } : undefined}>
-    <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
+    <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() ? 'flex-row items-center justify-end gap-2' : 'flex-row flex-wrap items-center gap-2'}>
       <If when={isEditCommitting()}><Text testID={`history-editing-${message().id}`} class="text-xs text-primary">{t('chat.messageBody.actions.editing')}</Text></If>
       <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
       <If when={!isEditCommitting() && !isEditStaged()}>
@@ -103,7 +103,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
           <If when={!!options().onOpenChat}><ActionIcon testID={`history-fork-${message().id}`} icon="git-branch" label={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform('fork', c => c.actions.fork()); }} /></If>
         </If>
         <If when={isUser() && !!(message().text || message().error)}><CopyAction id={message().id} copied={copied} disabled={disabled()} onPress={() => { void perform('copy', async c => { await Clipboard.writeText(message().text || message().error); if (c.scope.current()) copied.set(true); }); }} /></If>
-        <If when={!isUser()}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} /></If>
+        <If when={!isUser()}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} backgroundCount={props.backgroundCount} current={props.current} /></If>
       </If>
     </View>
   </View>;
@@ -173,7 +173,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     };
     return {
       target, message, scope, send: request,
-      sessionHistory: chat.prepareHistoryAction && chat.historyActionSnapshot && chat.loadOlder ? { refresh: async () => { await receiptReady; if (!current()) throw new Error('history_operation_stale'); await chat.prepareHistoryAction!(current); }, snapshot: chat.historyActionSnapshot, loadOlder: chat.loadOlder, receipt: sessionReceipt, setReceipt: saveSessionReceipt } : undefined,
+      sessionHistory: chat.prepareHistoryAction && chat.historyActionSnapshot && chat.loadOlder ? { refresh: async () => { await receiptReady; if (!current()) throw new Error('history_operation_stale'); await chat.prepareHistoryAction!(current); }, waitReceiptReady: async () => { await receiptReady; if (!current()) throw new Error('history_operation_stale'); }, snapshot: chat.historyActionSnapshot, loadOlder: chat.loadOlder, receipt: sessionReceipt, setReceipt: saveSessionReceipt } : undefined,
       canEditDraft: () => chat.draftStatus() === 'ready' && !chat.pendingSend() && !chat.queueEdit(), onEditDraft: (d: NativeEditDraft) => applyDraft(d, true), onRevertDraft: (d: NativeEditDraft) => applyDraft(d, false),
       onOpenChat: (t: ChatTarget) => { if (current()) input.onOpenChat(t); }, onForkStage: (s: 'preparing' | 'copying' | 'opening' | null) => { if (s === null || current()) input.onForkStage?.(s); },
       onRevert: (v: NativeRevert | null) => { if (current()) { if (v) stagedEdit.set(null); revert.set(v); } }, onChanged: async () => { if (!current()) return; await refresh(lane); if (current()) await chat.load(); },

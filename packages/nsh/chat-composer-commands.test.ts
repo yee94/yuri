@@ -370,10 +370,20 @@ test('compact admission stays in its owner; the composer remains free and late f
   x.rerunOwner(); x.chat.compact.mockResolvedValue(false); x.setText('/compact'); x.api.sendDraft(); await flush(); expect(x.error()).toBe('chat.chatInput.toast.compactFailed');
   x.dispose();
 });
-test('history unknown/idle rejections are displayed without fallback Host commands or automatic replay', async () => {
-  const x = fixture(); x.sessionActions.redo.mockRejectedValue(new Error('Session history outcome is unknown'));
+test('history unknown/idle/fork rejections display action-specific error keys without fallback Host commands or automatic replay', async () => {
+  const x = fixture();
+  x.sessionActions.redo.mockRejectedValue(new Error('Session history outcome is unknown'));
   x.setText('/redo tail'); x.api.sendDraft(); expect(x.chat.draft()).toBe(''); await flush();
-  expect(x.error()).toBe('miniChat.actions.failed'); expect(x.sessionActions.redo).toHaveBeenCalledTimes(1);
+  expect(x.error()).toBe('chat.revert.toast.failed'); expect(x.sessionActions.redo).toHaveBeenCalledTimes(1);
+
+  x.sessionActions.undo.mockRejectedValue(new Error('Session is running'));
+  x.setText('/undo'); x.api.sendDraft(); expect(x.chat.draft()).toBe(''); await flush();
+  expect(x.error()).toBe('chat.revert.toast.busy'); expect(x.sessionActions.undo).toHaveBeenCalledTimes(1);
+
+  x.sessionActions.fork.mockRejectedValue(new Error('Fork live boundary is not yet available'));
+  x.setText('/fork'); x.api.sendDraft(); expect(x.chat.draft()).toBe(''); await flush();
+  expect(x.error()).toBe('chat.fork.toast.failed'); expect(x.sessionActions.fork).toHaveBeenCalledTimes(1);
+
   expect(x.requests).toEqual([]); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
 test('actual Chat BTW pushes a NavPage route, stays active while on top, and clears on Back pop', async () => {

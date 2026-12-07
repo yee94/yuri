@@ -445,7 +445,7 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
       './Icon': { Icon: 'Icon' },
       './usage-brand-mark': { UsageBrandTile: 'UsageBrandTile' },
       './usage-currency': { loadUsageCurrencyPreference: async () => {}, setUsageDisplayCurrency: () => {}, usageDisplayCurrency: () => 'USD' },
-      './usage-insights-cache': { loadUsageInsightsCache: async () => {}, readCachedUsageAnalytics: () => null, readCachedUsageQuota: () => null, writeCachedUsageAnalytics: () => {}, writeCachedUsageQuota: () => {} },
+      './usage-insights-cache': { createHostUsageQuotaCache: () => undefined, loadUsageInsightsCache: async () => {}, readCachedUsageAnalytics: () => null, readCachedUsageQuota: () => null, usageHostCacheKeyFromLane: () => null, writeCachedUsageAnalytics: () => {}, writeCachedUsageQuota: () => {} },
       './native-sheet': { NativeSheet: 'NativeSheet' },
       './navigation-actions': { navigationIconActionClass: () => '' },
       './outer-header': { createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {}, reset: () => {} }), OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', outerHeaderOverlap: () => ({}) },

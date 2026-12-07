@@ -18,16 +18,22 @@ export function createHost(player) {
       if (path === '/api/session/active') return response(finished ? {} : { ses_child: { type: 'running' }, ses_foreground: { type: 'running' } });
       if (path === '/api/debug/location') return { status: 200, body: [{ directory }] };
       if (path.startsWith('/api/shell?')) return response(finished ? [] : [shell('sh_background', 'Run fixture checks'), shell('sh_foreground', 'Blocking command')]);
+      if (path.startsWith('/api/session?') && path.includes('parentID=ses_1')) return response(Object.values(children));
       if (path.startsWith('/api/session/ses_1/message') && path.includes('type=user')) return response([]);
       if (path.startsWith('/api/session/ses_1/message')) {
+        // OpenCode returns /message pages in descending order (newest first); messagesFrom reverses them.
         return { status: 200, body: { complete: true, data: [
-          { id: 'user', type: 'user', content: [{ type: 'text', text: 'Inspect these changes' }] },
+          { id: 'reply_2', type: 'assistant', finish: 'stop', content: [
+            { type: 'text', text: 'Latest follow-up response' },
+          ] },
+          { id: 'user_2', type: 'user', content: [{ type: 'text', text: 'Follow up after background started' }] },
           { id: 'reply', type: 'assistant', finish: 'stop', content: [
             { type: 'tool', id: 'task-completed', name: 'task', state: { status: 'completed', input: { description: 'Inspect implementation', subagent_type: 'explore' }, metadata: { sessionID: 'ses_child' } } },
             { type: 'tool', id: 'task-blocking', name: 'task', state: { status: 'running', input: { description: 'Blocking agent', subagent_type: 'explore' }, metadata: { sessionID: 'ses_foreground' } } },
             { type: 'tool', id: 'shell-blocking', name: 'shell', state: { status: 'running', input: { command: 'Blocking command' }, metadata: { shellID: 'sh_foreground' } } },
             { type: 'text', text: 'Parent response' },
           ] },
+          { id: 'user', type: 'user', content: [{ type: 'text', text: 'Inspect these changes' }] },
         ] } };
       }
       const match = /^\/api\/session\/(ses_child|ses_foreground)(?:\?|\/|$)/.exec(path);

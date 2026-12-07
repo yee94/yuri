@@ -5,6 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createTimeout } from './kit';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet } from './native-sheet';
 import type { IconName } from '../ui/src/components/icon/icons';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
@@ -45,7 +46,7 @@ export function createInspectorCopy<K extends string>(canCopy: () => boolean) {
 }
 
 export type InspectorAction = { id: string; label: string; checked?: boolean; select: () => void };
-const actionClass = 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
+const actionClass = () => navigationIconActionClass('sheet');
 const systemMenu = platform.os === 'android' || (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0);
 
 export function InspectorSheet(props: {
@@ -56,10 +57,10 @@ export function InspectorSheet(props: {
 }) {
   const optionsID = () => `${props.prefix}-options`;
   const selectAction = (id: string) => { if (props.current() && props.open) props.actions.find(item => item.id === id)?.select(); };
-  const optionsIcon = () => <Icon name={props.optionsCopied ? 'check' : 'more-2'} size={18} color={props.optionsCopied ? inspectorPalette().success : token('muted-foreground')} />;
+  const optionsIcon = () => <Icon name={props.optionsCopied ? 'check' : 'more-2'} size={18} color={props.optionsCopied ? inspectorPalette().success : undefined} />;
   return <If when={props.mounted}>
     <NativeSheet testID={`${props.prefix}-sheet`} open={props.open} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents popupClass="bg-background rounded-t-3xl" onOpenChange={e => props.onOpenChange(e.open)} onClose={props.onClose}>
-      <View testID={`${props.prefix}-header`} class="flex-row shrink-0 items-center gap-1.5 px-4 pb-1">
+      <View testID={`${props.prefix}-header`} class="flex-row shrink-0 items-center gap-2 px-4 pb-2">
         <Icon name={props.icon} size={16} color={token('muted-foreground')} />
         <View class={`flex-1 min-w-0 flex-row items-center ${props.headerGapClass ?? 'gap-1.5'}`}>
           <Text class="text-foreground font-medium" style={{ flexShrink: 1, numberOfLines: 1 }}>{props.title}</Text>
@@ -67,13 +68,13 @@ export function InspectorSheet(props: {
         </View>
         <If when={props.actions.length > 0}>
           {systemMenu
-            ? <MenuButton testID={optionsID()} class={actionClass} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')} items={props.actions.map(({ id, label, checked }) => ({ id, label, checked }))} onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
-            : <Menu placement="bottom" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1" trigger={<Button testID={optionsID()} class={actionClass} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
+            ? <MenuButton testID={optionsID()} class={actionClass()} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')} items={props.actions.map(({ id, label, checked }) => ({ id, label, checked }))} onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
+            : <Menu placement="bottom" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1" trigger={<Button testID={optionsID()} class={actionClass()} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
                 <Each of={props.actions} key={i => i.id}>{item => <MenuItem testID={`${optionsID()}-${item().id}`} checked={item().checked} class="min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent" onSelect={() => selectAction(item().id)}><Text class="text-sm text-card-foreground">{item().label}</Text><If when={item().checked === true}><Icon name="check" size={14} /></If></MenuItem>}</Each>
               </Menu>}
         </If>
-        <Button testID={`${props.prefix}-copy-output`} class={actionClass} disabled={!props.current() || !props.hasOutput} accessibilityLabel={t(props.outputCopied ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')} onPress={props.onCopyOutput}><Icon name={props.outputCopied ? 'check' : 'file-copy'} size={17} color={props.outputCopied ? inspectorPalette().success : token('muted-foreground')} /></Button>
-        <Button testID={`${props.prefix}-close`} class={actionClass} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={18} /></Button>
+        <Button testID={`${props.prefix}-copy-output`} class={actionClass()} disabled={!props.current() || !props.hasOutput} accessibilityLabel={t(props.outputCopied ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')} onPress={props.onCopyOutput}><Icon name={props.outputCopied ? 'check' : 'file-copy'} size={18} color={props.outputCopied ? inspectorPalette().success : undefined} /></Button>
+        <Button testID={`${props.prefix}-close`} class={actionClass()} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={18} /></Button>
       </View>
       <If when={props.open}>
         <Scroll testID={`${props.prefix}-scroll`} class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">

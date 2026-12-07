@@ -19,6 +19,7 @@ import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKe
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
+import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
 import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
 import type { NativeHistoryPresentation } from './history-presentation';
@@ -477,7 +478,7 @@ const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
 export const clearHistoryCache = async (): Promise<void> => { await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
 
 const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
 // Legacy connections without an authorization generation have no disk partition. They still keep

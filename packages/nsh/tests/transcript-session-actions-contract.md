@@ -19,7 +19,7 @@ Application/router owner 负责把这四个回调传入本地 intent router；�
 
 历史 slash 复用 `conversation-order` 的纯 undo/redo 规则，native shell/synthetic 的展示 role 不作为 authored user。数据源为 `chat.prepareHistoryAction` + `chat.historyActionSnapshot` + 原 `loadOlder`，不是 `visibleMessages`。未知 marker/前一轮边界逐页核验，不以 ID 排序猜测；cursor 不推进、读取失败、缺失完整边界均禁止写入。第一次动作已采用的页保留，下一次 slash 动作在成功刷新 latest/marker 后，直接以原 opaque cursor 重试失败页，不要求另一次 scroll。每次 marker authority 有 revision，即使 A→B→A 也不采纳旧完成。消息行原有全恢复按钮仍 DELETE revert；slash redo 只推进至下一 user，最后一轮才 DELETE。
 
-整会话 fork 使用真实 Host `POST /api/session/:id/fork` 空 body，不用末消息伪造 boundary。本批入口要求权威 idle；运行中不写入，保留既有行级 fork 的 live-boundary 行为。响应/导航均受捕获的 page-operation 与 marker revision fence 约束。fork receipt 丢失 ACK 后不自动重复创建。
+整会话 fork 空闲时使用真实 Host `POST /api/session/:id/fork` 空 body，不用末消息伪造 boundary；会话运行中（本地 busy 或 `/api/session/active` 报告 running）与 Web 对齐，跳过 `history.refresh()` 直接分页拉取权威 `/message` 并经共享 `resolveNativeForkBoundary(rows, undefined, true)` 计算 `before` 边界后发起 fork（保留最新用户输入与上下文、截断正在执行的步骤；若 live boundary 尚未就绪则拒绝写入且不落 `unknown` receipt）。空闲与运行中路径均先等待持久化 receipt 就绪，响应/导航均受捕获的 page-operation 与 marker revision fence 约束，fork receipt 丢失 ACK 后不自动重复创建。
 
 compact wire 复用 `session-compaction-api.ts`：`POST /api/session/:id/compact?directory=…`，body `{delivery}`；成功必须为同 session 的 compaction inbox item。NSH 沿既有原生 request 浅代理，未创建 SDK 方法。Context7 查询受月度额度阻断；已只读核对本机已安装 SDK 的 `V2Session.compact` 路由为 `/api/session/{sessionID}/compact`，其生成类型不接受 delivery，因此以已有 Web wire 契约为准。fork 的 `before` 也以现有 Web wrapper 与共享 boundary 契约为准。
 

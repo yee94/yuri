@@ -33,7 +33,7 @@ import NativeShell
     private var plan: ComposerInlineChipPlan.Config?
     private var foreground: UIColor?
     private weak var editor: UITextView?
-    private var changeObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var applied: [(start: Int, label: NSRange, plan: ComposerInlineChipPlan.Chip)] = []
     private var appliedLength = -1
     private var appliedFont: UIFont?
@@ -50,7 +50,7 @@ import NativeShell
     }
 
     deinit {
-        for observer in [changeObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
         boundsObserver?.invalidate()
         MainActor.assumeIsolated { for icon in iconViews { icon.removeFromSuperview() } }
     }
@@ -74,8 +74,8 @@ import NativeShell
         removed = true
         plan = nil
         clear()
-        if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
-        changeObserver = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
         boundsObserver?.invalidate(); boundsObserver = nil
         editor = nil
     }
@@ -108,11 +108,18 @@ import NativeShell
         return editor
     }
 
+    private func chipMatches(_ chip: ComposerInlineChipPlan.Chip, in ns: NSString) -> Bool {
+        guard chip.start >= 0, chip.end > chip.start, chip.end <= ns.length else { return false }
+        let trigger = ns.character(at: chip.start)
+        return chip.kind == "attachment" ? trigger == 91 && ns.character(at: chip.end - 1) == 93 : trigger == 64
+    }
+
     private func reconcile() {
         guard !removed, let plan else { return }
         // Plain text belongs to Input. A previously applied chip still needs cleanup.
-        guard !plan.chips.isEmpty || !applied.isEmpty else { return }
+        guard !plan.chips.isEmpty || !applied.isEmpty || !iconViews.isEmpty else { return }
         guard let found = resolve() else {
+            clear()
             if !retried {
                 retried = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in self?.schedule() }
@@ -124,10 +131,41 @@ import NativeShell
             editor = found
             observe(found)
         }
-        guard let editor, editor.markedTextRange == nil else { return }
+        guard let editor else { return }
         let text = editor.text ?? ""
-        let length = (text as NSString).length
+        let ns = text as NSString
+        let length = ns.length
+        if length == 0 {
+            if !applied.isEmpty || !iconViews.isEmpty { clear() }
+            retried = false
+            return
+        }
+        if editor.markedTextRange != nil {
+            if plan.chips.isEmpty {
+                for icon in iconViews { icon.isHidden = true }
+            } else {
+                for (index, item) in applied.enumerated() where index < iconViews.count {
+                    if !chipMatches(item.plan, in: ns) { iconViews[index].isHidden = true }
+                }
+            }
+            return
+        }
+        if plan.chips.isEmpty {
+            clear()
+            retried = false
+            return
+        }
         guard length == plan.textLength else {
+            if !applied.isEmpty || !iconViews.isEmpty {
+                let anyValid = applied.contains { chipMatches($0.plan, in: ns) }
+                if !anyValid && retried {
+                    clear()
+                } else {
+                    for (index, item) in applied.enumerated() where index < iconViews.count {
+                        if !chipMatches(item.plan, in: ns) { iconViews[index].isHidden = true }
+                    }
+                }
+            }
             if !retried {
                 retried = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in self?.schedule() }
@@ -135,12 +173,7 @@ import NativeShell
             return
         }
         retried = false
-        let ns = text as NSString
-        let chips = plan.chips.filter { chip in
-            guard chip.end <= ns.length else { return false }
-            let trigger = ns.character(at: chip.start)
-            return chip.kind == "attachment" ? trigger == 91 && ns.character(at: chip.end - 1) == 93 : trigger == 64
-        }
+        let chips = plan.chips.filter { chipMatches($0, in: ns) }
         if chips.isEmpty { clear(); return }
         let font = editor.font ?? UIFont.preferredFont(forTextStyle: .body)
         // UIKit can report the caret's chip color as textColor after a native edit.
@@ -193,15 +226,37 @@ import NativeShell
     }
 
     private func observe(_ editor: UITextView) {
-        if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
-        changeObserver = NotificationCenter.default.addObserver(
-            forName: NSTextStorage.didProcessEditingNotification, object: editor.textStorage, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.applying else { return }
-                self.schedule()
-            }
-        }
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = [
+            NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, !self.applying, let editor = self.editor,
+                          let storage = notification.object as? NSTextStorage, storage === editor.textStorage else { return }
+                    self.retried = false
+                    self.schedule()
+                }
+            },
+            NotificationCenter.default.addObserver(
+                forName: UITextView.textDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, !self.applying, let target = notification.object as? UITextView, target === self.editor else { return }
+                    self.retried = false
+                    self.schedule()
+                }
+            },
+            NotificationCenter.default.addObserver(
+                forName: UITextView.textDidEndEditingNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, !self.applying, let target = notification.object as? UITextView, target === self.editor else { return }
+                    self.retried = false
+                    self.schedule()
+                }
+            },
+        ]
         boundsObserver?.invalidate()
         boundsObserver = editor.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
             MainActor.assumeIsolated {
@@ -215,8 +270,9 @@ import NativeShell
         let manager = editor.layoutManager, container = editor.textContainer
         manager.ensureLayout(for: container)
         let em = (editor.font ?? UIFont.preferredFont(forTextStyle: .body)).pointSize
+        let storageLength = editor.textStorage.length
         for (index, chip) in applied.enumerated() where index < iconViews.count {
-            guard chip.start < editor.textStorage.length else { iconViews[index].isHidden = true; continue }
+            guard chip.start < storageLength, chip.plan.end <= storageLength else { iconViews[index].isHidden = true; continue }
             let range = manager.glyphRange(forCharacterRange: NSRange(location: chip.start, length: 1), actualCharacterRange: nil)
             let rect = manager.boundingRect(forGlyphRange: range, in: container)
             iconViews[index].frame = CGRect(x: rect.minX + editor.textContainerInset.left,
@@ -237,29 +293,33 @@ import NativeShell
     }
 
     private func clear() {
-        guard let editor, !applied.isEmpty else { return }
+        for icon in iconViews { icon.removeFromSuperview() }
+        iconViews = []
         let base = foreground ?? appliedForeground ?? UIColor.label
-        applying = true
-        let storage = editor.textStorage
-        storage.beginEditing()
-        let all = NSRange(location: 0, length: storage.length)
-        storage.removeAttribute(.attachment, range: all)
-        storage.removeAttribute(.kern, range: all)
-        storage.removeAttribute(Self.marker, range: all)
-        storage.addAttribute(.foregroundColor, value: base, range: all)
-        storage.endEditing()
-        if editor.markedTextRange == nil { restoreTypingColor(editor, base) }
-        applying = false
+        let hadApplied = !applied.isEmpty
         applied = []
         appliedLength = -1
         appliedFont = nil
         appliedForeground = nil
-        for icon in iconViews { icon.removeFromSuperview() }; iconViews = []
+        guard let editor, hadApplied else { return }
+        applying = true
+        let storage = editor.textStorage
+        if storage.length > 0 {
+            storage.beginEditing()
+            let all = NSRange(location: 0, length: storage.length)
+            storage.removeAttribute(.attachment, range: all)
+            storage.removeAttribute(.kern, range: all)
+            storage.removeAttribute(Self.marker, range: all)
+            storage.addAttribute(.foregroundColor, value: base, range: all)
+            storage.endEditing()
+        }
+        if editor.markedTextRange == nil { restoreTypingColor(editor, base) }
+        applying = false
     }
 
     private func restoreTypingColor(_ editor: UITextView, _ color: UIColor) {
         var attributes = editor.typingAttributes
-        guard (attributes[.foregroundColor] as? UIColor)?.isEqual(color) != true || attributes[Self.marker] != nil else { return }
+        guard (attributes[.foregroundColor] as? UIColor)?.isEqual(color) != true || attributes[Self.marker] != nil || attributes[.kern] != nil else { return }
         attributes[.foregroundColor] = color
         attributes[Self.marker] = nil
         attributes[.kern] = nil

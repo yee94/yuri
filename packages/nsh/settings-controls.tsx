@@ -53,7 +53,7 @@ export function SettingsEditorSheetHeader(props: { title: string; onClose: () =>
     <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
       class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
     <Text class="flex-1 min-w-0 text-center text-foreground font-semibold" style={{ numberOfLines: 1 }}>{props.title}</Text>
-    <View class="min-w-10 flex-row justify-end items-center gap-1">{props.actions}</View>
+    <View class="min-w-10 flex-row justify-end items-center gap-2">{props.actions}</View>
   </View>;
 }
 

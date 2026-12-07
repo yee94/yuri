@@ -19,7 +19,6 @@ type ResourceHtmlViewerProps = {
   /** Parent retains this controller until async disposal/retirement is acknowledged. */
   controllerReady?(controller: ResourceHtmlViewerController): void;
 };
-const inlineIconAction = 'size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
 
 /** Display/lifecycle only. The caller remains the only read/stat/lease/GUI owner. */
 export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
@@ -31,18 +30,19 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
   effect(() => { if (!displayLive) return; const value = props.input; untracked(() => { void controller.update(value); }); });
 
   const compact = (owner?: ResourceHtmlDialog) => !!owner || !!props.renderInlineHeader;
-  const actions = (owner?: ResourceHtmlDialog) => <View testID="resource-html-actions" class={compact(owner) ? 'flex-row items-center' : 'w-full min-w-0 gap-2'}>
-    <View class={props.renderInlineHeader && !owner ? 'flex-row items-center' : 'flex-row flex-wrap items-center gap-2'}><If when={state().eligible}>
-      <Button testID="resource-html-mode" class={owner ? navigationIconActionClass('group') : inlineIconAction} disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
-      <If when={!owner}><Button testID="resource-html-fullscreen" class={inlineIconAction} disabled={state().transitioning || !!state().error} onPress={() => { void controller.setFullscreen(true); }} accessibilityLabel={t('mobile.files.html.fullscreenAria')}><Icon name="fullscreen" size={18} /></Button></If>
-    </If></View>
-    <View class={compact(owner) ? '' : 'w-full min-w-0'} style={{ pointerEvents: state().transitioning ? 'none' : 'auto' }}>{props.renderActions(owner)}</View>
+  const inlineIconAction = () => navigationIconActionClass('sheet');
+  const actions = (owner?: ResourceHtmlDialog) => <View testID="resource-html-actions" class={compact(owner) ? 'flex-row shrink-0 items-center gap-2' : 'w-full min-w-0 gap-2'}>
+    <If when={state().eligible}><View class={props.renderInlineHeader && !owner ? 'flex-row shrink-0 items-center gap-2' : 'flex-row flex-wrap items-center gap-2'}>
+      <Button testID="resource-html-mode" class={owner ? navigationIconActionClass('group') : inlineIconAction()} disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
+      <If when={!owner}><Button testID="resource-html-fullscreen" class={inlineIconAction()} disabled={state().transitioning || !!state().error} onPress={() => { void controller.setFullscreen(true); }} accessibilityLabel={t('mobile.files.html.fullscreenAria')}><Icon name="fullscreen" size={18} /></Button></If>
+    </View></If>
+    <View class={compact(owner) ? 'shrink-0' : 'w-full min-w-0'} style={{ pointerEvents: state().transitioning ? 'none' : 'auto' }}>{props.renderActions(owner)}</View>
   </View>;
   const body = (presentation: 'inline' | 'fullScreen') => <View class="flex-1">
     {props.renderStatus()}
     <Each of={state().mount?.presentation === presentation ? [state().mount!] : []} key={v => v.owner}>{v => props.renderPreview(v())}</Each>
     <If when={!state().mount && (state().mode === 'source' || !state().eligible)}>{() => props.renderSource()}</If>
-    <If when={!!state().error}><Text testID="resource-html-close-error" class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-html-retry" class={inlineIconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => { void controller.retry(); }}><Icon name="refresh" size={18} /></Button></If>
+    <If when={!!state().error}><Text testID="resource-html-close-error" class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-html-retry" class={inlineIconAction()} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => { void controller.retry(); }}><Icon name="refresh" size={18} /></Button></If>
   </View>;
   return <View testID="resource-html-viewer" class={props.inlineVisible === false ? '' : 'flex-1'}>
     <If when={props.inlineVisible !== false && !state().dialog}>{props.renderInlineHeader ? props.renderInlineHeader(actions()) : actions()}{body('inline')}</If>

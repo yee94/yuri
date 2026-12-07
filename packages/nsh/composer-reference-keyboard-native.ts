@@ -8,7 +8,7 @@ import { shouldSubmitCommandOnSelection, type NativeCommandRow, type NativeSlash
 /** Native Input + keymap adapter shared by production Chat and the isolated headless fixture. */
 export function createNativeReferenceKeyboard(options: {
   active: () => boolean; scope: () => ReferenceScope; text: () => string; references?: () => readonly NativeReference[];
-  editAttachmentCitations?: (text: string) => { text: string; caret: number } | null; insert: (candidate: ReferenceCandidate, start: number, end: number) => boolean;
+  editAttachmentCitations?: (text: string, options?: { expandDeletion?: boolean }) => { text: string; caret: number } | null; insert: (candidate: ReferenceCandidate, start: number, end: number) => boolean;
   chooseCommand?: (command: NativeSlashCommand, submit: boolean, context: ReferenceKeyboardContext) => boolean | void;
   commandActions?: () => readonly NativeComposerAction[]; commandOwner?: () => object | null;
 }) {
@@ -44,9 +44,10 @@ export function createNativeReferenceKeyboard(options: {
   effect(() => { editing(); untracked(refresh); cleanup(clearKeys); }); cleanup(() => { clearKeys(); core.clear(); commandCore.clear(); });
   function beforeChange(): void; function beforeChange(value: string): string;
   function beforeChange(value?: string): string | void {
-    const deletion = value !== undefined && !ui.composing() ? normalizeNativeReferenceDeletion({ text: options.text(), references: options.references?.() ?? [] }, value) : null;
-    const next = deletion?.text ?? value, attachmentEdit = next !== undefined && !ui.composing() ? options.editAttachmentCitations?.(next) : null;
-    const pos = attachmentEdit && attachmentEdit.text !== next ? attachmentEdit.caret : deletion?.caret;
+    const composing = ui.composing();
+    const deletion = value !== undefined && !composing ? normalizeNativeReferenceDeletion({ text: options.text(), references: options.references?.() ?? [] }, value) : null;
+    const next = deletion?.text ?? value, attachmentEdit = next !== undefined ? options.editAttachmentCitations?.(next, composing ? { expandDeletion: false } : undefined) : null;
+    const pos = !composing && attachmentEdit && attachmentEdit.text !== next ? attachmentEdit.caret : deletion?.caret;
     setUi({ selectedRange: pos === undefined ? undefined : { start: pos }, caret: pos === undefined ? null : { start: pos, end: pos }, dismissed: null });
     return attachmentEdit?.text ?? next;
   }

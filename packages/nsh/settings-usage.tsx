@@ -16,6 +16,7 @@ import { createSettingsTargetNavigation } from './settings-search-core';
 import { createSettingsUsage, usageAccountRows, usageHeaderProviders, usageModelGroups, usageModelSelection, usageRefreshInterval, usageValueLabel, type UsageState } from './settings-usage-core';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { usageSemanticPalette, type UsagePalette } from './settings-usage-palette';
+import { createHostUsageQuotaCache, loadUsageInsightsCache, usageHostCacheKeyFromLane } from './usage-insights-cache';
 import { UsageRingGrid } from './usage-ring-grid';
 
 // Like Web's non-persisted quota store, only the selected identity survives page remounts.
@@ -62,7 +63,10 @@ function UsageRefreshButton(props: { testID: string; size: number; iconSize: num
 /** Native Settings controls; projection, request budget and mutation recovery share one page owner. */
 export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; dependencies?: Omit<Parameters<typeof createSettingsUsage>[0], 'changed'> }) {
   const lifetime = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active'), initOp = lifetime.operation();
-  const owner = createSettingsUsage({ selectedProviderId: props.entity ?? rememberedProvider, defaultsEnabled: !!props.entity, displayClock: !!props.entity, ...(props.dependencies ?? { send: initOp?.request ?? (async () => { throw new Error('Runtime changed'); }), current: initOp?.current ?? (() => false), directory: props.directory }), onSelectedProvider: p => { rememberedProvider = p; }, changed: next => setS('usage', next) });
+  const hostKey = props.dependencies ? null : usageHostCacheKeyFromLane(lifetime.identityKey);
+  const sharedQuota = createHostUsageQuotaCache(hostKey);
+  const owner = createSettingsUsage({ selectedProviderId: props.entity ?? rememberedProvider, defaultsEnabled: !!props.entity, displayClock: !!props.entity, requireFullSettings: true, ...(props.dependencies ?? { send: initOp?.request ?? (async () => { throw new Error('Runtime changed'); }), current: initOp?.current ?? (() => false), directory: props.directory, cache: sharedQuota }), onSelectedProvider: p => { rememberedProvider = p; }, changed: next => setS('usage', next) });
+  if (hostKey) void loadUsageInsightsCache(hostKey).then(() => owner.seedFromCache());
   const [s, setS] = createStore({ usage: owner.state() as UsageState, collapsed: {} as Record<string, boolean>, manualMagpie: false, magpieDraft: null as string | null });
   const state = s.usage;
   lifetime.observeOperation(op => { if (!props.dependencies) owner.replaceLane(op); });

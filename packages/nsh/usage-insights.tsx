@@ -7,7 +7,7 @@ import { Icon } from './Icon';
 import { createActive, createKeySet, createPullToRefresh, createScopeLane, createStore, createTimeout } from './kit';
 import { UsageBrandTile } from './usage-brand-mark';
 import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
-import { loadUsageInsightsCache, readCachedUsageAnalytics, readCachedUsageQuota, writeCachedUsageAnalytics, writeCachedUsageQuota } from './usage-insights-cache';
+import { createHostUsageQuotaCache, loadUsageInsightsCache, readCachedUsageAnalytics, readCachedUsageQuota, usageHostCacheKeyFromLane, writeCachedUsageAnalytics, writeCachedUsageQuota } from './usage-insights-cache';
 import { NativeSheet } from './native-sheet';
 import { navigationIconActionClass } from './navigation-actions';
 import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction } from './outer-header';
@@ -391,19 +391,16 @@ const SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'], LIMIT_
 const RANGE_KEYS = { '24h': 'usageInsights.range.24h', '7d': 'usageInsights.range.7d', '30d': 'usageInsights.range.30d', '90d': 'usageInsights.range.90d' } as const;
 const GROUP_KEYS = { total: 'usageInsights.groupBy.total', provider: 'usageInsights.groupBy.provider', model: 'usageInsights.groupBy.model', project: 'usageInsights.groupBy.project' } as const;
 const rangeLabel = (r: UsageAnalyticsRange) => t(RANGE_KEYS[r as keyof typeof RANGE_KEYS] ?? 'usageInsights.range.90d');
-/** Aligns ScopeLane's identityKey with UsageDockBar's `[id, url, authorizationID]` cache key. */
-function hostCacheKey(laneIdentityKey: string): string { try { const [id] = JSON.parse(laneIdentityKey) as [{ id: string; url: string; authorizationID?: string | null } | null]; return JSON.stringify(id ? [id.id, id.url, id.authorizationID ?? null] : null); } catch { return laneIdentityKey; } }
-
 /** Standalone mobile Usage & Limits insights page in NSH, matching the eficy / mobile webview design 1:1. */
 export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; showTitle?: boolean; topInset?: number; bottomInset?: number }) {
   // Keep lane alive across tab switches so cached answers stay painted; pageActive gates active fetching & animations.
   const lane = createScopeLane({ requireLifecycleActive: false }), pageActive = createActive(() => props.active !== false);
-  const initialOp = lane.lane(), hostKey = hostCacheKey(lane.identityKey), isRootTab = () => props.showTitle === true, headerCollapse = createOuterHeaderCollapse();
+  const initialOp = lane.lane(), hostKey = usageHostCacheKeyFromLane(lane.identityKey) ?? lane.identityKey, sharedQuota = createHostUsageQuotaCache(hostKey), isRootTab = () => props.showTitle === true, headerCollapse = createOuterHeaderCollapse();
   void loadUsageCurrencyPreference();
   const owner = createUsageInsightsController({
     send: initialOp?.request ?? (async () => { throw new Error('Runtime changed'); }), current: initialOp?.current ?? (() => false),
     directory: props.directory, identityKey: hostKey, defaultCurrency: untracked(usageDisplayCurrency),
-    cache: { readAnalytics: (k) => readCachedUsageAnalytics(hostKey, k), writeAnalytics: (k, d) => writeCachedUsageAnalytics(hostKey, k, d), readQuota: () => readCachedUsageQuota(hostKey), writeQuota: (q) => writeCachedUsageQuota(hostKey, q) },
+    cache: { readAnalytics: (k) => readCachedUsageAnalytics(hostKey, k), writeAnalytics: (k, d) => writeCachedUsageAnalytics(hostKey, k, d), readQuota: () => readCachedUsageQuota(hostKey), writeQuota: (q) => writeCachedUsageQuota(hostKey, q), sharedQuota },
   });
   const s = owner.store, expandedProviders = createKeySet<string>();
   void loadUsageInsightsCache(hostKey).then(() => owner.seedFromCache());

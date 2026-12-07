@@ -6,6 +6,7 @@ import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
 import { record, text, type Row } from './model';
 import { createReadSWR } from './read-swr';
 import { usageResultFrom } from './settings-usage-core';
+import type { SharedQuotaCache, UsageQuotaPreferences, UsageQuotaSnapshot } from './usage-insights-cache';
 
 export type HeaderQuotaRow = { key: string; label: string; subtitle?: string; window: UsageWindow; accountHeading?: string; refreshKey?: string; stale?: boolean; accountError?: string };
 export type HeaderQuotaGroup = { id: string; name: string; logoID: string; sourceId?: string; refreshKey?: string; rows: HeaderQuotaRow[]; error?: string; stale?: boolean; fetchedAt?: number };
@@ -60,9 +61,27 @@ function quotaPreferences(payload: unknown): Row {
   return { usageDisplayMode: v.usageDisplayMode === 'remaining' ? 'remaining' : 'usage', timeFormatPreference: v.timeFormatPreference === '12h' || v.timeFormatPreference === '24h' ? v.timeFormatPreference : 'auto', usageSelectedModels: models, ...(dropdown ? { usageDropdownProviders: dropdown } : {}), usageProviderOrder: strList(v.usageProviderOrder, 200, true) ?? [], magpieHiddenProviders: strList(v.magpieHiddenProviders) ?? [] };
 }
 
-export function createHeaderQuotas(options: { directory: string; remote?: boolean; read: (path: string) => Promise<unknown>; write?: (path: string, method: string, body?: unknown) => Promise<unknown>; current: () => boolean; changed: (snapshot: HeaderQuotaSnapshot) => void; now?: () => number }) {
-  let alive = true, snapshot = emptySnapshot(), preferences: Row = {};
-  const swr = createReadSWR(options.current, undefined, options.now), rawMagpie = new Map<string, ProviderResult>(), refreshingMagpie = new Map<string, { targetKey: string; flight: Promise<boolean> }>();
+function toSharedPreferences(prefs: Row): UsageQuotaPreferences {
+  const models: Record<string, string[]> = {};
+  for (const [id, entries] of Object.entries(record(prefs.usageSelectedModels)).slice(0, 200)) {
+    const list = strList(entries, 500);
+    if (list) models[id] = list;
+  }
+  const dropdown = strList(prefs.usageDropdownProviders);
+  return {
+    usageDisplayMode: prefs.usageDisplayMode === 'remaining' ? 'remaining' : 'usage',
+    timeFormatPreference: prefs.timeFormatPreference === '12h' || prefs.timeFormatPreference === '24h' ? prefs.timeFormatPreference : 'auto',
+    usageSelectedModels: models,
+    ...(dropdown ? { usageDropdownProviders: dropdown } : {}),
+    usageProviderOrder: strList(prefs.usageProviderOrder, 200, true) ?? [],
+    magpieHiddenProviders: strList(prefs.magpieHiddenProviders) ?? [],
+  };
+}
+
+export function createHeaderQuotas(options: { directory: string; remote?: boolean; read: (path: string) => Promise<unknown>; write?: (path: string, method: string, body?: unknown) => Promise<unknown>; current: () => boolean; changed: (snapshot: HeaderQuotaSnapshot) => void; now?: () => number; cache?: SharedQuotaCache; staleTime?: number }) {
+  let alive = true, snapshot = emptySnapshot(), preferences: Row = {}, writingCache = false;
+  const nowFn = () => (options.now ? options.now() : Date.now()), staleTime = options.staleTime ?? 10_000;
+  const swr = createReadSWR(options.current, staleTime, nowFn), rawMagpie = new Map<string, ProviderResult>(), refreshingMagpie = new Map<string, { targetKey: string; flight: Promise<boolean> }>();
   const publish = (value: HeaderQuotaSnapshot) => { snapshot = value; options.changed(value); }, refreshingKeys = () => [...refreshingMagpie.keys()];
   const orderGroups = (groups: HeaderQuotaGroup[]) => orderQuotaProviders(groups, Array.isArray(preferences.usageProviderOrder) ? preferences.usageProviderOrder : []);
   const resolveOpaqueTarget = (refreshKey: string): MagpieRefreshTarget | null => {
@@ -71,82 +90,168 @@ export function createHeaderQuotas(options: { directory: string; remote?: boolea
     const raw = rawMagpie.get(refreshKey.slice(0, hash)), i = Number(refreshKey.slice(hash + 1)), acc = raw && Number.isSafeInteger(i) && i >= 0 ? raw.usage?.accounts?.[i] : undefined;
     return raw && acc ? resolveMagpieRefreshTarget(raw, acc) : null;
   };
-  const refresh = (force = false) => !alive || !options.current() ? Promise.resolve() : swr.load(async current => {
-    const valid = () => current() && alive && options.current();
-    publish({ ...snapshot, loading: true });
-    // Remote project hosts expose configured providers through individual quota results.
-    const [settings, configured, magpie] = await Promise.allSettled([options.read('/api/config/settings'), options.remote ? undefined : options.read('/api/quota/providers'), options.read(`/api/quota/magpie?directory=${encodeURIComponent(options.directory)}${force && !options.remote ? '&refresh=1' : ''}`)]);
-    if (!valid()) return false;
-    const errors: string[] = [];
-    if (settings.status === 'fulfilled') preferences = quotaPreferences(settings.value); else errors.push(errMsg(settings.reason));
+
+  function applySharedSnapshot(cached: UsageQuotaSnapshot) {
+    if (cached.preferences) preferences = quotaPreferences({ ...preferences, ...cached.preferences });
     const dropdown = Array.isArray(preferences.usageDropdownProviders) ? preferences.usageDropdownProviders.filter(v => typeof v === 'string') : [...knownProviders.keys()];
-    const hidden = Array.isArray(preferences.magpieHiddenProviders) ? preferences.magpieHiddenProviders : [], next = new Map(snapshot.groups.map(g => [g.id, g]));
-    let ids: string[] = [];
-    if (options.remote) {
-      if (settings.status === 'fulfilled') ids = [...knownProviders.keys()].filter(id => dropdown.includes(id)).slice(0, 32);
-      else markStale(next, g => !g.sourceId);
-    } else if (configured.status === 'fulfilled' && Array.isArray(record(configured.value).providers)) {
-      const cfg = record(configured.value).providers as unknown[];
-      ids = [...knownProviders.keys()].filter(id => cfg.includes(id) && dropdown.includes(id)).slice(0, 32);
-      for (const [id, g] of next) if (!g.sourceId && !ids.includes(id)) next.delete(id);
-    } else {
-      const err = configured.status === 'rejected' ? errMsg(configured.reason) : 'Invalid quota providers'; errors.push(err);
-      markStale(next, g => !g.sourceId, err);
-    }
-    // Bounded four-wide provider reads; dynamic Magpie providers use one Host aggregate.
-    for (let start = 0; start < ids.length; start += 4) {
-      const batch = ids.slice(start, start + 4), results = await Promise.allSettled(batch.map(id => options.read(`/api/quota/${encodeURIComponent(id)}`)));
-      if (!valid()) return false;
-      results.forEach((res, idx) => {
-        const id = batch[idx];
+    const hidden = Array.isArray(preferences.magpieHiddenProviders) ? preferences.magpieHiddenProviders : [];
+    const selectedModels = record(preferences.usageSelectedModels), nextBuiltins = new Map<string, HeaderQuotaGroup>(), nextMagpie: HeaderQuotaGroup[] = [];
+    rawMagpie.clear();
+    for (const item of cached.results) {
+      if (hidden.includes(item.providerId)) continue;
+      if (item.source === 'magpie' && item.sourceId) {
         try {
-          if (res.status === 'rejected') throw res.reason;
-          const body = record(res.value);
-          if (body.providerId !== id) throw new Error('Invalid quota provider identity');
-          if (body.ok === false && body.configured === false && text(body.error)) throw new Error(text(body.error));
-          const group = headerQuotaGroup(res.value, record(preferences.usageSelectedModels), options.now?.());
-          if (group?.error && !group.rows.length) throw new Error(group.error);
-          if (group) next.set(id, group); else next.delete(id);
-        } catch (c) { const prev = next.get(id); if (prev) next.set(id, { ...prev, stale: true, error: errMsg(c) }); else errors.push(errMsg(c)); }
+          const group = headerQuotaGroup(item, selectedModels, nowFn());
+          if (group) { nextMagpie.push(group); rawMagpie.set(group.id, item); }
+        } catch {}
+      } else if (dropdown.includes(item.providerId)) {
+        try {
+          const group = headerQuotaGroup(item, selectedModels, nowFn());
+          if (group) nextBuiltins.set(item.providerId, group);
+        } catch {}
+      }
+    }
+    const groups = orderGroups([
+      ...QUOTA_PROVIDERS.flatMap(({ id, name }) => { const g = nextBuiltins.get(id); return g ? [{ ...g, name }] : []; }),
+      ...nextMagpie,
+    ]);
+    publish({
+      ...snapshot, loaded: true, groups,
+      displayMode: preferences.usageDisplayMode === 'remaining' ? 'remaining' : 'usage',
+      timeFormat: preferences.timeFormatPreference === '12h' || preferences.timeFormatPreference === '24h' ? preferences.timeFormatPreference : 'auto',
+      ...(refreshingMagpie.size ? { refreshingKeys: refreshingKeys() } : {}),
+    });
+  }
+
+  let unsubscribeCache: (() => void) | undefined;
+  if (options.cache) {
+    const seeded = options.cache.read();
+    if (seeded && (seeded.results.length > 0 || seeded.preferences) && options.current()) applySharedSnapshot(seeded);
+    unsubscribeCache = options.cache.subscribe(next => {
+      if (!alive || !options.current() || writingCache) return;
+      if (next.results.length > 0 || next.preferences) applySharedSnapshot(next);
+    });
+    if (!snapshot.loaded && options.cache.load) {
+      void options.cache.load().then(() => {
+        if (!alive || !options.current() || snapshot.loaded) return;
+        const loaded = options.cache?.read();
+        if (loaded && (loaded.results.length > 0 || loaded.preferences)) applySharedSnapshot(loaded);
       });
     }
-    if (magpie.status === 'fulfilled' && Array.isArray(record(magpie.value).sources)) {
-      const body = record(magpie.value), sources = body.sources as unknown[], reported = new Set<string>();
-      let incomplete = body.incomplete === true;
-      if (incomplete) errors.push('Magpie discovery is incomplete');
-      if (sources.length > 32) { incomplete = true; errors.push('Quota source limit exceeded'); }
-      for (const raw of sources.slice(0, 32)) {
-        const src = record(raw), sourceId = text(src.id);
-        if (!sourceId || !Array.isArray(src.results)) { incomplete = true; errors.push('Invalid Magpie quota source'); continue; }
-        reported.add(sourceId);
-        const failed = !!src.error && src.clearPrevious !== true && src.results.length === 0, staged: HeaderQuotaGroup[] = [], srcErrs: string[] = [];
-        if (src.results.length > 200) srcErrs.push('Quota provider limit exceeded');
-        for (const res of src.results.slice(0, 200)) {
-          try {
-            const item = record(res);
-            if (!isValidMagpieResult(item, sourceId)) throw new Error('Invalid Magpie quota identity');
-            if (hidden.includes(item.providerId)) continue;
-            const group = headerQuotaGroup(item, record(preferences.usageSelectedModels), options.now?.());
-            if (group) { staged.push(group); try { rawMagpie.set(group.id, usageResultFrom(item)); } catch {} }
-          } catch (c) { srcErrs.push(errMsg(c)); }
-        }
-        if (failed || srcErrs.length) markStale(next, g => g.sourceId === sourceId, text(src.error) || srcErrs[0]);
-        else for (const [id, g] of next) if (g.sourceId === sourceId) { next.delete(id); rawMagpie.delete(id); }
-        if (text(src.error)) errors.push(text(src.error));
-        errors.push(...srcErrs); for (const g of staged) next.set(g.id, g);
-      }
-      if (incomplete) markStale(next, g => !!g.sourceId && !reported.has(g.sourceId), 'Magpie discovery is incomplete');
-      else for (const [id, g] of next) if (g.sourceId && !reported.has(g.sourceId)) { next.delete(id); rawMagpie.delete(id); }
-    } else {
-      errors.push(magpie.status === 'rejected' ? errMsg(magpie.reason) : 'Invalid Magpie quota response');
-      markStale(next, g => !!g.sourceId);
+  }
+
+  const refresh = (force = false) => {
+    if (!alive || !options.current()) return Promise.resolve();
+    if (!force && options.cache?.isFresh(staleTime, nowFn())) {
+      const latest = options.cache.read();
+      if (latest && (latest.results.length > 0 || latest.preferences)) applySharedSnapshot(latest);
+      return Promise.resolve();
     }
-    for (const [id, g] of next) if (hidden.includes(id) || (options.remote && !g.sourceId && !dropdown.includes(id))) next.delete(id);
-    if (!valid()) return false;
-    const groups = orderGroups([...QUOTA_PROVIDERS.flatMap(({ id, name }) => { const g = next.get(id); return g && dropdown.includes(id) ? [{ ...g, name }] : []; }), ...[...next.values()].filter(g => g.sourceId)]);
-    publish({ loading: false, loaded: true, groups, errors, itemError: null, displayMode: preferences.usageDisplayMode === 'remaining' ? 'remaining' : 'usage', timeFormat: preferences.timeFormatPreference === '12h' || preferences.timeFormatPreference === '24h' ? preferences.timeFormatPreference : 'auto', ...(refreshingMagpie.size ? { refreshingKeys: refreshingKeys() } : {}) });
-    return errors.length === 0 && !groups.some(g => g.error || g.rows.some(r => r.accountError));
-  }, force);
+    return swr.load(async current => {
+      const valid = () => current() && alive && options.current();
+      publish({ ...snapshot, loading: true });
+      // Remote project hosts expose configured providers through individual quota results.
+      const [settings, configured, magpie] = await Promise.allSettled([options.read('/api/config/settings'), options.remote ? undefined : options.read('/api/quota/providers'), options.read(`/api/quota/magpie?directory=${encodeURIComponent(options.directory)}${force && !options.remote ? '&refresh=1' : ''}`)]);
+      if (!valid()) return false;
+      const errors: string[] = [];
+      if (settings.status === 'fulfilled') preferences = quotaPreferences(settings.value); else errors.push(errMsg(settings.reason));
+      const dropdown = Array.isArray(preferences.usageDropdownProviders) ? preferences.usageDropdownProviders.filter(v => typeof v === 'string') : [...knownProviders.keys()];
+      const hidden = Array.isArray(preferences.magpieHiddenProviders) ? preferences.magpieHiddenProviders : [], next = new Map(snapshot.groups.map(g => [g.id, g]));
+      let ids: string[] = [], removeBuiltinIds: string[] = [];
+      if (options.remote) {
+        if (settings.status === 'fulfilled') ids = [...knownProviders.keys()].filter(id => dropdown.includes(id)).slice(0, 32);
+        else markStale(next, g => !g.sourceId);
+      } else if (configured.status === 'fulfilled' && Array.isArray(record(configured.value).providers)) {
+        const cfg = record(configured.value).providers as unknown[];
+        ids = [...knownProviders.keys()].filter(id => cfg.includes(id) && dropdown.includes(id)).slice(0, 32);
+        removeBuiltinIds = [...knownProviders.keys()].filter(id => !cfg.includes(id));
+        for (const [id, g] of next) if (!g.sourceId && !ids.includes(id)) next.delete(id);
+      } else {
+        const err = configured.status === 'rejected' ? errMsg(configured.reason) : 'Invalid quota providers'; errors.push(err);
+        markStale(next, g => !g.sourceId, err);
+      }
+      const fetchedBuiltins: ProviderResult[] = [];
+      // Bounded four-wide provider reads; dynamic Magpie providers use one Host aggregate.
+      for (let start = 0; start < ids.length; start += 4) {
+        const batch = ids.slice(start, start + 4), results = await Promise.allSettled(batch.map(id => options.read(`/api/quota/${encodeURIComponent(id)}`)));
+        if (!valid()) return false;
+        results.forEach((res, idx) => {
+          const id = batch[idx];
+          try {
+            if (res.status === 'rejected') throw res.reason;
+            const body = record(res.value);
+            if (body.providerId !== id) throw new Error('Invalid quota provider identity');
+            if (body.ok === false && body.configured === false && text(body.error)) throw new Error(text(body.error));
+            const group = headerQuotaGroup(res.value, record(preferences.usageSelectedModels), nowFn());
+            if (group?.error && !group.rows.length) throw new Error(group.error);
+            if (group) next.set(id, group); else next.delete(id);
+            try { fetchedBuiltins.push(usageResultFrom(res.value, id)); } catch {}
+          } catch (c) { const prev = next.get(id); if (prev) next.set(id, { ...prev, stale: true, error: errMsg(c) }); else errors.push(errMsg(c)); }
+        });
+      }
+      const fetchedMagpie: ProviderResult[] = [], replacedMagpieSources: string[] = [];
+      let magpieSucceeded = false, replaceAllMagpie = false;
+      if (magpie.status === 'fulfilled' && Array.isArray(record(magpie.value).sources)) {
+        magpieSucceeded = true;
+        const body = record(magpie.value), sources = body.sources as unknown[], reported = new Set<string>();
+        let incomplete = body.incomplete === true, anySourceFailed = false;
+        if (incomplete) errors.push('Magpie discovery is incomplete');
+        if (sources.length > 32) { incomplete = true; errors.push('Quota source limit exceeded'); }
+        for (const raw of sources.slice(0, 32)) {
+          const src = record(raw), sourceId = text(src.id);
+          if (!sourceId || !Array.isArray(src.results)) { incomplete = true; errors.push('Invalid Magpie quota source'); continue; }
+          reported.add(sourceId);
+          const failed = !!src.error && src.clearPrevious !== true && src.results.length === 0, staged: HeaderQuotaGroup[] = [], stagedRaw: Array<[string, ProviderResult]> = [], srcErrs: string[] = [];
+          const srcRaw: ProviderResult[] = [];
+          if (src.results.length > 200) srcErrs.push('Quota provider limit exceeded');
+          for (const res of src.results.slice(0, 200)) {
+            try {
+              const item = record(res);
+              if (!isValidMagpieResult(item, sourceId)) throw new Error('Invalid Magpie quota identity');
+              let parsedItem: ProviderResult | undefined;
+              try { parsedItem = usageResultFrom(item); srcRaw.push(parsedItem); } catch {}
+              if (hidden.includes(item.providerId)) continue;
+              const group = headerQuotaGroup(item, record(preferences.usageSelectedModels), nowFn());
+              if (group) { staged.push(group); if (parsedItem) stagedRaw.push([group.id, parsedItem]); }
+            } catch (c) { srcErrs.push(errMsg(c)); }
+          }
+          if (failed || srcErrs.length) { anySourceFailed = true; markStale(next, g => g.sourceId === sourceId, text(src.error) || srcErrs[0]); }
+          else {
+            replacedMagpieSources.push(sourceId);
+            for (const [id, g] of next) if (g.sourceId === sourceId) { next.delete(id); rawMagpie.delete(id); }
+          }
+          fetchedMagpie.push(...srcRaw);
+          if (text(src.error)) errors.push(text(src.error));
+          errors.push(...srcErrs);
+          for (const g of staged) next.set(g.id, g);
+          for (const [id, rawItem] of stagedRaw) rawMagpie.set(id, rawItem);
+        }
+        replaceAllMagpie = !incomplete && !anySourceFailed;
+        if (incomplete) markStale(next, g => !!g.sourceId && !reported.has(g.sourceId), 'Magpie discovery is incomplete');
+        else for (const [id, g] of next) if (g.sourceId && !reported.has(g.sourceId)) { next.delete(id); rawMagpie.delete(id); }
+      } else {
+        errors.push(magpie.status === 'rejected' ? errMsg(magpie.reason) : 'Invalid Magpie quota response');
+        markStale(next, g => !!g.sourceId);
+      }
+      for (const [id, g] of next) if (hidden.includes(id) || (options.remote && !g.sourceId && !dropdown.includes(id))) next.delete(id);
+      if (!valid()) return false;
+      const groups = orderGroups([...QUOTA_PROVIDERS.flatMap(({ id, name }) => { const g = next.get(id); return g && dropdown.includes(id) ? [{ ...g, name }] : []; }), ...[...next.values()].filter(g => g.sourceId)]);
+      publish({ loading: false, loaded: true, groups, errors, itemError: null, displayMode: preferences.usageDisplayMode === 'remaining' ? 'remaining' : 'usage', timeFormat: preferences.timeFormatPreference === '12h' || preferences.timeFormatPreference === '24h' ? preferences.timeFormatPreference : 'auto', ...(refreshingMagpie.size ? { refreshingKeys: refreshingKeys() } : {}) });
+      const allOk = errors.length === 0 && !groups.some(g => g.error || g.rows.some(r => r.accountError));
+      if (options.cache && (settings.status === 'fulfilled' || fetchedBuiltins.length > 0 || removeBuiltinIds.length > 0 || magpieSucceeded)) {
+        writingCache = true;
+        try {
+          options.cache.merge({
+            ...(fetchedBuiltins.length ? { builtins: fetchedBuiltins } : {}),
+            ...(removeBuiltinIds.length ? { removeBuiltinIds } : {}),
+            ...(magpieSucceeded ? { magpie: { replaceAll: replaceAllMagpie, replaceSourceIds: replacedMagpieSources, results: fetchedMagpie } } : {}),
+            ...(settings.status === 'fulfilled' ? { preferences: toSharedPreferences(preferences) } : {}),
+          }, { confirmed: allOk, now: nowFn() });
+        } finally { writingCache = false; }
+      }
+      return allOk;
+    }, force);
+  };
 
   function refreshMagpieItem(refreshKey: string): Promise<boolean> {
     if (!alive || !options.current() || !options.write) return Promise.resolve(false);
@@ -165,8 +270,13 @@ export function createHeaderQuotas(options: { directory: string; remote?: boolea
           if (!isValidMagpieResult(parsed, target.sourceId)) throw new Error('Invalid Magpie quota refresh response');
           const merged = mergeMagpieRefreshResult([...rawMagpie.values()], parsed, target).find(i => i.providerId === parsed.providerId) ?? parsed;
           rawMagpie.set(merged.providerId, merged);
-          const updated = headerQuotaGroup(merged, record(preferences.usageSelectedModels), options.now?.());
+          const updated = headerQuotaGroup(merged, record(preferences.usageSelectedModels), nowFn());
           if (updated) publish({ ...snapshot, groups: snapshot.groups.some(g => g.id === updated.id) ? snapshot.groups.map(g => g.id === updated.id ? updated : g) : orderGroups([...snapshot.groups, updated]), itemError: null, refreshingKeys: refreshingKeys() });
+          if (options.cache) {
+            writingCache = true;
+            try { options.cache.merge({ magpie: { results: [merged] } }, { confirmed: false, now: nowFn() }); }
+            finally { writingCache = false; }
+          }
         }
         return true;
       } catch (c) { if (alive && options.current()) publish({ ...snapshot, itemError: errMsg(c), refreshingKeys: refreshingKeys() }); return false; }
@@ -174,7 +284,7 @@ export function createHeaderQuotas(options: { directory: string; remote?: boolea
     })();
     refreshingMagpie.set(refreshKey, { targetKey, flight }); publish({ ...snapshot, itemError: null, refreshingKeys: refreshingKeys() }); return flight;
   }
-  return { refresh, refreshMagpieItem, dispose: () => { alive = false; swr.suspend(); preferences = {}; rawMagpie.clear(); refreshingMagpie.clear(); snapshot = emptySnapshot(); } };
+  return { refresh, refreshMagpieItem, dispose: () => { alive = false; unsubscribeCache?.(); unsubscribeCache = undefined; swr.suspend(); preferences = {}; rawMagpie.clear(); refreshingMagpie.clear(); snapshot = emptySnapshot(); } };
 }
 
 export const headerQuotaValue = (row: HeaderQuotaRow, mode: 'usage' | 'remaining') => { const v = mode === 'remaining' ? row.window.remainingPercent : row.window.usedPercent; return row.window.valueLabel ?? (v === null ? '—' : `${Math.round(v)}%`); };

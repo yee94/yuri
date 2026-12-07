@@ -11,8 +11,8 @@ function Fixture() {
   const files = signal<Attachment[]>([]);
   const keyboard = createNativeReferenceKeyboard({ active: () => true, scope: () => ({ host: 'fixture', draft: 'delete', directory: '/work' }),
     text: () => doc().text, references: () => doc().references, insert: () => false,
-    editAttachmentCitations(next) {
-      const change = reconcileAttachmentCitations(doc(), next, files());
+    editAttachmentCitations(next, opts) {
+      const change = reconcileAttachmentCitations(doc(), next, files(), opts);
       if (change) files.set(change.files);
       return change;
     } });

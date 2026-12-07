@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, safeArea, Scroll, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet as Sheet } from './native-sheet';
 import { NativeToast } from './error-notice';
 import { extractGitChangedFiles, summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
@@ -24,7 +25,7 @@ type WorkspaceOwners = ReturnType<typeof createWorkspaceChangesOwners>;
 type ChangesSheetProps = { source: ChangesSource; open: boolean; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number, directory?: string) => void; owner?: Owner; workspace?: WorkspaceOwners; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
 type ComposerChangesProps = { directory: string; workspaceDirectories?: readonly string[]; active: boolean; expanded?: boolean; onExpandedChange?: (open: boolean) => void; /** Legacy navigation callback is intentionally not used for diff opening. */ onOpenFile?: (path: string, staged: boolean) => void; onOpenPreview?: ChangesSheetProps['onOpenPreview']; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
 /** Web single-file diff actions are icon-only ghost buttons, not labeled chips. */
-const diffAction = 'size-11 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
+const diffAction = () => navigationIconActionClass('sheet');
 const dataImagePattern = /^data:image\/[a-z0-9.+-]+;base64,/i;
 let wrapPreferenceSave = Promise.resolve();
 /** Session override of the canonical preference, matching Web diffFileLayout. Not persisted, and not part of the diff identity. */
@@ -70,10 +71,10 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     <View class="gap-1">
       <Sheet testID="composer-changed-files" open={expanded() && !ui.pendingFile()} detents={[.5, 1]} closeOnSwipe onOpenChange={e => { if (!e.open && !ui.pendingFile()) setExpanded(false); }} onClose={summaryDismissed} popupClass="bg-background">
         <View class="flex-1" style={{ paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
-          <View testID="composer-changes-summary" class="min-h-12 shrink-0 flex-row items-center gap-2 px-4">
+          <View testID="composer-changes-summary" class="min-h-14 shrink-0 flex-row items-center gap-2 px-4">
             <Text class="min-w-0 shrink text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{fileCount()}</Text>
             <ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} /><View class="flex-1" />
-            <Button testID="composer-changes-close" class={diffAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => setExpanded(false)}><Icon name="close" size={20} /></Button>
+            <Button testID="composer-changes-close" class={diffAction()} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => setExpanded(false)}><Icon name="close" size={18} /></Button>
           </View>
           <Each of={failed()} key={([d]) => d}>{item => {
             const [d, o] = item(), label = labels ? labels.get(d) ?? d : '';
@@ -147,14 +148,14 @@ function NativeChangesHeader(props: { owner: Owner; repoLabel?: string; onClose:
   const { reader, state } = props.owner, isList = () => !state().path && reader.source.kind === 'workspace';
   const scope = () => reader.source.kind === 'turn' ? t('diffView.scope.lastTurn') : state().path && state().staged ? t('diffView.scope.staged') : t('chat.pendingChanges.changedInWorkspace');
   const subtitle = () => { if (isList()) return props.repoLabel || ''; const p = state().path, dir = p.slice(0, Math.max(0, p.lastIndexOf('/'))), ctx = props.repoLabel && dir ? `${props.repoLabel}/${dir}` : props.repoLabel || dir; return ctx ? `${ctx} · ${scope()}` : scope(); };
-  return <View testID="changes-header" class={`min-h-12 shrink-0 flex-row items-center ${state().path ? 'px-2' : 'pl-4 pr-2'}`}>
-    <If when={!!state().path}><Button testID="changes-back" class={diffAction} accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={20} /></Button></If>
-    <View class={`flex-1 min-w-0 ${state().path ? 'px-1' : 'pr-2'}`}>
+  return <View testID="changes-header" class="min-h-14 shrink-0 flex-row items-center gap-2 px-4">
+    <If when={!!state().path}><Button testID="changes-back" class={diffAction()} accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={18} /></Button></If>
+    <View class="flex-1 min-w-0">
       <Text class={`${isList() ? 'text-base' : 'text-sm'} font-semibold text-foreground`} style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{state().path.split('/').pop() || t('mobile.nav.changes')}</Text>
       <If when={!!subtitle()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{subtitle()}</Text></If>
     </View>
     {props.actions}
-    <Button testID="changes-close" class={diffAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} opacity={0.7} /></Button>
+    <Button testID="changes-close" class={diffAction()} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} /></Button>
   </View>;
 }
 
@@ -192,10 +193,10 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   const first = computed(() => nativeChangeLocation(diffUi.hunks()));
   effect(() => { state().diff; untracked(() => setDiffUi({ viewError: '', ready: false, hunks: [] })); });
   const toggleLayout = () => { if (reader.current() && textDiff()) { diffLayoutOverride = layout() === 'split' ? 'unified' : 'split'; setDiffUi('layoutChoice', diffLayoutOverride); } };
-  const actions = <View testID="changes-diff-actions" class="flex-row shrink-0 items-center">
-    <If when={!!props.onOpenPreview}><Button testID="changes-open-preview" class={diffAction} accessibilityLabel={t('diffView.actions.openFilePreview')} onPress={() => { chatPressFeedback(); props.onOpenPreview?.(state().path); }}><Icon name="eye" size={18} /></Button></If>
-    <If when={textDiff()}><Button testID="changes-wrap" class={diffAction} selected={diffUi.wrap()} accessibilityLabel={t(diffUi.wrap() ? 'diffView.actions.disableLineWrap' : 'diffView.actions.enableLineWrap')} onPress={toggleWrap}><Icon name="text-wrap" size={18} opacity={diffUi.wrap() ? 1 : 0.6} /></Button></If>
-    <If when={textDiff()}><Button testID="changes-layout" class={diffAction} accessibilityLabel={t(layout() === 'split' ? 'settings.yuri.visual.option.diffLayout.inline.label' : 'settings.yuri.visual.option.diffLayout.sideBySide.label')} onPress={toggleLayout}><Icon name={layout() === 'split' ? 'align-justify' : 'layout-column'} size={18} /></Button></If>
+  const actions = <View testID="changes-diff-actions" class="flex-row shrink-0 items-center gap-2">
+    <If when={!!props.onOpenPreview}><Button testID="changes-open-preview" class={diffAction()} accessibilityLabel={t('diffView.actions.openFilePreview')} onPress={() => { chatPressFeedback(); props.onOpenPreview?.(state().path); }}><Icon name="eye" size={18} /></Button></If>
+    <If when={textDiff()}><Button testID="changes-wrap" class={diffAction()} selected={diffUi.wrap()} accessibilityLabel={t(diffUi.wrap() ? 'diffView.actions.disableLineWrap' : 'diffView.actions.enableLineWrap')} onPress={toggleWrap}><Icon name="text-wrap" size={18} opacity={diffUi.wrap() ? 1 : 0.6} /></Button></If>
+    <If when={textDiff()}><Button testID="changes-layout" class={diffAction()} accessibilityLabel={t(layout() === 'split' ? 'settings.yuri.visual.option.diffLayout.inline.label' : 'settings.yuri.visual.option.diffLayout.sideBySide.label')} onPress={toggleLayout}><Icon name={layout() === 'split' ? 'align-justify' : 'layout-column'} size={18} /></Button></If>
   </View>;
   const imageSides = () => [{ side: 'before', value: state().diff?.before }, { side: 'after', value: state().diff?.after }].filter(i => typeof i.value === 'string' && dataImagePattern.test(i.value));
   return <View class="flex-1">

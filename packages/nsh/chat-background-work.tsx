@@ -1,51 +1,28 @@
-import { colorScheme, computed, effect, lifecycle, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
+import { colorScheme, computed, effect, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
-import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { NativeAgentAvatar } from './chat-identity';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createQuery, createTimeout } from './kit';
-import { record, text, unwrap, type ChatTarget, type Message } from './model';
+import { createQuery } from './kit';
+import { record, text, unwrap, type ChatTarget } from './model';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet } from './native-sheet';
 import { sessionWork } from './state';
-import { nativeMessageEntry } from './transcript-body-model';
+import type { ChatBackgroundWork } from './chat-background-work-model';
 
-const workParts = new WeakMap<Message, { tasks: ReturnType<typeof projectTranscriptSubagents>; blockingShells: string[] }>();
-export function messageWork(message: Message) {
-  const cached = workParts.get(message); if (cached) return cached;
-  const { parts } = nativeMessageEntry(message);
-  const result = {
-    tasks: projectTranscriptSubagents({ messageOrder: [message.id], partsByMessageID: { [message.id]: parts } }),
-    blockingShells: parts.flatMap(p => p.type === 'tool' && p.tool === 'shell' && p.state.status === 'running' && text(record(p.state.metadata).shellID) ? [text(record(p.state.metadata).shellID)] : []),
-  };
-  workParts.set(message, result); return result;
-}
+export { createChatBackgroundWork, messageWork, type BackgroundWorkChild, type BackgroundWorkChildrenState, type ChatBackgroundWork } from './chat-background-work-model';
 
-function ShellLabel(props: { id: string; directory: string; command: string; active: boolean }) {
+export function NativeBackgroundShellLabel(props: { id: string; directory: string; command: string; active: boolean }) {
   const query = createQuery<string>({ key: () => (!props.command ? ['chat-bg-shell', props.directory, props.id] : null), active: () => props.active && !props.command, staleTime: Number.POSITIVE_INFINITY, queryFn: async ({ request }) => text(record(unwrap(await request(`/api/shell/${encodeURIComponent(props.id)}?location%5Bdirectory%5D=${encodeURIComponent(props.directory)}`))).command) });
   return <Text class="min-w-0 flex-1 font-mono text-foreground" style={{ fontSize: 13, numberOfLines: 1 }}>{props.command || query.data() || t('chat.workStatus.shell.untitled')}</Text>;
 }
 
-export function NativeChatBackgroundWork(props: { sessionID: string; directory: string; active: boolean; expanded: boolean; historyReady: boolean; messages: () => readonly Message[]; onOpenChat: (target: ChatTarget) => void }) {
-  const open = signal(false), settled = signal<ReadonlySet<string>>(new Set());
-  const candidates = computed(() => {
-    const { executing, identities, shells } = sessionWork();
-    if (!props.active || !props.historyReady || (!executing.size && !shells.length && ![...settled()].some(k => k.startsWith('agent:')))) return { agents: [], shells: [] };
-    const children = [...identities.values()].filter(r => r.parentID === props.sessionID), tasks: Array<ReturnType<typeof projectTranscriptSubagents>[number]> = [], blockingShells = new Set<string>();
-    for (const m of props.messages()) { const w = messageWork(m); tasks.push(...w.tasks); for (const id of w.blockingShells) blockingShells.add(id); }
-    return { agents: mergeWorkStatusSubagents(tasks, children.map(c => ({ ...c, busy: executing.has(c.id) })), executing), shells: shells.filter(s => s.sessionID === props.sessionID && !blockingShells.has(s.id)) };
-  });
-  const keys = computed(() => !props.active || lifecycle() !== 'active' ? '' : [...candidates().agents.filter(a => a.phase === 'working').map(a => `agent:${a.key}`), ...candidates().shells.map(s => `shell:${s.id}`)].join('\n'));
-  untracked(() => { const init = keys(); if (init) settled.set(new Set(init.split('\n'))); });
-  const addTimer = createTimeout(), removeTimer = createTimeout();
-  effect(() => {
-    const next = new Set(keys().split('\n').filter(Boolean)), prev = untracked(settled), appeared = [...next].filter(k => !prev.has(k)), left = [...prev].filter(k => !next.has(k));
-    if (appeared.length) addTimer.schedule(() => settled.set(new Set([...settled(), ...appeared])), 600); else addTimer.clear();
-    if (left.length) removeTimer.schedule(() => settled.set(new Set([...settled()].filter(k => next.has(k)))), 1500); else removeTimer.clear();
-  });
-  const agents = computed(() => candidates().agents.filter(a => settled().has(`agent:${a.key}`))), shells = computed(() => candidates().shells.filter(s => settled().has(`shell:${s.id}`)));
+export function NativeChatBackgroundWork(props: { directory: string; active: boolean; expanded: boolean; work: ChatBackgroundWork; onOpenChat: (target: ChatTarget) => void }) {
+  const open = signal(false);
+  const agents = props.work.settledAgents, shells = props.work.settledShells;
   const count = () => agents().length + shells().length, label = () => t('chat.sessionBackground.tasksRunning', { count: count() });
   effect(() => { if (!props.active || !props.expanded || !count()) untracked(() => open.set(false)); });
+  effect(() => { if (open() && props.active && props.expanded) void props.work.refreshChildren(); });
   const faces = computed(() => { const hasTerm = shells().length > 0, preview = agents().slice(0, hasTerm ? 3 : 4).map(a => ({ key: `agent:${a.key}`, seed: a.seed })); return hasTerm ? [...preview, { key: 'terminal', seed: undefined }] : preview; });
   const faceEdge = computed(() => { const dark = colorScheme() === 'dark', light = token(dark ? 'foreground' : 'background'), edge = token(dark ? 'background' : 'foreground'); return { borderRadius: 2, borderWidth: 0.75, borderColor: `color-mix(in srgb, ${edge} 25%, transparent)`, borderStartColor: `color-mix(in srgb, ${edge} 80%, transparent)`, borderTopColor: `color-mix(in srgb, ${light} 55%, transparent)`, borderBottomColor: `color-mix(in srgb, ${edge} 55%, transparent)` }; });
   const sheetHeight = () => Math.min(.65, Math.max(.24, (76 + 48 * count() + (agents().length && shells().length ? 52 : 26) + safeArea().bottom) / windowSize().height));
@@ -58,15 +35,15 @@ export function NativeChatBackgroundWork(props: { sessionID: string; directory: 
       </Button>
     </View>
     <NativeSheet testID="chat-background-work-sheet" open={open() && props.active && props.expanded} closeOnSwipe detents={[sheetHeight(), 1]} viewportDetents onOpenChange={e => open.set(e.open)} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
-      <View class="flex-row items-center justify-between px-4 pb-2"><Text class="text-sm font-medium text-foreground">{label()}</Text><Button class="size-9 items-center justify-center rounded-full active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => open.set(false)}><Icon name="close" size={18} /></Button></View>
+      <View class="min-h-14 flex-row items-center justify-between gap-2 px-4"><Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{label()}</Text><Button class={navigationIconActionClass('sheet')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => open.set(false)}><Icon name="close" size={18} /></Button></View>
       <Scroll class="flex-1" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>
         <If when={agents().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.subagents')}</Text>
-          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class="min-h-12 flex-row items-center gap-3 px-4 active:bg-accent" accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
+          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class="min-h-12 flex-row items-center gap-3 px-4 active:bg-accent" accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = props.work.childByID().get(id) ?? sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
         </If>
         <If when={shells().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.shells')}</Text>
-          <Each of={shells()} key={s => s.id}>{shell => <View testID={`background-shell-${shell().id}`} class="min-h-12 flex-row items-center gap-3 px-4"><View class="items-center justify-center rounded-sm bg-muted" style={{ width: 28, height: 28 }}><Icon name="terminal" size={16} /></View><ShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} /></View>}</Each>
+          <Each of={shells()} key={s => s.id}>{shell => <View testID={`background-shell-${shell().id}`} class="min-h-12 flex-row items-center gap-3 px-4"><View class="items-center justify-center rounded-sm bg-muted" style={{ width: 28, height: 28 }}><Icon name="terminal" size={16} /></View><NativeBackgroundShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} /></View>}</Each>
         </If>
       </Scroll>
     </NativeSheet>

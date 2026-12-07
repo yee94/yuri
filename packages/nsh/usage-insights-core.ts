@@ -3,7 +3,8 @@ import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/provid
 import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsGroupBy, UsageAnalyticsRange, UsageAnalyticsResponse, UsageAnalyticsSeriesItem } from '../ui/src/types/usageAnalytics';
 import { createLaneOwner, createQueryClient, createStore, createTimeout } from './kit';
 import type { SettingsRequest, SettingsRequestLane } from './settings-protocol';
-import { createSettingsUsage, magpieRefreshKey, resolveMagpieRefreshTarget, usageAccountRows, usageHeaderProviders, usageModelSelection, type MagpieRefreshTarget, type UsageState } from './settings-usage-core';
+import { createSettingsUsage, extractUsageQuotaPreferences, magpieRefreshKey, resolveMagpieRefreshTarget, usageAccountRows, usageHeaderProviders, usageModelSelection, type MagpieRefreshTarget, type UsageState } from './settings-usage-core';
+import type { SharedQuotaCache, UsageQuotaPreferences, UsageQuotaSnapshot } from './usage-insights-cache';
 
 const USD_TO_CNY_RATE = 7.25, ANALYTICS_STALE_MS = 60_000, USAGE_HERO_CACHE_TTL_MS = 60_000;
 const clampNum = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -23,12 +24,12 @@ export type UsageInsightsState = {
   analyticsError: boolean; usage: UsageState; quotaCards: QuotaCard[]; hasUnreadLowQuota: boolean;
 };
 export type UsageSeriesShare = { key: string; label: string; costUsd: number; share: number };
-type UsageQuotaPreferences = Partial<Pick<NonNullable<UsageState['settings']>, 'usageProviderOrder' | 'usageDropdownProviders' | 'magpieHiddenProviders' | 'usageSelectedModels'>>;
-export type UsageQuotaSnapshot = { results: ProviderResult[]; preferences: UsageQuotaPreferences | null };
+export type { UsageQuotaPreferences, UsageQuotaSnapshot };
 export type UsageHeroSummary = { identityKey: string; fetchedAt: number; hasAnalytics: boolean; costUsd: number; totalTokens: number };
 export interface UsageInsightsCache {
   readAnalytics(requestKey: string): UsageAnalyticsResponse | null; writeAnalytics(requestKey: string, analytics: UsageAnalyticsResponse): void;
   readQuota(): UsageQuotaSnapshot | null; writeQuota(snapshot: UsageQuotaSnapshot): void;
+  sharedQuota?: SharedQuotaCache;
 }
 export interface UsageInsightsDependencies {
   send: SettingsRequest; current: () => boolean; directory?: string; changed?: (next: UsageInsightsState) => void;
@@ -162,14 +163,20 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
   const { identityKey, cache } = deps;
   if (identityKey && currentReadQuota?.identityKey !== identityKey) currentReadQuota = { identityKey, providers: new Set() };
   const readProviders = identityKey && currentReadQuota ? currentReadQuota.providers : new Set<QuotaProviderId>();
-  const initialQuota = cache?.readQuota();
+  const initialQuota = cache?.sharedQuota?.read() ?? cache?.readQuota();
   let cachedQuotaPrefs = initialQuota?.preferences ?? null, displayedQuotaPrefs = cachedQuotaPrefs;
 
-  const usageOwner = createSettingsUsage({ send: deps.send, current: deps.current, directory: deps.directory, defaultsEnabled: false, displayClock: true, initialResults: initialQuota?.results, changed: updateUsage });
+  const usageOwner = createSettingsUsage({ send: deps.send, current: deps.current, directory: deps.directory, defaultsEnabled: false, displayClock: true, initialResults: initialQuota?.results, cache: cache?.sharedQuota, changed: updateUsage });
+  const unsubscribeQuota = cache?.sharedQuota?.subscribe((next) => {
+    if (disposed) return;
+    if (next.preferences && next.preferences !== cachedQuotaPrefs) cachedQuotaPrefs = next.preferences;
+    updateUsage(usageOwner.state());
+  });
   const initialKey = buildUsageAnalyticsRequestPath({ range: '7d', groupBy: 'provider', provider: null, model: null, project: null, tzOffsetMinutes: deps.tzOffsetMinutes });
+  const initialMode = cachedQuotaPrefs?.usageDisplayMode === 'usage' || cachedQuotaPrefs?.usageDisplayMode === 'remaining' ? cachedQuotaPrefs.usageDisplayMode : 'remaining';
   const [store, setStore] = createStore<UsageInsightsState>({
     segment: 'overview', range: '7d', groupBy: 'provider', provider: null, model: null, project: null,
-    currency: deps.defaultCurrency ?? 'USD', limitsFilter: 'all', limitsDisplayMode: 'remaining',
+    currency: deps.defaultCurrency ?? 'USD', limitsFilter: 'all', limitsDisplayMode: initialMode,
     analytics: cache?.readAnalytics(initialKey) ?? null, analyticsLoading: false, analyticsRefreshing: false, analyticsError: false,
     usage: usageOwner.state(), quotaCards: initialQuota ? orderQuotaCards(initialQuota.results, displayedQuotaPrefs) : [], hasUnreadLowQuota: false,
   });
@@ -207,11 +214,14 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     const cur = setStore.peek(), prefs = nextUsage.settings ?? cachedQuotaPrefs, cardsChanged = nextUsage.results !== cur.usage.results || prefs !== displayedQuotaPrefs;
     if (!cardsChanged && nextUsage === cur.usage) return;
     displayedQuotaPrefs = prefs;
-    if (cardsChanged && prefs && nextUsage.results.length > 0) cache?.writeQuota({ results: nextUsage.results, preferences: { usageProviderOrder: stringIds(prefs.usageProviderOrder), usageDropdownProviders: stringIds(prefs.usageDropdownProviders), magpieHiddenProviders: stringIds(prefs.magpieHiddenProviders), usageSelectedModels: prefs.usageSelectedModels } });
+    if (!cache?.sharedQuota && cardsChanged && prefs && nextUsage.results.length > 0) {
+      cache?.writeQuota({ results: nextUsage.results, preferences: extractUsageQuotaPreferences(prefs) });
+    }
     const quotaCards = cardsChanged ? orderQuotaCards(nextUsage.results, prefs) : cur.quotaCards;
     const hasUnreadLowQuota = cardsChanged || nextUsage.errors !== cur.usage.errors ? updateQuotaAlerts(nextUsage, quotaCards, cur.segment) : cur.hasUnreadLowQuota;
+    const prevMode = cur.usage.settings?.usageDisplayMode ?? null;
     const nextMode = nextUsage.settings?.usageDisplayMode;
-    publish({ usage: nextUsage, quotaCards, hasUnreadLowQuota, ...(nextMode !== cur.usage.settings?.usageDisplayMode && (nextMode === 'usage' || nextMode === 'remaining') ? { limitsDisplayMode: nextMode } : {}) });
+    publish({ usage: nextUsage, quotaCards, hasUnreadLowQuota, ...(nextMode !== prevMode && (nextMode === 'usage' || nextMode === 'remaining') ? { limitsDisplayMode: nextMode } : {}) });
   }
 
   function scheduleBackfillPoll() {
@@ -286,7 +296,7 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     setProject: (project: string | null) => updateFilter({ project: project || null }), resetFilters: () => updateFilter({ provider: null, model: null, project: null }),
     setCurrency: (currency: UsageAnalyticsCurrency) => setField('currency', currency), setLimitsFilter: (limitsFilter: UsageLimitsFilter) => setField('limitsFilter', limitsFilter),
     setLimitsDisplayMode: (mode: 'remaining' | 'usage') => setField('limitsDisplayMode', mode),
-    dispose() { disposed = true; active = false; backfill.clear(); analyticsClient.clear(); transport.dispose(); usageOwner.dispose(); },
+    dispose() { disposed = true; active = false; unsubscribeQuota?.(); backfill.clear(); analyticsClient.clear(); transport.dispose(); usageOwner.dispose(); },
   };
 }
 

@@ -148,3 +148,30 @@ test('known work recovers a lost completion without polling idle or expired Host
     expect(readActive).toHaveBeenCalledTimes(3);
   } finally { vi.useRealTimers(); }
 });
+
+test('session.updated with null parentID or empty title preserves child ancestry and catalog children sync into identities', async () => {
+  let state = emptySessionWork;
+  const owner = createSessionWork({ current: () => true, request: async () => ({ data: {} }), publish: next => { state = next; } });
+  owner.setCatalog([
+    { id: 'parent', title: 'Parent', directory: '/project' },
+    { id: 'catalog_child', title: 'Catalog Child', directory: '/project', parentID: 'parent' },
+  ]);
+  await flush();
+  expect(state.identities.get('catalog_child')).toEqual({ id: 'catalog_child', title: 'Catalog Child', directory: '/project', parentID: 'parent' });
+
+  owner.event({ key: 'global', type: 'session.created', directory: '/project', body: { info: { id: 'live_child', parentID: 'parent', title: 'Initial Title', directory: '/project' } } });
+  owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'live_child' } });
+  await flush();
+  expect(state.identities.get('live_child')?.parentID).toBe('parent');
+  expect(state.running.has('parent')).toBe(true);
+
+  // Sparse update without parentID/title (or null parentID) must never erase parent ancestry.
+  owner.event({ key: 'global', type: 'session.updated', directory: '/project', body: { info: { id: 'live_child', parentID: null, title: '', directory: '/project' } } });
+  await flush();
+  expect(state.identities.get('live_child')).toEqual({ id: 'live_child', title: 'Initial Title', directory: '/project', parentID: 'parent' });
+  expect(state.running.has('parent')).toBe(true);
+
+  owner.event({ key: 'global', type: 'session.updated', directory: '/project', body: { info: { id: 'live_child', parentID: null, title: 'Renamed Title', directory: '/project' } } });
+  await flush();
+  expect(state.identities.get('live_child')).toEqual({ id: 'live_child', title: 'Renamed Title', directory: '/project', parentID: 'parent' });
+});

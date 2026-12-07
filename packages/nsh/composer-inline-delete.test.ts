@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { editNativeReferences, insertNativeReference, normalizeNativeReferenceDeletion, type ReferenceDocument, type ReferenceKind } from './composer-references';
+import { insertAttachmentCitations, reconcileAttachmentCitations } from './composer-attachments';
+import type { Attachment } from './model';
 
 const kinds: ReferenceKind[] = ['skill', 'file', 'directory', 'agent', 'session'];
 const document = (kind: ReferenceKind, label = 'review'): ReferenceDocument => {
@@ -46,5 +48,21 @@ describe('native input atomic chip deletion', () => {
     const refs = new Proxy(value.references, { get(target, key, receiver) { if (key === Symbol.iterator) reads++; return Reflect.get(target, key, receiver); } });
     for (let index = 0; index < 50; index++) expect(normalizeNativeReferenceDeletion({ text: value.text, references: refs }, value.text + String(index))).toBeNull();
     expect(reads).toBe(0);
+  });
+  it('clears all cited attachments on select-all clear including while IME composing without rewriting text', () => {
+    const picked = insertAttachmentCitations({ text: '', references: [] }, [], [
+      { uri: 'file:///fixture/IMG_2868.png', name: 'IMG_2868.png', mime: 'image/png' },
+      { uri: 'file:///fixture/IMG_2869.png', name: 'IMG_2869.png', mime: 'image/png' },
+    ] as Attachment[]);
+    const doc = { ...picked.document, text: picked.document.text + '多行内容' };
+    const normalClear = reconcileAttachmentCitations(doc, '', picked.files);
+    expect(normalClear).toMatchObject({ text: '', caret: 0, files: [] });
+    const composingClear = reconcileAttachmentCitations(doc, '', picked.files, { expandDeletion: false });
+    expect(composingClear).toMatchObject({ text: '', files: [] });
+    // Partial deletion during composing keeps literal text (no expansion) while detaching the broken citation.
+    const broken = doc.text.replace('IMG_2869.png]', 'IMG_2869.png');
+    const composingPartial = reconcileAttachmentCitations(doc, broken, picked.files, { expandDeletion: false });
+    expect(composingPartial?.text).toBe(broken);
+    expect(composingPartial?.files.map(f => f.name)).toEqual(['IMG_2868.png']);
   });
 });

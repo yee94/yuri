@@ -35,8 +35,16 @@ export function removeAttachmentCitation(document: ReferenceDocument, name: stri
   }
   return next;
 }
-export function reconcileAttachmentCitations(document: ReferenceDocument, next: string, files: Attachment[]) {
-  const edit = files.length && document.text.includes('[') ? reconcileComposerAttachmentTextDeletion(document.text, next, files.map(f => f.name)) : null;
+export function reconcileAttachmentCitations(document: ReferenceDocument, next: string, files: Attachment[], options?: { expandDeletion?: boolean }) {
+  if (!files.length || !document.text.includes('[')) return null;
+  const names = files.map(f => f.name);
+  if (options?.expandDeletion === false) {
+    const removedFilenames = collectDetachedAttachmentFilenames(names, document.text, next);
+    if (!removedFilenames.length) return null;
+    const removed = new Set(removedFilenames.map(filenameKey));
+    return { text: next, caret: next.length, removedFilenames, files: files.filter(f => !removed.has(filenameKey(f.name))) };
+  }
+  const edit = reconcileComposerAttachmentTextDeletion(document.text, next, names);
   if (!edit) return null;
   const removed = new Set(edit.removedFilenames.map(filenameKey));
   return { ...edit, files: files.filter(f => !removed.has(filenameKey(f.name))) };
