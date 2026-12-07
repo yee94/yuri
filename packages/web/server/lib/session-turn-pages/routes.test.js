@@ -1320,6 +1320,50 @@ describe('registerSessionTurnPageRoutes — real OpenCode.make + fake HTTP', () 
     expect(JSON.stringify(stripped.body)).not.toContain('PATCH_BODY_SHOULD_NOT_LEAVE');
   });
 
+  it('Changes L3 maps session.diff InvalidRequestError to 400 invalid_message, not upstream 502', async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      const target = new URL(String(url));
+      if (target.pathname === '/api/session/ses_1/diff' && target.searchParams.get('from') === 'msg_assistant') {
+        return jsonResponse(400, {
+          _tag: 'InvalidRequestError',
+          message: 'Message msg_assistant is not a user message',
+          field: 'from',
+        });
+      }
+      return jsonResponse(500, { _tag: 'UnknownError', message: 'unexpected' });
+    });
+    const { makeOpenCodeV2Client: realMake } = await vi.importActual('../opencode/v2-client.js');
+    makeOpenCodeV2Client.mockImplementation(({ baseUrl, authHeaders }) =>
+      realMake({ baseUrl, authHeaders, fetchImpl }));
+
+    const { app, route } = registry();
+    registerSessionTurnPageRoutes(app, {
+      sessionTurnPageService: { loadPage: vi.fn() },
+      buildOpenCodeUrl: () => 'http://open.code/',
+      getOpenCodeAuthHeaders: () => ({}),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+
+    const invalid = response();
+    await route('GET', CHANGES_ROUTE)({
+      params: { sessionID: 'ses_1' },
+      query: { messageID: 'msg_assistant', file: 'notes.md' },
+      headers: {},
+    }, invalid);
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body.code).toBe('invalid_message');
+    expect(JSON.stringify(invalid.body)).not.toContain('not a user message');
+
+    const failed = response();
+    await route('GET', CHANGES_ROUTE)({
+      params: { sessionID: 'ses_1' },
+      query: { messageID: 'msg_user', file: 'notes.md' },
+      headers: {},
+    }, failed);
+    expect(failed.statusCode).toBe(502);
+    expect(failed.body.error).toBe('upstream');
+  });
+
   it('preserves abort from real client transport instead of 502', async () => {
     const fetchImpl = vi.fn(async () => {
       const error = new Error('The operation was aborted');

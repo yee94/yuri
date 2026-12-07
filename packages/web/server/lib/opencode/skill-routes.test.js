@@ -112,4 +112,26 @@ describe('skill summary route', () => {
     expect(JSON.stringify(response.body)).not.toContain('sentinel');
     expect(response.body).toEqual({ error: 'Failed to list skills' });
   });
+
+  it('falls back to global skills when a deleted worktree directory is not found', async () => {
+    const discoverSkills = vi.fn(() => [{ name: 'global-skill', path: '/skills/global/SKILL.md', scope: 'user', source: 'opencode' }]);
+    const app = express();
+    registerSkillRoutes(app, {
+      fs: await import('node:fs'),
+      path: await import('node:path'),
+      os: await import('node:os'),
+      resolveProjectDirectory: async () => ({ directory: null, error: 'Directory not found' }),
+      resolveOptionalProjectDirectory: async () => ({ directory: null, error: 'Directory not found' }),
+      buildOpenCodeUrl: () => 'http://opencode-upstream:4096/',
+      getOpenCodeAuthHeaders: () => ({}),
+      getOpenCodePort: () => null,
+      SKILL_SCOPE: { PROJECT: 'project', USER: 'user' },
+      discoverSkills,
+      mergeDiscoveredSkills: (primary, secondary) => [...primary, ...secondary],
+    });
+
+    const response = await request(app).get('/api/config/skills?summary=true&directory=%2Fdeleted%2Fworktree').expect(200);
+    expect(discoverSkills).toHaveBeenCalledWith(null);
+    expect(response.body.skills.map(skill => skill.name)).toEqual(['global-skill']);
+  });
 });

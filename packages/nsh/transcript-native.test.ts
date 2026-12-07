@@ -78,14 +78,14 @@ test('transcript fixture authorizes the exact historical TPS through the real ro
   const { host, sync, snapshot, error } = appearanceFixture();
   const history = messagesFrom(host.call('runtime.request', { path: '/api/session/ses_1/message?', method: 'GET' }).body, false).messages;
   const footer = nativeTurnPresentation(history).get('history-final-answer')!;
-  expect(footer).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s' });
+  expect(footer).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s', startedAt: 1000 });
   expect(nativeAssistantTps(footer.tps, snapshot()?.showAssistantTps)).toBeUndefined();
   await sync.refresh();
   expect(nativeAssistantTps(footer.tps, snapshot()?.showAssistantTps), error()).toBe('7.5 tok/s');
   expect(error()).toBe('');
   expect(snapshot()).toMatchObject({ mode: 'system', themeIDs: { light: 'jetbrains-light', dark: 'jetbrains-dark' },
     fontSize: 100, timeFormatPreference: 'auto', chatRenderMode: 'sorted', activityRenderMode: 'collapsed',
-    showReasoningTraces: true, collapsibleUserMessages: true, sessionGoalEnabled: true,
+    collapsibleUserMessages: true, sessionGoalEnabled: true,
     showAssistantTps: true, collapsibleThinkingBlocks: true, followUpBehavior: 'queue',
     uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'JetBrains Mono', dark: 'JetBrains Mono' }, unsupportedFonts: [],
   });
@@ -104,7 +104,7 @@ test.each([false, true])('transcript fixture keeps TPS=%s authority and historic
     expect(session).toMatchObject({ model: { id: 'current-other', providerID: 'fixture', variant: 'low' }, agent: 'plan' });
     expect(nativeTurnHeaderMessage(row, { active: true, composer: { providerId: 'fixture', modelId: 'current-other' }, agent: 'plan' }))
       .toMatchObject({ modelID: 'gpt-6.1-sol', providerID: 'fixture', variant: 'high', agent: 'build' });
-    expect(nativeTurnPresentation(history).get('history-final-answer')).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s' });
+    expect(nativeTurnPresentation(history).get('history-final-answer')).toEqual({ header: false, footer: true, tps: '7.5 tok/s', duration: '4.3s', startedAt: 1000 });
     expect(JSON.stringify(history)).toBe(original);
     expect(messagesFrom(h.host.call('runtime.request', { path: historyPath, method: 'GET' }).body, false).messages).toEqual(history);
   };
@@ -179,7 +179,7 @@ test('production transcript uses forward reading order with initialScrollAtEnd a
   expect(page).toContain('loadOlder: automatic => chat.loadOlder(automatic),');
   expect(scrollSource).toContain('await deps.loadOlder(automatic);');
   const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
-  expect(send).toContain('if (!isAssistant && deps.chromeState().dock > 0) deps.resumeLatest();');
+  expect(send).toContain('if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
   expect(send).not.toMatch(/scrollToIndex\(/);
   expect(list).not.toContain('NativeHistoryLoading');
   // Only an admitted edge request paints the fixed indicator.
@@ -211,6 +211,21 @@ test('production transcript keeps redo outside the removed history and preserves
     'await app.waitUntil(() => app.value("id:composer") === "Editable historical input");',
     'expect(app.texts()).toContain("upload.txt");',
   ]);
+}, 75_000);
+
+test.each(['macos', 'android'])('production session keeps the transcript readable during parallel OpenCode failures (%s)', platform => {
+  const entry = path.join(temporary, 'unavailable-host-entry.js');
+  const host = path.join(temporary, 'unavailable-host.js');
+  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = () => createTranscriptHost({ openCodeUnavailable: true });\n`);
+  const result = spawnSync('bun', ['build', entry, '--target=browser', '--outfile', host], { cwd: directory, encoding: 'utf8' });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  run([
+    'await app.waitFor("text:Historical answer");',
+    'await app.clock.runFor(1000);',
+    'expect(app.texts().join("\\n")).not.toMatch(/HTTP 503|OpenCode service unavailable|Provider authentication failed|Fixture provider diagnostic|provider\\.auth/);',
+    'expect(app.shows("text:Historical answer")).toBe(true);',
+    'expect(app.shows("id:composer")).toBe(true);',
+  ], host, true, platform);
 }, 75_000);
 
 test('production workspace Changes opens the native sheet and restores the same unsent composer (fixture only)', () => {
@@ -249,6 +264,13 @@ test('production turn identity and footer use historical model/agent/variant/tim
     'await app.waitFor("text:7.5 tok/s");',
     'expect(app.texts()).toContain("7.5 tok/s");',
     'expect(app.texts()).toContain("4.3s");',
+    'const start = new Date(1000);',
+    'const startTime = [start.getHours(), start.getMinutes()].map(value => String(value).padStart(2, "0")).join(":");',
+    'await app.press("id:history-time-history-final-answer");',
+    'await app.waitFor(`text:${startTime}`);',
+    'expect(app.texts()).not.toContain("4.3s");',
+    'await app.press("id:history-time-history-final-answer");',
+    'await app.waitFor("text:4.3s");',
     'expect(app.shows("id:appearance-feedback")).toBe(false);',
     'expect(app.texts()).not.toContain("Copy message");',
     'expect(app.texts()).not.toContain("Fork from here");',
@@ -268,11 +290,11 @@ test('production session clears the composer during dispatch, keeps sending feed
   ]);
 }, 75_000);
 
-function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false, promptResponseDelay = 0) {
+function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false, promptResponseDelay = 0, executionFailure = false) {
   const entry = path.join(temporary, 'live-status-host.ts'), host = path.join(temporary, 'live-status-host.js');
   writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};
 export function createHost(player) {
-  const base = createTranscriptHost({ liveStatus: true }, player);
+  const base = createTranscriptHost({ liveStatus: true, executionFailure: ${executionFailure} }, player);
   let initialReads = 2, dispatched = false;
   return { call(name, input) {
     if (${rejectPrompt} && name === 'runtime.request' && input.method === 'POST' && input.path.startsWith('/api/session/ses_1/prompt?')) {
@@ -354,11 +376,24 @@ test('production transcript status follows reasoning, tool, retry, resumed text 
     'await app.press("id:send");',
     'await app.waitFor("text:Thinking");',
     'await app.waitFor("text:Reading file");',
-    'await app.waitUntil(() => app.texts().some(text => text.startsWith("Retrying") && text.includes("attempt 1") && text.includes("Fixture rate limit")));',
+    'await app.waitUntil(() => app.texts().some(text => text.startsWith("Retrying") && text.includes("attempt 1")));',
+    'expect(app.texts().join("\\n")).not.toMatch(/Fixture rate limit/);',
     'await app.waitFor("text:Composing");',
     'await app.waitFor("text:The final reply");',
     'expect(app.shows("id:session-reply-status")).toBe(false);',
   ], liveStatusHost());
+}, 75_000);
+
+test('production session settles a live OpenCode failure without printing it above the history or in the turn', () => {
+  run([
+    'await app.type("id:composer", "Fail during model execution");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Thinking");',
+    'await app.waitUntil(() => !app.shows("id:session-reply-status"));',
+    'expect(app.texts().join("\\n")).not.toMatch(/Fixture live execution diagnostic|provider\\.transport/);',
+    'expect(app.shows("text:Fail during model execution")).toBe(true);',
+    'expect(app.shows("id:chat-send-retry")).toBe(false);',
+  ], liveStatusHost(0, false, 0, true));
 }, 75_000);
 
 test('opening a production session with an assistant-only tail automatically loads its user message', () => {
@@ -395,7 +430,7 @@ test('transcript stays anchored above growing composer/keyboard and SDK patches 
   expect(growthEffect).toContain('keyboardFrame().height');
   expect(growthEffect).toContain('transcriptRef()?.scrollToEnd({ animated: false })');
   const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
-  expect(send).toContain('else if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
+  expect(send).toContain('if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
   expect(send).toContain('followToEnd: true');
   const sdk = readFileSync(path.join(directory, 'scripts/build-ota-sdk.mjs'), 'utf8');
   expect(sdk).toContain("edit('crates/nsh-core/src/core/list.rs'");

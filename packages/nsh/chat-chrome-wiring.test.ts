@@ -6,22 +6,26 @@ import ts from 'typescript';
 import { expect, test, vi } from 'vitest';
 import { nativeLayoutDensity } from './native-density';
 
-test('preview and editor keep separate touch admission from the accessory dock', () => {
+test.each(['ios', 'android'])('%s preview and editor keep separate touch admission from the accessory dock', os => {
   const file = ts.createSourceFile('chat-chrome-surfaces.tsx', readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-chrome-surfaces.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'NativeComposerChrome')!;
   const output = ts.transpileModule(declaration.getText(file), { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS } }).outputText;
-  type Node = { props: { style: Record<string, unknown> }; children: Node[] };
+  type Node = { props: { style: Record<string, unknown>; accessibilityElementsHidden?: boolean }; children: Node[] };
   const exports: { NativeComposerChrome?: (props: unknown) => Node } = {};
-  vm.runInNewContext(output, { exports, platform: { os: 'ios' }, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, reduceMotion: () => false, computed: (read: () => unknown) => read, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  const platform = { os };
+  vm.runInNewContext(output, { exports, platform, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
   function render(dock: number, expanded: boolean) {
     const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;
     const [editor, preview] = slot.children;
-    return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style };
+    return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden };
   }
-  expect(render(0, false)).toMatchObject({ scrim: { opacity: 1 }, accessories: { opacity: 1, pointerEvents: 'box-none' }, editor: { opacity: 0, pointerEvents: 'none' }, preview: { display: 'flex' } });
-  expect(render(1, false)).toMatchObject({ scrim: { opacity: 0 }, accessories: { opacity: 0, pointerEvents: 'none' }, preview: { display: 'flex' } });
-  expect(render(1, true)).toMatchObject({ scrim: { opacity: 0 }, accessories: { pointerEvents: 'none' }, editor: { opacity: 1, pointerEvents: 'box-none' }, preview: { display: 'none' } });
+  const compact = render(0, false), docked = render(1, false), expanded = render(1, true);
+  expect(compact).toMatchObject({ scrim: { opacity: 1 }, accessories: { opacity: 1, pointerEvents: 'box-none' }, editor: { opacity: 0, pointerEvents: 'none' }, previewHidden: false });
+  expect(docked).toMatchObject({ scrim: { opacity: 0 }, accessories: { opacity: 0, pointerEvents: 'none' }, previewHidden: false });
+  expect(expanded).toMatchObject({ scrim: { opacity: 0 }, accessories: { pointerEvents: 'none' }, editor: { opacity: 1, pointerEvents: 'box-none' }, preview: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' }, previewHidden: true });
+  expect(compact.preview).not.toHaveProperty('opacity');
+  expect(expanded.preview).not.toHaveProperty('display');
 });
 
 test('production latest action scrolls to the forward list end and resumes following', () => {

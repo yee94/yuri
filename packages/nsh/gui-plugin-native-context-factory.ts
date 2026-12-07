@@ -10,12 +10,12 @@ export type { GuiApp, GuiAppsOwner } from './gui-plugin-preview';
 /** Call once when constructing an operation owner, with the same native-issued
  * scope as its request sender. No settings/themes GET or local default palette. */
 export function captureGuiPluginNativeContext(input: {
-  expectedHost: RuntimeScope; appearance: (NativeAppearance & Pick<AppliedNativeAppearance, 'sourceHost'>) | null; appearanceScope: AppearanceScope; systemMode: 'light' | 'dark';
-  locale: string; t: (key: I18nKey) => string;
+  expectedHost: RuntimeScope; appearance: (NativeAppearance & Pick<AppliedNativeAppearance, 'sourceHost'>) | null;
+  appearanceScope: AppearanceScope; systemMode: 'light' | 'dark'; locale: string; t: (key: I18nKey) => string;
 }) {
-  const scope = runtimeScopeFrom(input.expectedHost);
-  const source = input.appearance?.sourceHost, expected = input.appearanceScope;
-  if (!scope || !input.appearance || !source || expected.hostID !== scope.hostID || source.hostID !== expected.hostID || source.generation !== expected.generation || source.url !== expected.url) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
+  const scope = runtimeScopeFrom(input.expectedHost), source = input.appearance?.sourceHost, expected = input.appearanceScope;
+  if (!scope || !input.appearance || !source || expected.hostID !== scope.hostID || source.hostID !== expected.hostID
+    || source.generation !== expected.generation || source.url !== expected.url) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
   const mode = input.appearance.mode === 'system' ? input.systemMode : input.appearance.mode;
   const generator = new CSSVariableGenerator();
   const themeCSS = nativeFullThemeCSS(input.appearance, mode, theme => generator.generate(theme, { applyBaseTextFloor: false }));
@@ -31,8 +31,7 @@ export function bindNativeGuiPluginPreview(input: Parameters<typeof captureGuiPl
 }) {
   const scope = runtimeScopeFrom(input.expectedHost);
   if (!scope || !input.isCurrent(scope)) throw new Error('runtime_host_scope_stale');
-  const context = captureGuiPluginNativeContext({ ...input, expectedHost: scope });
-  return bindGuiPluginPreview(scope, input.call, input.identify, input.isCurrent, context, input.inlineOwner);
+  return bindGuiPluginPreview(scope, input.call, input.identify, input.isCurrent, captureGuiPluginNativeContext({ ...input, expectedHost: scope }), input.inlineOwner);
 }
 
 export function createGuiAppsOwner(input: Parameters<typeof bindNativeGuiPluginPreview>[0] & { directory?: string }) {

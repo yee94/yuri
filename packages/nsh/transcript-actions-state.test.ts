@@ -236,7 +236,7 @@ it('loads authoritative revert and hides the inclusive tail by sequence, not ID 
   staged = null; await c.load();
   expect(c.revert()).toBeNull(); expect(c.visibleMessages()).toHaveLength(3);
 });
-it('starts a plain prompt with one durable write while session metadata reads are stalled', async () => {
+it('waits for revert authority before dispatching one durable plain prompt', async () => {
   staged = null;
   const { chat: c } = await chat(), original = handle;
   const metadata = deferred<unknown>(), response = deferred<unknown>(), persisted: unknown[] = [];
@@ -251,10 +251,17 @@ it('starts a plain prompt with one durable write while session metadata reads ar
   };
   c.setDraftText('Send without another metadata round trip');
   const sending = c.send(); await flush();
-  const writes = requests().filter(input => input.method === 'POST');
   try {
+    expect(requests().some(input => input.method === 'POST')).toBe(false);
+    expect(persisted).toEqual([expect.objectContaining({ uncertain: false })]);
+    metadata.resolve({ id: 's' });
+    await flush();
+    const writes = requests().filter(input => input.method === 'POST');
     expect(writes.map(input => input.path)).toEqual(['/api/session/s/prompt?directory=%2Frepo']);
-    expect(persisted).toEqual([expect.objectContaining({ id: writes[0]?.body?.id, uncertain: true })]);
+    expect(persisted).toEqual([
+      expect.objectContaining({ id: writes[0]?.body?.id, uncertain: false }),
+      expect.objectContaining({ id: writes[0]?.body?.id, uncertain: true }),
+    ]);
   } finally {
     metadata.resolve({ id: 's' });
     response.resolve({ id: c.pendingSend()?.id, sessionID: 's', type: 'user' });
@@ -407,4 +414,148 @@ it('applies authoritative commit SSE and rejects late content from the retired t
   await vi.advanceTimersByTimeAsync(32);
   expect(c.messages().map(message => message.id)).toEqual(['z-before']);
   expect(c.revert()).toBeNull();
+});
+it('commits a staged message edit with files:false only when the user actually sends, preserving restored inline data attachments', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  handle = (path, method, body) => {
+    if (path.includes('/revert/stage?') && method === 'POST') {
+      staged = { messageID: (body as { messageID: string }).messageID, files: [] };
+      return staged;
+    }
+    if (path.includes('/revert?') && method === 'DELETE') { staged = null; return null; }
+    return original(path, method, body);
+  };
+  const image = { uri: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shot.jpg', mime: 'image/jpeg' };
+  c.draft.set('[\u2003shot.jpg] Updated prompt');
+  c.attachments.set([image]);
+  c.stagedEdit.set('a-boundary');
+  await c.flushDraft();
+  // Staging an edit must not hide messages or mutate server revert state.
+  expect(c.visibleMessages().map(message => message.id)).toEqual(['z-before', 'a-boundary', 'm-tail']);
+  expect(requests().some(input => input.method !== 'GET')).toBe(false);
+
+  expect(await c.send()).toBe(true);
+  const writes = requests().filter(input => input.method !== 'GET');
+  expect(writes.map(input => `${input.method} ${input.path}`)).toEqual([
+    'POST /api/session/s/revert/stage?directory=%2Frepo',
+    'POST /api/session/s/revert/commit?directory=%2Frepo',
+    'POST /api/session/s/prompt?directory=%2Frepo',
+  ]);
+  expect(writes[0]?.body).toEqual({ messageID: 'a-boundary', files: false });
+  expect(writes[2]?.body).toMatchObject({
+    text: '[shot.jpg] Updated prompt',
+    files: [{ uri: image.uri, name: 'shot.jpg' }],
+    delivery: 'steer',
+  });
+  expect(c.stagedEdit()).toBeNull();
+  expect(c.committingEdit()).toBeNull();
+  expect(c.revert()).toBeNull();
+  expect(c.messages().map(message => message.id)).toEqual(['z-before']);
+});
+it('rolls back temporary stage and preserves stagedEdit, draft, and attachments when edit commit fails before dispatch', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  handle = (path, method, body) => {
+    if (path.includes('/revert/stage?') && method === 'POST') {
+      staged = { messageID: (body as { messageID: string }).messageID, files: [] };
+      return staged;
+    }
+    if (path.includes('/revert/commit?') && method === 'POST') throw new Error('Commit rejected');
+    if (path.includes('/revert?') && method === 'DELETE') { staged = null; return null; }
+    return original(path, method, body);
+  };
+  const file = { uri: 'file:///host/keep.txt', name: 'keep.txt', mime: 'text/plain' };
+  c.draft.set('Keep edited draft');
+  c.attachments.set([file]);
+  c.stagedEdit.set('a-boundary');
+  expect(await c.send()).toBe(false);
+  const writes = requests().filter(input => input.method !== 'GET');
+  expect(writes.map(input => `${input.method} ${input.path}`)).toEqual([
+    'POST /api/session/s/revert/stage?directory=%2Frepo',
+    'POST /api/session/s/revert/commit?directory=%2Frepo',
+    'DELETE /api/session/s/revert?directory=%2Frepo',
+  ]);
+  expect(c.stagedEdit()).toBe('a-boundary');
+  expect(c.committingEdit()).toBeNull();
+  expect(c.revert()).toBeNull();
+  expect(c.visibleMessages().map(message => message.id)).toEqual(['z-before', 'a-boundary', 'm-tail']);
+  expect(c.draft()).toBe('Keep edited draft');
+  expect(c.attachments()).toEqual([file]);
+  expect(c.pendingSend()).toBeNull();
+});
+it('optimistically previews and hides edited tail immediately while suppressing SSE revert flashes during edit commit', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  const stageGate = deferred<{ messageID: string; files: string[] }>();
+  handle = (path, method, body) => {
+    if (path.includes('/revert/stage?') && method === 'POST') {
+      staged = { messageID: (body as { messageID: string }).messageID, files: [] };
+      return stageGate.promise;
+    }
+    return original(path, method, body);
+  };
+  const image = { uri: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shot.jpg', mime: 'image/jpeg' };
+  c.draft.set('[\u2003shot.jpg] Optimistic edit');
+  c.attachments.set([image]);
+  c.stagedEdit.set('a-boundary');
+  await c.flushDraft();
+
+  const previews: Array<{ id: string; text: string; files: Array<{ uri: string; name?: string }> }> = [];
+  const pending = c.send({ onPromptPreview: input => { previews.push(input); } });
+  // Immediately upon pressing send, the edited tail is optimistically hidden and the replacement previews in place.
+  expect(previews).toHaveLength(1);
+  expect(previews[0]).toMatchObject({ text: '[shot.jpg] Optimistic edit', files: [{ uri: image.uri, name: 'shot.jpg' }] });
+  expect(c.committingEdit()).toBe('a-boundary');
+  expect(c.visibleMessages().map(message => message.id)).toEqual(['z-before']);
+  expect(c.revert()).toBeNull();
+  expect(c.historyRepairPending()).toBe(false);
+
+  // Mid-commit SSE revert events must not flash revert UI or blank the transcript.
+  emit('session.revert.staged', { sessionID: 's', revert: { messageID: 'a-boundary', files: [] } });
+  expect(c.revert()).toBeNull();
+  expect(c.historyRepairPending()).toBe(false);
+  expect(c.visibleMessages().map(message => message.id)).toEqual(['z-before']);
+
+  stageGate.resolve({ messageID: 'a-boundary', files: [] });
+  expect(await pending).toBe(true);
+  expect(c.stagedEdit()).toBeNull();
+  expect(c.committingEdit()).toBeNull();
+  expect(c.revert()).toBeNull();
+  expect(c.messages().map(message => message.id)).toEqual(['z-before']);
+});
+it('keeps post-commit prompt failures retryable with the optimistic send ID identical to normal sends', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  let failPrompt = true;
+  handle = (path, method, body) => {
+    if (path.includes('/revert/stage?') && method === 'POST') {
+      staged = { messageID: (body as { messageID: string }).messageID, files: [] };
+      return staged;
+    }
+    if (path.includes('/prompt?') && method === 'POST' && failPrompt) throw new Error('offline');
+    return original(path, method, body);
+  };
+  const image = { uri: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shot.jpg', mime: 'image/jpeg' };
+  c.draft.set('[\u2003shot.jpg] Retry edited prompt');
+  c.attachments.set([image]);
+  c.stagedEdit.set('a-boundary');
+  await c.flushDraft();
+
+  const previews: Array<{ id: string }> = [];
+  expect(await c.send({ onPromptPreview: input => { previews.push(input); } })).toBe(false);
+  // Revert already committed, so stagedEdit is cleared, old tail is removed, and pendingSend stays for failed-row retry.
+  expect(c.stagedEdit()).toBeNull();
+  expect(c.committingEdit()).toBeNull();
+  expect(c.revert()).toBeNull();
+  expect(c.messages().map(message => message.id)).toEqual(['z-before']);
+  expect(c.pendingSend()).toMatchObject({ id: previews[0]?.id, uncertain: true, files: [image] });
+
+  failPrompt = false;
+  expect(await c.retrySend()).toBe(true);
+  expect(c.pendingSend()).toBeNull();
+  const promptWrites = requests().filter(input => input.path.includes('/prompt?') && input.method === 'POST');
+  expect(promptWrites).toHaveLength(2);
+  expect(promptWrites[1]?.body).toMatchObject({ id: previews[0]?.id, text: '[shot.jpg] Retry edited prompt', files: [{ uri: image.uri, name: 'shot.jpg' }] });
+  expect(requests().filter(input => input.path.includes('/revert/stage?'))).toHaveLength(1);
 });

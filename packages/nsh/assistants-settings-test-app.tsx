@@ -8,7 +8,7 @@ import type { ChatTarget, Row } from './model';
 import { app, captureHostOperation } from './state';
 import { settingsEngineFixtureBoot } from './settings-engine-fixture-boot';
 
-type Route = { kind: 'settings' } | { kind: 'bot'; bot: Row } | { kind: 'create' } | { kind: 'chat'; target: ChatTarget } | { kind: 'task'; item: Row };
+type Route = { kind: 'settings' } | { kind: 'away' } | { kind: 'bot'; bot: Row } | { kind: 'create' } | { kind: 'chat'; target: ChatTarget } | { kind: 'task'; item: Row };
 function AssistantSettingsTestApp() {
   language.set('en');
   const boot = settingsEngineFixtureBoot();
@@ -26,7 +26,9 @@ function AdmittedAssistantSettings(props: { active: boolean }) {
   }}><Text>Simulate unknown reset result</Text></Button><If when={unknownReset()}><Text>Unknown reset scenario armed</Text></If><Button testID="assistants-settings-fixture-audit" onPress={() => {
     const operation = captureHostOperation();
     if (operation.current()) void operation.request('/fixture/assistants-settings/audit').then(value => { if (operation.current()) audit.set(JSON.stringify(value)); });
-  }}><Text>Inspect synthetic Bot settings audit</Text></Button><Text>{audit()}</Text><NavStack state={nav} class="flex-1">{route => {
+  }}><Text>Inspect synthetic Bot settings audit</Text></Button><Text>{audit()}</Text><Button testID="assistants-settings-fixture-leave" onPress={() => nav.push({ kind: 'away' })}><Text>Leave Bot settings</Text></Button><NavStack state={nav} class="flex-1">{route => {
+    // Leaving and returning re-reads the catalog, the recovery path after a failed read.
+    if (route.kind === 'away') return <NavPage title="Away" headerBackTitle=""><Text testID="assistants-settings-away">Away</Text></NavPage>;
     if (route.kind === 'create') return <BotEditor active={props.active && nav.routes().at(-1) === route} onDone={() => nav.pop()} />;
     if (route.kind === 'chat') return <NavPage title="Opened contact" headerBackTitle=""><Text testID="opened-contact">{route.target.id}</Text></NavPage>;
     if (route.kind === 'task') return <ScheduledTaskDetail active={props.active && nav.routes().at(-1) === route} item={route.item} onEdit={() => {}} onOpenSession={onOpenChat} onDeleted={() => nav.pop()} />;

@@ -42,6 +42,9 @@ async function fixture() {
   modules['./native-select'] = { NativeSelect: () => { throw new Error('Quota recovery must not render a native Select'); } };
   modules['./native-switch'] = { NativeSwitch: 'Switch' };
   modules['./navigation-inset'] = { androidNavigationHeaderTopInset: () => 0 };
+  modules['./Icon'] = { Icon: 'Icon' };
+  modules['./navigation-actions'] = { navigationIconActionClass: () => '' };
+  modules['./error-notice'] = { NativeToast: 'NativeToast' };
   function evaluate<T>(file: string, source = readFileSync(path.join(root, file), 'utf8'), extra = {}): T {
     const output = ts.transpileModule(source, { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const exports = {};
@@ -56,11 +59,24 @@ async function fixture() {
   vm.runInContext(ts.transpileModule(declaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, stateContext);
   const captureHostOperation = (stateContext.exports as typeof import('./state')).captureHostOperation;
   modules['./state'] = { app: { connection, runtimeScope }, epoch: generation, captureHostOperation, captureHostRequest: () => runtime.bindRequest(runtimeScope()) };
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   const controls = evaluate<typeof import('./settings-controls')>('settings-controls.tsx');
   const quotaSyntax = ts.createSourceFile('settings-quota-credentials.tsx', readFileSync(path.join(root, 'settings-quota-credentials.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   const owner = quotaSyntax.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'quotaOwner')!;
   type Owner = { controller: ReturnType<typeof core.createQuotaCredentials>; state: () => core.QuotaCredentialsState };
-  const quota = evaluate<{ quotaOwner: (props: object, form: boolean) => Owner }>('owner.ts', 'export ' + owner.getText(quotaSyntax), { ...ports, ...core, ...controls, ...runtime, ...(modules['./state'] as object) }).quotaOwner({ providerId: 'cursor', get active() { return active(); } }, true);
+  const quota = evaluate<{ quotaOwner: (props: object, form: boolean) => Owner }>('owner.ts', 'export ' + owner.getText(quotaSyntax), { ...ports, ...core, ...controls, ...runtime, ...(modules['./state'] as object), ...(modules['./kit'] as object) }).quotaOwner({ providerId: 'cursor', get active() { return active(); } }, true);
   const flush = async () => { for (let index = 0; index < 40; index++) await Promise.resolve(); };
   await flush();
   return { quota, calls, flush,

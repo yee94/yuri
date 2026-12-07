@@ -10,7 +10,7 @@ const files = Array.from({ length: 2000 }, (_, index) => `file-${index}`);
 const turn = nativeBodyRows([
   ...Array.from({ length: 60 }, (_, index) => messageFrom({ id: `step-${index}`, type: 'assistant', finish: 'tool-calls', content: [
     { id: `text-${index}`, type: 'text', text: `STEP ${index}` },
-    { id: `call-${index}`, type: 'tool', name: 'bash', state: { status: 'completed', input: { command: `printf ${index}` }, output: `OUTPUT ${index}` } },
+    { id: `call-${index}`, type: 'tool', name: 'webfetch', state: { status: 'completed', input: { url: `https://example.invalid/${index}` }, output: `OUTPUT ${index}` } },
   ] })!),
   messageFrom({ id: 'final', type: 'assistant', finish: 'stop', content: [{ id: 'last', type: 'text', text: 'FINAL TEXT' }] })!,
 ]);

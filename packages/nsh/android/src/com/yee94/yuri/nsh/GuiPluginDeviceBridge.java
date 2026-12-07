@@ -3,11 +3,15 @@ package com.yee94.yuri.nsh;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.widget.Toast;
 
 import java.io.File;
@@ -22,17 +26,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Port of iOS `GuiPluginDeviceBridge` and its policy.
  *
  * Android counterparts: `ACTION_VIEW` intents, `ClipboardManager`, `Toast`, and
- * the system document picker (`ACTION_CREATE_DOCUMENT`) for every save path — no
- * `file://` URI and no storage permission is handed out. `exportPDF` has no
- * Android equivalent (there is no `WKWebView.createPDF`), so it reports both
- * `exportPDF: false` in `capabilities` and an explicit coded failure; the long
- * image renders through `YuriViewExportRenderer` and is saved with the picker.
+ * the system document picker for text and PDF exports. PNG long images go to
+ * the gallery on Android 10+, with the document picker as the Android 9 fallback.
  */
 final class GuiPluginDeviceBridge {
     static final String INVALID = "GUI_PLUGIN_INVALID_INPUT";
@@ -57,9 +59,8 @@ final class GuiPluginDeviceBridge {
     private final List<String> order = new ArrayList<>();
     private final Map<String, Runnable> timers = new LinkedHashMap<>();
     private volatile boolean stopped = false;
-    private volatile String taskID;
-    private YuriViewExportRenderer renderer;
-    private boolean terminating = false;
+    private volatile YuriViewExportRenderer renderer;
+    private final AtomicBoolean saving = new AtomicBoolean();
 
     GuiPluginDeviceBridge(Activity activity, Current current, Progress progress) {
         this.activity = activity;
@@ -224,20 +225,15 @@ final class GuiPluginDeviceBridge {
     Object request(String method, Map<String, Object> input) throws Exception {
         check();
         if (method.equals("capabilities")) {
-            Map<String, Object> value = new LinkedHashMap<>();
-            value.put("version", 1);
-            // No native PDF composer exists on Android; the contract must not claim it.
-            value.put("exportPDF", false);
-            value.put("exportLongImage", true);
-            value.put("limits", YuriViewExportRenderer.Request.limits());
-            return value;
+            return exportCapabilities();
         }
         if (method.equals("cancel")) {
-            String id = ResourceJson.text(input.get("taskId"));
-            if (id != null && id.equals(taskID) && renderer != null) renderer.cancel();
-            Map<String, Object> value = new LinkedHashMap<>();
-            value.put("status", "cancelled");
-            return value;
+            YuriViewExportRenderer active = renderer;
+            if (active != null && active.taskId().equals(ResourceJson.text(input.get("taskId")))) {
+                active.cancel();
+                closePicker(active);
+            }
+            return status("cancelled");
         }
         if (method.equals("copy")) {
             if (!input.keySet().equals(new HashSet<>(java.util.Arrays.asList("text")))) throw new ResourceFailure(INVALID);
@@ -247,79 +243,62 @@ final class GuiPluginDeviceBridge {
             clipboard.setPrimaryClip(ClipData.newPlainText("text", text));
             return true;
         }
-        if (terminating) throw new ResourceFailure(BUSY);
-        YuriViewExportRenderer.Request exportRequest = null;
-        String name;
-        if (method.equals("save")) {
-            if (!input.keySet().equals(new HashSet<>(java.util.Arrays.asList("name", "content")))) throw new ResourceFailure(INVALID);
-            name = filename(input.get("name"));
-            String content = text(input.get("content"));
-            check();
-            File folder = new File(activity.getCacheDir(), "gui-device-" + UUID.randomUUID());
-            if (!folder.mkdirs() && !folder.isDirectory()) throw new ResourceFailure(SAVE_FAILED);
-            File file = new File(folder, name);
-            try (FileOutputStream output = new FileOutputStream(file)) {
-                output.write(content.getBytes(StandardCharsets.UTF_8));
-                output.getFD().sync();
-            } catch (IOException failure) {
-                ResourceBridge.deleteTree(folder);
-                throw new ResourceFailure(SAVE_FAILED);
-            }
-            try {
-                taskID = UUID.randomUUID().toString();
-                Uri target = picker(name, "application/octet-stream");
-                if (target == null) return status("cancelled");
-                copyTo(file, target);
-                return status("saved");
-            } finally {
-                ResourceBridge.deleteTree(folder);
-                taskID = null;
-            }
-        }
+        boolean textSave = method.equals("save");
         boolean pdf = method.equals("exportPDF");
-        if (pdf || method.equals("exportLongImage")) {
-            if (pdf) throw new ResourceFailure(UNSUPPORTED);
-            exportRequest = new YuriViewExportRenderer.Request(input, false);
-            name = exportRequest.filename;
-        } else {
-            throw new ResourceFailure(UNSUPPORTED);
-        }
+        if (!textSave && !pdf && !method.equals("exportLongImage")) throw new ResourceFailure(UNSUPPORTED);
+        if (!saving.compareAndSet(false, true)) throw new ResourceFailure(BUSY);
         File folder = new File(activity.getCacheDir(), "gui-device-" + UUID.randomUUID());
-        if (!folder.mkdirs() && !folder.isDirectory()) throw new ResourceFailure(SAVE_FAILED);
-        final YuriViewExportRenderer.Request export = exportRequest;
-        terminating = true;
-        taskID = export.taskId;
         try {
+            if (!folder.mkdirs() && !folder.isDirectory()) throw new ResourceFailure(SAVE_FAILED);
+            if (textSave) return saveText(input, folder);
+            YuriViewExportRenderer.Request export = new YuriViewExportRenderer.Request(input, pdf);
             YuriViewExportRenderer created = new YuriViewExportRenderer(export, folder, (stage, completed, total) -> {
-                if (stopped || !export.taskId.equals(taskID)) return;
-                Map<String, Object> event = new LinkedHashMap<>();
-                event.put("taskId", export.taskId);
-                event.put("stage", stage);
+                if (stopped) return;
+                Map<String, Object> event = event(export.taskId, stage);
                 if (completed != null) event.put("completed", completed);
                 if (total != null) event.put("total", total);
                 progress.event(event);
             });
             renderer = created;
-            CompletableFuture<File> rendered = created.start(activity.getWindow().getDecorView());
-            File file;
-            try {
-                file = rendered.get();
-            } catch (ExecutionException failure) {
-                throw ResourceWebPreviewScope.asException(failure.getCause() == null ? failure : failure.getCause());
-            } finally {
-                renderer = null;
-            }
-            check();
+            checkSave(created);
+            File file = created.render(activity);
+            checkSave(created);
             progress.event(event(export.taskId, "saving"));
-            Uri target = picker(export.filename, "image/png");
+            if (!pdf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveGallery(file, created);
+                return status("saved");
+            }
+            Uri target = picker(export.filename, pdf ? "application/pdf" : "image/png", created);
             if (target == null) return status("cancelled");
-            copyTo(file, target);
+            saveDocument(file, target, created);
             return status("saved");
         } finally {
-            terminating = false;
-            taskID = null;
+            renderer = null;
             ResourceBridge.deleteTree(folder);
+            saving.set(false);
         }
+    }
+
+    static Map<String, Object> exportCapabilities() {
+        return Map.of("version", 1, "exportPDF", true, "exportLongImage", true,
+                "limits", YuriViewExportRenderer.Request.limits());
+    }
+
+    private boolean saveText(Map<String, Object> input, File folder) throws Exception {
+        if (!input.keySet().equals(Set.of("name", "content"))) throw new ResourceFailure(INVALID);
+        String name = filename(input.get("name"));
+        String content = text(input.get("content"));
+        File file = new File(folder, name);
+        try (FileOutputStream output = new FileOutputStream(file)) {
+            output.write(content.getBytes(StandardCharsets.UTF_8));
+            output.getFD().sync();
+        } catch (IOException failure) {
+            throw new ResourceFailure(SAVE_FAILED);
+        }
+        Uri target = picker(name, "application/octet-stream", null);
+        if (target == null) return false;
+        saveDocument(file, target, null);
+        return true;
     }
 
     private static Map<String, Object> status(String value) {
@@ -335,41 +314,111 @@ final class GuiPluginDeviceBridge {
         return result;
     }
 
-    private Uri picker(String name, String mime) throws Exception {
-        DocumentTarget target = new DocumentTarget(name, mime);
-        DocumentTarget.pending = target;
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(mime);
-        intent.putExtra(Intent.EXTRA_TITLE, name);
-        activity.startActivityForResult(intent, DocumentTarget.REQUEST_CODE);
+    private Uri picker(String name, String mime, YuriViewExportRenderer export) throws Exception {
+        DocumentTarget target = new DocumentTarget(this, export);
+        main.post(() -> {
+            try {
+                checkSave(export);
+                if (DocumentTarget.pending != null) throw new ResourceFailure(BUSY);
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime);
+                intent.putExtra(Intent.EXTRA_TITLE, name);
+                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                DocumentTarget.pending = target;
+                target.hold = new ForegroundHold.Token();
+                activity.startActivityForResult(intent, DocumentTarget.REQUEST_CODE);
+            } catch (Exception failure) {
+                target.release();
+                target.result.completeExceptionally(failure instanceof RuntimeException ? new ResourceFailure(SAVE_FAILED) : failure);
+            }
+        });
         try {
-            return target.result.get();
-        } catch (ExecutionException failure) {
-            return null;
+            return target.result.join();
+        } catch (CompletionException failure) {
+            throw ResourceWebPreviewScope.asException(ResourceWebPreviewScope.unwrap(failure));
         }
     }
 
-    private void copyTo(File file, Uri target) throws Exception {
-        java.io.InputStream input = new java.io.FileInputStream(file);
+    private void closePicker(YuriViewExportRenderer export) {
+        main.post(() -> {
+            DocumentTarget target = DocumentTarget.pending;
+            if (target == null || target.bridge != this || (export != null && target.export != export)) return;
+            target.result.complete(null);
+            try { activity.finishActivity(DocumentTarget.REQUEST_CODE); }
+            catch (RuntimeException failure) { target.release(); }
+            if (activity.isFinishing() || activity.isDestroyed()) target.release();
+        });
+    }
+
+    private void checkSave(YuriViewExportRenderer export) throws Exception {
+        if (export != null) export.checkCancelled();
+        check();
+    }
+
+    private void saveDocument(File file, Uri target, YuriViewExportRenderer export) throws Exception {
+        if (!"content".equals(target.getScheme())) throw new ResourceFailure(SAVE_FAILED);
         try {
-            java.io.OutputStream output = activity.getContentResolver().openOutputStream(target);
-            if (output == null) throw new ResourceFailure(SAVE_FAILED);
-            try (java.io.OutputStream closing = output) {
-                byte[] buffer = new byte[64 * 1024];
-                int count;
-                while ((count = input.read(buffer)) > 0) closing.write(buffer, 0, count);
-                closing.flush();
-            }
-        } finally {
-            input.close();
+            copyTo(file, target, export);
+        } catch (Exception failure) {
+            deleteDestination(target);
+            throw failure;
         }
+    }
+
+    private void saveGallery(File file, YuriViewExportRenderer export) throws Exception {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, file.getName());
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Yuri");
+        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        var resolver = activity.getContentResolver();
+        Uri target;
+        try { target = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values); }
+        catch (RuntimeException failure) { throw new ResourceFailure(SAVE_FAILED); }
+        if (target == null) throw new ResourceFailure(SAVE_FAILED);
+        try {
+            copyTo(file, target, export);
+            checkSave(export);
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            if (resolver.update(target, done, null, null) != 1) throw new ResourceFailure(SAVE_FAILED);
+        } catch (Exception failure) {
+            deleteDestination(target);
+            if (failure instanceof RuntimeException) throw new ResourceFailure(SAVE_FAILED);
+            throw failure;
+        }
+    }
+
+    private void deleteDestination(Uri target) {
+        try { activity.getContentResolver().delete(target, null, null); }
+        catch (RuntimeException ignored) { /* Keep the original save result. */ }
+    }
+
+    private void copyTo(File file, Uri target, YuriViewExportRenderer export) throws Exception {
+        checkSave(export);
+        try (var input = new java.io.FileInputStream(file);
+                var output = activity.getContentResolver().openOutputStream(target, "wt")) {
+            if (output == null) throw new ResourceFailure(SAVE_FAILED);
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                checkSave(export);
+                output.write(buffer, 0, count);
+            }
+            output.flush();
+        } catch (IOException | RuntimeException failure) {
+            throw new ResourceFailure(SAVE_FAILED);
+        }
+        checkSave(export);
     }
 
     void stop() {
         stopped = true;
         for (String id : new ArrayList<>(toasts.keySet())) dismissToast(id);
-        if (renderer != null) renderer.cancel();
+        YuriViewExportRenderer active = renderer;
+        if (active != null) active.cancel();
+        closePicker(null);
     }
 
     /** Reply envelope shared by the prompt and message channels. */
@@ -388,16 +437,31 @@ final class GuiPluginDeviceBridge {
     /** System document picker result, routed back by MainActivity.onActivityResult. */
     static final class DocumentTarget {
         static final int REQUEST_CODE = 0x5953;
-        static volatile DocumentTarget pending;
+        static DocumentTarget pending;
         final CompletableFuture<Uri> result = new CompletableFuture<>();
+        final GuiPluginDeviceBridge bridge;
+        final YuriViewExportRenderer export;
+        ForegroundHold.Token hold;
 
-        DocumentTarget(String name, String mime) { }
+        DocumentTarget(GuiPluginDeviceBridge bridge, YuriViewExportRenderer export) {
+            this.bridge = bridge;
+            this.export = export;
+        }
+
+        void release() {
+            if (pending == this) pending = null;
+            if (hold != null) { hold.release(); hold = null; }
+        }
 
         static boolean deliver(int requestCode, Uri uri) {
             if (requestCode != REQUEST_CODE) return false;
             DocumentTarget target = pending;
-            pending = null;
-            if (target != null) target.result.complete(uri);
+            if (target != null) {
+                target.release();
+                if (!target.result.complete(uri) && uri != null && "content".equals(uri.getScheme())) {
+                    CompletableFuture.runAsync(() -> target.bridge.deleteDestination(uri));
+                }
+            }
             return true;
         }
     }

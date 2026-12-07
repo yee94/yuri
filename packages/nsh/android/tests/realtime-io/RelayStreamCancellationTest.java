@@ -14,6 +14,7 @@ public final class RelayStreamCancellationTest {
 
     public static void main(String[] args) throws Exception {
         previewInbox();
+        remoteDesktopInbox();
         Map<String, Object> config;
         try (var input = URI.create(args[0]).toURL().openStream()) {
             config = json(input.readAllBytes());
@@ -72,6 +73,32 @@ public final class RelayStreamCancellationTest {
             throw new AssertionError("oversized preview frame was admitted");
         } catch (RelayTunnelFailure failure) {
             check(failure.kind == RelayTunnelFailure.Kind.LIMIT, "oversized frame must hit limit");
+        }
+    }
+
+    private static void remoteDesktopInbox() throws Exception {
+        RelayTunnel.Inbox inbox = RelayTunnel.Inbox.remoteDesktop();
+        inbox.didOpen();
+        // Real Electron capture emits ready + offer + several ICE candidates before fallback arrives.
+        inbox.consume(8, "{\"type\":\"ready\",\"zoomQuality\":true}".getBytes(StandardCharsets.UTF_8), false);
+        inbox.consume(8, "{\"type\":\"offer\",\"sdp\":\"v=0\"}".getBytes(StandardCharsets.UTF_8), false);
+        for (int index = 0; index < 10; index++) {
+            inbox.consume(8, ("{\"type\":\"ice\",\"candidate\":{\"candidate\":\"c" + index + "\"}}").getBytes(StandardCharsets.UTF_8), false);
+        }
+        check(inbox.receive(100).text.contains("\"ready\""), "desktop burst ready order");
+        check(inbox.receive(100).text.contains("\"offer\""), "desktop burst offer order");
+        for (int index = 0; index < 10; index++) {
+            check(inbox.receive(100).text.contains("c" + index), "desktop burst ice order");
+        }
+        // Still bounded at 32 messages.
+        for (int index = 0; index < 32; index++) {
+            inbox.consume(8, "{\"type\":\"pong\"}".getBytes(StandardCharsets.UTF_8), false);
+        }
+        try {
+            inbox.consume(8, "{\"type\":\"pong\"}".getBytes(StandardCharsets.UTF_8), false);
+            throw new AssertionError("remote desktop inbox exceeded 32 messages");
+        } catch (RelayTunnelFailure failure) {
+            check(failure.kind == RelayTunnelFailure.Kind.LIMIT, "desktop flood must hit limit");
         }
     }
 

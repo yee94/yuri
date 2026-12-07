@@ -19,6 +19,14 @@ describe('native original-order turn body', () => {
     expect(plan.materializationMessageIDs).toEqual(['tools']);
     expect(row.messages[0]!.content).toEqual([...tasks, edit]);
   });
+  it('adjacent subagent calls share one agents node while a lone or separated call stays a plain part', () => {
+    const task = (id: string, name = 'task'): Row => ({ id, type: 'tool', name, state: { status: 'completed', input: {}, metadata: { sessionID: `child-${id}` } } });
+    const row = nativeBodyRows([msg('tools', [task('a'), task('b', 'functions.subagent:1'), task('c'), txt('note'), task('d'), tool('sh'), task('e'), task('f')], { finish: 'stop' })])[0]!;
+    const nodes = nativeBodyPlan(row, { mode: 'live' }).inline;
+    expect(nodes.map(node => node.kind)).toEqual(['agents', 'part', 'part', 'process', 'agents']);
+    expect(nodes[0]).toMatchObject({ key: 'agents:tools:a' });
+    expect(order(nodes)).toEqual(['a', 'b', 'c', 'note', 'd', 'sh', 'e', 'f']);
+  });
   it('bodyless slim reasoning still owns an expandable Activity and exact-fill source', () => {
     const row = nativeBodyRows([msg('trace', [{ id: 'thought', type: 'reasoning', slim: true }, txt('answer')])])[0]!;
     expect(nativeBodyPlan(row)).toMatchObject({ hasActivity: true, activity: [], materializationMessageIDs: ['trace'] });
@@ -184,5 +192,21 @@ describe('native original-order turn body', () => {
     const file = nativeBodyPlan(rows[0]!).inline.find(node => node.kind === 'part' && node.part.source.type === 'file')!;
     expect(file.kind).toBe('part');
     if (file.kind === 'part') expect(file.part.source).toMatchObject({ type: 'file', name: 'legacy.txt' });
+  });
+  it('folds nameless or punctuation-only tool parts into the process group instead of splitting into a blank standalone tool row', () => {
+    const nameless = (id: string, name?: string): Row => ({ id, type: 'tool', ...(name !== undefined ? { name } : {}), state: { status: 'completed', output: 'done' } });
+    const row = nativeBodyRows([
+      msg('step-1', [tool('search-1', 'completed', 'grep'), tool('read-1', 'completed', 'read')], { finish: 'tool-calls' }),
+      msg('step-2', [nameless('mid-empty', ''), nameless('mid-missing'), nameless('mid-index', ':0')], { finish: 'tool-calls' }),
+      msg('step-3', [tool('cmd-1', 'running', 'bash')], { finish: undefined }),
+    ])[0]!;
+    const plan = nativeBodyPlan(row, { live: true });
+    expect(plan.activity.map(node => node.kind)).toEqual(['process']);
+    const group = plan.activity[0]!;
+    expect(group.kind).toBe('process');
+    if (group.kind === 'process') {
+      expect(group.counts).toMatchObject({ search: 1, read: 1, command: 1, other: 3 });
+      expect(group.active).toBe(true);
+    }
   });
 });

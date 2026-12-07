@@ -77,6 +77,7 @@ import { NoModelNotifier } from '@/components/sections/providers/NoModelNotifier
 import { StartupSessionSyncOverlay } from '@/components/session/StartupSessionSyncOverlay';
 import { ContentIndexOnboarding } from '@/components/onboarding/ContentIndexOnboarding';
 import { DesktopRuntimeSwitchOverlay } from '@/components/desktop/DesktopRuntimeSwitchOverlay';
+import { DesktopStarPrompt } from '@/components/desktop/DesktopStarPrompt';
 import { SessionStartupCoordinator } from '@/components/session/SessionStartupCoordinator';
 import { useStartupCatalogRecovery } from '@/hooks/useStartupCatalogRecovery';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
@@ -1139,6 +1140,7 @@ function App({ apis }: AppProps) {
                   )}
                   <StartupSessionSyncOverlay />
                   <Toaster />
+                  {isDesktopRuntime && isInitialized && isConnected && <DesktopStarPrompt />}
                   {!isBootShell && (
                     <>
                       <ConfigUpdateOverlay />

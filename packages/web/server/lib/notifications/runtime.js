@@ -2,6 +2,7 @@ import { readNotificationSessionRecord } from './template-runtime.js';
 import { completionEvent, createFamilyCompletionGate } from './family-completion-gate.js';
 import { makeOpenCodeV2Client } from '../opencode/v2-client.js';
 import { getNativeSessionGoal } from '../opencode/native-goal.js';
+import { isVisibleSession } from '../session-index/service.js';
 import { Goal } from '@opencode/schema/goal';
 import { Schema } from 'effect';
 import { createNotificationAdmission } from './admission-event.js';
@@ -400,27 +401,25 @@ export const createNotificationTriggerRuntime = (deps) => {
   // directory-less OpenCode session endpoint.
   const lookupSessionMetaAnyDirectory = (sessionId) => {
     const direct = getCachedSessionMeta(sessionId, undefined);
-    if (direct) return direct;
+    if (direct?.complete) return direct;
     const suffix = `\0${sessionId}`;
     const now = Date.now();
     for (const [key, entry] of sessionMetaCache) {
       if (!key.endsWith(suffix)) continue;
-      if (now - entry.at <= SESSION_META_CACHE_TTL_MS) return entry;
+      if (entry.complete && now - entry.at <= SESSION_META_CACHE_TTL_MS) return entry;
     }
-    return undefined;
+    return direct;
   };
 
-  // Sidebar candidate for a new Live Activity snapshot row: title + visibility
-  // under the same suppression rules as ordinary push. Cache-first; a missing
-  // meta resolves as not-visible (hidden sessions must never leak into a push).
+  // Sidebar candidate for a Live Activity row. Incomplete metadata can confirm
+  // system ownership but cannot establish that a session is a visible root.
   const resolveLiveActivitySessionCandidate = async (sessionId) => {
     const cached = lookupSessionMetaAnyDirectory(sessionId);
-    if (cached?.complete) {
-      return { title: cached.title ?? '', visible: !isHiddenFromNavSession(cached) };
-    }
-    const meta = await fetchSessionMeta(sessionId, undefined);
+    const meta = cached?.complete ? cached : await fetchSessionMeta(sessionId, undefined);
     if (!meta) return null;
-    return { title: meta.title ?? '', visible: !isHiddenFromNavSession(meta) };
+    const visible = !isHiddenFromNavSession(meta) && isVisibleSession({ title: meta.title });
+    if (visible && !meta.complete) return null;
+    return { title: meta.title ?? '', visible };
   };
 
   const extractSessionIdFromPayload = (payload) => {

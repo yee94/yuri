@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nativeMultiFileEntries, nativeToolDescription, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
+import { isFileSearchToolName, nativeMultiFileEntries, nativeSearchFileMatches, nativeSearchOutput, nativeToolDescription, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
@@ -99,5 +99,125 @@ describe('production native tool projection', () => {
     expect(patch.files.map(file => file.path)).toEqual(['packages/nsh/ios/main.swift', 'packages/nsh/nsh.json', 'packages/nsh/ios/main.swift']);
     expect(nativeMultiFileEntries(nativeToolDetails({ name: 'apply_patch', state: { metadata: { files: [{ relativePath: 'packages/nsh/ios/main.swift', additions: 12 }] } } }))).toEqual([]);
     expect(nativeMultiFileEntries(nativeToolDetails({ name: 'edit', state: { metadata: { files: [{ filePath: 'a.ts', additions: 1 }, { filePath: 'b.ts', deletions: 2 }] } } }))).toEqual([]);
+  });
+  it('keeps grep/glob/list search paths out of file-change entries and formats search/lsp/web descriptions', () => {
+    const grep = nativeToolDetails({ name: 'grep', state: { status: 'completed', input: { pattern: 'openChild', path: '/fixture/packages/nsh' }, output: 'Found 1 match\n/fixture/packages/nsh/a.ts:\n  Line 42: openChild()' } });
+    expect(grep.path).toBe('');
+    expect(grep.files).toEqual([]);
+    expect(nativeToolDescription(grep, '/fixture')).toBe('openChild');
+
+    const glob = nativeToolDetails({ name: 'glob', state: { status: 'completed', input: { pattern: '**/*.tsx', path: '/fixture' }, output: '/fixture/src/App.tsx\n/fixture/src/Main.tsx' } });
+    expect(glob.path).toBe('');
+    expect(glob.files).toEqual([]);
+    expect(nativeToolDescription(glob, '/fixture')).toBe('**/*.tsx');
+
+    const list = nativeToolDetails({ name: 'list', state: { status: 'completed', input: { path: '/fixture/packages/nsh' } } });
+    expect(list.path).toBe('');
+    expect(list.files).toEqual([]);
+    expect(nativeToolDescription(list, '/fixture')).toBe('packages/nsh');
+
+    const read = nativeToolDetails({ name: 'read', state: { status: 'completed', input: { filePath: '/fixture/src/a.ts', offset: 88 } } });
+    expect(read.path).toBe('/fixture/src/a.ts');
+    expect(read.line).toBe(88);
+    expect(read.files).toEqual([]);
+
+    const lsp = nativeToolDetails({ name: 'lsp', state: { status: 'completed', input: { operation: 'goToDefinition', filePath: '/fixture/src/a.ts', line: 12, character: 4 } } });
+    expect(lsp.path).toBe('/fixture/src/a.ts');
+    expect(lsp.line).toBe(12);
+    expect(lsp.files).toEqual([]);
+    expect(nativeToolDescription(lsp, '/fixture')).toBe('goToDefinition src/a.ts:12:4');
+
+    const web = nativeToolDetails({ name: 'webfetch', state: { status: 'completed', input: { url: 'https://example.invalid/docs' } } });
+    expect(web.files).toEqual([]);
+    expect(nativeToolDescription(web, '/fixture')).toBe('https://example.invalid/docs');
+  });
+  it('parses structured grep and glob file matches without misclassifying prose output', () => {
+    const grouped = nativeToolDetails({ name: 'grep', state: { status: 'completed', input: { pattern: 'openChild', path: '/fixture' }, output: 'Found 2 matches\n/fixture/packages/nsh/a.ts:\n  Line 42: openChild()\n  Line 99: return openChild()\n' } });
+    expect(nativeSearchFileMatches(grouped, '/fixture')).toEqual([
+      { key: '/fixture/packages/nsh/a.ts:42:2', path: '/fixture/packages/nsh/a.ts', displayPath: 'packages/nsh/a.ts', line: 42, preview: 'openChild()' },
+      { key: '/fixture/packages/nsh/a.ts:99:3', path: '/fixture/packages/nsh/a.ts', displayPath: 'packages/nsh/a.ts', line: 99, preview: 'return openChild()' },
+    ]);
+
+    const rg = nativeToolDetails({ name: 'grep', state: { status: 'completed', input: { pattern: 'foo' }, output: 'src/a.ts:10:4: const foo = 1;' } });
+    expect(nativeSearchFileMatches(rg, '/fixture')).toEqual([
+      { key: '/fixture/src/a.ts:10:0', path: '/fixture/src/a.ts', displayPath: 'src/a.ts', line: 10, preview: 'const foo = 1;' },
+    ]);
+
+    const glob = nativeToolDetails({ name: 'glob', state: { status: 'completed', input: { pattern: '*.ts' }, output: '/fixture/a.ts\n/fixture/sub/b.ts\n' } });
+    expect(nativeSearchFileMatches(glob, '/fixture')).toEqual([
+      { key: '/fixture/a.ts:0', path: '/fixture/a.ts', displayPath: 'a.ts' },
+      { key: '/fixture/sub/b.ts:1', path: '/fixture/sub/b.ts', displayPath: 'sub/b.ts' },
+    ]);
+
+    const literal = nativeToolDetails({ name: 'grep', state: { status: 'completed', input: { pattern: 'word', path: '/fixture' }, output: 'fixture literal **result**' } });
+    expect(nativeSearchFileMatches(literal, '/fixture')).toEqual([]);
+  });
+  it('recognizes file-search and directory-list tools and projects grouped matches, list trees, and truncation', () => {
+    expect(isFileSearchToolName('grep')).toBe(true);
+    expect(isFileSearchToolName('glob')).toBe(true);
+    expect(isFileSearchToolName('list')).toBe(true);
+    expect(isFileSearchToolName('list_files')).toBe(true);
+    expect(isFileSearchToolName('read')).toBe(false);
+    expect(isFileSearchToolName('webfetch')).toBe(false);
+
+    const grep = nativeToolDetails({
+      name: 'grep',
+      state: {
+        status: 'completed',
+        input: { pattern: 'animate-spin', path: '/fixture/packages/nsh', include: '*.tsx', caseSensitive: false },
+        output: [
+          'Found 3 matches',
+          '/fixture/packages/nsh/settings-about.tsx:',
+          '  Line 12: animate-spin',
+          '  Line 245: reduceMotion() ? undefined : "animate-spin"',
+          '/fixture/packages/nsh/chat-session-usage.tsx:',
+          '  Line 45: showProgress() && "animate-spin"',
+          '(Results are truncated. Consider using a more specific path or pattern.)',
+        ].join('\n'),
+      },
+    });
+    const projected = nativeSearchOutput(grep, '/fixture');
+    expect(projected).toMatchObject({
+      kind: 'content',
+      pattern: 'animate-spin',
+      scopePath: 'packages/nsh',
+      include: '*.tsx',
+      flags: ['ignore-case'],
+      fileCount: 2,
+      matchCount: 3,
+      truncated: true,
+    });
+    expect(projected.groups.map(group => ({ fileName: group.fileName, dirPath: group.dirPath, count: group.matches.length }))).toEqual([
+      { fileName: 'settings-about.tsx', dirPath: 'packages/nsh', count: 2 },
+      { fileName: 'chat-session-usage.tsx', dirPath: 'packages/nsh', count: 1 },
+    ]);
+
+    const listTool = nativeToolDetails({
+      name: 'list',
+      state: {
+        status: 'completed',
+        input: { path: '/fixture/packages/nsh' },
+        output: [
+          '/fixture/packages/nsh/',
+          '  ios/',
+          '    App.swift',
+          '  transcript-tools.tsx',
+          '  README.md',
+        ].join('\n'),
+      },
+    });
+    const listProjected = nativeSearchOutput(listTool, '/fixture');
+    expect(listProjected.kind).toBe('files');
+    expect(listProjected.fileCount).toBe(3);
+    expect(listProjected.groups.map(group => group.displayPath)).toEqual([
+      'packages/nsh/ios/App.swift',
+      'packages/nsh/transcript-tools.tsx',
+      'packages/nsh/README.md',
+    ]);
+  });
+  it('falls back to a non-empty tool name when a tool part arrives without a name', () => {
+    expect(nativeToolDetails({ type: 'tool', id: 'call-1', name: '', state: { status: 'completed' } }).name).toBe('tool');
+    expect(nativeToolDetails({ type: 'tool', id: 'call-2', state: { status: 'completed' } }).name).toBe('tool');
+    expect(nativeToolDetails({ type: 'tool', id: 'call-3', name: '   ', state: { status: 'completed' } }).name).toBe('tool');
   });
 });

@@ -22,7 +22,8 @@ await build({
   dts: false,
   minify: true,
   sourcemap: false,
-  deps: { alwaysBundle: [/.*/], neverBundle: [/^bun(?::|$)/], onlyBundle: false },
+  // The 2.4.5 adapter decodes host-owned schemas with OpenCode's Effect module.
+  deps: { alwaysBundle: [/^(?!effect\/Schema$).*/], neverBundle: [/^bun(?::|$)/, 'effect/Schema'], onlyBundle: false },
   outputOptions: { codeSplitting: false, entryFileNames: '[name].js' },
   plugins: [{
     name: 'opencode-host-service-tags',

@@ -5,10 +5,9 @@ export type AssistantWire = (path: string, method?: string, body?: unknown) => P
 export type AssistantFence = { current: () => boolean; request: AssistantWire };
 const base = '/api/yuri/assistants';
 export const assistantURL = (id: string, suffix = '') => `${base}/${encodeURIComponent(id)}${suffix}`;
+export const assertAssistantScope = (fence: AssistantFence) => { if (!fence.current()) throw new Error('runtime_stale'); };
+export const snapshotBots = (snapshot: Row) => list(snapshot.assistants);
 
-export function assertAssistantScope(fence: AssistantFence) {
-  if (!fence.current()) throw new Error('runtime_stale');
-}
 export async function assistantRequest(fence: AssistantFence, path: string, method = 'GET', body?: unknown): Promise<Row> {
   assertAssistantScope(fence);
   const value = record(await fence.request(path, method, body));
@@ -19,90 +18,85 @@ export async function assistantRequest(fence: AssistantFence, path: string, meth
 
 /** Admission is checked in the operation, not merely by disabling a control. Host permissions remain authoritative. */
 export async function admitAssistantMutation(fence: AssistantFence) {
-  const capability = await assistantRequest(fence, `${base}/capability`);
-  assertAssistantScope(fence);
-  if (capability.supported !== true || capability.enabled !== true) throw new Error('assistant_disabled');
-  return capability;
+  const cap = await assistantRequest(fence, `${base}/capability`);
+  if (cap.supported !== true || cap.enabled !== true) throw new Error('assistant_disabled');
+  return cap;
 }
+
 export async function readAssistantSnapshot(fence: AssistantFence) {
-  const snapshot = await assistantRequest(fence, `${base}/snapshot`);
-  assertAssistantScope(fence);
-  if (!Array.isArray(snapshot.assistants) || !Number.isSafeInteger(snapshot.revision) || typeof snapshot.enabled !== 'boolean'
-    || snapshot.assistants.some(value => !text(record(value).id) || !Number.isSafeInteger(record(value).revision))
-    || new Set(snapshot.assistants.map(value => text(record(value).id))).size !== snapshot.assistants.length) throw new Error('invalid_response');
-  return snapshot;
+  const snap = await assistantRequest(fence, `${base}/snapshot`);
+  if (!Array.isArray(snap.assistants) || !Number.isSafeInteger(snap.revision) || typeof snap.enabled !== 'boolean'
+    || snap.assistants.some(v => !text(record(v).id) || !Number.isSafeInteger(record(v).revision))
+    || new Set(snap.assistants.map(v => text(record(v).id))).size !== snap.assistants.length) throw new Error('invalid_response');
+  return snap;
 }
+
 export async function mutateAssistant(fence: AssistantFence, bot: Row, patch: Row | null) {
   if (!text(bot.id) || !Number.isSafeInteger(bot.revision)) throw new Error('revision_conflict');
   await admitAssistantMutation(fence);
-  assertAssistantScope(fence);
-  const response = await assistantRequest(fence, assistantURL(text(bot.id)), patch ? 'PATCH' : 'DELETE', { ...patch, expectedRevision: bot.revision });
-  assertAssistantScope(fence);
-  if (patch ? response.id !== bot.id || !Number.isSafeInteger(response.revision) : response.assistantID !== bot.id || typeof response.tombstoneAt !== 'number') throw new Error('invalid_response');
-  return response;
+  const res = await assistantRequest(fence, assistantURL(text(bot.id)), patch ? 'PATCH' : 'DELETE', { ...patch, expectedRevision: bot.revision });
+  if (patch ? res.id !== bot.id || !Number.isSafeInteger(res.revision) : res.assistantID !== bot.id || typeof res.tombstoneAt !== 'number') throw new Error('invalid_response');
+  return res;
 }
+
 /** Explicit transcript wipe, not a new OpenCode session and not a memory reset. */
 export async function clearAssistantHistory(fence: AssistantFence, bot: Row) {
   if (!text(bot.id)) throw new Error('invalid_response');
   await admitAssistantMutation(fence);
-  const response = await assistantRequest(fence, assistantURL(text(bot.id), '/contact/reset'), 'POST');
-  if (response.assistantID !== bot.id || response.reset !== true || response.historyCleared !== true || !Number.isSafeInteger(response.generation) || Number(response.generation) < 0) throw new Error('invalid_response');
-  return response;
+  const res = await assistantRequest(fence, assistantURL(text(bot.id), '/contact/reset'), 'POST');
+  if (res.assistantID !== bot.id || res.reset !== true || res.historyCleared !== true || !Number.isSafeInteger(res.generation) || Number(res.generation) < 0) throw new Error('invalid_response');
+  return res;
 }
+
+const fallbackKinds = new Set(['image', 'file', 'session', 'assistant', 'schedule']);
 export function assistantPreview(bot: Row, label: Parameters<typeof getAssistantMessagePreview>[1]) {
-  const preview = record(bot.latestMessagePreview);
-  const kind = preview.fallbackKind;
-  const fallbackKind = kind === 'image' || kind === 'file' || kind === 'session' || kind === 'assistant' || kind === 'schedule' ? kind : null;
-  return getAssistantMessagePreview({ text: text(preview.text), fallbackKind }, label);
+  const preview = record(bot.latestMessagePreview), kind = preview.fallbackKind;
+  return getAssistantMessagePreview({ text: text(preview.text), fallbackKind: typeof kind === 'string' && fallbackKinds.has(kind) ? kind as 'image' | 'file' | 'session' | 'assistant' | 'schedule' : null }, label);
 }
+
 export function assistantContacts(bots: Row[]) {
   let pinned: Row | undefined;
   for (const bot of bots) if (typeof bot.pinnedAt === 'number' && (!pinned || bot.pinnedAt > Number(pinned.pinnedAt))) pinned = bot;
   const time = (bot: Row) => typeof record(bot.latestMessagePreview).createdAt === 'number' ? Number(record(bot.latestMessagePreview).createdAt) : -Infinity;
-  return { pinned, others: bots.filter(bot => bot !== pinned).sort((a, b) => time(b) - time(a)) };
+  return { pinned, others: bots.filter(b => b !== pinned).sort((a, b) => time(b) - time(a)) };
 }
+
 export async function markAssistantCatalogRead(fence: AssistantFence, bots: Row[]) {
   await admitAssistantMutation(fence);
-  assertAssistantScope(fence);
-  const targets = bots.filter(bot => Number(bot.unreadCount) > 0 && typeof record(bot.readTip).generation === 'number');
+  const targets = bots.filter(b => Number(b.unreadCount) > 0 && typeof record(b.readTip).generation === 'number');
   let failed = 0;
-  for (let index = 0; index < targets.length; index += 4) {
+  for (let i = 0; i < targets.length; i += 4) {
     assertAssistantScope(fence);
-    const results = await Promise.allSettled(targets.slice(index, index + 4).map(bot => assistantRequest(fence, assistantURL(text(bot.id), '/contact/read'), 'POST', { ...record(bot.readTip) })));
+    const results = await Promise.allSettled(targets.slice(i, i + 4).map(b => assistantRequest(fence, assistantURL(text(b.id), '/contact/read'), 'POST', { ...record(b.readTip) })));
     assertAssistantScope(fence);
-    failed += results.filter(result => result.status === 'rejected').length;
+    failed += results.filter(r => r.status === 'rejected').length;
   }
   return failed;
 }
-export function snapshotBots(snapshot: Row) { return list(snapshot.assistants); }
+
+const pairKey = (projectId: unknown, taskId: unknown) => JSON.stringify([projectId, taskId]);
+
 /** Unresolved mapped tasks are not authoritative empty success. Keep prior valid rows visible. */
 export function assistantScheduledTasks(page: Row, previous: Row[] = []) {
   if (!Array.isArray(page.tasks)) throw new Error('invalid_response');
-  const rows: Row[] = list(page.tasks).map(entry => ({ ...entry, projectId: text(entry.projectID) || text(entry.projectId) }));
-  const valid = rows.filter(entry => {
-    const task = record(entry.task), execution = record(task.execution);
-    return !!entry.projectId && !!text(task.id) && typeof task.name === 'string' && typeof task.enabled === 'boolean'
-      && ['daily', 'weekly', 'once', 'cron'].includes(text(record(task.schedule).kind))
-      && ['prompt', 'providerID', 'modelID'].every(key => typeof execution[key] === 'string');
+  const rows: Row[] = list(page.tasks).map(e => ({ ...e, projectId: text(e.projectID) || text(e.projectId) }));
+  const valid = rows.filter(e => {
+    const task = record(e.task), exec = record(task.execution);
+    return !!e.projectId && !!text(task.id) && typeof task.name === 'string' && typeof task.enabled === 'boolean' && ['daily', 'weekly', 'once', 'cron'].includes(text(record(task.schedule).kind)) && ['prompt', 'providerID', 'modelID'].every(k => typeof exec[k] === 'string');
   });
-  const incomplete = valid.length !== rows.length;
-  const identity = (entry: Row) => JSON.stringify([entry.projectId, record(entry.task).id]);
-  const known = new Set(valid.map(identity));
-  const tasks = [...valid, ...(incomplete ? previous.filter(entry => !known.has(identity(entry))) : [])].sort((left, right) => {
-    const a = record(left.task), b = record(right.task);
-    return a.enabled !== b.enabled ? a.enabled ? -1 : 1 : text(a.name).localeCompare(text(b.name));
+  const incomplete = valid.length !== rows.length, idOf = (e: Row) => pairKey(e.projectId, record(e.task).id), known = new Set(valid.map(idOf));
+  const tasks = [...valid, ...(incomplete ? previous.filter(e => !known.has(idOf(e))) : [])].sort((l, r) => {
+    const a = record(l.task), b = record(r.task);
+    return a.enabled !== b.enabled ? (a.enabled ? -1 : 1) : text(a.name).localeCompare(text(b.name));
   });
   return { tasks, incomplete };
 }
 
 /** Same old-Host recovery as Web: contact schedule cards identify actual global tasks. */
 export function assistantScheduledFallback(contact: Row, global: Row, previous: Row[] = []) {
-  if (!Array.isArray(global.tasks) || global.tasks.some(entry => !text(record(entry).projectId) || !text(record(record(entry).task).id))
-    || global.failedProjectIds !== undefined && (!Array.isArray(global.failedProjectIds) || global.failedProjectIds.some(id => typeof id !== 'string'))) throw new Error('invalid_response');
-  const references = messagesFrom(contact, true).messages.flatMap(message => message.cards).filter(card => card.cardType === 'schedule' && text(card.projectID) && text(card.taskID));
-  const identities = new Set(references.map(card => JSON.stringify([card.projectID, card.taskID])));
-  const failedIDs = Array.isArray(global.failedProjectIds) ? global.failedProjectIds.filter((id): id is string => typeof id === 'string') : [];
-  const failedReferences = references.filter(card => failedIDs.includes(text(card.projectID)));
-  const tasks = list(global.tasks).filter(entry => identities.has(JSON.stringify([entry.projectId, record(entry.task).id])) && !failedIDs.includes(text(entry.projectId)));
-  return assistantScheduledTasks({ tasks: [...tasks, ...failedReferences.map(card => ({ projectID: card.projectID, taskID: card.taskID, task: null }))] }, previous);
+  if (!Array.isArray(global.tasks) || global.tasks.some(e => !text(record(e).projectId) || !text(record(record(e).task).id)) || global.failedProjectIds !== undefined && (!Array.isArray(global.failedProjectIds) || global.failedProjectIds.some(id => typeof id !== 'string'))) throw new Error('invalid_response');
+  const refs = messagesFrom(contact, true).messages.flatMap(m => m.cards).filter(c => c.cardType === 'schedule' && text(c.projectID) && text(c.taskID));
+  const ids = new Set(refs.map(c => pairKey(c.projectID, c.taskID))), failedIDs = Array.isArray(global.failedProjectIds) ? global.failedProjectIds.filter((id): id is string => typeof id === 'string') : [];
+  const tasks = list(global.tasks).filter(e => ids.has(pairKey(e.projectId, record(e.task).id)) && !failedIDs.includes(text(e.projectId)));
+  return assistantScheduledTasks({ tasks: [...tasks, ...refs.filter(c => failedIDs.includes(text(c.projectID))).map(c => ({ projectID: c.projectID, taskID: c.taskID, task: null }))] }, previous);
 }

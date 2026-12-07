@@ -56,11 +56,12 @@ function fixture(kind: 'git' | 'providers') {
     '../ui/src/lib/theme/themes': { getDefaultTheme },
     nsh: { signal, effect, untracked, cleanup() {}, Keyboard: { dismiss() {} }, colorScheme: () => 'light', token: () => 'synthetic-color', lifecycle: () => foreground() ? 'active' : 'inactive', Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button', Input: 'Input', Switch: 'Switch', AlertDialog: { show: async () => ({ action: 'delete' }) } },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'delete' }) },
     './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './native-sheet': { NativeSheet: 'Sheet' },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
     './state': { captureHostOperation, captureHostRequest: () => request, epoch: generation, app: { connection, runtimeScope: () => null } },
     './Icon': { Icon: 'Icon' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-github': { SettingsGitHub: 'GitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'Credentials' },
     './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },
@@ -87,8 +88,23 @@ function fixture(kind: 'git' | 'providers') {
     vm.runInNewContext(output, { exports, jsx: (type: Node['type'], props: Node['props'], ...children: any[]) => ({ type, props: props || {}, children }), If: 'If', Each: 'Each', Fragment: 'Fragment', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected import ' + id); return modules[id]; } });
     return exports;
   }
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   const controls = evaluate('settings-controls.tsx');
   for (const name of ['SettingsInput', 'SettingsChoice', 'SettingsToggle', 'SettingsGroup', 'SettingsFeedback', 'SettingsActionHeader', 'SettingsField', 'SettingsRow', 'SettingsSelect', 'SettingsTextInput', 'SettingsToggleRow']) controls[name] = name;
+  controls.SettingsInputRow = (props: Node['props']) => ({ type: 'SettingsRow', props, children: [{ type: 'SettingsTextInput', props: Object.create(props, { accessibilityLabel: { get: () => props.accessibilityLabel ?? props.label } }), children: [] }] });
+  controls.SettingsSelectRow = (props: Node['props']) => ({ type: 'SettingsRow', props, children: [{ type: 'SettingsSelect', props: Object.create(props, { label: { get: () => props.selectLabel ?? props.label } }), children: [] }] });
   modules['./settings-controls'] = controls;
   modules['./settings-git-fields'] = evaluate('settings-git-fields.tsx');
   const Page = evaluate(`settings-${kind}.tsx`)[kind === 'git' ? 'SettingsGit' : 'SettingsProviders'];

@@ -3,7 +3,7 @@ import NativeShell
 import CryptoKit
 
 @MainActor final class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
+    weak var scene: YuriSceneDelegate?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         NotificationLaunchDelegate.shared.install()
         let navigationAppearance = UINavigationBarAppearance()
@@ -22,32 +22,45 @@ import CryptoKit
         let tabBar = UITabBar.appearance()
         tabBar.standardAppearance = tabAppearance
         tabBar.scrollEdgeAppearance = tabAppearance
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = YuriController()
-        window.makeKeyAndVisible(); self.window = window
-        if let url = options?[.url] as? URL { (window.rootViewController as? YuriController)?.receive(url) }
         return true
     }
-    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        (window?.rootViewController as? YuriController)?.receive(url) ?? false
-    }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        (window?.rootViewController as? YuriController)?.iosPush?.registered(deviceToken)
+        scene?.controller?.iosPush?.registered(deviceToken)
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        (window?.rootViewController as? YuriController)?.iosPush?.registrationFailed()
-    }
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        if NativeIOSPush.signedForPush { application.applicationIconBadgeNumber = 0 }
-    }
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        (window?.rootViewController as? YuriController)?.suspendResourcePreview()
-    }
-    func applicationWillEnterForeground(_ application: UIApplication) {
-        (window?.rootViewController as? YuriController)?.resumeRuntime()
+        scene?.controller?.iosPush?.registrationFailed()
     }
     func applicationWillTerminate(_ application: UIApplication) {
-        (window?.rootViewController as? YuriController)?.shutdown()
+        scene?.controller?.shutdown()
+    }
+}
+
+@MainActor @objc(YuriSceneDelegate) final class YuriSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    var controller: YuriController? { window?.rootViewController as? YuriController }
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = YuriController()
+        self.window = window
+        (UIApplication.shared.delegate as? AppDelegate)?.scene = self
+        window.makeKeyAndVisible()
+        self.scene(scene, openURLContexts: options.urlContexts)
+        if let response = options.notificationResponse { NotificationLaunchDelegate.shared.receive(response) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        for context in contexts { controller?.receive(context.url) }
+    }
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        if NativeIOSPush.signedForPush { UIApplication.shared.applicationIconBadgeNumber = 0 }
+    }
+    func sceneDidEnterBackground(_ scene: UIScene) { controller?.suspendResourcePreview() }
+    func sceneWillEnterForeground(_ scene: UIScene) { controller?.resumeRuntime() }
+    func sceneDidDisconnect(_ scene: UIScene) {
+        controller?.shutdown()
+        window = nil
     }
 }
 
@@ -76,6 +89,8 @@ import CryptoKit
     private var authorizationCacheCleanup: AuthorizationCacheCleanupBridge?
     private var pendingLink: URL?
     private var visible = false
+    private var lastPageOrientations: UIInterfaceOrientationMask?
+    private var orientationBeforeLock: UIInterfaceOrientation?
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -86,6 +101,7 @@ import CryptoKit
         NativeSheetPresentation.install(on: surface)
         NativeDatePicker.install(on: surface)
         NativeSwitch.install(on: surface)
+        NativeGlassControls.install(on: surface)
         NativeSettingsSearch.install(on: surface)
         NativeTabAvatar.install(on: surface)
         NativeChatBackButton.install(on: surface)
@@ -145,13 +161,6 @@ import CryptoKit
                     }
                 })
                 self.authorizationCacheCleanup = cacheCleanup
-                bridge.onAuthorizationRetired = { [weak notifications, weak cacheCleanup] connectionID, authorizationID in
-                    guard let notifications, let cacheCleanup else { throw CancellationError() }
-                    cacheCleanup.requestSweep()
-                    try cacheCleanup.requireCompletion(connectionID: connectionID, authorizationID: authorizationID)
-                    try await notifications.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
-                }
-                Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
                 let terminal = TerminalBridge(capture: { [weak bridge] expectedHost in
                     guard let bridge else { throw CancellationError() }
                     return try bridge.terminalTransport(expectedHost: expectedHost)
@@ -172,6 +181,14 @@ import CryptoKit
                     guard let bridge else { throw CancellationError() }
                     return try await bridge.remoteResourceMediaTransport(expectedHost: expectedHost, input: target, directory: directory)
                 })
+                bridge.onAuthorizationRetired = { [weak notifications, weak cacheCleanup, weak resources] connectionID, authorizationID in
+                    guard let notifications, let cacheCleanup else { throw CancellationError() }
+                    cacheCleanup.requestSweep()
+                    try cacheCleanup.requireCompletion(connectionID: connectionID, authorizationID: authorizationID)
+                    try await resources?.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
+                    try await notifications.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
+                }
+                Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
                 resources.readRemoteIcon = { [weak bridge] expectedHost, target, path in
                     guard let bridge else { throw CancellationError() }
                     let (status, mime, data) = try await bridge.readRemoteProjectIcon(expectedHost: expectedHost, input: target, path: path, limit: ProjectIconResource.limit)
@@ -261,6 +278,7 @@ import CryptoKit
                 })
                 self.guiPluginPreview = guiPluginPreview
                 guiPluginPreview.install(on: surface)
+                guiPluginPreview.installInlineContent(on: surface)
                 let speech = SpeechPlaybackBridge(app: surface, captureVoices: { [weak bridge] expected in
                     guard let bridge else { throw CancellationError() }
                     let captured = try bridge.resourceTransport(expectedHost: expected)
@@ -337,6 +355,22 @@ import CryptoKit
                     return nil
                 }
             }
+            surface.params["runtimeReload"] = true
+            surface.params["nativeOrientation"] = true
+            surface.handle("runtime.reload") { [weak self] _, reply in
+                guard let self, self.shutdownTask == nil, self.failureView == nil, self.hostWindow != nil else {
+                    reply.reject("reload_unavailable")
+                    return
+                }
+                reply.resolve(true)
+                // Unwind the JS-to-native call before retiring Host bridges and replacing the root controller.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.shutdownTask == nil, self.failureView == nil else { return }
+                    self.bridge?.setForeground(false)
+                    self.shutdown()
+                    self.reloadRuntime(nil)
+                }
+            }
             surface.handle("camera.canScan") { _, reply in
                 reply.resolve(QRScanner.isAvailable)
             }
@@ -351,6 +385,7 @@ import CryptoKit
             NativeComposerSpellcheck.install(on: surface)
             NativeAssistantComposerGlass.install(on: surface)
             NativeSessionComposerGlass.install(on: surface)
+            NativeUsageOrbGlass.install(on: surface)
             NativeComposerInlineChips.install(on: surface)
             NativeSendRowSnapshot.install(on: surface)
             #if YURI_NSH_DEV
@@ -376,19 +411,34 @@ import CryptoKit
             failureView = RuntimeFailureView.show(in: view.window ?? view) { [weak self] overlay in self?.reloadRuntime(overlay) }
         }
     }
-    private func reloadRuntime(_ overlay: UIView) {
-        guard let window = view.window, window.rootViewController === self else { return }
+    private var hostWindow: UIWindow? {
+        if let window = view.window, window.rootViewController === self { return window }
+        return UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.rootViewController === self }
+    }
+    private func reloadRuntime(_ overlay: UIView?) {
+        guard hostWindow != nil else { return }
         let link = pendingLink
         let shutdown = shutdownTask
-        Task { @MainActor [weak self, weak window] in
+        Task { @MainActor [weak self] in
             await shutdown?.value
-            guard let window, let self, window.rootViewController === self else { return }
-            window.rootViewController = nil
-            DispatchQueue.main.async {
-                let replacement = YuriController()
-                window.rootViewController = replacement
-                if let link { replacement.receive(link) }
-                overlay.removeFromSuperview()
+            guard let self, let window = self.hostWindow else { return }
+            let finish = { [weak window] in
+                guard let window else { return }
+                window.rootViewController = nil
+                DispatchQueue.main.async {
+                    let replacement = YuriController()
+                    window.rootViewController = replacement
+                    if let link { replacement.receive(link) }
+                    overlay?.removeFromSuperview()
+                }
+            }
+            if self.presentedViewController != nil {
+                self.dismiss(animated: false, completion: finish)
+            } else {
+                finish()
             }
         }
     }
@@ -465,6 +515,54 @@ import CryptoKit
     override var preferredStatusBarStyle: UIStatusBarStyle { NshAppView.preferredStatusBarStyle }
     override var prefersStatusBarHidden: Bool { NshAppView.prefersStatusBarHidden }
     override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { NshAppView.preferredStatusBarUpdateAnimation }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        NshAppView.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+    }
+    @available(iOS 16.0, *)
+    override func setNeedsUpdateOfSupportedInterfaceOrientations() {
+        let previous = lastPageOrientations
+        let next = NshAppView.supportedInterfaceOrientations
+        let scene = view.window?.windowScene
+        if previous == nil, next != nil, let scene {
+            orientationBeforeLock = scene.effectiveGeometry.interfaceOrientation
+        }
+        lastPageOrientations = next
+        super.setNeedsUpdateOfSupportedInterfaceOrientations()
+        guard let scene else { return }
+        if let next {
+            let current = Self.orientationMask(for: scene.effectiveGeometry.interfaceOrientation)
+            if current.isEmpty || !next.contains(current) {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: next)) { _ in }
+            }
+            return
+        }
+        guard previous != nil else { return }
+        let wanted = Self.interfaceOrientation(for: UIDevice.current.orientation, fallback: orientationBeforeLock)
+        orientationBeforeLock = nil
+        guard let wanted, scene.effectiveGeometry.interfaceOrientation != wanted else { return }
+        let wantedMask = Self.orientationMask(for: wanted)
+        if !wantedMask.isEmpty && supportedInterfaceOrientations.contains(wantedMask) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: wantedMask)) { _ in }
+        }
+    }
+    private static func orientationMask(for orientation: UIInterfaceOrientation) -> UIInterfaceOrientationMask {
+        switch orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return []
+        }
+    }
+    private static func interfaceOrientation(for device: UIDeviceOrientation, fallback: UIInterfaceOrientation?) -> UIInterfaceOrientation? {
+        switch device {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
+        default: return fallback
+        }
+    }
 }
 
 UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))

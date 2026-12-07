@@ -157,7 +157,7 @@ nativeTest('wakes a sleeping display after authorization and keeps it awake only
   const desktop = await createRemoteDesktopAdapter().start({ send: vi.fn(), onEnded: vi.fn() });
   expect(mock.exec).toHaveBeenCalledWith('/usr/bin/caffeinate', ['-u', '-t', '1'],
     expect.objectContaining({ timeout: 3000, windowsHide: true, signal: expect.any(AbortSignal) }), expect.any(Function));
-  expect(mock.sources).toHaveBeenCalledTimes(2);
+  expect(mock.sources).toHaveBeenCalledTimes(1);
   expect(mock.blocker.start).toHaveBeenCalledWith('prevent-display-sleep');
   expect(mock.blocker.stop).not.toHaveBeenCalled();
   expect(mock.spawn.mock.calls[0][1]).toEqual(['123']);
@@ -170,7 +170,7 @@ nativeTest('waits for display enumeration to recover after waking without failin
   vi.useFakeTimers();
   mock.sources.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
   const pending = createRemoteDesktopAdapter().start({ send: vi.fn(), onEnded: vi.fn() });
-  await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(750);
   const desktop = await pending;
   expect(mock.exec.mock.calls.filter(([file]) => file === '/usr/bin/caffeinate')).toHaveLength(1);
   expect(mock.sources).toHaveBeenCalledTimes(4);
@@ -178,11 +178,35 @@ nativeTest('waits for display enumeration to recover after waking without failin
   expect(mock.blocker.stop).toHaveBeenCalledExactlyOnceWith(0);
 });
 
-nativeTest('does not wake or change the target when enumerated sources belong to another display', async () => {
+nativeTest('wakes a display that is off but still enumerated before capture starts', async () => {
+  const order = [];
+  mock.exec.mockImplementation((file, _args, _options, done) => {
+    if (file === '/usr/bin/caffeinate') order.push('wake');
+    done(null, 'granted\n', '');
+  });
+  mock.sources.mockImplementation(async () => { order.push('discover'); return [{ id: 'screen:primary', display_id: '123' }]; });
+  const desktop = await createRemoteDesktopAdapter().start({ send: vi.fn(), onEnded: vi.fn() });
+  expect(order).toEqual(['wake', 'discover']);
+  desktop.close();
+});
+
+nativeTest('does not change the target when enumerated sources belong to another display', async () => {
   mock.sources.mockResolvedValue([{ id: 'screen:other', display_id: '999' }]);
   await expect(createRemoteDesktopAdapter().start({ send: vi.fn(), onEnded: vi.fn() })).rejects.toMatchObject({ code: 'display_unavailable' });
-  expect(mock.exec.mock.calls.some(([file]) => file === '/usr/bin/caffeinate')).toBe(false);
+  expect(mock.exec.mock.calls.filter(([file]) => file === '/usr/bin/caffeinate')).toHaveLength(1);
+  expect(mock.spawn).not.toHaveBeenCalled();
   expect(mock.blocker.stop).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+nativeTest('a failed wake still captures a display that is already enumerated', async () => {
+  mock.exec.mockImplementation((file, _args, _options, done) => {
+    if (file === '/usr/bin/caffeinate') done(new Error('wake failed'));
+    else done(null, 'granted\n', '');
+  });
+  const desktop = await createRemoteDesktopAdapter().start({ send: vi.fn(), onEnded: vi.fn() });
+  expect(mock.sources).toHaveBeenCalledTimes(1);
+  expect(mock.spawn.mock.calls[0][1]).toEqual(['123']);
+  desktop.close();
 });
 
 nativeTest('bounds empty screen recovery and releases display power on failure', async () => {
@@ -220,21 +244,20 @@ nativeTest('cancels display rediscovery and its power assertion when disabled du
   const pending = expect(adapter.start({ send: vi.fn(), onEnded: vi.fn() }))
     .rejects.toMatchObject({ code: 'permission_denied' });
   await vi.advanceTimersByTimeAsync(0);
-  expect(mock.sources).toHaveBeenCalledTimes(2);
+  expect(mock.sources).toHaveBeenCalledTimes(1);
   await adapter.setEnabled(false);
   await pending;
   await vi.advanceTimersByTimeAsync(3000);
-  expect(mock.sources).toHaveBeenCalledTimes(2);
+  expect(mock.sources).toHaveBeenCalledTimes(1);
   expect(mock.blocker.stop).toHaveBeenCalledExactlyOnceWith(0);
   expect(mock.spawn).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
 });
 
 nativeTest('aborting display wake cancels its process and cannot affect the next capture', async () => {
-  mock.sources.mockResolvedValueOnce([]);
   let wakeOptions, finishWake;
   mock.exec.mockImplementation((file, _args, options, done) => {
-    if (file === '/usr/bin/caffeinate') { wakeOptions = options; finishWake = done; }
+    if (file === '/usr/bin/caffeinate' && !wakeOptions) { wakeOptions = options; finishWake = done; }
     else done(null, 'granted\n', '');
   });
   const adapter = createRemoteDesktopAdapter();

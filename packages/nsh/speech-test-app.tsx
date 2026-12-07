@@ -10,7 +10,8 @@ export default function SpeechTestApp() {
   language.set('en');
   const active = signal(true);
   const notification = signal<ToastMessage | null>(null);
-  const speech = createNativeSpeech({ current: () => active(), onError: key => notification.set({ kind: 'error', title: t(key) }) });
+  const settings = { visible: true, provider: 'openai-compatible', mode: 'sanitized' };
+  const speech = createNativeSpeech({ current: () => active(), settings: () => settings, onError: key => notification.set({ kind: 'error', title: t(key) }) });
   const message = (): Message => ({ id: 'neutral-message', role: 'assistant', text: '**Neutral response.**', error: '', parts: [] } as unknown as Message);
   const history = { props: () => ({ target: { kind: 'assistant', id: 'neutral' }, scope: { current: () => true, busy: () => false }, onError: () => {} }) } as unknown as Parameters<typeof NativeMessageActions>[0]['history'];
   return <View><NativeToast testID="speech-toast" active={active()} message={notification()} /><NativeMessageActions history={history} message={message} speech={speech} />

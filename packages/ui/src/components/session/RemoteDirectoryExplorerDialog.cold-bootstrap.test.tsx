@@ -153,9 +153,27 @@ test('stable owner resolves home and list without extra connection/control reque
   await act(async () => matching('list')[0].respond({ entries: [] }));
   await flush();
   expect(requests.map(request => request.path)).toEqual([
-    `/api/hosts/${hostId}/api/fs/home`, `/api/hosts/${hostId}/api/fs/list`,
+    `/api/hosts/${hostId}/api/fs/home`, `/api/hosts/${hostId}/api/fs/recent-repositories`, `/api/hosts/${hostId}/api/fs/list`,
   ]);
   expect(container.querySelector('input')?.value).toBe('/workspace');
+});
+
+test('remote repository results and the inline directory fallback stay on the selected Host', async () => {
+  await render();
+  await act(async () => {
+    matching('home')[0].respond({ home: '/workspace' });
+    matching('recent-repositories')[0].respond({ repositories: [] });
+  });
+  await flush();
+  await act(async () => matching('list')[0].respond({ entries: [{ name: 'Notes', path: '/workspace/Notes', isDirectory: true }] }));
+  await flush();
+  expect(container.textContent).toContain('directoryExplorerDialog.browse.directories');
+  expect(container.textContent).not.toContain('directoryExplorerDialog.browse.recentRepositories');
+  const folder = [...container.querySelectorAll('button')].find(button => button.textContent === 'Notes')!;
+  await act(async () => folder.click());
+  expect(container.querySelector('input')?.value).toBe('/workspace/Notes');
+  expect(matching('list')).toHaveLength(1);
+  expect(requests.every(request => request.path.startsWith(`/api/hosts/${hostId}/`))).toBe(true);
 });
 
 const ready = async () => {

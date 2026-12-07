@@ -85,22 +85,26 @@ function metadataReceipt(value: string) {
 }
 
 describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real Host evidence)', () => {
-  test('a failed Goal read uses a notification and leaves the composer free of error rows', () => {
+  test('a failed background Goal read leaves the composer usable and free of error rows', () => {
     runApp([
       'await app.waitFor("text:Native conversation");',
       'await app.press("id:project-session-ses_1 >> nth=0");',
-      'await app.waitFor("text:Goal update failed");',
+      // Background reads record failure in Goal state; explicit Goal commands own the error notification.
+      'await app.waitFor("id:composer-tasks");',
+      ...metadataReceipt(`${receipt()} readFailed=true`),
+      'expect(app.shows("id:chat-goal-row")).toBe(false);',
       'expect(app.shows("id:chat-goal-retry-read")).toBe(false);',
-      'expect(app.shows("id:chat-toast")).toBe(true);',
+      'expect(app.shows("text:Goal update failed")).toBe(false);',
       'expect(app.shows("id:composer")).toBe(true);',
     ], { failGoalRead: true });
   }, 75_000);
 
-  test('failed speech settings use a notification without adding a retry button above the transcript', () => {
+  test('a failed background speech settings read opens Chat without a toast or retry row', () => {
     runApp([...openChat,
+      'await app.wait(750);',
+      ...metadataReceipt(`${receipt()} voiceReads=2 speechPrepares=0`),
       'expect(app.shows("id:speech-settings-retry")).toBe(false);',
-      'await app.waitFor("id:chat-toast");',
-      'expect(app.shows("id:chat-toast >> text:Voice Error")).toBe(true);',
+      'expect(app.shows("id:chat-toast")).toBe(false);',
       'expect(app.texts().join(" ")).not.toContain("Synthetic speech settings failure");',
     ], { failSpeechPrepare: true });
   }, 75_000);
@@ -132,12 +136,13 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
       'await app.waitFor("text:Native conversation");',
       'await app.press("id:project-session-ses_1 >> nth=0");',
       'await app.waitFor("id:composer-tasks");',
+      'expect(app.shows("id:chat-goal-row")).toBe(false);',
       'await app.press("id:composer-tasks");',
       'await app.waitFor("id:composer-tasks-popover");',
       'await app.press("id:composer-changes");',
-      'await app.waitFor("id:composer-changed-files");',
+      'await app.waitFor("id:composer-change-synthetic-goal.txt");',
       'expect(app.count("id:composer-tasks-popover")).toBe(0);',
-    ]);
+    ], { failGoalRead: true });
   });
   test('existing authoritative Goal opens details and pauses/resumes/clears through one native owner', () => {
     runApp([...openChat,
@@ -196,7 +201,7 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
       'await app.waitFor("id:composer-changes");',
       'expect(app.count("id:composer-tasks-list")).toBe(0);',
       'expect(app.count("id:composer-task-synthetic-active:1")).toBe(0);',
-      'expect(app.count("id:composer-changed-files")).toBe(0);',
+      'expect(app.count("id:composer-changes-list")).toBe(0);',
       'expect(app.count("id:composer-change-synthetic-goal.txt")).toBe(0);',
       'await app.press("id:composer-tasks");',
       'await app.waitFor("id:composer-task-synthetic-active:1");',
@@ -206,9 +211,11 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
       'await app.waitFor("id:composer-change-synthetic-goal.txt");',
       'expect(app.count("id:composer-tasks-popover")).toBe(0);',
       'expect(app.count("id:composer-task-synthetic-active:1")).toBe(0);',
+      'await app.press("id:composer-changes-close");',
+      'await app.waitFor("id:composer-change-synthetic-goal.txt", { state: "gone" });',
       'await app.press("id:composer-tasks");',
       'await app.waitFor("id:composer-task-synthetic-active:1");',
-      'expect(app.count("id:composer-changed-files")).toBe(0);',
+      'expect(app.count("id:composer-changes-list")).toBe(0);',
       'expect(app.count("id:composer-change-synthetic-goal.txt")).toBe(0);',
       'await app.press("id:composer-tasks");',
       'await app.waitUntil(() => !app.shows("id:composer-tasks-popover"));',
@@ -216,8 +223,8 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
       'expect(app.count("id:composer-task-synthetic-active:1")).toBe(0);',
       'await app.press("id:composer-changes");',
       'await app.waitFor("id:composer-change-synthetic-tasks.txt");',
-      'await app.press("id:composer-changes");',
-      'await app.waitUntil(() => !app.shows("id:composer-changed-files"));',
+      'await app.press("id:composer-changes-close");',
+      'await app.waitFor("id:composer-change-synthetic-tasks.txt", { state: "gone" });',
       'expect(app.count("id:composer-change-synthetic-goal.txt")).toBe(0);',
       'expect(app.count("id:composer-change-synthetic-tasks.txt")).toBe(0);',
       'await app.type("id:composer", "Synthetic input after both popovers closed");',
@@ -255,11 +262,12 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
       'expect(app.shows("id:stop")).toBe(true);',
       'expect(app.shows("id:chat-goal-chip")).toBe(true);',
       `expect(app.shows(${JSON.stringify(`label:${longSelectionLabel}`)})).toBe(true);`,
+      'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
       'await app.press("id:chat-selection");',
-      `await app.waitFor(${JSON.stringify(`id:model-provider-group-fixture >> id:model-fixture-${longSelection.modelID}`)});`,
-      `expect(app.texts()).toContain(${JSON.stringify(longSelection.modelName)});`,
-      `expect(app.texts()).toContain(${JSON.stringify(longEffortLabel)});`,
-      `expect(app.shows(${JSON.stringify(`id:model-provider-group-fixture >> id:model-variant-fixture-${longSelection.modelID}`)})).toBe(true);`,
+      'await app.waitFor("id:model-search");',
+      'await app.type("id:model-search", "exceptionally long");',
+      // At 320pt the engine clips the model-title button; the variant control carries the same model identity.
+      `await app.waitFor(${JSON.stringify(`id:model-variant-fixture-${longSelection.modelID} >> text:${longEffortLabel}`)});`,
     ], longSelection);
   }, 75_000);
 });
@@ -431,9 +439,10 @@ describe('Goal/Tasks fixture real createChat state (no NSH engine)', () => {
     expect(chat.busy() && !chat.draft().trim() && chat.attachments().length === 0).toBe(true);
     const chatPage = readFileSync(path.join(cwd, 'chat-page.tsx'), 'utf8');
     expect(chatPage).toContain('canAbort={chat.busy()}');
-    expect(chatPage).toContain('hasContent={dispatch.hasComposerContent()}');
+    expect(chatPage).toContain('const hasComposerContent = computed(dispatch.hasComposerContent)');
+    expect(chatPage).toContain('hasContent={hasComposerContent()}');
     const dispatchController = readFileSync(path.join(cwd, 'chat-dispatch-controller.ts'), 'utf8');
-    expect(dispatchController).toContain('const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length');
+    expect(dispatchController).toContain('const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || inputMode() === \'normal\' && deps.conversationQuotes().length > 0');
     const send = readFileSync(path.join(cwd, 'composer-send.tsx'), 'utf8');
     expect(send).toContain('const showStop = () => props.canAbort && !props.hasContent && !!props.onStop;');
     expect(send).toContain('<If when={showStop()}');

@@ -1,0 +1,497 @@
+import { signal, computed, component } from 'eficy';
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.js';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import { ArrowUp, Calendar, Check, ChevronDown, ChevronLeft, Code2, Copy, Folder, GitBranch, Layers, List, MoreHorizontal, Paperclip, Pencil, Plus, Search, Settings, Sparkles, Star, Undo2 } from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Style = Record<string, any>;
+type Node = any;
+type Variant = 'before' | 'after';
+type Kind = 'floating' | 'composer' | 'menu' | 'sheet' | 'quiet';
+
+/** NSH theme.json 的实际 token 值（浅色 / 深色）。 */
+const tokens = {
+  light: { background: '#f8f8f8', foreground: '#212121', card: '#f1f1f1', secondary: '#ebebeb', border: '#c1c0c0' },
+  dark: { background: '#121212', foreground: '#f1ece8', card: '#151414', secondary: '#1b1b1a', border: '#4d4c4a' },
+};
+
+const theme = signal<'light' | 'dark'>('dark');
+const hairline = signal(true);
+const topEdge = signal(true);
+const sheen = signal(true);
+const intensity = signal(1);
+const sheenLength = signal(24);
+
+const recipeSummary = computed(() => {
+  const layers = [hairline.value && '细边', topEdge.value && '顶部亮边', sheen.value && `柔光 ${sheenLength.value}pt`].filter(Boolean);
+  return layers.length ? `${layers.join(' + ')} · 强度 ${intensity.value.toFixed(2)}×` : '三层全关，等同纯实底';
+});
+
+const hexToRgb = (hex: string) => {
+  const value = parseInt(hex.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+};
+const rgba = (hex: string, alpha: number) => {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+};
+const mix = (a: string, b: string, bPercent: number) => {
+  const [r1, g1, b1] = hexToRgb(a);
+  const [r2, g2, b2] = hexToRgb(b);
+  const t = bPercent / 100;
+  return `rgb(${Math.round(r1 + (r2 - r1) * t)}, ${Math.round(g1 + (g2 - g1) * t)}, ${Math.round(b1 + (b2 - b1) * t)})`;
+};
+
+/** 每种表面的实底填充，与实现一致：输入框对齐移动 WebView，浮动控件用 card，菜单另混。 */
+const fillFor = (kind: Kind) => {
+  const t = tokens[theme.value];
+  const dark = theme.value === 'dark';
+  if (kind === 'composer') return dark ? mix(t.background, t.foreground, 8) : t.background;
+  if (kind === 'menu') return dark ? mix(t.card, t.foreground, 6) : mix(t.card, t.background, 64);
+  if (kind === 'sheet') return t.background;
+  return t.card;
+};
+
+/** 输入框、projects 卡片与控件、projects 搜索框始终保持扁平，不参与浮起边。 */
+const staysFlat = (kind: Kind) => kind === 'composer' || kind === 'quiet';
+
+/**
+ * 表面样式。before 与 staysFlat 的表面都是扁平实底：0.5pt 的 border token 50% 描边，输入框深色把边框设为透明。
+ * after 的浮动表面在此之上叠加一层很轻的静态边：细边 + 略亮顶部边 + 24pt 柔光。
+ */
+const surface = (kind: Kind, variant: Variant, radius: number, extra?: Style): Style => {
+  const t = tokens[theme.value];
+  const dark = theme.value === 'dark';
+  const style: Style = { backgroundColor: fillFor(kind), borderRadius: radius, borderStyle: 'solid', borderWidth: 1, ...extra };
+  if (variant === 'before' || staysFlat(kind)) {
+    if (kind === 'composer') style.borderColor = dark ? 'transparent' : rgba(t.border, 0.5);
+    else if (kind === 'menu') style.borderColor = rgba(t.foreground, (dark ? 16 : 10) / 100);
+    else style.borderColor = rgba(t.border, 0.5);
+    return style;
+  }
+  const k = intensity.value;
+  style.borderColor = hairline.value ? rgba(t.foreground, ((dark ? 12 : 10) * k) / 100) : 'transparent';
+  if (topEdge.value) style.borderTopColor = dark ? rgba(t.foreground, (20 * k) / 100) : `rgba(255, 255, 255, ${Math.min(1, 0.45 * k)})`;
+  if (sheen.value) {
+    const stop = dark ? rgba(t.foreground, (4 * k) / 100) : `rgba(255, 255, 255, ${Math.min(1, 0.3 * k)})`;
+    style.backgroundImage = `linear-gradient(to bottom, ${stop}, transparent ${sheenLength.value}px)`;
+  }
+  return style;
+};
+
+const Chip = component((props: { label: string; active: boolean; onClick: () => void }) => (
+  <Button size="sm" variant={props.active ? 'default' : 'outline'} aria-pressed={props.active} onClick={props.onClick} className="gap-1.5">
+    {props.active ? <Check size={14} /> : null}
+    {props.label}
+  </Button>
+));
+
+const Frame = component((props: { label: string; tone: Variant; children: Node }) => {
+  const t = tokens[theme.value];
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <Badge variant={props.tone === 'after' ? 'default' : 'secondary'}>{props.label}</Badge>
+      <div
+        className="overflow-hidden"
+        style={{ width: 340, borderRadius: 26, backgroundColor: t.background, color: t.foreground, boxShadow: '0 0 0 1px rgba(128, 128, 128, 0.35)' }}
+      >
+        {props.children}
+      </div>
+    </div>
+  );
+});
+
+const ChatScreen = component((props: { variant: Variant }) => {
+  const t = tokens[theme.value];
+  const v = props.variant;
+  const subtle = rgba(t.foreground, 0.6);
+  const link = '#1a6ed8';
+  return (
+    <div className="flex flex-col" style={{ height: 430 }}>
+      <div className="flex items-center gap-2 px-3 pt-3 pb-2">
+        <div className="flex items-center justify-center" style={surface('floating', v, 999, { width: 38, height: 38 })}>
+          <ChevronLeft size={18} />
+        </div>
+        <div className="flex flex-1 items-center justify-center gap-2 px-3 py-1.5" style={surface('floating', v, 999)}>
+          <div className="text-center leading-tight">
+            <div className="text-sm font-semibold">Native conversation</div>
+            <div className="text-[11px]" style={{ color: subtle }}>Native workspace</div>
+          </div>
+          <div style={{ width: 14, height: 14, borderRadius: 999, border: `2px solid ${rgba(t.foreground, 0.35)}` }} />
+        </div>
+        <div className="flex items-center justify-center" style={surface('floating', v, 999, { width: 38, height: 38 })}>
+          <MoreHorizontal size={18} />
+        </div>
+      </div>
+      <div className="flex-1 space-y-2 px-3 pt-2 text-[13px]">
+        <div className="underline" style={{ color: link }}>Open project source</div>
+        <div className="underline" style={{ color: link }}>Open worktree source</div>
+        <div className="flex items-center gap-3 pt-1" style={{ color: subtle }}>
+          <Copy size={16} />
+          <GitBranch size={16} />
+        </div>
+        <div className="flex justify-end pt-3">
+          <div className="rounded-xl px-3 py-1.5 text-sm" style={{ backgroundColor: rgba(t.foreground, 0.08) }}>Open the related files</div>
+        </div>
+        <div className="flex justify-end gap-3 pt-1" style={{ color: subtle }}>
+          <Undo2 size={15} />
+          <Pencil size={15} />
+          <GitBranch size={15} />
+          <Copy size={15} />
+        </div>
+      </div>
+      <div className="px-3 pb-3">
+        <div style={surface('composer', v, 24, { padding: '14px 12px 10px' })}>
+          <div style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: rgba(t.foreground, 0.32), margin: '0 auto 8px' }} />
+          <div className="text-sm">Raised edge on Android</div>
+          <div className="mt-4 flex items-center gap-2">
+            <Paperclip size={18} />
+            <div className="flex-1" />
+            <div className="flex items-center gap-1 text-xs">
+              <Code2 size={15} />
+              Native test model
+            </div>
+            <div className="flex items-center justify-center" style={{ width: 30, height: 30, borderRadius: 999, backgroundColor: t.foreground, color: t.background }}>
+              <ArrowUp size={16} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const homeTabs = [
+  { label: 'Projects', Icon: Folder, active: true },
+  { label: 'Bots', Icon: Sparkles, active: false },
+  { label: 'Schedule', Icon: Calendar, active: false },
+  { label: 'Settings', Icon: Settings, active: false },
+];
+
+const HomeScreen = component((props: { variant: Variant }) => {
+  const t = tokens[theme.value];
+  const v = props.variant;
+  const subtle = rgba(t.foreground, 0.6);
+  return (
+    <div className="flex flex-col" style={{ height: 430 }}>
+      <div className="flex items-center gap-2 px-4 pt-4 pb-3">
+        <div className="text-2xl font-semibold">Projects</div>
+        <ChevronDown size={18} />
+        <div className="flex-1" />
+        <div className="flex items-center justify-center" style={surface('floating', v, 999, { width: 38, height: 38 })}>
+          <Search size={17} />
+        </div>
+        <div className="flex items-center justify-center" style={{ width: 38, height: 38, borderRadius: 999, backgroundColor: t.foreground, color: t.background }}>
+          <Plus size={18} />
+        </div>
+      </div>
+      <div className="px-3">
+        <div style={surface('quiet', v, 22, { padding: 12 })}>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center justify-center" style={surface('quiet', v, 999, { width: 34, height: 34 })}>
+              <Code2 size={16} />
+            </div>
+            <div className="flex-1 leading-tight">
+              <div className="text-sm font-semibold">Native workspace</div>
+              <div className="text-[11px]" style={{ color: subtle }}>1 session · Jan 1 · workspace</div>
+            </div>
+            <ChevronDown size={16} />
+            <MoreHorizontal size={16} />
+          </div>
+          <div className="mt-3 flex items-center gap-2 rounded-xl px-3 py-2" style={{ backgroundColor: rgba(t.foreground, 0.05) }}>
+            <span style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: subtle }} />
+            <div className="flex-1 text-sm">Native conversation</div>
+            <div className="text-[11px]" style={{ color: subtle }}>Jan 1</div>
+            <MoreHorizontal size={15} />
+          </div>
+        </div>
+      </div>
+      <div className="flex-1" />
+      <div className="px-3 pb-3">
+        <div className="flex items-center" style={surface('floating', v, 999, { height: 62, padding: 6 })}>
+          {homeTabs.map(tab => (
+            <div
+              key={tab.label}
+              className="flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px]"
+              style={{ height: '100%', backgroundColor: tab.active ? rgba(t.foreground, 0.1) : 'transparent', color: tab.active ? t.foreground : subtle }}
+            >
+              <tab.Icon size={18} />
+              <span>{tab.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const modelRows = ['Native test model', 'Native test model', 'Second native model'];
+
+const SheetScreen = component((props: { variant: Variant }) => {
+  const t = tokens[theme.value];
+  const v = props.variant;
+  const subtle = rgba(t.foreground, 0.6);
+  const link = '#1a6ed8';
+  return (
+    <div className="relative flex flex-col" style={{ height: 430 }}>
+      <div className="flex-1 space-y-2 px-3 pt-3 text-[13px]">
+        <div className="text-sm font-semibold">Native test model</div>
+        <div>These files show the completed changes.</div>
+        <div className="underline" style={{ color: link }}>Open project source</div>
+        <div className="underline" style={{ color: link }}>Open worktree source</div>
+      </div>
+      <div style={{ position: 'absolute', inset: 0, backgroundColor: rgba(t.background, 0.5) }} />
+      <div className="relative" style={surface('sheet', v, 24, { borderBottomLeftRadius: 0, borderBottomRightRadius: 0, padding: '10px 12px 12px' })}>
+        <div style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: rgba(t.foreground, 0.32), margin: '0 auto 10px' }} />
+        <div className="flex items-center gap-2 rounded-2xl px-3 py-2" style={{ backgroundColor: fillFor('floating') }}>
+          <Search size={16} />
+          <span className="text-sm" style={{ color: subtle }}>Search providers or models</span>
+        </div>
+        <div className="mt-3 flex gap-3">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-center rounded-xl" style={surface('floating', v, 12, { width: 38, height: 38 })}>
+              <List size={17} />
+            </div>
+            <div className="flex items-center justify-center" style={{ width: 38, height: 38, color: subtle }}>
+              <Layers size={17} />
+            </div>
+          </div>
+          <div className="flex-1 rounded-2xl p-3" style={{ backgroundColor: rgba(t.foreground, 0.05) }}>
+            <div className="text-xs font-semibold">Recent</div>
+            {modelRows.map((name, index) => (
+              <div key={index} className="mt-2 flex items-center gap-2 text-sm">
+                <Code2 size={15} />
+                <span className="flex-1 truncate">{name}</span>
+                {index < 2 ? <Check size={14} /> : null}
+                <span className="text-xs" style={{ color: subtle }}>Default</span>
+                <Star size={14} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const Section = component((props: { title: string; description: string; before: Node; after: Node }) => (
+  <Card>
+    <CardHeader className="pb-3">
+      <CardTitle className="text-base">{props.title}</CardTitle>
+      <CardDescription>{props.description}</CardDescription>
+    </CardHeader>
+    <CardContent>
+      <div className="flex flex-wrap items-start justify-center gap-6">
+        {props.before}
+        {props.after}
+      </div>
+    </CardContent>
+  </Card>
+));
+
+const SpecTile = component((props: { title: string; note: string; children: Node }) => (
+  <Card>
+    <CardHeader className="pb-2">
+      <CardTitle className="text-sm">{props.title}</CardTitle>
+      <CardDescription className="text-xs">{props.note}</CardDescription>
+    </CardHeader>
+    <CardContent className="flex min-h-24 items-center justify-center">{props.children}</CardContent>
+  </Card>
+));
+
+const SpecGrid = component(() => {
+  const t = tokens[theme.value];
+  const v: Variant = 'after';
+  const subtle = rgba(t.foreground, 0.6);
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <SpecTile title="输入栏 · 扁平" note="androidFlatSurface：实底 + 主题细边，深色无边框">
+        <div className="w-full" style={surface('composer', v, 24, { padding: '14px 12px 10px' })}>
+          <div style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: rgba(t.foreground, 0.32), margin: '0 auto 8px' }} />
+          <div className="text-sm">按住说话</div>
+        </div>
+      </SpecTile>
+      <SpecTile title="项目卡片 · 扁平" note="projects 卡片与控件不加浮起边">
+        <div className="w-full" style={surface('quiet', v, 22, { padding: 12 })}>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center justify-center" style={surface('quiet', v, 999, { width: 34, height: 34 })}>
+              <Code2 size={16} />
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-semibold">Native workspace</div>
+              <div className="text-[11px]" style={{ color: subtle }}>1 session · Jan 1</div>
+            </div>
+          </div>
+        </div>
+      </SpecTile>
+      <SpecTile title="Tab 胶囊 · 浮起" note="悬浮胶囊只需要一层很轻的边">
+        <div className="flex w-full items-center" style={surface('floating', v, 999, { height: 62, padding: 6 })}>
+          {homeTabs.map(tab => (
+            <div key={tab.label} className="flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px]" style={{ height: '100%', backgroundColor: tab.active ? rgba(t.foreground, 0.1) : 'transparent', color: tab.active ? t.foreground : subtle }}>
+              <tab.Icon size={18} />
+              <span>{tab.label}</span>
+            </div>
+          ))}
+        </div>
+      </SpecTile>
+      <SpecTile title="会话顶栏圆钮 · 浮起" note="返回、更多与标题胶囊共用同一材质">
+        <div className="flex items-center gap-3">
+          {[[ChevronLeft, 18], [Search, 17], [MoreHorizontal, 18]].map(([Icon, size], index) => (
+            <div key={index} className="flex items-center justify-center" style={surface('floating', v, 999, { width: 42, height: 42 })}>
+              <Icon size={size as number} />
+            </div>
+          ))}
+        </div>
+      </SpecTile>
+      <SpecTile title="标题胶囊 · 浮起" note="标题与副标题一起浮在顶栏渐隐之上">
+        <div className="flex w-full items-center justify-center gap-2 px-4 py-2" style={surface('floating', v, 999)}>
+          <div className="text-center leading-tight">
+            <div className="text-sm font-semibold">Native conversation</div>
+            <div className="text-[11px]" style={{ color: subtle }}>Native workspace</div>
+          </div>
+          <div style={{ width: 14, height: 14, borderRadius: 999, border: `2px solid ${rgba(t.foreground, 0.35)}` }} />
+        </div>
+      </SpecTile>
+      <SpecTile title="菜单与 Toast · 浮起" note="androidMenuSurface：自身填充 + 同一套轻边">
+        <div className="flex w-full flex-col items-center gap-3">
+          <div className="w-52 p-1" style={surface('menu', v, 16)}>
+            {['New session', 'Fork session', 'Compact'].map(item => (
+              <div key={item} className="rounded-lg px-3 py-2 text-sm">{item}</div>
+            ))}
+          </div>
+          <div className="px-4 py-2 text-sm" style={surface('menu', v, 999)}>已复制到剪贴板</div>
+        </div>
+      </SpecTile>
+    </div>
+  );
+});
+
+const recipeRows = [
+  ['细边', '0.5pt · 前景混 10%', '0.5pt · 前景混 12%', '静态描边'],
+  ['顶部亮边', '0.5pt · 白 45%', '0.5pt · 前景混 20%', '静态描边'],
+  ['顶部柔光', '白 30% → 透明 24pt', '前景混 4% → 透明 24pt', '静态渐变'],
+  ['扁平表面', '输入框、projects 卡片与控件、projects 搜索框', '同左，深色输入框无边框', '只有实底与主题细边'],
+  ['模糊', '无', '无', '不触发 Backdrop、不产生离屏图层'],
+];
+
+const RecipeTable = component(() => (
+  <Table>
+    <TableHeader>
+      <TableRow>
+        <TableHead>层</TableHead>
+        <TableHead>浅色</TableHead>
+        <TableHead>深色</TableHead>
+        <TableHead>绘制成本</TableHead>
+      </TableRow>
+    </TableHeader>
+    <TableBody>
+      {recipeRows.map(row => (
+        <TableRow key={row[0]}>
+          <TableCell className="font-medium">{row[0]}</TableCell>
+          <TableCell>{row[1]}</TableCell>
+          <TableCell>{row[2]}</TableCell>
+          <TableCell className="text-muted-foreground">{row[3]}</TableCell>
+        </TableRow>
+      ))}
+    </TableBody>
+  </Table>
+));
+
+const App = component(() => (
+  <main className="min-h-screen space-y-6 bg-background p-6 text-foreground">
+    <header className="space-y-1">
+      <h1 className="text-2xl font-semibold">Android 玻璃降级 · 材质 mockup</h1>
+      <p className="text-sm text-muted-foreground">
+        实底不变。输入框与 projects 保持扁平；其余浮动表面只加一层很轻的静态边：细边、略亮顶部边、24pt 柔光。没有模糊、没有图层、没有逐帧重录。
+      </p>
+      <p className="text-xs text-muted-foreground">当前配方：{recipeSummary.value}</p>
+    </header>
+
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">配方控制</CardTitle>
+        <CardDescription>只影响「改后」的浮动表面；扁平表面与「改前」不跟随。</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">Android 主题</span>
+          <Chip label="深色" active={theme.value === 'dark'} onClick={() => { theme.value = 'dark'; }} />
+          <Chip label="浅色" active={theme.value === 'light'} onClick={() => { theme.value = 'light'; }} />
+          <span className="ml-3 text-xs text-muted-foreground">图层</span>
+          <Chip label="细边" active={hairline.value} onClick={() => { hairline.value = !hairline.value; }} />
+          <Chip label="顶部亮边" active={topEdge.value} onClick={() => { topEdge.value = !topEdge.value; }} />
+          <Chip label="顶部柔光" active={sheen.value} onClick={() => { sheen.value = !sheen.value; }} />
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              theme.value = 'dark';
+              hairline.value = true;
+              topEdge.value = true;
+              sheen.value = true;
+              intensity.value = 1;
+              sheenLength.value = 24;
+            }}
+          >
+            重置
+          </Button>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="space-y-1 text-xs">
+            <span className="text-muted-foreground">强度倍率 · {intensity.value.toFixed(2)}×</span>
+            <input type="range" min={0} max={1.6} step={0.05} value={intensity.value} onChange={event => { intensity.value = Number(event.target.value); }} className="w-full accent-foreground" />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="text-muted-foreground">柔光长度 · {sheenLength.value}pt</span>
+            <input type="range" min={0} max={48} step={2} value={sheenLength.value} onChange={event => { sheenLength.value = Number(event.target.value); }} className="w-full accent-foreground" />
+          </label>
+        </div>
+      </CardContent>
+    </Card>
+
+    <Section
+      title="会话页"
+      description="输入栏保持扁平；顶栏圆钮与标题胶囊带一层很轻的边。"
+      before={<Frame label="改前" tone="before"><ChatScreen variant="before" /></Frame>}
+      after={<Frame label="改后" tone="after"><ChatScreen variant="after" /></Frame>}
+    />
+
+    <Section
+      title="首页"
+      description="项目卡片保持扁平；顶栏圆钮与悬浮 Tab 胶囊带轻边。"
+      before={<Frame label="改前" tone="before"><HomeScreen variant="before" /></Frame>}
+      after={<Frame label="改后" tone="after"><HomeScreen variant="after" /></Frame>}
+    />
+
+    <Section
+      title="半浮层"
+      description="模型／Agent 面板本体保持纯色实底，轻边只作用在最上沿。"
+      before={<Frame label="改前" tone="before"><SheetScreen variant="before" /></Frame>}
+      after={<Frame label="改后" tone="after"><SheetScreen variant="after" /></Frame>}
+    />
+
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">组件放大</CardTitle>
+        <CardDescription>哪些表面扁平、哪些带轻边，一眼分开。</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <SpecGrid />
+      </CardContent>
+    </Card>
+
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">配方数值</CardTitle>
+        <CardDescription>与 packages/nsh/glass-surface.ts 的 androidRaisedEdge() / androidFlatSurface() 一致。</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <RecipeTable />
+        <p className="text-xs text-muted-foreground">
+          mockup 用 1px 表示 0.5pt：在 2.625x 的设备上 0.5pt 约等于 1 个物理像素。设备是 390dp 宽，这里按 340px 等比缩小。
+        </p>
+      </CardContent>
+    </Card>
+  </main>
+));
+
+export default App;

@@ -79,3 +79,21 @@ test('picker sheets pass detent as an attribute, which a spread call result woul
     expect(bound, file).toEqual(['detent={sheet.detent()}', 'onDetentChange={sheet.onDetentChange}']);
   }
 });
+
+test('modelPickerEmptyArtwork generates valid theme-token SVG data URIs for all empty kinds', () => {
+  const source = ts.createSourceFile('model-picker-presentation.tsx', readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'model-picker-presentation.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const node = source.statements.find((item): item is ts.FunctionDeclaration => ts.isFunctionDeclaration(item) && item.name?.text === 'modelPickerEmptyArtwork')!;
+  const code = ts.transpileModule(node.getText(source).replace('export function', 'function'), { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText;
+  const artwork = new Function('token', `${code}; return modelPickerEmptyArtwork;`)(
+    (name: string) => `token(${name})`,
+  ) as (kind: 'unavailable' | 'empty' | 'search') => string;
+  for (const kind of ['unavailable', 'empty', 'search'] as const) {
+    const uri = artwork(kind);
+    expect(uri.startsWith('data:image/svg+xml,')).toBe(true);
+    const svg = decodeURIComponent(uri.slice('data:image/svg+xml,'.length));
+    expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="192" viewBox="0 0 240 192" fill="none">');
+    expect(svg).toContain('token(muted-foreground)');
+    expect(svg).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+  }
+  expect(decodeURIComponent(artwork('unavailable'))).toContain('token(destructive)');
+});

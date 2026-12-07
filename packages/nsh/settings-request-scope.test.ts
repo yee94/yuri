@@ -12,6 +12,7 @@ import * as collectionOperations from './settings-collection-operations';
 import * as collectionScope from './settings-collection-scope';
 import * as collectionJSONC from './settings-collection-jsonc';
 import * as settingsSearch from './settings-search-core';
+import * as pluginRuntime from './settings-plugin-runtime-core';
 import * as defaults from './settings-defaults-core';
 import * as models from './chat-models-helpers';
 import * as retention from './settings-retention-controller';
@@ -46,7 +47,7 @@ function productionPages() {
     const node = { type, props: props ?? {}, children }; nodes.push(node); return node;
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', platform: { os: 'android' }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
     'nsh/base': Object.fromEntries(['Button', 'Input', 'Switch', 'Select', 'TextView', 'AlertDialog'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
@@ -56,13 +57,15 @@ function productionPages() {
     './state': { captureHostRequest, epoch: () => generation, app: { connection: () => ({ id: connection }) } },
     './runtime-scope': runtimeScope,
     './Icon': { Icon: 'Icon' }, './settings-collections-core': collections,
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collection-operations': collectionOperations, './settings-search-core': settingsSearch,
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,
     './settings-collection-kv': { SettingsCollectionKV: 'SettingsCollectionKV' }, './settings-collection-picker': { SettingsCollectionPicker: 'SettingsCollectionPicker' },
     './settings-collection-plugins': { SettingsCollectionPlugins: 'SettingsCollectionPlugins' }, './settings-collection-directory': { SettingsCollectionDirectory: 'SettingsCollectionDirectory' },
+    './settings-plugin-runtime-core': pluginRuntime,
     './native-sheet': { NativeSheet: 'NativeSheet' },
+    './confirm-dialog': { showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
     './settings-defaults-core': defaults, './chat-models-helpers': models,
     './settings-integration-form': integrationForm, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },
     './settings-target': { SettingsTarget: 'SettingsTarget' },
@@ -109,6 +112,19 @@ function productionPages() {
     }) });
   });
   Object.assign(modules['./state'] as object, { captureHostOperation, app: { connection: () => ({ id: connection }), runtimeScope: () => selected } });
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   const controls = evaluate<typeof import('./settings-controls')>('settings-controls.tsx');
   modules['./settings-controls'] = controls;
   const expanded = new Set<Node>();
@@ -122,7 +138,9 @@ function productionPages() {
   };
   const button = (label: string) => {
     expand();
-    const found = [...nodes].reverse().find(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label)));
+    // Text pills, icon-only navigation actions (accessibilityLabel) and round SettingsConfirmButton (label) are all production actions.
+    const found = [...nodes].reverse().find(node => typeof node.props.onPress === 'function' && (node.props.label === label || node.props.accessibilityLabel === label
+      || node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label))));
     if (!found) throw new Error('Missing production action: ' + label);
     return found.props.onPress as () => void;
   };
@@ -348,6 +366,38 @@ describe('Settings constructor-captured request migration', () => {
     await second.save(preferences);
     expect(page.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
     expect(page.calls.filter(call => call.method === 'PUT').every(call => runtimeScope.sameRuntimeScope(call.scope, page.scope()))).toBe(true);
+    page.dispose();
+  });
+
+  it('opening Retention loads preferences; only Refresh candidates reads the catalog and reports genuine failures', async () => {
+    const page = productionPages();
+    const { createNativeRetentionOwner, SettingsSessionRetentionSection } = page.evaluate<typeof import('./settings-retention')>('settings-retention.tsx');
+    let catalogUnavailable = false;
+    page.respond(async ({ path }) => {
+      if (path === '/api/config/settings') return {};
+      if (path === '/api/session?limit=500') {
+        if (catalogUnavailable) throw new Error('catalog unavailable');
+        return { data: [], cursor: {} };
+      }
+      if (path === '/api/session/active') return { data: {} };
+      throw new Error('Unexpected request: ' + path);
+    });
+    const controller = createNativeRetentionOwner({ scope: 'settings-entry', current: () => true, active: () => true, protectedIDs: () => new Set() });
+    await flush();
+    SettingsSessionRetentionSection({ controller, active: true });
+    await flush();
+    expect(page.calls.map(call => call.path)).toEqual(['/api/config/settings']);
+    expect(controller.snapshot()).toMatchObject({ ready: true, error: '', count: null });
+
+    const refresh = page.button('settings.yuri.sessionRetention.actions.scan');
+    refresh(); await flush();
+    expect(page.calls.slice(1).map(call => call.path)).toEqual(['/api/session?limit=500', '/api/session/active']);
+    expect(controller.snapshot()).toMatchObject({ error: '', count: 0, admission: 'server-atomic-required' });
+
+    catalogUnavailable = true;
+    refresh(); await flush();
+    expect(controller.snapshot()).toMatchObject({ error: 'catalog', count: null });
+    expect(page.calls.every(call => call.method === 'GET')).toBe(true);
     page.dispose();
   });
 });

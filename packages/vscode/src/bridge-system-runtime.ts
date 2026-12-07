@@ -7,7 +7,7 @@ import { removeProviderConfig, getProviderSources } from './opencodeConfig';
 import { removeProviderConfiguration } from '../../web/server/lib/opencode/providers.js';
 import { getProviderAuth, removeProviderAuth } from './opencodeAuth';
 import { fetchQuotaForProvider, listConfiguredQuotaProviders } from './quotaProviders';
-import { fetchMagpieQuotas } from '../../web/server/lib/quota/magpie.js';
+import { fetchMagpieQuotas, refreshMagpieQuota } from '../../web/server/lib/quota/magpie.js';
 import { readSettings } from './bridge-settings-runtime';
 import { fetchOpenCodeGoUsage } from './opencodeGoQuota';
 import { credentialStatus, deleteCredential, importCursorCredential, normalizeCredential, readCredential, validateCredential, writeCredential, type ManagedProvider } from './quotaCredentials';
@@ -520,6 +520,31 @@ export async function handleSystemBridgeMessage(
         return { id, type, success: true, data };
       } catch {
         return { id, type, success: false, error: 'Unable to discover Magpie quota sources' };
+      }
+    }
+
+    case 'api:quota:magpie:refresh': {
+      try {
+        const { directory, sourceId, provider, user } = (payload || {}) as {
+          directory?: string;
+          sourceId?: string;
+          provider?: string;
+          user?: string;
+        };
+        const settings = readSettings(ctx);
+        const data = await refreshMagpieQuota({
+          directory: directory || ctx?.manager?.getWorkingDirectory(),
+          manualURL: typeof settings.magpieUsageUrl === 'string' ? settings.magpieUsageUrl : '',
+          sourceId: typeof sourceId === 'string' ? sourceId : '',
+          provider: typeof provider === 'string' ? provider : '',
+          user: typeof user === 'string' ? user : '',
+        });
+        return { id, type, success: true, data };
+      } catch (error) {
+        const message = error instanceof Error && /^(Magpie |Invalid Magpie |The endpoint|This Magpie )/.test(error.message)
+          ? error.message
+          : 'Unable to refresh Magpie quota';
+        return { id, type, success: false, error: message };
       }
     }
 

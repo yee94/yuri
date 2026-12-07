@@ -12,7 +12,7 @@ const initialGoal = {
   reason: 'Synthetic authoritative Goal reason',
 };
 
-export function createHost(options = {}) {
+export function createHost(options = {}, player) {
   // Isolate durable drafts even if a headless runtime shares Storage across Host bundles.
   const hostID = `goal-tasks-fixture-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const runtimeScope = { hostID, lease: 'synthetic-goal-tasks-lease' };
@@ -21,15 +21,18 @@ export function createHost(options = {}) {
   const variant = options.variant ?? 'high';
   let goal = { ...initialGoal }, revision = 0;
   let pauses = 0, resumes = 0, clears = 0, objectives = 0, prompts = 0, selection = 0, faults = 0;
+  let goalReadFailed = false;
   let appearanceRevision = 0;
   let settingsReads = 0;
+  let voiceReads = 0, speechPrepares = 0;
   let notificationLease = null;
   const cacheOwner = 'synthetic-goal-cache-owner';
   let cacheReady = false;
   const inbox = [];
-  const receipt = () => `GOAL_FIXTURE pause=${pauses} resume=${resumes} clear=${clears} objective=${objectives} prompt=${prompts} selection=${selection} faults=${faults}`;
+  const rejected = new Set();
+  const receipt = () => `GOAL_FIXTURE pause=${pauses} resume=${resumes} clear=${clears} objective=${objectives} prompt=${prompts} selection=${selection} faults=${faults}${goalReadFailed ? ' readFailed=true' : ''}${options.failSpeechPrepare ? ` voiceReads=${voiceReads} speechPrepares=${speechPrepares}` : ''}${player && faults ? ` (${[...rejected].join('; ')})` : ''}`;
   const ok = body => ({ status: 200, body });
-  const reject = message => { faults++; throw new Error(`Goal fixture rejected: ${message}`); };
+  const reject = message => { faults++; rejected.add(message); throw new Error(`Goal fixture rejected: ${message}`); };
   const authority = () => ({ id: 'ses_1', title: 'Native conversation', directory,
     execution: { type: 'running' }, model: { id: modelID, providerID: 'fixture', variant }, agent: 'build' });
   const history = [{ id: 'synthetic-plan', type: 'assistant', time: { created: 1000, completed: 2000 }, finish: 'tool-calls', content: [
@@ -73,6 +76,7 @@ export function createHost(options = {}) {
     if (name === 'appearance.apply') return { uiFontFamily: input.fonts?.ui ?? 'system-ui', monoFontFamily: input.fonts?.mono ?? 'monospace',
       assistantFontFamilies: { light: input.fonts?.assistantLight ?? 'system-ui', dark: input.fonts?.assistantDark ?? 'system-ui' }, unsupportedFonts: [], systemColorScheme: 'light' };
     if (name === 'speech.prepare') {
+      speechPrepares++;
       if (options.failSpeechPrepare) throw new Error('Synthetic speech settings failure');
       return { provider: 'browser', visible: false, mode: 'final' };
     }
@@ -96,9 +100,17 @@ export function createHost(options = {}) {
     const { path, method = 'GET', body } = input;
     try { requireInteractionScope(input, runtimeScope); }
     catch { return reject(path === '/api/yuri/history-import/jobs' ? 'history import read scope' : 'request scope'); }
+    if (path === '/api/voice/settings' && method === 'GET') {
+      voiceReads++;
+      if (options.failSpeechPrepare) return { status: 503, body: { error: 'Synthetic speech settings failure' } };
+      return { status: 200, body: { dictationEnabled: false, sttProvider: 'local', showMessageTTSButtons: false, voiceProvider: 'browser', ttsInputMode: 'final' } };
+    }
     if (method === 'POST' && path === rpc) {
       if (JSON.stringify(body) !== JSON.stringify({ input: { sessionID: 'ses_1' } })) return reject('RPC input');
-      if (options.failGoalRead) return { status: 503, body: {} };
+      if (options.failGoalRead) {
+        goalReadFailed = true;
+        return { status: 503, body: {} };
+      }
       return ok({ output: goal ? { ...goal, reason: receipt() } : null });
     }
     if (method === 'POST' && path === `${session}/command?${scope}`) {
@@ -139,6 +151,12 @@ export function createHost(options = {}) {
       return ok({ projects: [{ id: 'p1', name: 'Native workspace', path: directory }], usageDropdownProviders: [], magpieHiddenProviders: [] });
     }
     if (path === '/api/config/themes') return ok({ themes: [] });
+    if (path === '/api/yuri/session-unread') return { status: 404, body: {} };
+    if (path === '/api/hosts') return ok({ supported: false, hosts: [], projects: [] });
+    if (path === '/api/shell?location%5Bdirectory%5D=%2Fworkspace%2Fproject') return ok({ data: [] });
+    if (/^\/api\/usage\/analytics\?range=24h&groupBy=provider&tzOffsetMinutes=-?\d+$/.test(path)) {
+      return ok({ summary: { costUsd: 0, totalTokens: 0 }, buckets: [], heatmap: [], providers: [], meta: { emptyReason: 'no_opencode_db' } });
+    }
     if (path === '/api/debug/location') return ok([{ directory }]);
     if (path === '/api/form?location%5Bdirectory%5D=%2Fworkspace%2Fproject' || path === '/api/permission/request?location%5Bdirectory%5D=%2Fworkspace%2Fproject') return ok({ data: [] });
     if (path === '/api/yuri/session-index') return ok({ available: true, directories: [{ directory, sessions: [{ id: 'ses_1', title: 'Native conversation', time: { updated: 2 } }] }] });
@@ -150,7 +168,7 @@ export function createHost(options = {}) {
     if (path === `/api/session?${scope}&parentID=ses_1&limit=200`) return ok({ data: [] });
     if (path === `/api/git/worktrees?${scope}`) return ok([]);
     if (path === '/api/session/active') return ok({ data: { ses_1: { type: 'running' } } });
-    if (path === `${session}?${scope}`) return ok({ data: authority() });
+    if (path === session || path === `${session}?${scope}`) return ok({ data: authority() });
     if (path === `${session}/message?${scope}&limit=20&order=desc`) return ok({ data: history, cursor: { next: null }, complete: true });
     if (path === `${session}/inbox?${scope}`) return ok({ data: [...inbox] });
     if (path === `${session}/form?${scope}` || path === `/api/permission/request?${scope}` || path === '/api/command?location%5Bdirectory%5D=%2Fworkspace%2Fproject') return ok({ data: [] });

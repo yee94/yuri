@@ -9,88 +9,53 @@ import { createContactDateFormatter, sameContactLocalDay } from '../ui/src/compo
  * (iOS JSC / Web / Node), native Intl stays authoritative; only missing CJK
  * runtime tables and known en-GB/CJK width/period gaps are adapted here.
  */
-const pad2 = (value: number) => String(value).padStart(2, '0');
+const pad2 = (v: number) => String(v).padStart(2, '0');
+const isCjkTag = (tag: string) => ['zh-cn', 'zh-hans-cn', 'ja', 'ja-jp'].includes(tag);
+const intlMissingCjkLocale = (locale: string) => /^(?:zh|ja)/i.test(locale) && new Intl.DateTimeFormat(locale, { month: 'short' }).resolvedOptions().locale.toLowerCase().startsWith('en');
+const yesterdayOf = (now: Date) => { const d = new Date(now); d.setDate(d.getDate() - 1); return d; };
 
 function formatCjkClock(date: Date, preference: DisplayTimePreference, japanese: boolean, japaneseH11: boolean, options: { precision?: 'minute' | 'second'; hour?: 'numeric' | '2-digit' }) {
-  const hour24 = date.getHours();
-  const minute = pad2(date.getMinutes());
-  const second = options.precision === 'second' ? `:${pad2(date.getSeconds())}` : '';
-  const twoDigit = options.hour === '2-digit';
-  if (preference !== '12h') {
-    const hourText = twoDigit ? pad2(hour24) : String(hour24);
-    return `${hourText}:${minute}${second}`;
-  }
-  const am = hour24 < 12;
-  const period = japanese ? (am ? '午前' : '午後') : (am ? '上午' : '下午');
-  const rawHour = japaneseH11 ? hour24 % 12 : (hour24 % 12 || 12);
-  const hourText = twoDigit ? pad2(rawHour) : String(rawHour);
-  return `${period}${hourText}:${minute}${second}`;
-}
-
-function intlMissingCjkLocale(locale: string): boolean {
-  const tag = locale.toLowerCase();
-  const resolved = new Intl.DateTimeFormat(locale, { month: 'short' }).resolvedOptions().locale.toLowerCase();
-  return (tag.startsWith('zh') || tag.startsWith('ja')) && resolved.startsWith('en');
+  const hour24 = date.getHours(), min = pad2(date.getMinutes()), sec = options.precision === 'second' ? `:${pad2(date.getSeconds())}` : '';
+  const fmt = (h: number) => options.hour === '2-digit' ? pad2(h) : String(h);
+  if (preference !== '12h') return `${fmt(hour24)}:${min}${sec}`;
+  return `${japanese ? (hour24 < 12 ? '午前' : '午後') : (hour24 < 12 ? '上午' : '下午')}${fmt(japaneseH11 ? hour24 % 12 : (hour24 % 12 || 12))}:${min}${sec}`;
 }
 
 export function createNativeContactDateFormatter(locale: string, todayLabel: string, yesterdayLabel: string, now: Date) {
   if (!intlMissingCjkLocale(locale)) return createContactDateFormatter(locale, todayLabel, yesterdayLabel, now);
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  return (timestamp: number) => {
-    const date = new Date(timestamp);
-    if (sameContactLocalDay(date, now)) return todayLabel;
-    if (sameContactLocalDay(date, yesterday)) return yesterdayLabel;
-    const year = date.getFullYear() === now.getFullYear() ? '' : `${date.getFullYear()}年`;
-    return `${year}${date.getMonth() + 1}月${date.getDate()}日`;
+  const yesterday = yesterdayOf(now);
+  return (ts: number) => {
+    const d = new Date(ts);
+    return sameContactLocalDay(d, now) ? todayLabel : sameContactLocalDay(d, yesterday) ? yesterdayLabel : `${d.getFullYear() === now.getFullYear() ? '' : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日`;
   };
 }
 
 export const formatNativeTimeForLocale: typeof formatTimeForLocale = (timestamp, preference, locale, options = {}) => {
-  const tag = locale.toLowerCase();
-  const british = tag === 'en-gb';
-  const chinese = tag === 'zh-cn' || tag === 'zh-hans-cn';
-  const japanese = tag === 'ja' || tag === 'ja-jp';
-  const japaneseH11 = tag === 'ja-jp' && preference === '12h';
-  if (!british && !chinese && !japanese) return formatTimeForLocale(timestamp, preference, locale, options);
+  const tag = locale.toLowerCase(), british = tag === 'en-gb', japanese = tag === 'ja' || tag === 'ja-jp', japaneseH11 = tag === 'ja-jp' && preference === '12h';
+  if (!british && !isCjkTag(tag)) return formatTimeForLocale(timestamp, preference, locale, options);
   const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return options.fallback ?? '';
   const formatter = new Intl.DateTimeFormat(locale, {
-    hour: options.hour ?? 'numeric', minute: '2-digit',
-    second: options.precision === 'second' ? '2-digit' : undefined,
-    hour12: japaneseH11 ? undefined : preference === '12h' ? true : preference === '24h' ? false : undefined,
-    hourCycle: japaneseH11 ? 'h11' : undefined,
+    hour: options.hour ?? 'numeric', minute: '2-digit', second: options.precision === 'second' ? '2-digit' : undefined,
+    hour12: japaneseH11 ? undefined : preference === '12h' ? true : preference === '24h' ? false : undefined, hourCycle: japaneseH11 ? 'h11' : undefined,
   });
   const resolved = formatter.resolvedOptions();
-  if ((chinese || japanese) && resolved.locale.toLowerCase().startsWith('en')) {
-    return formatCjkClock(date, preference, japanese, japaneseH11, options);
-  }
-  const original = formatter.format(date);
-  const parts = formatter.formatToParts(date);
+  if (!british && resolved.locale.toLowerCase().startsWith('en')) return formatCjkClock(date, preference, japanese, japaneseH11, options);
+  const original = formatter.format(date), parts = formatter.formatToParts(date);
   // Never reinterpret a runtime whose parts do not reproduce its actual string
   // (e.g. browser ICU can expose a narrow no-break space only in parts).
-  if (parts.map(part => part.value).join('') !== original) return original;
-  const cycle = resolved.hourCycle;
-  return parts.map(part => {
-    if (part.type === 'hour' && (options.hour ?? 'numeric') === 'numeric' && cycle === 'h23' && /^0\d$/.test(part.value)) return String(Number(part.value));
-    if (part.type === 'dayPeriod' && british && /^(AM|PM)$/.test(part.value)) return part.value.toLowerCase();
-    return part.value;
-  }).join('');
+  if (parts.map(p => p.value).join('') !== original) return original;
+  return parts.map(p => p.type === 'hour' && (options.hour ?? 'numeric') === 'numeric' && resolved.hourCycle === 'h23' && /^0\d$/.test(p.value) ? String(Number(p.value))
+    : p.type === 'dayPeriod' && british && /^(AM|PM)$/.test(p.value) ? p.value.toLowerCase() : p.value).join('');
 };
 
 export function formatNativeMessageTimestamp(timestamp: number, preference: DisplayTimePreference, locale: string, yesterdayWithTime: (time: string) => string, now = new Date()): string {
-  const tag = locale.toLowerCase();
-  const chineseOrJapanese = tag === 'zh-cn' || tag === 'zh-hans-cn' || tag === 'ja' || tag === 'ja-jp';
-  if (!chineseOrJapanese || !intlMissingCjkLocale(locale)) {
-    return formatMessageTimestampForLocale(timestamp, preference, locale, yesterdayWithTime, now, formatNativeTimeForLocale);
-  }
-  const date = new Date(timestamp);
-  if (!Number.isFinite(date.getTime())) return '';
-  const sameDay = (other: Date) => date.getFullYear() === other.getFullYear() && date.getMonth() === other.getMonth() && date.getDate() === other.getDate();
-  const time = formatNativeTimeForLocale(date, preference, locale);
-  if (sameDay(now)) return time;
-  const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1);
-  if (sameDay(yesterday)) return yesterdayWithTime(time);
-  const datePart = `${date.getMonth() + 1}月 ${date.getDate()}`;
-  return date.getFullYear() === now.getFullYear() ? `${datePart}, ${time}` : `${datePart}, ${date.getFullYear()}, ${time}`;
+  if (!isCjkTag(locale.toLowerCase()) || !intlMissingCjkLocale(locale)) return formatMessageTimestampForLocale(timestamp, preference, locale, yesterdayWithTime, now, formatNativeTimeForLocale);
+  const d = new Date(timestamp);
+  if (!Number.isFinite(d.getTime())) return '';
+  const time = formatNativeTimeForLocale(d, preference, locale);
+  if (sameContactLocalDay(d, now)) return time;
+  if (sameContactLocalDay(d, yesterdayOf(now))) return yesterdayWithTime(time);
+  const datePart = `${d.getMonth() + 1}月 ${d.getDate()}`;
+  return d.getFullYear() === now.getFullYear() ? `${datePart}, ${time}` : `${datePart}, ${d.getFullYear()}, ${time}`;
 }

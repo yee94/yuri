@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { useAssistantStatus } from '@/hooks/useAssistantStatus';
+import { useI18n } from '@/lib/i18n';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { StatusRow } from './StatusRow';
@@ -13,7 +14,8 @@ import { useSessionSurface } from './SessionSurfaceContext';
  * Embedded/panel surfaces resolve status from SessionSurfaceContext; primary keeps
  * the global current-session selection.
  */
-export const StatusRowContainer: React.FC = React.memo(() => {
+export const StatusRowContainer: React.FC<{ viewKey?: string; creating?: boolean }> = React.memo(({ viewKey, creating = false }) => {
+    const { t } = useI18n();
     const surface = useSessionSurface();
     const primarySessionId = useSessionUIStore((state) => state.currentSessionId);
     const primarySessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
@@ -49,21 +51,22 @@ export const StatusRowContainer: React.FC = React.memo(() => {
         || working.wasAborted
         || working.isWorking;
 
-    if (working.isRecovering) return null;
+    if (working.isRecovering && !creating) return null;
 
     return (
         <StatusRow
-            isWorking={working.isWorking}
-            statusText={working.statusText}
-            isGenericStatus={working.isGenericStatus}
+            viewKey={viewKey}
+            isWorking={working.isWorking || creating}
+            statusText={creating ? t('chat.emptyState.establishingConversation') : working.statusText}
+            isGenericStatus={!creating && working.isGenericStatus}
             isWaitingForPermission={working.isWaitingForPermission}
             wasAborted={wasAborted || working.wasAborted}
             abortActive={wasAborted || working.abortActive}
             retryInfo={working.retryInfo}
             turnStartedAt={working.turnStartedAt}
-            isTurnSettled={working.isTurnSettled}
+            isTurnSettled={!creating && working.isTurnSettled}
             showAbortPrompt={showAbortPrompt}
-            showAssistantStatus={showAssistantStatus}
+            showAssistantStatus={showAssistantStatus || creating}
             showTodos={false}
             agentName={currentAgentName}
         />

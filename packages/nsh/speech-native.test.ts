@@ -54,6 +54,8 @@ let releaseAwake = try NativeSpeechAwakeRequest(["owner": "neutral-owner", "revi
 let released = try releaseAwake.response(current: false, foreground: false)
 precondition(released["enabled"] as? Bool == false)
 let s = try settings("openai-compatible"), bytes = Data([1, 2, 3])
+precondition(SpeechFailure.cancelled.errorDescription == "cancelled")
+precondition(SpeechFailure.unavailable.errorDescription == "speech_unavailable")
 let audio = try NativeSpeechAudio(status: 200, mime: "audio/mpeg", data: bytes, pitch: "1.5", volume: "0.4", settings: s)
 precondition(audio.pitch == 1.5 && audio.volume == 0.4)
 rejected { _ = try NativeSpeechAudio(status: 500, mime: "audio/mpeg", data: bytes, pitch: nil, volume: nil, settings: s) }
@@ -92,4 +94,20 @@ test('production speech applies the source-aware gate and exposes only same-owne
   expect(source).toContain('UIApplication.willResignActiveNotification');
   expect(source).toContain('awakeRevision = 0; stop()');
   expect(source).not.toMatch(/UIApplication\.shared\.isIdleTimerDisabled\s*=/);
+});
+
+test('a prepare another owner took over, a retired lease or the background ended rejects with the shared cancelled code', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const source = readFileSync(path.join(directory, 'ios/SpeechPlaybackBridge.swift'), 'utf8');
+  const prepare = source.split('app.handle("speech.prepare")')[1].split('app.handle("speech.segment")')[0];
+  expect(prepare).toContain('else { throw SpeechFailure.cancelled }');
+  expect(prepare).toContain('guard self.preparing == ticket, transport.isCurrent(), UIApplication.shared.applicationState == .active else { throw SpeechFailure.cancelled }');
+  // The read itself can lose the race too: a stale or backgrounded read must not read as an unavailable Host.
+  expect(prepare).toContain('do { response = try await task.value }');
+  expect(prepare).toContain('throw error\n            }');
+  expect(source).toContain('if case .cancelled = self { return "cancelled" }');
+  const android = readFileSync(path.join(directory, 'android/src/com/yee94/yuri/nsh/SpeechPlaybackBridge.java'), 'utf8');
+  const androidPrepare = android.split('private Map<String, Object> prepare(')[1].split('private void segment(')[0];
+  expect(androidPrepare).toContain('if (stale || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");');
+  expect(androidPrepare).toContain('if (!current || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");');
 });

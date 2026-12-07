@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nativeAssistantTps, nativeReasoningPresentation } from './chat-preferences-core';
+import { nativeDensityScale } from './native-density';
 
 const harness = vi.hoisted(() => ({
   lifecycle: 'active', connection: { id: 'one', url: 'https://one.example' } as { id: string; url: string } | null,
@@ -125,14 +126,15 @@ describe('NativeAppearanceSync root integration', () => {
     appearance.NativeAppearanceSync(); await flush();
     const scales: number[] = [];
     effect(() => { scales.push(appearance.nativeDensity().scale); untracked(() => appearance.nativeAppearance.error()); });
-    expect(scales).toEqual([1]);
+    const normal = nativeDensityScale(100, 'ios'), enlarged = nativeDensityScale(200, 'ios');
+    expect(scales).toEqual([normal]);
     const prior = appearance.nativeAppearance.current()!;
     appearance.nativeAppearance.current.set({ ...prior, padding: 200 });
-    expect(scales).toEqual([1, Math.sqrt(2)]);
+    expect(scales).toEqual([normal, enlarged]);
     appearance.nativeAppearance.error.set('feedback-only');
-    expect(scales).toEqual([1, Math.sqrt(2)]);
+    expect(scales).toEqual([normal, enlarged]);
     appearance.nativeAppearance.current.set(prior);
-    expect(scales).toEqual([1, Math.sqrt(2), 1]);
+    expect(scales).toEqual([normal, enlarged, normal]);
     expect(harness.request).toHaveBeenCalledExactlyOnceWith('/api/config/settings');
   });
   it('mounts one lifetime, maps native text styles, and performs zero work for input/token events', async () => {

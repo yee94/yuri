@@ -4,8 +4,8 @@ export const NativeChatHeaderCollapse = nativeComponent<{ progress: number; dura
   'yuri.chat.headerCollapse', { props: ['progress', 'duration', 'active'] },
 );
 
-export const NativeChatBackButton = nativeComponent<{ label: string; duration: number; progress: number; identifier?: string; standalone?: boolean; disabled?: boolean }, { press: Record<string, never> }>(
-  'yuri.chat.backButton', { props: ['label', 'duration', 'progress', 'identifier', 'standalone', 'disabled'], events: ['press'] },
+export const NativeChatBackButton = nativeComponent<{ label: string; duration: number; progress: number; identifier?: string; standalone?: boolean; disabled?: boolean; topInset?: number }, { press: Record<string, never> }>(
+  'yuri.chat.backButton', { props: ['label', 'duration', 'progress', 'identifier', 'standalone', 'disabled', 'topInset'], events: ['press'] },
 );
 
 /** Owns the centered title capsule and the background fade below the transparent UIKit bar. */

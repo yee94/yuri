@@ -27,8 +27,16 @@ const deleteListeners = new Set<DeleteListener>();
 const createListeners = new Set<CreateListener>();
 const directoryListeners = new Set<DirectoryListener>();
 const gitRefreshListeners = new Set<GitRefreshListener>();
+const viewedTurnSuccessListeners = new Set<(receiptId: string) => void>();
 
 export const sessionEvents = {
+  onViewedTurnSuccess(listener: (receiptId: string) => void) {
+    viewedTurnSuccessListeners.add(listener);
+    return () => { viewedTurnSuccessListeners.delete(listener); };
+  },
+  notifyViewedTurnSuccess(receiptId: string) {
+    viewedTurnSuccessListeners.forEach((listener) => listener(receiptId));
+  },
   onDeleteRequest(listener: DeleteListener) {
     deleteListeners.add(listener);
     return () => {

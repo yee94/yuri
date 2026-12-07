@@ -21,19 +21,15 @@ fn shade(uv: vec2f) -> vec4f {
 
 /** Within each unit, integer places count from the right and fractions from the left. */
 export function numberCells(text: string): Array<{ key: string; text: string; digit: boolean }> {
-  const cells: Array<{ key: string; text: string; digit: boolean }> = [];
-  const parts = [...text.matchAll(/([0-9]+)(?:([.,])([0-9]+))?([^0-9]*)/gu)];
-  const prefix = text.slice(0, parts[0]?.index ?? text.length);
+  const cells: Array<{ key: string; text: string; digit: boolean }> = [], parts = [...text.matchAll(/([0-9]+)(?:([.,])([0-9]+))?([^0-9]*)/gu)];
+  const prefix = text.slice(0, parts[0]?.index ?? text.length), seen = new Map<string, number>();
   if (prefix) cells.push({ key: 'prefix', text: prefix, digit: false });
-  const seen = new Map<string, number>();
   for (const part of parts) {
-    const unit = part[4].trim();
-    const occurrence = seen.get(unit) ?? 0;
-    seen.set(unit, occurrence + 1);
-    const key = `${unit}:${occurrence}`;
-    for (const [index, digit] of Array.from(part[1]).entries()) cells.push({ key: `${key}:integer:${part[1].length - index - 1}`, text: digit, digit: true });
+    const unit = part[4].trim(), occ = seen.get(unit) ?? 0, key = `${unit}:${occ}`;
+    seen.set(unit, occ + 1);
+    Array.from(part[1]).forEach((d, i) => cells.push({ key: `${key}:integer:${part[1].length - i - 1}`, text: d, digit: true }));
     if (part[2]) cells.push({ key: `${key}:point`, text: part[2], digit: false });
-    for (const [index, digit] of Array.from(part[3] ?? '').entries()) cells.push({ key: `${key}:fraction:${index}`, text: digit, digit: true });
+    Array.from(part[3] ?? '').forEach((d, i) => cells.push({ key: `${key}:fraction:${i}`, text: d, digit: true }));
     if (part[4]) cells.push({ key: `${key}:unit`, text: part[4], digit: false });
   }
   return cells;
@@ -43,13 +39,9 @@ export const CHARACTER_FADE_DURATION = 140;
 /** Web generate-effect caps the stagger at 140ms for every later character. */
 export const CHARACTER_FADE_MAX_DELAY = 140;
 /** Per-character stagger, exactly Web's `min(index * 4.5, 140)` milliseconds. */
-export function characterFadeDelay(index: number): number {
-  return Math.min(Math.max(0, index) * 4.5, CHARACTER_FADE_MAX_DELAY);
-}
+export const characterFadeDelay = (index: number): number => Math.min(Math.max(0, index) * 4.5, CHARACTER_FADE_MAX_DELAY);
 /** When the last character of a `length`-character text has finished fading. */
-export function characterFadeTotal(length: number): number {
-  return (length > 0 ? characterFadeDelay(length - 1) : 0) + CHARACTER_FADE_DURATION;
-}
+export const characterFadeTotal = (length: number): number => (length > 0 ? characterFadeDelay(length - 1) : 0) + CHARACTER_FADE_DURATION;
 
 /**
  * A long title or a long tail text never splits per character: it would add
@@ -68,8 +60,8 @@ const CHARACTER_FADE_LIMIT = 24;
  */
 export function characterFadePlan(previous: string, next: string, limit = CHARACTER_FADE_LIMIT): string[] | null {
   if (!next || next === previous || previous.length > 0) return null;
-  const characters = Array.from(next);
-  return characters.length > Math.max(0, limit) ? null : characters;
+  const chars = Array.from(next);
+  return chars.length > Math.max(0, limit) ? null : chars;
 }
 
 /**
@@ -78,8 +70,7 @@ export function characterFadePlan(previous: string, next: string, limit = CHARAC
  * (a flip is already running, so only the newest pending text is kept until
  * it finishes) and `flip` (start the old-out/new-in pair).
  */
-type FlipPlan = 'hold' | 'replace' | 'flip' | 'defer';
-export function flipPlan(previous: string, next: string, active: boolean, playing: boolean): FlipPlan {
+export function flipPlan(previous: string, next: string, active: boolean, playing: boolean): 'hold' | 'replace' | 'flip' | 'defer' {
   if (!active && playing) return 'replace';
   if (previous === next) return 'hold';
   if (!active || previous.length === 0) return 'replace';

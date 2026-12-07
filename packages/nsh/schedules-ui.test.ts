@@ -5,6 +5,23 @@ import { expect, test } from 'vitest';
 import { dict as english } from '../ui/src/lib/i18n/messages/en';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
+test('Android task filters and task cards use the same vertical gap', () => {
+  const steps = [
+    'await app.waitFor("text:Native paused schedule");',
+    'const filters = app.layout("id:scheduled-task-filters");',
+    'const first = app.layout("id:scheduled-task-card >> nth=0");',
+    'const second = app.layout("id:scheduled-task-card >> nth=1");',
+    'const filterGap = first.y - (filters.y + filters.height);',
+    'const cardGap = second.y - (first.y + first.height);',
+    'expect(cardGap).toBeGreaterThan(0);',
+    // Layout can round consecutive gaps to different whole points.
+    'expect(Math.abs(filterGap - cardGap)).toBeLessThanOrEqual(1);',
+  ];
+  const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', steps, 60_000, [], 'android');
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('native scheduled tasks support filters, menus, paging, detail and session navigation', () => {
   const steps = [
     'await app.waitFor("text:Native daily schedule");',

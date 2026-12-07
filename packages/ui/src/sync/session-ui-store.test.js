@@ -8,6 +8,7 @@ import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useSessionWorktreeStore } from './session-worktree-store';
 import {
   beginDraftEstablishingPaint,
+  claimDraftSubmission,
   clearDraftEstablishingPaint,
   materializeOpenDraftSession,
   promoteProjectForConversation,
@@ -1430,6 +1431,45 @@ describe('materializeOpenDraftSession atomic lifecycle', () => {
       modelID: 'm',
     });
     expect(result).toBeNull();
+  });
+
+  test('an accepted create crosses the paint boundary after switching sessions', async () => {
+    let finishCreate;
+    createSessionDeferred = { promise: new Promise((resolve) => { finishCreate = resolve; }) };
+    useSessionUIStore.getState().openNewSessionDraft();
+    const materialize = materializeOpenDraftSession({ providerID: 'p', modelID: 'm' });
+    useSessionUIStore.getState().setCurrentSession('other-session', '/other');
+    finishCreate({ id: 'created-in-background', directory: projectA.path });
+    await expect(materialize).resolves.toMatchObject({ sessionId: 'created-in-background', directory: projectA.path });
+    expect(createSessionCalls).toHaveLength(1);
+    expect(useSessionUIStore.getState().currentSessionId).toBe('other-session');
+  });
+
+  test('dispatches a captured first command to its new session after the user opens another directory', async () => {
+    const command = { name: 'custom-command', isBuiltIn: true };
+    const child = { getState: () => ({ session_status: {} }), setState: () => {} };
+    setActionRefs(opencodeClient, { children: new Map(), ensureChild: () => child, getChild: () => child }, () => projectA.path);
+    useConfigStore.setState({ isConnected: true });
+    queryClient.setQueryData(commandQueryOptions(projectA.path).queryKey, [command]);
+    queryClient.setQueryData(installedSkillsQueryOptions(projectA.path).queryKey, []);
+    const apply = vi.spyOn(opencodeClient, 'applySendSelection').mockResolvedValue(undefined);
+    const send = vi.spyOn(opencodeClient, 'sendCommand').mockResolvedValue('msg');
+    try {
+      const store = useSessionUIStore.getState();
+      store.openNewSessionDraft();
+      const draftSubmission = claimDraftSubmission();
+      store.setCurrentSession('other-session', '/other');
+      await store.sendMessage('/custom-command argument', 'p', 'm', undefined, [], undefined, undefined, undefined, 'normal', {
+        draftSubmission, messageID: 'msg_first_command',
+      });
+      expect(createSessionCalls).toHaveLength(1);
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'ses-mocked-001', directory: projectA.path, command: 'custom-command', arguments: 'argument' }));
+      expect(useSessionUIStore.getState().currentSessionId).toBe('other-session');
+    } finally {
+      apply.mockRestore(); send.mockRestore();
+      queryClient.removeQueries({ queryKey: commandQueryOptions(projectA.path).queryKey });
+      queryClient.removeQueries({ queryKey: installedSkillsQueryOptions(projectA.path).queryKey });
+    }
   });
 });
 

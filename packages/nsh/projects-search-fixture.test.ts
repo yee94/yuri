@@ -41,7 +41,7 @@ function controllerFor(host: Host, focus: () => string | undefined) {
     nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
-    './navigation-page': {}, './glass-surface': {}, './projects-remote-list': {},
+    './navigation-page': {}, './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {},
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Unexpected controller dependency: ' + id); return imports[id]; } });

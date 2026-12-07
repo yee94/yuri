@@ -17,7 +17,9 @@ Workflow:
 
 1. Inspect the worktree and recent release/tag state. Run `node scripts/mobile-release-plan.mjs --json`. Choose the artifact:
    - **Default new version** → **native**: tag `v$VERSION`. This builds desktop + APK + npm and publishes the same-version OTA via `mobile-native-targets`, so first-time downloaders still get installers. TestFlight follows the plan mode: `mode: native` betas upload iOS to internal TestFlight (the shell changed, testers need it); `mode: ota` betas skip iOS. Stable always uploads iOS and publishes the external TestFlight group.
+   - **NSH native shell fingerprint gate (mandatory before pushing a `v*` tag)**: Run `node packages/nsh/scripts/ota-shell-fingerprint.mjs` and compare with the GitHub Actions repository variable (`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` for beta when `YURI_NSH_OTA_BETA_EPOCH` is set; otherwise `YURI_NSH_OTA_SHELL_FINGERPRINT`). If the fingerprint changed because NSH native shell / SDK / manifest / bridge files changed, **update the repository variables BEFORE pushing `v$VERSION`** (`YURI_NSH_OTA_BETA_PREVIOUS_EPOCH=<old>`, `YURI_NSH_OTA_BETA_EPOCH=<old+1>`, `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT=<new>`, or the stable equivalents). Otherwise `create-release` will fail fast (and without this update, native builds would bake the stale epoch and `nsh-ota` would reject the release).
    - **OTA-only** `mobile-beta/v$VERSION` (or `mobile-stable/v$VERSION`) only when the user explicitly wants an installed-app web update and no installers. No iOS / TestFlight.
+   - **NSH Beta OTA-only** `nsh-beta/v$VERSION` when the user targets only installed NSH Beta clients and the current shell fingerprint matches. Use `docs/RELEASING.md` § 仅 NSH Beta OTA.
    - To retro-upload iOS for a beta that shipped without it but turns out to need the native shell, dispatch `mobile-release.yml` with `build_ios=true`, `publish_external_testflight=false`, `build_android=false`, and the original `version_name` / `build_number`.
 2. Set `VERSION` from the argument or the rule above. Include all current worktree changes in the release commit.
 3. Classify the channel:
@@ -28,7 +30,8 @@ Workflow:
 6. Stage all current changes and commit:
    - Default / native: `release: v$VERSION`, tag `v$VERSION`.
    - Explicit OTA-only: `release: mobile-beta/v$VERSION` (or `release: mobile-stable/v$VERSION`), tag only that OTA tag.
-7. Push `main` and only the tag from step 6. A `v*` tag triggers the full desktop and Android Release workflow (and same-version OTA). An OTA-only tag triggers Shared Desktop and Mobile OTA Release only.
+   - NSH Beta OTA-only: `release: nsh-beta/v$VERSION`, tag only that NSH OTA tag.
+7. Push `main` and only the tag from step 6. `v*` selects full Release, `mobile-beta/*` and `mobile-stable/*` select Shared Desktop and Mobile OTA Release, and `nsh-beta/*` selects the NSH-only job in Release.
 8. When `dry-run` was requested, dispatch the workflow manually instead of creating or pushing a tag:
 
    ```bash
@@ -46,7 +49,7 @@ Stable packaged clients must never be offered a beta through auto-update. When r
 - **Must not** write, commit, or push `deploy/update-service/release-manifest.json` to the beta version. That file is the stable Vercel JSON update feed; `write-release-manifest.mjs` and finalize-release already skip prereleases — do not bypass them.
 - **Must not** manually promote a beta to Latest (`gh release edit … --latest`) or clear its prerelease flag unless the user explicitly converts it into a stable release.
 - Stable OTA, Discord “latest”, and Android “latest APK” contain stable releases only. Desktop uses the shared OTA channel manifest; beta selection and beta→stable rollback follow the user's About switch. Release CI no longer publishes Electron `latest*.yml`.
-- OTA-only publishing must pass both mobile eligibility and the desktop shell/backend fingerprint gate. Changed desktop shell/backend code requires a `v*` installer release. Shared OTA is published after the native release is public.
+- Shared desktop/mobile OTA must pass mobile eligibility and the desktop shell/backend fingerprint gate. NSH-only OTA uses the NSH beta shell fingerprint gate. Shell changes require a `v*` installer release. Shared OTA for a full release is published after the native release is public.
 - After pushing a beta tag, if a previous beta was accidentally published as Latest, restore the newest stable release as Latest (`gh release edit vX.Y.Z --latest`) and confirm `release-manifest.json` and the stable OTA channel still contain stable releases.
 - TestFlight tracks the native-shell requirement, not the tag: `mode: native` betas and all stable releases upload iOS (betas internal-only; external group and Beta App Review stay stable-only); `mode: ota` betas and `mobile-beta/*` tags skip iOS. The minNativeBuild floor (one-tap OTA vs reinstall prompt) rises only on `mode: native`, independent of OTA publishing.
 - OTA detectability is a release gate, not a manual afterthought: `release.yml` / `mobile-beta-ota.yml` run `scripts/mobile-ota/verify-detectability.mjs` against Vercel and EdgeOne. Do not drop the iOS marketing-version profile (`currentBundleId` = stripped `CFBundleShortVersionString`). Beta-channel checks must use the running web bundle version, never the official marketing version.

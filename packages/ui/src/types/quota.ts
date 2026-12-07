@@ -54,6 +54,7 @@ interface ProviderUsage extends UsageWindows {
     error?: string;
     readAt: number | null;
     stale: boolean;
+    manualRefresh?: boolean;
   }>;
 }
 

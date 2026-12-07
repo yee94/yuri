@@ -39,6 +39,13 @@ describe('modelDisplay', () => {
     expect(getModelDisplayName({ id: 'group/auto-kimi-k3' })).toBe('Auto Kimi K3');
   });
 
+  test('keeps the CC prefix uppercase whether the label comes from the id or the catalog name', () => {
+    // The id fallback renders before the provider catalog loads; it must already match the catalog name.
+    expect(getProviderModelDisplayName(undefined, 'cc-claude-sonnet-5.5')).toBe('CC Claude Sonnet 5.5');
+    expect(getModelDisplayName({ id: 'cc-claude-sonnet-5.5', name: 'CC Claude Sonnet 5.5' })).toBe('CC Claude Sonnet 5.5');
+    expect(getModelDisplayName({ id: 'cc-claude-sonnet-5.5', name: 'CC-Claude-Sonnet-5.5' })).toBe('CC Claude Sonnet 5.5');
+  });
+
   test('falls back to a human-readable explicit model id when provider data is unavailable', () => {
     expect(getProviderModelDisplayName(undefined, 'claude-sonnet-4-5')).toBe('Claude Sonnet 4.5');
   });

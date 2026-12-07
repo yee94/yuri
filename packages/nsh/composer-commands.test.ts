@@ -3,7 +3,7 @@ import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-co
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { androidChatComposerSurface, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface } from './glass-surface';
 
 const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', platform: { os: 'android' } } }));
 const colors: Record<string, string> = { background: '#141414', foreground: '#dedede', card: '#232323', border: '#434343' };
@@ -65,28 +65,62 @@ test('each surface owns native Liquid Glass with transparent content contract', 
   }
 });
 
-test('Android composer keeps the mobile Web solid background and geometry in both themes', () => {
+test('Android composer stays flat with the mobile Web solid background in both themes', () => {
   expect(androidChatComposerSurface()).toMatchObject({
     borderRadius: nativeComposerSurface.borderRadius,
     backgroundColor: 'color-mix(in srgb, #141414, #dedede 8%)',
+    borderWidth: 0.5,
     borderColor: 'transparent',
     glassEffect: 'none',
     backdropFilter: 'none',
   });
+  expect(androidChatComposerSurface().backgroundImage).toBeUndefined();
   appearance.scheme = 'light';
-  expect(androidChatComposerSurface()).toMatchObject({ backgroundColor: '#141414', backdropFilter: 'none' });
+  expect(androidChatComposerSurface()).toMatchObject({ backgroundColor: '#141414', borderColor: 'color-mix(in srgb, #434343 50%, transparent)', backdropFilter: 'none' });
   appearance.scheme = 'dark';
 });
 
-test('floating controls use a solid theme fill with an optional inverse fill on Android', () => {
-  expect(androidFloatingSurface()).toMatchObject({ backgroundColor: '#232323', backdropFilter: 'none', glassEffect: 'none' });
+test('flat Android surfaces keep only the theme hairline, with no raised edge', () => {
+  expect(androidFlatSurface()).toMatchObject({
+    backgroundColor: '#232323',
+    borderWidth: 0.5,
+    borderColor: 'color-mix(in srgb, #434343 50%, transparent)',
+    backdropFilter: 'none',
+    glassEffect: 'none',
+  });
+  expect(androidFlatSurface().borderTopColor).toBeUndefined();
+  expect(androidFlatSurface().backgroundImage).toBeUndefined();
+  expect(androidFlatSurface('#dedede')).toMatchObject({ backgroundColor: '#dedede' });
+});
+
+test('floating controls keep a solid theme fill and read as raised through a quiet static edge on Android', () => {
+  expect(androidFloatingSurface()).toMatchObject({
+    backgroundColor: '#232323',
+    borderWidth: 0.5,
+    borderColor: 'color-mix(in srgb, #dedede 12%, transparent)',
+    borderTopColor: 'color-mix(in srgb, #dedede 20%, transparent)',
+    backdropFilter: 'none',
+    glassEffect: 'none',
+  });
+  // The sheen is paint, not a blur: no filter of any kind reaches the Android renderer.
+  expect(androidFloatingSurface().backgroundImage).toMatch(/^linear-gradient\(to bottom, color-mix\(in srgb, #dedede 4%, transparent\), transparent 24px\)$/);
+  expect(androidFloatingSurface().filter).toBeUndefined();
   expect(androidFloatingSurface('#dedede')).toMatchObject({ backgroundColor: '#dedede', backdropFilter: 'none' });
-  expect(androidFloatingSurface()).not.toHaveProperty('backgroundImage');
+  appearance.scheme = 'light';
+  // Light fills sit on a near-white page: no white edge or sheen may erase the outline.
+  expect(androidFloatingSurface()).toMatchObject({
+    borderColor: 'color-mix(in srgb, #dedede 16%, transparent)',
+    borderBottomColor: 'color-mix(in srgb, #dedede 24%, transparent)',
+  });
+  expect(androidFloatingSurface().borderTopColor).toBeUndefined();
+  expect(androidFloatingSurface().backgroundImage).toBeUndefined();
+  appearance.scheme = 'dark';
   appearance.platform.os = 'ios';
   expect(androidFloatingSurface()).toEqual({});
+  expect(androidFlatSurface()).toEqual({});
   appearance.platform.os = 'android';
 });
 
 test('Android autocomplete panels replace the shared glass with a solid fill', () => {
-  expect({ ...nativeAutocompleteSurface, ...androidFloatingSurface() }).toMatchObject({ backgroundColor: '#232323', backdropFilter: 'none', glassEffect: 'none' });
+  expect({ ...nativeAutocompleteSurface, ...androidFloatingSurface() }).toMatchObject({ backgroundColor: '#232323', borderWidth: 0.5, backdropFilter: 'none', glassEffect: 'none' });
 });

@@ -3,7 +3,7 @@ import type { ProviderResult, QuotaProviderId } from '@/types';
 import { QUOTA_PROVIDERS } from '@/lib/quota';
 import { queryClient } from '@/lib/queryRuntime';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { resetQuotaStoreForRuntimeSwitch, useQuotaStore } from './useQuotaStore';
+import { resetQuotaStoreForRuntimeSwitch, selectHasUnreadLowQuota, useQuotaStore } from './useQuotaStore';
 
 const originalFetch = globalThis.fetch;
 vi.mock('@/stores/useDirectoryStore', () => ({ useDirectoryStore: Object.assign(() => null, { getState: () => ({ currentDirectory: null }) }) }));
@@ -50,6 +50,36 @@ describe('useQuotaStore quota queries', () => {
 
     expect(useQuotaStore.getState().results).toEqual([result('openai')]);
     expect(useQuotaStore.getState().error).toBe('quota unavailable');
+  });
+
+  test('rearms a read low-quota dot only after the provider recovers', async () => {
+    let remainingPercent = 12;
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      ...result('claude'),
+      usage: { windows: { '5h': { remainingPercent } } },
+    }));
+    const refresh = () => useQuotaStore.getState().fetchProviderQuota('claude');
+    const hasUnread = () => selectHasUnreadLowQuota(useQuotaStore.getState());
+
+    await refresh();
+    expect(hasUnread()).toBe(true);
+    useQuotaStore.getState().markLowQuotaRead();
+    expect(hasUnread()).toBe(false);
+
+    const fetchQuota = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error('quota unavailable'); };
+    await refresh();
+    expect(hasUnread()).toBe(false);
+    globalThis.fetch = fetchQuota;
+    await refresh();
+    expect(hasUnread()).toBe(false);
+
+    remainingPercent = 90;
+    await refresh();
+    expect(hasUnread()).toBe(false);
+    remainingPercent = 12;
+    await refresh();
+    expect(hasUnread()).toBe(true);
   });
 
   test('keeps successful providers when another provider fails', async () => {

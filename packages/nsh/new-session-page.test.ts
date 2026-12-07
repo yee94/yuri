@@ -48,8 +48,9 @@ beforeEach(async () => {
 afterEach(async () => { harness.stops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await receipt?.release(); await flush(); vi.useRealTimers(); });
 
 /** Actual production page callbacks, not an NSH renderer/layout simulation. */
-async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget) {
+async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget, unpicked?: { projects: Array<typeof project>; active: string | null }) {
   const api = await import('./new-session'), model = await import('./model'), state = await import('./state');
+  if (unpicked) { state.app.projects.set(unpicked.projects); state.app.activeProjectId.set(unpicked.active); }
   const mobileControls = await import('../ui/src/components/chat/mobileControlsUtils'), touchGestures = await import('../ui/src/lib/touch-gestures/tap');
   const pickerHelpers = await import('./chat-models-helpers'), starters = await import('./new-session-ui-helpers'), selection = await import('./new-session-selection');
   const density = await import('./native-density');
@@ -72,36 +73,41 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), composing: () => false, selectedRange: () => undefined, selection: () => undefined, restoreSelection: vi.fn(), onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
   const imports: Record<string, unknown> = {
-    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
+    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, reduceMotion: () => false, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
-      expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
+      expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
       return name;
     }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: keyboardDismiss }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
     'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
     './navigation-page': { NavPage: 'NavPage' },
     './chat-header-layout': await import('./chat-header-layout'),
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0, AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children },
-    './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers, './system-speech': { Speech: { available: async () => false } },
+    './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers,
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
     './new-session-selection': { createNewSessionCatalog: (directory: string, current: () => boolean) => selection.createNewSessionCatalog(directory, current, uiRequest) },
     './composer-controls': { NativeCommandSuggestions: 'CommandSuggestions' }, './composer-reference-keyboard-native': { createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { commandPorts.push(options); return keyboard; } }, './composer-references-controls': { NativeReferencePicker: 'ReferencePicker' },
-    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
+    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
-    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: vi.fn(), cancel: vi.fn(), awaitsReveal: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: vi.fn(), cancel: vi.fn(), whenSettled: () => undefined, awaitsReveal: () => false, hidden: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
+    './chat-mode': { createChatModeAdapter: () => ({ headerPaddingTop: () => 0 }) },
     './transcript-body': { NativeTranscriptBody: 'TranscriptBody' },
     './transcript-body-model': await import('./transcript-body-model'),
     './transcript-tools-turn': { createNativeReplyStatusPresentation: (read: () => unknown) => read, NativeSessionReplyStatus: 'ReplyStatus', NativeTurnHeader: 'TurnHeader' },
+    './transcript-tools-turn-model': await import('./transcript-tools-turn-model'),
+    './transcript-actions': { NativeProvisionalUserActions: 'ProvisionalUserActions' },
     './new-session': { ...api, createNativeNewSessionOwnership: (...args: Parameters<typeof api.createNativeNewSessionOwnership>) => { const owner = api.createNativeNewSessionOwnership(...args); owners.push(owner); return owner; } },
+    './new-session-admission': await import('./new-session-admission'),
     './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './project-directory-sheet': { ProjectDirectorySheet: 'ProjectDirectorySheet' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
+    './new-session-voice': { createNewSessionVoice: ({ draft }: { draft: () => string }) => ({ cancel: () => {}, text: draft, readonly: () => false, touch: null, overlay: null }) },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },
     './composer-attachment-menu': { NativeComposerAttachmentMenu: 'AttachmentMenu' },
     './voice-activity-icon': { NativeVoiceActivityIcon: 'VoiceActivityIcon' },
-    './chat-haptics': { chatPressFeedback: () => {} }, './page-operations': {}, './catalog-cache': await import('./catalog-cache'), './model-variant-memory': {},
+    './chat-haptics': { chatPressFeedback: () => {} }, './page-operations': {}, './catalog-cache': await import('./catalog-cache'), './catalog-persistence': { stableCatalogScope: () => undefined, catalogHydrationRevision: () => 0, persistCatalogProviders: () => {}, persistCatalogAgents: () => {}, persistCatalogPreferences: () => {}, persistCatalogOpencode: () => {}, persistSessionSelection: () => {} }, './model-variant-memory': {},
     './projects-icon': { NativeProjectIcon: 'ProjectIcon' }, './sheet-search': { NativeSheetSearch: 'Input' },
     './projects-remote-catalog': { remoteProjectDraft: () => null, remoteProjectEntries: () => [] },
     './attachments': await import('./attachments'),
@@ -114,6 +120,37 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     '../ui/src/lib/worktrees/branchSearch': await import('../ui/src/lib/worktrees/branchSearch'),
     '../ui/src/lib/worktrees/worktreeNames': await import('../ui/src/lib/worktrees/worktreeNames'),
     '../ui/src/lib/workspacePaths': await import('../ui/src/lib/workspacePaths'),
+    './confirm-dialog': { NativeConfirmDialogHost: 'NativeConfirmDialogHost', showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
+    './kit/store': {
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(key => [key, source(initial[key])])) as Record<string, ReturnType<typeof source>>;
+        const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+          if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+          else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+        };
+        return [entries, set];
+      },
+    },
+    './kit/scope': {
+      createActive: (activeFn: () => boolean = () => true, requireLifecycle = true) => {
+        const alive = source(true);
+        callbacks.push(() => alive.set(false));
+        return () => alive() && activeFn() && (!requireLifecycle || lifecycle() === 'active');
+      },
+    },
+  };
+  imports['./kit'] = {
+    ...(imports['./kit/store'] as object),
+    ...(imports['./kit/scope'] as object),
+    createTimeout: () => {
+      let handle: ReturnType<typeof setTimeout> | undefined;
+      const active = source(false);
+      const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } active.set(false); };
+      callbacks.push(clear);
+      return { active, clear, schedule: (fn: () => void, ms: number) => { clear(); active.set(true); handle = setTimeout(() => { handle = undefined; active.set(false); fn(); }, Math.max(0, ms)); } };
+    },
+    createRuntimeEvent: () => {},
+    createScopeLane: () => ({ lane: () => null, current: () => true, displayCurrent: () => true, active: () => true, capture: () => ({ current: () => true, request: uiRequest }), onRetire: () => () => {}, onLane: () => () => {} }),
   };
   const sourceFile = readFileSync(fileURLToPath(new URL('./new-session-page.tsx', import.meta.url)), 'utf8');
   // Observe the actual production expressions lazily, as NSH's signal-bound
@@ -151,7 +188,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const js = transpile(sourceFile);
   const exports: { NativeNewSessionPage?: (props: Record<string, unknown>) => Node } = {};
   vm.runInNewContext(js, { exports, ...ports }, { filename: 'new-session-page.tsx' });
-  const props = { project, remote, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
+  const props = { project: unpicked ? undefined : project, remote, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
   const root = exports.NativeNewSessionPage!(props);
   if (waitForRestore) await owners[0]!.owner.ready;
   const cache = new Map<Node['type'], Map<unknown, unknown>>();
@@ -188,6 +225,19 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
 }
 
 describe('new-session production page callback boundary', () => {
+  it('defaults an unpicked draft to the active project, then to the first project like the WebView draft', async () => {
+    const other = { id: 'q', name: 'Other', path: '/other' };
+    const active = await pageFixture(() => [], undefined, true, undefined, { projects: [project, other], active: 'q' });
+    try { expect(active.owners[0].owner.project).toMatchObject({ id: 'q', path: '/other' }); expect(active.owners[0].owner.directory).toBe('/other'); } finally { active.unmount(); }
+    const first = await pageFixture(() => [], undefined, true, undefined, { projects: [project, other], active: 'gone' });
+    try { expect(first.owners[0].owner.project).toMatchObject({ id: 'p', path: '/repo' }); } finally { first.unmount(); }
+  });
+
+  it('keeps an unpicked draft empty when the catalog has no projects', async () => {
+    const page = await pageFixture(() => [], undefined, true, undefined, { projects: [], active: null });
+    try { expect(page.owners[0].owner.project.id).toBe(''); expect(page.owners[0].owner.directory).toBe(''); } finally { page.unmount(); }
+  });
+
   it('opens the composer without a loading label while the draft and model choices are pending', async () => {
     const storage = Promise.withResolvers<null>();
     const agents = Promise.withResolvers<unknown[]>();
@@ -409,10 +459,87 @@ describe('new-session production page callback boundary', () => {
     expect(measure).toHaveBeenCalledTimes(1);
     expect(page.keyboardDismiss).not.toHaveBeenCalled();
     expect(call).toHaveBeenCalledExactlyOnceWith('navigation.keyboard-handoff', {}, { timeout: 250 });
-    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10, previewed: true, source: undefined }));
+    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10, preview: expect.objectContaining({ text: 'actual page send' }), source: undefined }));
     expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1); page.unmount(); expect(receipt!.released()).toBe(false);
     const state = await import('./state'), api = await import('./new-session'), chat = state.createChat(receipt!.receipt.target); await chat.draftReady; await flush();
     expect(await api.sendNewSessionHandoff(chat, receipt!.receipt)).toBe(true); await receipt!.owner.complete(receipt!.receipt); expect(receipt!.owner.durable.draft()).toBe('');
+  });
+  it.each(['storage', 'create'])('sends once after Back while first-send %s is pending', async stage => {
+    const page = await pageFixture();
+    const gate = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<void>();
+    if (stage === 'storage') {
+      const store = harness.set.getMockImplementation()!;
+      harness.set.mockImplementationOnce(async (key, value) => {
+        blocked.resolve(); await gate.promise; return store(key, value);
+      });
+    } else {
+      const request = harness.call.getMockImplementation()!;
+      harness.call.mockImplementation(async (name, input) => {
+        if (name === 'runtime.request' && input.method === 'POST' && input.path === '/api/session') {
+          blocked.resolve(); await gate.promise;
+        }
+        return request(name, input);
+      });
+    }
+    const owner = page.owners[0].owner;
+    owner.setDraftText('Send after returning');
+    if (stage === 'create') owner.setAttachments([{ uri: 'file:///repo/context.txt', name: 'context.txt', mime: 'text/plain' }]);
+    (page.find('send').props.onPress as () => void)();
+    await blocked.promise;
+    page.active.set(false);
+    (page.root.props.onDismiss as () => void)();
+    page.unmount();
+    const waiting = (await import('./new-session')).pendingNativeNewSession({ project });
+    expect(waiting).toBeDefined();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await waiting;
+    expect(page.onBack).toHaveBeenCalledOnce();
+    expect(page.firstSend).not.toHaveBeenCalled();
+    expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1);
+    const prompts = requests().filter(request => request.method === 'POST' && request.path.includes('/prompt?'));
+    expect(prompts).toEqual([expect.objectContaining({ body: expect.objectContaining({ text: expect.stringContaining('Send after returning') }) })]);
+    if (stage === 'create') expect(prompts[0].body.files).toEqual([{ uri: 'file:///repo/context.txt', name: 'context.txt' }]);
+    expect((await import('./new-session')).pendingNativeNewSession({ project })).toBeUndefined();
+  });
+
+  it('restores a rejected creation after Back and sends the edited retry', async () => {
+    const page = await pageFixture(), create = Promise.withResolvers<void>();
+    const base = harness.call.getMockImplementation()!;
+    let reject = true;
+    harness.call.mockImplementation(async (name, input) => {
+      if (reject && name === 'runtime.request' && input.method === 'POST' && input.path === '/api/session') {
+        await create.promise;
+        return { status: 422, body: { error: 'Creation rejected' } };
+      }
+      return base(name, input);
+    });
+    page.owners[0].owner.setDraftText('Original draft');
+    (page.find('send').props.onPress as () => void)();
+    await flush();
+    expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1);
+    page.active.set(false);
+    page.unmount();
+    const waiting = (await import('./new-session')).pendingNativeNewSession({ project });
+    create.resolve();
+    await waiting;
+    expect(requests().filter(request => request.path.includes('/prompt?'))).toHaveLength(0);
+
+    reject = false;
+    const reopened = await pageFixture();
+    expect(reopened.owners[0].owner.durable.draft()).toBe('Original draft');
+    reopened.owners[0].owner.setDraftText('Edited retry');
+    (reopened.find('send').props.onPress as () => void)();
+    await flush();
+    const { createChat } = await import('./state');
+    const { createNewSessionAdmission } = await import('./new-session-admission');
+    const chat = createChat(receipt!.receipt.target);
+    await createNewSessionAdmission({ chat, handoff: receipt!, current: chat.active, changed: () => {} }).run();
+    expect(requests().filter(request => request.path === '/api/session')).toHaveLength(2);
+    expect(requests().filter(request => request.method === 'POST' && request.path.includes('/prompt?')))
+      .toEqual([expect.objectContaining({ body: expect.objectContaining({ text: 'Edited retry' }) })]);
+    reopened.unmount();
   });
   it('keeps a dismissed soft keyboard closed when the draft editor still reports focus', async () => {
     const call = vi.fn(async () => 42);
@@ -470,6 +597,42 @@ describe('production page → system sheet native leaf callback boundary (not UI
     opened(page, native); const sheet = modalNode(page, 'NativeSheet');
     return { page, dialog, sheet, native, models };
   }
+  it.each(['select', 'swipe', 'inactive', 'keyboard-hidden'] as const)('restores the draft keyboard only after an eligible model sheet dismissal (%s)', async reason => {
+    const page = await pageFixture(), input = page.find('new-session-composer');
+    call(input, 'onFocus');
+    page.keyboardHeight.set(reason === 'keyboard-hidden' ? 0 : 300);
+    call(page.find('new-session-model'), 'onPress'); page.runEffects();
+    const native = nativeNode(page);
+    opened(page, native);
+    expect(page.keyboardDismiss).toHaveBeenCalledTimes(1);
+    call(input, 'onBlur'); page.keyboardHeight.set(0);
+    if (reason === 'select') call(modalNode(page, 'Models'), 'onDone');
+    if (reason === 'inactive') page.active.set(false);
+    page.runEffects();
+    expect(page.keyboard.focus).not.toHaveBeenCalled();
+    call(native, 'onDismissed', { generation: native.props.generation, interactive: reason === 'swipe' || reason === 'keyboard-hidden' });
+    page.runEffects();
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(reason === 'select' || reason === 'swipe' ? 1 : 0);
+    page.unmount();
+  });
+  it.each(['select', 'swipe'] as const)('restores the draft keyboard as soon as the model sheet starts leaving, keeping its content until dismissal (%s)', async reason => {
+    const page = await pageFixture(), input = page.find('new-session-composer');
+    call(input, 'onFocus'); page.keyboardHeight.set(300);
+    call(page.find('new-session-model'), 'onPress'); page.runEffects();
+    const native = nativeNode(page); opened(page, native);
+    call(input, 'onBlur'); page.keyboardHeight.set(0);
+    const models = modalNode(page, 'Models');
+    if (reason === 'select') { call(models, 'onDone'); page.runEffects(); }
+    expect(page.keyboard.focus).not.toHaveBeenCalled();
+    call(native, 'onDismissing', { generation: native.props.generation, interactive: reason === 'swipe' }); page.runEffects();
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(1);
+    expect(modalNode(page, 'NativeSheet').props.open).toBe(false);
+    expect(modalNode(page, 'Models')).toBe(models); expect((models.props.active as () => boolean)()).toBe(false);
+    call(native, 'onDismissed', { generation: native.props.generation, interactive: reason === 'swipe' }); page.runEffects();
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(1);
+    expect(page.render().some(node => node.type === 'Dialog')).toBe(false);
+    page.unmount();
+  });
   it('real Agent long-press → select-close → Model open repeats without any public Dialog.onClose', async () => {
     const page = await pageFixture();
     call(page.find('new-session-agent'), 'onPressDown'); await vi.advanceTimersByTimeAsync(650);

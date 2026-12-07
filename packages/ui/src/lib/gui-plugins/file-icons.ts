@@ -60,6 +60,10 @@ export class GuiPluginFileIcons {
         return options?.themeVariant === 'light' ? icon?.light.uri : icon?.dark.uri;
     }
 
+    extensions(): readonly string[] {
+        return [...this.index.keys()].sort();
+    }
+
     replace(pluginId: string, definitions: readonly unknown[]): void {
         if (definitions.length > 64) throw new Error('GUI file icon per-plugin limit exceeded');
         if (!definitions.length) { this.remove(pluginId); return; }

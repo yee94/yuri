@@ -153,6 +153,15 @@ private final class Node {
             wrapper.add(sheet); sheet.add(Node("composer", "singleline"))
             precondition(tree.resolve(registration, config: config) === editor)
         }
+        check("resolver accepts NSH builds that tag the hosted editor instead of its wrapper") {
+            let tree = NativeComposerSpellcheckTree<Node>(parent: { $0.parent }, children: { $0.children }, window: { $0.window }, identifier: { $0.id }, editorKind: { $0.kind })
+            let config = NativeComposerSpellcheckConfig(["ownerID": "glass", "inputID": "composer"])!
+            let window = Node(), wrapper = Node("glass"), host = Node(), registration = Node(), container = Node(), editor = Node("composer", "multiline")
+            wrapper.window = window; wrapper.add(host); host.add(registration); wrapper.add(container); container.add(editor)
+            precondition(tree.resolve(registration, config: config) === editor)
+            editor.id = "other"
+            precondition(tree.resolve(registration, config: config) == nil)
+        }
         check("validation is repeated before the first setter") {
             let editor = Editor(); let lease = NativeComposerSpellcheckLease(editor: editor, access: access)
             var calls = 0

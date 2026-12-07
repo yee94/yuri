@@ -8,6 +8,8 @@ import { newSessionUIEntry, newSessionUIHost, newSessionUIScenarios } from './ne
 import { prepareNewSessionNativeFixture } from './tests/new-session-native-runner';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
+// The agent picker uses a 500 ms timer started by PressDown. Hold past that deadline on the headless pointer.
+const holdAgent = 'await app.drag("id:new-session-agent", { x: 0, y: 0 }, { hold: 650 });';
 
 /** NSH keys headless Storage by web-host path: never reuse a bundle between scenarios. */
 function run(entry: string, hostSource: string, steps: readonly string[]) {
@@ -29,7 +31,8 @@ function run(entry: string, hostSource: string, steps: readonly string[]) {
 
 for (const [name, steps] of Object.entries(newSessionUIScenarios)) {
   test(`native new-session page: ${name} (isolated fake Host and Storage)`, () => {
-    run(newSessionUIEntry, newSessionUIHost, ['await app.waitFor("id:new-session-fixture-open");', ...steps]);
+    run(newSessionUIEntry, newSessionUIHost, ['await app.waitFor("id:new-session-fixture-open");',
+      ...steps.map(step => step === 'await app.longPress("id:new-session-agent");' ? holdAgent : step)]);
   }, 95_000);
 }
 
@@ -44,7 +47,7 @@ test('production remote project picks the target model and agent and sends the f
     'expect(app.shows("text:Claude fixture")).toBe(false);',
     'await app.press("id:model-remote-remote-model >> nth=0");',
     'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
-    'await app.longPress("id:new-session-agent");',
+    holdAgent,
     'await app.waitFor("id:model-agent-plan");',
     'await app.press("id:model-agent-plan");',
     'await app.waitFor("id:new-session-selection-search", { state: "gone" });',

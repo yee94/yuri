@@ -5,14 +5,10 @@ import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
  * The genuine native export implementation must be supplied by its owner;
  * absence leaves the existing host contracts inactive. */
 export function captureGuiPluginExports(input: {
-  scope: RuntimeScope;
-  signal: AbortSignal;
-  isCurrent(expectedHost: RuntimeScope): boolean;
-  capture(expectedHost: RuntimeScope): ViewExportAPI | undefined;
+  scope: RuntimeScope; signal: AbortSignal; isCurrent(expectedHost: RuntimeScope): boolean; capture(expectedHost: RuntimeScope): ViewExportAPI | undefined;
 }): ViewExportAPI | undefined {
-  const captured = runtimeScopeFrom(input.scope);
-  if (!captured) throw new Error('scope_required');
-  const expectedHost: RuntimeScope = captured;
+  const expectedHost = runtimeScopeFrom(input.scope);
+  if (!expectedHost) throw new Error('scope_required');
   const check = (signal = input.signal) => {
     signal.throwIfAborted(); input.signal.throwIfAborted();
     if (!input.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
@@ -20,22 +16,18 @@ export function captureGuiPluginExports(input: {
   check();
   const api = input.capture(expectedHost);
   if (!api) return undefined;
-  const options = (value: ViewExportOptions = {}): ViewExportOptions => {
-    const signal = AbortSignal.any([input.signal, ...(value.signal ? [value.signal] : [])]);
+  const runExport = async <TInput extends { snapshot: object }, TResult>(
+    fn: (value: TInput, config: ViewExportOptions) => Promise<TResult>, value: TInput, config: ViewExportOptions = {},
+  ) => {
+    const signal = AbortSignal.any([input.signal, ...(config.signal ? [config.signal] : [])]);
     check(signal);
-    return { signal, onProgress: progress => { check(signal); value.onProgress?.(progress); } };
+    const result = await fn({ ...value, snapshot: { ...value.snapshot } }, { signal, onProgress: p => { check(signal); config.onProgress?.(p); } });
+    check(signal);
+    return result;
   };
   return {
     async capabilities() { check(); const value = await api.capabilities(); check(); return value; },
-    async exportPDF(value, config) {
-      const configNow = options(config);
-      const result = await api.exportPDF({ ...value, snapshot: { ...value.snapshot } }, configNow);
-      check(configNow.signal); return result;
-    },
-    async exportLongImage(value, config) {
-      const configNow = options(config);
-      const result = await api.exportLongImage({ ...value, snapshot: { ...value.snapshot } }, configNow);
-      check(configNow.signal); return result;
-    },
+    exportPDF: (value, config) => runExport(api.exportPDF.bind(api), value, config),
+    exportLongImage: (value, config) => runExport(api.exportLongImage.bind(api), value, config),
   };
 }

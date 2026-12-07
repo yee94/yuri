@@ -16,6 +16,7 @@ import * as collectionCore from './settings-collections-core';
 import * as collectionOperations from './settings-collection-operations';
 import * as collectionJSONC from './settings-collection-jsonc';
 import * as collectionScope from './settings-collection-scope';
+import * as pluginRuntime from './settings-plugin-runtime-core';
 import { prepareCollectionSearchTarget } from './settings-search-core';
 import * as projectSettings from './project-settings';
 import * as projectCore from './settings-projects-core';
@@ -61,7 +62,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   const scope = source<scopeCore.RuntimeScope | null>(options.legacy ? null : { hostID: 'synthetic-A', lease: 'synthetic-lease-1' });
   const token = source<Operation | null>(null);
   const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
-  const settings = { ...speechDefaults, configured: true, voiceProvider: 'say' as const };
+  const settings = { ...speechDefaults, configured: true, voiceProvider: 'volcengine' as const };
   let delayedRead: (() => Promise<unknown>) | null = null, delayedWrite: (() => Promise<unknown>) | null = null;
   let delayedCapabilities: (() => Promise<unknown>) | null = null;
   let stopWait: Promise<unknown> | null = null;
@@ -98,7 +99,10 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    'nsh/updater': { runningPackage: () => null, shellInfo: () => null },
+    './settings-projects-workspace': { ProjectWorkspaceFields: 'ProjectWorkspaceFields' },
+    './settings-projects-workspace-core': Object.fromEntries(['listWorkspaceDirectory', 'patchProjectWorkspace', 'readProjectWorkspace', 'sameWorkspacePaths'].map(name => [name, () => { throw new Error('Project setup must not edit workspace paths: ' + name); }]).concat([['projectWorkspacePaths', () => null]])),
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Progress', 'Radio', 'RadioGroup', 'TextView', 'Sheet', 'NavPage'].map(key => [key, key])),
     './navigation-page': { NavPage: 'NavPage' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
@@ -119,9 +123,12 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-collection-directory': { SettingsCollectionDirectory: 'SettingsCollectionDirectory' },
     './settings-projects-core': projectCore, './settings-voice-models-core': voiceModels,
     './Icon': { Icon: 'Icon' }, './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
+    './connection-surface': { pendingPasswordTarget: () => null, scanWelcomeConnection: async () => undefined, welcomeSharedProps: { error: () => null } },
+    './mobile-init-model': { connectErrorKey: () => 'error' }, './mobile-welcome': { createWelcomeUiController: () => { throw new Error('Voice settings must not create the instance welcome controller'); }, WelcomeOptionsSheet: 'WelcomeOptionsSheet' },
     './settings-skill-files': { SettingsSkillFiles: 'SettingsSkillFiles' }, './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' },
     './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' }, './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
+    './settings-plugin-runtime-core': pluginRuntime,
     './settings-providers': { SettingsProviders: 'SettingsProviders' }, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },
     './settings-github': { SettingsGitHub: 'SettingsGitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'SettingsGitCredentials' },
     './settings-integration-form': integrationForms,
@@ -129,7 +136,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-quota-credentials': { SettingsQuotaCredentials: 'SettingsQuotaCredentials' }, './settings-quota-credentials-core': { quotaCredentialProviderFor: () => null },
     './settings-integration': { SettingsIntegration: 'SettingsIntegration' },
     './settings-collections': { SettingsCollection: 'SettingsCollection' }, './settings-git': { SettingsGit: 'SettingsGit' },
-    './settings-usage': { SettingsUsage: 'SettingsUsage' }, './settings-archive': { SettingsArchive: 'SettingsArchive' },
+    './settings-usage': { SettingsUsage: 'SettingsUsage' }, './usage-insights': { UsageInsightsPage: 'UsageInsightsPage' }, './settings-archive': { SettingsArchive: 'SettingsArchive' },
     './settings-magic-prompts': { SettingsMagicPrompts: 'SettingsMagicPrompts' }, './settings-projects': { SettingsProjectsPage: 'SettingsProjectsPage' },
     '../ui/src/lib/voice/speechSettings': { speechDefaults },
     './settings-search-core': { prepareCollectionSearchTarget, createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },
@@ -141,6 +148,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-preferences': { SettingsPreferences: 'SettingsPreferences' }, './settings-about': { SettingsAbout: 'SettingsAbout' },
     './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
     './outer-header-core': { outerHeaderHeight: () => 62, outerHeaderContentTop: () => 86 },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
@@ -170,6 +178,19 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   vm.runInContext(ts.transpileModule(captureDeclaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, context);
   const captureHostOperation = operationExports.captureHostOperation!;
   modules['./state'] = { captureHostOperation, captureHostRequest: () => runtime.bindRequest(scope()), epoch: generation, app: { connection, runtimeScope: scope }, loadConnections() { throw new Error('Page must not acquire root authority'); } };
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   modules['./settings-controls'] = evaluate('settings-controls.tsx');
   if (options.rootToken && !options.initialTokenGap) token.set(captureHostOperation());
   let basics: ((props: Record<string, unknown>) => Node) | undefined;
@@ -382,7 +403,9 @@ describe('retained Voice editor operation recovery (pure production callbacks)',
 });
 
 const press = (page: Awaited<ReturnType<typeof fixture>>, label: string) => {
-  const node = page.nodes().find(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label)));
+  // Text pills, icon-only navigation actions (accessibilityLabel) and round SettingsConfirmButton (label) are all production actions.
+  const node = page.nodes().find(node => typeof node.props.onPress === 'function' && (node.props.label === label || node.props.accessibilityLabel === label
+    || node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes(label))));
   if (!node) throw new Error('Missing production action ' + label);
   (node.props.onPress as () => void)();
 };

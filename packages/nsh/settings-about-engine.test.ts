@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, test } from 'vitest';
+import { nativeLayoutDensity } from './native-density';
 import { prepareAboutFixture } from './tests/settings-about-fixture-config.mjs';
 
 /** Production page on the headless NSH engine with a synthetic Host. */
@@ -20,7 +21,7 @@ test.skipIf(process.env.NSH_ABOUT_ENGINE !== '1')('production About exposes real
       'const card = app.layout("id:about-versions"), mark = app.layout("id:about-brand-mark");',
       'const row = app.layout("id:about-client-version-row"), version = app.layout("id:about-client-version");',
       'expect(card.x).toBe(18); expect(card.width).toBe(314); expect(mark.width).toBe(72);',
-      'expect(row.height).toBe(52); expect(version.x + version.width).toBe(card.x + card.width - 15);',
+      `expect(row.height).toBe(${Math.round(nativeLayoutDensity(100, 'ios').settings.row.minHeight)}); expect(version.x + version.width).toBe(card.x + card.width - 15);`,
       'expect(app.shows("id:about-feedback")).toBe(true);',
       'const feedback = app.layout("id:about-feedback"), check = app.layout("id:about-client-check");',
       'expect(feedback.y).toBe(check.y); expect(feedback.x).toBeLessThan(check.x);',

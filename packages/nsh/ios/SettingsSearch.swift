@@ -49,7 +49,10 @@ import NativeShell
         field.clearButtonMode = .always
         field.adjustsFontForContentSizeCategory = true
         field.accessibilityIdentifier = globalSearch ? "projects-global-search" : "settings-search"
-        if globalSearch { field.spellCheckingType = .no }
+        if globalSearch {
+            field.font = .preferredFont(forTextStyle: .subheadline)
+            field.spellCheckingType = .no
+        }
         field.delegate = self
         field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
 

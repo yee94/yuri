@@ -1,6 +1,6 @@
 # Native iOS Host
 
-This UIKit host embeds the static NSH 0.8.0 `NativeShell.xcframework` and loads
+This UIKit host embeds the static `NativeShell.xcframework` from the NSH revision pinned in `../scripts/nsh-toolchain.mjs` and loads
 `nsh/bundle.nshc`. It is separate from the Capacitor app: its bundle identifier is
 `com.yee94.yuri.nsh` and its product is `.nsh/out/YuriNative.app`.
 
@@ -22,6 +22,11 @@ products are unsigned by default. The script builds TSX,
 compiles all `ios/*.swift`, links the static framework and system frameworks, copies
 bundle resources, and writes Info.plist. A failed compile preserves the previous
 successful app. No framework is dynamically embedded.
+
+The host declares one UIKit window scene. `YuriSceneDelegate` attaches the window,
+routes launch and active URL opens, and forwards foreground and background events
+to the current root controller. `AppDelegate` installs the notification delegate
+before the scene connects and forwards APNs registration to the current scene.
 
 The compile also includes the existing, Capacitor-independent
 `packages/mobile/ios/App/App/YuriViewExportRenderer.swift`, required by

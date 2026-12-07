@@ -35,6 +35,7 @@ const fixture = vi.hoisted(() => {
   setSettingsRemoteInstancesSelectedId: vi.fn(),
   hosts: [] as Array<{ id: string; name: string; state: string; available?: boolean }>,
   home: '/workspace',
+  repositories: undefined as Array<{ path: string; branch: string }> | undefined,
   projects: [{ id: 'existing', path: '/workspace/Existing' }],
   identity: { id: 'default-identity', name: 'Default identity', authType: 'ssh', sshKey: 'fixture-key' },
   list: vi.fn(),
@@ -91,7 +92,9 @@ vi.mock('@/hooks/useFileSystemAccess', () => ({
 }));
 vi.mock('@/lib/device', () => ({ useDeviceInfo: () => ({ isMobile: fixture.mobile }) }));
 vi.mock('@/lib/desktop', () => ({ canManageDesktopHosts: () => fixture.canManageDesktopHosts, isDesktopLocalOriginActive: () => !fixture.mobile }));
-vi.mock('@/lib/runtime-fetch', () => ({ runtimeFetch: async () => new Response(JSON.stringify({ home: fixture.home })) }));
+vi.mock('@/lib/runtime-fetch', () => ({ runtimeFetch: async (path: string) => path === '/api/fs/recent-repositories'
+  ? new Response(JSON.stringify({ repositories: fixture.repositories }), { status: fixture.repositories ? 200 : 501 })
+  : new Response(JSON.stringify({ home: fixture.home })) }));
 vi.mock('@/lib/opencode/client', () => ({ opencodeClient: {
   listLocalDirectory: fixture.list, cloneRepository: fixture.clone, createDirectory: fixture.create,
   getFilesystemHome: async () => fixture.home,
@@ -132,6 +135,14 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
   const flushMutation = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); };
   const button = (key: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === key)!;
   const pathInput = () => container.querySelector<HTMLInputElement>('input[aria-label="directoryExplorerDialog.pathInput.placeholder"]')!;
+  const machinePicker = () => container.querySelector<HTMLSelectElement>('select[aria-label="remoteProjects.machine"]')!;
+  const chooseHost = async (hostId: string) => {
+    await act(async () => {
+      const select = machinePicker();
+      select.value = hostId;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
   const fill = async (input: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
@@ -150,6 +161,7 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     fixture.catalogKnown = true;
     fixture.catalogPending = false;
     fixture.catalogError = null;
+    fixture.repositories = undefined;
     fixture.connectHost.mockReset().mockResolvedValue(undefined);
     fixture.registry.assertCurrent.mockReset();
     fixture.registry.getHost.mockImplementation((id: string) => fixture.hosts.find(host => host.id === id));
@@ -244,27 +256,21 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     expect(fixture.updateWorkspacePaths).not.toHaveBeenCalled();
   });
 
-  test('uses the design machine step before directory IO and reuses local browsing when returning', async () => {
+  test('starts with local browsing and opens a verified remote from the header selector', async () => {
     fixture.remoteSupported = true;
     fixture.hosts = [
       { id: 'remote', name: 'Remote machine', state: 'idle' },
       { id: 'locked', name: 'Locked machine', state: 'unauthorized' },
     ];
     await mount();
-    expect(pathInput()).toBeNull();
-    expect(fixture.list).not.toHaveBeenCalled();
-    expect(container.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.textContent).toContain('remoteProjects.local');
-    expect(container.querySelector('.yuri-directory-results .yuri-directory-status-slot')).toBeNull();
-    const remote = [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!;
-    const locked = [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Locked machine'))!;
-    expect(locked.disabled).toBe(true);
-    await act(async () => remote.click());
-    await act(async () => button('remoteProjects.next').click());
+    expect(pathInput()).not.toBeNull();
+    expect(machinePicker().value).toBe('');
+    expect(machinePicker().querySelector<HTMLOptionElement>('option[value="locked"]')?.disabled).toBe(true);
+    await chooseHost('remote');
+    await flushMutation();
     expect(container.querySelector('[data-remote-directory]')?.getAttribute('data-remote-directory')).toBe('remote');
-    expect(fixture.list).not.toHaveBeenCalled();
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="header.actions.backAria"]')!.click());
-    await act(async () => button('remoteProjects.local').click());
-    await act(async () => button('remoteProjects.next').click());
+    expect(fixture.connectHost).toHaveBeenCalledExactlyOnceWith('remote', { verify: true });
+    await chooseHost('');
     expect(pathInput()).not.toBeNull();
     expect(fixture.list).toHaveBeenCalledWith('/workspace/');
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
@@ -279,6 +285,7 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     expect(fixture.list).toHaveBeenCalledWith('/workspace/');
     expect(button('settings.remoteInstances.sidebar.actions.addSshInstance')).toBeUndefined();
     expect(container.textContent).not.toContain('remoteProjects.machine');
+    expect(container.querySelector('header [data-directory-local-host]')?.textContent).toContain('remoteProjects.local');
     await act(async () => button('directoryExplorerDialog.toggle.multipleProjects').click());
     expect(container.querySelector('[data-workspace-machine]')?.textContent).toContain('remoteProjects.local');
     expect(container.querySelector('[data-workspace-machine-hint]')).not.toBeNull();
@@ -301,88 +308,47 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     expect(fixture.add).not.toHaveBeenCalled();
   });
 
-  test('machine keyboard navigation skips disabled rows and Enter continues without repeat or IME submissions', async () => {
-    fixture.remoteSupported = true;
-    fixture.hosts = [
-      { id: 'locked', name: 'Locked machine', state: 'unauthorized' },
-      { id: 'remote', name: 'Remote machine', state: 'connected' },
-    ];
-    await mount();
-    const local = button('remoteProjects.local');
-    const remote = [...container.querySelectorAll<HTMLButtonElement>('.yuri-directory-entry')].find(node => node.textContent?.includes('Remote machine'))!;
-    await act(async () => local.focus());
-    await act(async () => local.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
-    expect(document.activeElement).toBe(remote);
-    expect(remote.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => remote.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })));
-    expect(document.activeElement).toBe(local);
-    expect(local.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => local.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
-    for (const extra of [{ repeat: true }, { isComposing: true }]) {
-      await act(async () => remote.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...extra })));
-    }
-    expect(fixture.connectHost).not.toHaveBeenCalled();
-    let connected!: () => void;
-    fixture.connectHost.mockImplementation(() => new Promise<void>(resolve => { connected = resolve; }));
-    await act(async () => remote.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
-    await flushMutation();
-    await act(async () => remote.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
-    expect(fixture.connectHost).toHaveBeenCalledExactlyOnceWith('remote', { verify: true });
-    await act(async () => connected());
-    expect(container.querySelector('[data-remote-directory]')?.getAttribute('data-remote-directory')).toBe('remote');
-  });
-
   test.each(['idle', 'connecting', 'connected', 'degraded', 'offline'])('waits for the complete remote connection before entering directory selection (cached state=%s)', async (state) => {
     fixture.remoteSupported = true;
     fixture.hosts = [{ id: 'remote', name: 'Remote machine', state }];
     let connected!: () => void;
     fixture.connectHost.mockImplementation(() => new Promise<void>((resolve) => { connected = resolve; }));
     await mount();
-    const remote = [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!;
-    await act(async () => remote.click());
-    await act(async () => {
-      const next = button('remoteProjects.next');
-      next.click();
-      next.click();
-    });
+    await chooseHost('remote');
+    await chooseHost('remote');
     await flushMutation();
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
     expect(fixture.connectHost).toHaveBeenCalledExactlyOnceWith('remote', { verify: true });
-    expect(button('remoteProjects.state.connecting').disabled).toBe(true);
-    expect(button('remoteProjects.state.connecting').getAttribute('aria-busy')).toBe('true');
-    expect(fixture.list).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('remoteProjects.state.connecting');
     await act(async () => connected());
+    await flushMutation();
     expect(container.querySelector('[data-remote-directory]')?.getAttribute('data-remote-directory')).toBe('remote');
   });
 
-  test('connection failure stays on machines, exposes the error and permits an explicit retry', async () => {
+  test('connection failure stays in the picker, exposes the error and permits an explicit retry', async () => {
     fixture.remoteSupported = true;
     fixture.hosts = [{ id: 'remote', name: 'Remote machine', state: 'offline' }];
     fixture.connectHost.mockRejectedValueOnce(new Error('remote_ssh_authentication_failed'));
     await mount();
-    const slots = container.querySelectorAll('.yuri-directory-status-slot').length;
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!.click());
-    await act(async () => button('remoteProjects.next').click());
+    await chooseHost('remote');
     await flushMutation();
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain('remote_ssh_authentication_failed');
     const indicator = container.querySelector<HTMLButtonElement>('button[aria-label="remote_ssh_authentication_failed"]')!;
-    expect(indicator.closest('.yuri-directory-row')?.textContent).toContain('Remote machine');
+    expect(indicator.closest('header')).not.toBeNull();
     expect(indicator.querySelector('[data-icon="error-warning"]')).not.toBeNull();
-    expect(container.querySelectorAll('.yuri-directory-footer button')).toHaveLength(2);
-    expect(container.querySelectorAll('.yuri-directory-status-slot')).toHaveLength(slots + 1);
-    expect(fixture.list).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
     await act(async () => indicator.focus());
     await flushMutation();
     expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toContain('remote_ssh_authentication_failed');
     expect(document.querySelector('[data-slot="tooltip-content"]')?.parentElement?.className).toContain('z-[70]');
     expect(container.textContent).not.toContain('remote_ssh_authentication_failed');
-    const retry = container.querySelector<HTMLButtonElement>('.yuri-directory-machine-actions button:last-child')!;
+    const retry = button('remoteProjects.retry');
     expect(retry.textContent).toBe('remoteProjects.retry');
     expect(retry.disabled).toBe(false);
     await act(async () => retry.click());
+    await flushMutation();
     expect(fixture.connectHost).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-remote-directory]')?.getAttribute('data-remote-directory')).toBe('remote');
   });
@@ -393,10 +359,8 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     let connected!: () => void;
     fixture.connectHost.mockImplementationOnce(() => new Promise<void>((resolve) => { connected = resolve; }));
     await mount();
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!.click());
-    await act(async () => button('remoteProjects.next').click());
-    await act(async () => button('remoteProjects.local').click());
-    await act(async () => button('remoteProjects.next').click());
+    await chooseHost('remote');
+    await chooseHost('');
     expect(pathInput()).not.toBeNull();
     await act(async () => connected());
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
@@ -410,33 +374,33 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     let connected!: () => void;
     fixture.connectHost.mockImplementationOnce(() => new Promise<void>((resolve) => { connected = resolve; }));
     await mount();
-    const remote = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!;
-    await act(async () => remote().click());
-    await act(async () => button('remoteProjects.next').click());
-    await act(async () => button('remoteProjects.local').click());
-    await act(async () => remote().click());
+    let reconnected!: () => void;
+    fixture.connectHost.mockImplementationOnce(() => new Promise<void>((resolve) => { reconnected = resolve; }));
+    await chooseHost('remote');
+    await chooseHost('');
+    await chooseHost('remote');
     await act(async () => connected());
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
-    await act(async () => button('remoteProjects.next').click());
     expect(fixture.connectHost).toHaveBeenCalledTimes(2);
+    await act(async () => reconnected());
+    await flushMutation();
     expect(container.querySelector('[data-remote-directory]')?.getAttribute('data-remote-directory')).toBe('remote');
   });
 
   test('opening SSH settings cancels navigation intent even if the picker reopens before connection finishes', async () => {
     fixture.remoteSupported = true;
+    fixture.canManageDesktopHosts = true;
     fixture.hosts = [{ id: 'remote', name: 'Remote machine', state: 'idle' }];
     let connected!: () => void;
     fixture.connectHost.mockImplementationOnce(() => new Promise<void>((resolve) => { connected = resolve; }));
     await mount();
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!.click());
-    await act(async () => button('remoteProjects.next').click());
-    await act(async () => button('settings.remoteInstances.sidebar.actions.addSshInstance').click());
+    await chooseHost('remote');
+    await act(async () => button('directoryExplorerDialog.actions.addSshInstance').click());
     expect(open).toBe(false);
     await act(async () => setOpen(true));
     await act(async () => connected());
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
-    expect(container.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.textContent).toContain('remoteProjects.local');
-    expect(fixture.list).not.toHaveBeenCalled();
+    expect(machinePicker().value).toBe('');
   });
 
   test('unmounted picker discards late connection completion', async () => {
@@ -445,12 +409,10 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     let connected!: () => void;
     fixture.connectHost.mockImplementationOnce(() => new Promise<void>((resolve) => { connected = resolve; }));
     await mount();
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!.click());
-    await act(async () => button('remoteProjects.next').click());
+    await chooseHost('remote');
     await act(async () => root.render(null));
     await act(async () => connected());
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
-    expect(fixture.list).not.toHaveBeenCalled();
   });
 
   test('an inactive Hub rejects late connection completion without entering directories', async () => {
@@ -459,27 +421,25 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     let connected!: () => void;
     fixture.connectHost.mockImplementationOnce(() => new Promise<void>((resolve) => { connected = resolve; }));
     await mount();
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Remote machine'))!.click());
-    await act(async () => button('remoteProjects.next').click());
+    await chooseHost('remote');
     fixture.registry.assertCurrent.mockImplementation(() => { throw new Error('Inactive Hub registry'); });
     await act(async () => connected());
     await flushMutation();
     expect(container.querySelector('[data-remote-directory]')).toBeNull();
     expect(container.querySelector('button[aria-label="Inactive Hub registry"]')).not.toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(fixture.list).not.toHaveBeenCalled();
   });
 
-  test('cold discovery never presents an empty machine step and resolves directly to local browsing', async () => {
+  test('cold catalog discovery does not delay the local directory picker', async () => {
     fixture.remoteSupported = true;
     fixture.catalogKnown = false;
     fixture.catalogPending = true;
     await mount();
-    expect(container.querySelector('[role="status"]')?.textContent).toBe('common.loading');
+    expect(pathInput()).not.toBeNull();
     expect(button('remoteProjects.next')).toBeUndefined();
     expect(container.textContent).not.toContain('remoteProjects.machine');
-    expect(container.textContent).not.toContain('remoteProjects.local');
-    expect(fixture.list).not.toHaveBeenCalled();
+    expect(container.querySelector('header [data-directory-local-host]')?.textContent).toContain('remoteProjects.local');
+    expect(fixture.list).toHaveBeenCalledWith('/workspace/');
     fixture.catalogKnown = true;
     fixture.catalogPending = false;
     await mount();
@@ -490,7 +450,7 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     expect(open).toBe(false);
   });
 
-  test('cold discovery with a saved remote enters the machine step without local directory IO', async () => {
+  test('catalog discovery adds the saved host selector while keeping local browsing', async () => {
     fixture.remoteSupported = true;
     fixture.catalogKnown = false;
     fixture.catalogPending = true;
@@ -499,10 +459,10 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     fixture.catalogKnown = true;
     fixture.catalogPending = false;
     await mount();
-    expect(button('remoteProjects.next')).toBeDefined();
+    expect(machinePicker().value).toBe('');
     expect(container.textContent).toContain('Saved workstation');
-    expect(pathInput()).toBeNull();
-    expect(fixture.list).not.toHaveBeenCalled();
+    expect(pathInput()).not.toBeNull();
+    expect(fixture.connectHost).not.toHaveBeenCalled();
   });
 
   test('unavailable references do not count as another configured machine', async () => {
@@ -529,12 +489,12 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
 
   test('a saved offline machine is selectable and the bottom SSH action opens the shared new-connection editor', async () => {
     fixture.remoteSupported = true;
+    fixture.canManageDesktopHosts = true;
     fixture.hosts = [{ id: 'saved', name: 'Saved workstation', state: 'offline' }];
     await mount();
-    const remote = [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.includes('Saved workstation'))!;
+    const remote = machinePicker().querySelector<HTMLOptionElement>('option[value="saved"]')!;
     expect(remote.disabled).toBe(false);
-    expect(container.querySelectorAll('.yuri-directory-entry')).toHaveLength(2);
-    const addSsh = button('settings.remoteInstances.sidebar.actions.addSshInstance');
+    const addSsh = button('directoryExplorerDialog.actions.addSshInstance');
     expect(addSsh.closest('.yuri-directory-footer')).not.toBeNull();
     expect(addSsh.closest('.yuri-directory-list')).toBeNull();
     await act(async () => addSsh.click());
@@ -542,8 +502,44 @@ describe.each([false, true])('DirectoryExplorerDialog interactions (mobile=%s)',
     expect(fixture.setSettingsRemoteInstancesSelectedId).toHaveBeenCalledWith('new');
     expect(fixture.setSettingsPage).toHaveBeenCalledWith('remote-instances');
     expect(fixture.setSettingsDialogOpen).toHaveBeenCalledWith(true);
-    expect(fixture.list).not.toHaveBeenCalled();
     expect(fixture.add).not.toHaveBeenCalled();
+  });
+
+  test('recent repositories keep their Host order, omit registered projects and fill the path before adding', async () => {
+    fixture.repositories = [
+      { path: '/workspace/Existing', branch: 'main' },
+      { path: '/workspace/Code/zeta', branch: 'fresh' },
+      { path: '/workspace/Code/alpha', branch: 'main' },
+    ];
+    await mount();
+    await flushMutation();
+    const repositories = [...container.querySelectorAll<HTMLButtonElement>('[data-recent-repository]')];
+    expect(repositories.map((row) => row.title)).toEqual(['/workspace/Code/zeta', '/workspace/Code/alpha']);
+    expect(repositories[0].textContent).toContain('fresh');
+    const surface = pathInput().closest('section');
+    await act(async () => repositories[0].click());
+    expect(pathInput().value).toBe('/workspace/Code/zeta');
+    expect(fixture.add).not.toHaveBeenCalled();
+    await act(async () => button('directoryExplorerDialog.actions.addProject').click());
+    expect(fixture.add).toHaveBeenCalledWith('/workspace/Code/zeta');
+    expect(surface?.getAttribute('data-testid')).toBe(mobile ? 'directory-mobile-sheet' : 'directory-dialog');
+  });
+
+  test('an empty repository result automatically shows folders with separate select and browse actions', async () => {
+    fixture.repositories = [];
+    await mount();
+    await flushMutation();
+    expect(container.querySelector('[data-recent-repository]')).toBeNull();
+    expect(container.textContent).not.toContain('directoryExplorerDialog.browse.recentRepositories');
+    expect(container.textContent).toContain('directoryExplorerDialog.browse.directories');
+    await act(async () => button('Code').click());
+    expect(pathInput().value).toBe('/workspace/Code');
+    expect(fixture.list).not.toHaveBeenCalledWith('/workspace/Code/');
+    const browse = container.querySelector<HTMLButtonElement>('button[aria-label="directoryExplorerDialog.browse.openDirectory"][title="/workspace/Code"]')!;
+    const surface = pathInput().closest('section');
+    await act(async () => browse.click());
+    expect(fixture.list).toHaveBeenCalledWith('/workspace/Code/');
+    expect(pathInput().closest('section')).toBe(surface);
   });
 
   test('show-hidden is a pressed toggle and only exposes directories', async () => {

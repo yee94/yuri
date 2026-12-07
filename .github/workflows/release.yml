@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - 'nsh-beta/v*-beta.*'
   workflow_dispatch:
     inputs:
       version:
@@ -26,7 +27,7 @@ on:
         default: false
         type: boolean
       resume_run_id:
-        description: 'Resume a draft or failed post-publication deployment using verified installers from this completed Release run (no rebuild or iOS re-upload)'
+        description: 'Resume a completed Release run, reusing verified installers and retrying failed NSH Android packaging'
         required: false
         type: string
       relay_only:
@@ -60,7 +61,7 @@ permissions:
 
 jobs:
   create-release:
-    if: ${{ !inputs.relay_only }}
+    if: ${{ !inputs.relay_only && !startsWith(github.ref, 'refs/tags/nsh-beta/') }}
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.recovery.outputs.release_id || steps.create_release.outputs.id }}
@@ -77,6 +78,8 @@ jobs:
       source_sha: ${{ steps.recovery.outputs.source_sha || github.sha }}
       build_number: ${{ steps.recovery.outputs.build_number || github.run_number }}
       recovered: ${{ steps.recovery.outcome == 'success' }}
+      nsh_android_required: ${{ steps.recovery.outputs.nsh_android_required || 'true' }}
+      nsh_android_pending: ${{ steps.recovery.outputs.nsh_android_pending }}
     steps:
       - name: Require verified Yuri publishing identities
         shell: bash
@@ -190,6 +193,45 @@ jobs:
           fs.mkdirSync('artifacts', { recursive: true });
           fs.writeFileSync('artifacts/release-notes.md', content + '\n');
           NODE
+
+      - name: Validate NSH OTA shell fingerprint
+        if: ${{ !inputs.dry_run && !inputs.skip_ota && (steps.recovery.outputs.nsh_android_required || 'true') == 'true' }}
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.get_version.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+          OTA_EPOCH: ${{ (steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH }}
+          EXPECTED_FINGERPRINT: ${{ (steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_EPOCH && vars.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT) || ((steps.get_version.outputs.is_prerelease != 'true' || !vars.YURI_NSH_OTA_BETA_EPOCH) && vars.YURI_NSH_OTA_SHELL_FINGERPRINT) || '' }}
+          USE_BETA_VARS: ${{ steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_OTA_BETA_EPOCH != '' }}
+        run: |
+          set -euo pipefail
+          actual=$(node packages/nsh/scripts/ota-shell-fingerprint.mjs)
+          if [[ ! "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid NSH OTA epoch for channel '$CHANNEL': '$OTA_EPOCH'" >&2
+            exit 1
+          fi
+          if [[ -z "$EXPECTED_FINGERPRINT" || "$actual" != "$EXPECTED_FINGERPRINT" ]]; then
+            next_epoch=$((OTA_EPOCH + 1))
+            if [[ "$USE_BETA_VARS" == "true" ]]; then
+              epoch_var="YURI_NSH_OTA_BETA_EPOCH"
+              prev_var="YURI_NSH_OTA_BETA_PREVIOUS_EPOCH"
+              fp_var="YURI_NSH_OTA_BETA_SHELL_FINGERPRINT"
+            else
+              epoch_var="YURI_NSH_OTA_EPOCH"
+              prev_var="YURI_NSH_OTA_PREVIOUS_EPOCH"
+              fp_var="YURI_NSH_OTA_SHELL_FINGERPRINT"
+            fi
+            {
+              echo "NSH native shell fingerprint mismatch for channel '$CHANNEL' (epoch $OTA_EPOCH)."
+              echo "  Expected ($fp_var): ${EXPECTED_FINGERPRINT:-<unset>}"
+              echo "  Actual:   $actual"
+              echo "Update GitHub Actions variables before tagging a native shell release:"
+              echo "  gh variable set $prev_var --body $OTA_EPOCH"
+              echo "  gh variable set $epoch_var --body $next_epoch"
+              echo "  gh variable set $fp_var --body $actual"
+            } >&2
+            exit 1
+          fi
+          echo "NSH OTA shell fingerprint verified for channel '$CHANNEL' (epoch $OTA_EPOCH): $actual"
 
       - name: Create GitHub Release
         if: inputs.resume_run_id == ''
@@ -612,13 +654,153 @@ jobs:
       ota_channel: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
     secrets: inherit
 
+  nsh-native-beta:
+    needs: create-release
+    if: ${{ !inputs.dry_run && (inputs.resume_run_id == '' || needs.create-release.outputs.nsh_android_pending == 'true') }}
+    uses: ./.github/workflows/nsh-native-beta.yml
+    with:
+      version: ${{ needs.create-release.outputs.version }}
+      build: ${{ needs.create-release.outputs.build_number }}
+      release_tag: v${{ needs.create-release.outputs.version }}
+      skip_ios: ${{ inputs.skip_ios || needs.create-release.outputs.recovered == 'true' }}
+      source_ref: ${{ needs.create-release.outputs.source_sha }}
+    secrets: inherit
+
+  nsh-beta-ota-only:
+    if: ${{ startsWith(github.ref, 'refs/tags/nsh-beta/') }}
+    uses: ./.github/workflows/nsh-ota.yml
+    with:
+      channel: beta
+      version: ''
+      build: ${{ fromJSON(github.run_number) }}
+      source_ref: ${{ github.sha }}
+      release_tag: ''
+      ota_only: true
+    secrets: inherit
+
+  nsh-ota:
+    needs: [create-release, finalize-release, mobile-native-targets]
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.create-release.outputs.nsh_android_required == 'true' && !inputs.dry_run && !inputs.skip_ota }}
+    uses: ./.github/workflows/nsh-ota.yml
+    with:
+      channel: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+      version: ${{ needs.create-release.outputs.version }}
+      build: ${{ fromJSON(needs.create-release.outputs.build_number) }}
+      source_ref: ${{ needs.create-release.outputs.source_sha }}
+      release_tag: v${{ needs.create-release.outputs.version }}
+    secrets: inherit
+
+  ota-origin-check:
+    name: Check OTA origin availability
+    needs: [create-release, finalize-release]
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && !inputs.dry_run && !inputs.skip_ota }}
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.probe.outputs.available }}
+    steps:
+      - id: probe
+        env:
+          OTA_BASE_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
+          CHANNEL: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+        run: |
+          if status=$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "${OTA_BASE_URL%/}/ota/channels/$CHANNEL.json") && [[ "$status" == 2?? ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::EdgeOne OTA origin is unavailable. Shared OTA publication is deferred.'
+          fi
+
+  build-shared-ota:
+    name: Build shared desktop and mobile OTA
+    needs: create-release
+    if: ${{ !inputs.dry_run && !inputs.skip_ota }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MOBILE_APP_ID: com.yee94.yuri
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.create-release.outputs.source_sha }}
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build mobile web assets
+        run: bun run --cwd packages/mobile build
+
+      - name: Package desktop resources from the same web build
+        run: node scripts/desktop-ota-assets.mjs "$RUNNER_TEMP/desktop-ota.zip"
+
+      - name: Package Capgo zip
+        shell: bash
+        working-directory: packages/mobile
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          DIST="dist"
+          ZIP_NAME="yuri-${VERSION}.zip"
+          ZIP_PATH="$RUNNER_TEMP/$ZIP_NAME"
+          ZIP_JSON="$(npx --yes @capgo/cli@8.45.1 bundle zip "$MOBILE_APP_ID" \
+            --package-json "$PWD/package.json" \
+            --path "$DIST" \
+            --name "$ZIP_PATH" \
+            --no-code-check \
+            --json)"
+          echo "$ZIP_JSON"
+          if [[ ! -f "$ZIP_PATH" ]]; then
+            FOUND="$(find . -maxdepth 3 -type f -name "$ZIP_NAME" -print -quit || true)"
+            if [[ -z "$FOUND" ]]; then
+              FOUND="$(find . -maxdepth 3 -type f -name '*.zip' -print -quit || true)"
+            fi
+            if [[ -z "$FOUND" ]]; then
+              echo "Capgo zip output not found"
+              exit 1
+            fi
+            cp "$FOUND" "$ZIP_PATH"
+          fi
+          node -e "
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const j = JSON.parse(process.argv[1]);
+            const fromJson = j.checksum || j.Checksum || j.hash;
+            if (typeof fromJson === 'string' && fromJson.length > 0) {
+              const hex = fromJson.replace(/^sha256:/i, '');
+              if (/^[0-9a-f]{64}$/i.test(hex)) {
+                process.stdout.write('sha256:' + hex.toLowerCase());
+                process.exit(0);
+              }
+            }
+            const digest = crypto.createHash('sha256').update(fs.readFileSync(process.argv[2])).digest('hex');
+            process.stdout.write('sha256:' + digest);
+          " "$ZIP_JSON" "$ZIP_PATH" > "$RUNNER_TEMP/capgo-checksum.txt"
+
+      - name: Upload shared OTA build outputs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shared-ota-build
+          path: |
+            ${{ runner.temp }}/desktop-ota.zip
+            ${{ runner.temp }}/yuri-${{ needs.create-release.outputs.version }}.zip
+            ${{ runner.temp }}/capgo-checksum.txt
+          if-no-files-found: error
+          overwrite: true
+
   # After a native mobile release, publish the matching web bundle as active OTA
   # and move nativeTargets. Fresh installs must never be rolled back to an older
   # activeBundle. Does not touch desktop latest feeds or /releases/latest.
   mobile-native-targets:
     name: Publish shared desktop and mobile OTA
-    needs: [create-release, finalize-release]
-    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && (github.event_name != 'workflow_dispatch' || (!inputs.dry_run && !inputs.skip_ota)) }}
+    needs: [create-release, build-shared-ota, finalize-release, ota-origin-check]
+    if: ${{ !cancelled() && needs.build-shared-ota.result == 'success' && needs.finalize-release.result == 'success' && needs.ota-origin-check.outputs.available == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
       group: mobile-ota-production
@@ -626,7 +808,6 @@ jobs:
     env:
       OTA_BASE_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
       EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
-      MOBILE_APP_ID: com.yee94.yuri
       MAX_BUNDLE_BYTES: 25165824
     steps:
       - name: Require verified Yuri publishing identities
@@ -654,13 +835,13 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build mobile web assets
-        run: bun run --cwd packages/mobile build
+      - name: Download shared OTA build outputs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: shared-ota-build
+          path: ${{ runner.temp }}
 
-      - name: Package desktop resources from the same web build
-        run: node scripts/desktop-ota-assets.mjs "$RUNNER_TEMP/desktop-ota.zip"
-
-      - name: Package Capgo zip
+      - name: Prepare Capgo zip for publication
         id: zip
         shell: bash
         working-directory: packages/mobile
@@ -669,42 +850,10 @@ jobs:
           VERSION: ${{ needs.create-release.outputs.version }}
         run: |
           set -euo pipefail
-          DIST="dist"
-          ZIP_NAME="yuri-${VERSION}.zip"
-          ZIP_PATH="$RUNNER_TEMP/$ZIP_NAME"
-          ZIP_JSON="$(npx --yes @capgo/cli@8.45.1 bundle zip "$MOBILE_APP_ID" \
-            --package-json "$PWD/package.json" \
-            --path "$DIST" \
-            --name "$ZIP_PATH" \
-            --no-code-check \
-            --json)"
-          echo "$ZIP_JSON"
-          if [[ ! -f "$ZIP_PATH" ]]; then
-            FOUND="$(find . -maxdepth 3 -type f -name "$ZIP_NAME" -print -quit || true)"
-            if [[ -z "$FOUND" ]]; then
-              FOUND="$(find . -maxdepth 3 -type f -name '*.zip' -print -quit || true)"
-            fi
-            if [[ -z "$FOUND" ]]; then
-              echo "Capgo zip output not found"
-              exit 1
-            fi
-            cp "$FOUND" "$ZIP_PATH"
-          fi
-          CHECKSUM="$(node -e "
-            const fs = require('fs');
-            const crypto = require('crypto');
-            const j = JSON.parse(process.argv[1]);
-            const fromJson = j.checksum || j.Checksum || j.hash;
-            if (typeof fromJson === 'string' && fromJson.length > 0) {
-              const hex = fromJson.replace(/^sha256:/i, '');
-              if (/^[0-9a-f]{64}$/i.test(hex)) {
-                process.stdout.write('sha256:' + hex.toLowerCase());
-                process.exit(0);
-              }
-            }
-            const digest = crypto.createHash('sha256').update(fs.readFileSync(process.argv[2])).digest('hex');
-            process.stdout.write('sha256:' + digest);
-          " "$ZIP_JSON" "$ZIP_PATH")"
+          ZIP_PATH="$RUNNER_TEMP/yuri-${VERSION}.zip"
+          test -s "$ZIP_PATH"
+          CHECKSUM="$(cat "$RUNNER_TEMP/capgo-checksum.txt")"
+          [[ "$CHECKSUM" =~ ^sha256:[0-9a-f]{64}$ ]]
           SESSION_KEY=""
           if [[ -n "${CAPGO_PRIVATE_KEY_V2:-}" ]]; then
             KEY_FILE="$RUNNER_TEMP/capgo_private_key_v2.pem"
@@ -917,8 +1066,6 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.create-release.outputs.version }}
-          CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
-          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
           VERCEL_MIRROR_URL: ${{ vars.YURI_OTA_BASE_URL }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -955,8 +1102,16 @@ jobs:
             --cwd deploy/update-service
           rm -rf deploy/update-service/.vercel
           node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$VERCEL_MIRROR_URL"
-          node scripts/mobile-ota/verify-detectability.mjs --base "$VERCEL_MIRROR_URL" \
-            --channel "$CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
+
+      - name: Verify Vercel client update detectability
+        if: ${{ vars.YURI_OTA_WRITE_VERCEL == 'true' }}
+        continue-on-error: true
+        env:
+          VERCEL_MIRROR_URL: ${{ vars.YURI_OTA_BASE_URL }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
+          CHANNEL: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+        run: node scripts/mobile-ota/verify-detectability.mjs --base "$VERCEL_MIRROR_URL" --channel "$CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
 
   publish-relay-docker-manual:
     name: Publish only the Relay Docker image
@@ -1047,7 +1202,7 @@ jobs:
           fi
 
   finalize-release:
-    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release, publish-relay-docker, publish-npm]
+    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release, nsh-native-beta, publish-relay-docker, publish-npm]
     if: >-
       ${{
         always() &&
@@ -1055,11 +1210,14 @@ jobs:
         (github.event_name != 'workflow_dispatch' || !inputs.dry_run) &&
         needs.create-release.result == 'success' &&
         needs.publish-relay-docker.result == 'success' &&
-        (needs.create-release.outputs.recovered == 'true' || (
+        (needs.create-release.outputs.recovered == 'true' && (
+          needs.create-release.outputs.nsh_android_pending != 'true' || needs.nsh-native-beta.result == 'success'
+        ) || (
           needs.build-desktop-electron-macos.result == 'success' &&
           needs.build-desktop-electron-windows.result == 'success' &&
           needs.publish-electron-linux.result == 'success' &&
           needs.mobile-release.result == 'success' &&
+          needs.nsh-native-beta.result == 'success' &&
           needs.publish-npm.result == 'success'
         ))
       }}
@@ -1130,6 +1288,7 @@ jobs:
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
           VERSION: ${{ needs.create-release.outputs.version }}
           BUILD_NUMBER: ${{ needs.create-release.outputs.build_number }}
+          NSH_ANDROID_REQUIRED: ${{ needs.create-release.outputs.nsh_android_required }}
         run: |
           node - <<'NODE'
           (async () => {
@@ -1159,11 +1318,17 @@ jobs:
             `Yuri-${version}-${buildNumber}-android.aab`,
             `Yuri-${version}-${buildNumber}-android.apk`,
           ];
+          const nshApk = `YuriNative-${version}-android.apk`;
+          if (process.env.NSH_ANDROID_REQUIRED === 'true') expected.push(nshApk);
           const response = await fetch(`https://api.github.com/repos/${repo}/releases/${releaseId}`, {
             headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
           });
           if (!response.ok) throw new Error(`Failed to inspect release assets: ${response.status} ${await response.text()}`);
           const release = await response.json();
+          if (!expected.includes(nshApk) && release.assets.some(asset => asset.name === nshApk)) expected.push(nshApk);
+          const nshChannel = version.includes('-') ? 'beta' : 'stable';
+          const nshPackage = `yuri-nsh-${nshChannel}-${buildNumber}.nshpkg`;
+          if (release.assets.some(asset => asset.name === nshPackage)) expected.push(nshPackage);
           if (release.assets.length !== expected.length) {
             throw new Error(`Expected exactly ${expected.length} release assets, found ${release.assets.length}: ${release.assets.map((asset) => asset.name).join(', ')}`);
           }

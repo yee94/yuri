@@ -40,6 +40,7 @@ function App() {
   const projectPending = createNativePendingHeaders(), pending = computed(() => projectPending(rows(), live(), false));
   void appearanceFromSettings({}, async () => ({ themes: [] })).then(appearance => {
     nativeAppearance.current.set({ ...appearance, uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'system-ui', dark: 'system-ui' }, unsupportedFonts: [] });
+    nativeAppearance.showReasoningTraces.set(true);
     ready.set(true);
   });
   function replace(raw: Row[], working = false) { fill.cancel(true); reads.set(0); choices.set({}); live.set(working); source.set(raw.map(item => messageFrom(item)!)); }
@@ -55,7 +56,7 @@ function App() {
       <Button testID="checkpoint-failed" onPress={() => source.set([source()[0]!, messageFrom({ id: 'checkpoint', type: 'compaction', status: 'failed', summary: 'HIDDEN CHECKPOINT' })!])}><Text>Fail checkpoint</Text></Button>
       <Button testID="pending-header" onPress={() => replace([user], true)}><Text>Pending</Text></Button>
       <Button testID="first-packet" onPress={() => source.set([user, { id: 'a', type: 'assistant', content: [txt('PACKET')] }].map(item => messageFrom(item)!))}><Text>Packet</Text></Button>
-      <Button testID="reasoning-off" onPress={() => preference({ showReasoningTraces: false })}><Text>Hide reasoning</Text></Button>
+      <Button testID="reasoning-off" onPress={() => nativeAppearance.showReasoningTraces.set(false)}><Text>Hide reasoning</Text></Button>
       <Button testID="summary-mode" onPress={() => preference({ activityRenderMode: 'summary' })}><Text>Summary mode</Text></Button>
       <Button testID="live-mode" onPress={() => preference({ chatRenderMode: 'live' })}><Text>Live mode</Text></Button>
       <Button testID="skills" onPress={() => replace([user, { id: 'skills', type: 'assistant', finish: 'tool-calls', content: ['alpha', 'beta', 'gamma', 'delta'].map(name => ({ type: 'tool', id: name, name: 'skill', state: { status: 'completed', input: { name } } })) }, last])}><Text>Skills</Text></Button>

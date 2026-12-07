@@ -53,9 +53,9 @@ import { useRemoteOperationError } from '@/lib/remote-projects/operation-errors'
 import { buildSessionWorkspaceMetadataPatch, buildWorkspacePromptContext, isMultiPathWorkspace, isWorkspaceId } from '@/lib/workspacePaths';
 
 /** The selected remote workspace on this Host, identified by its own (Host-side) project ID. */
-const remoteWorkspaceForLocation = (location: HostLocation) => {
+const remoteWorkspaceForLocation = (location: HostLocation, projectID?: string) => {
   const store = useProjectsStore.getState();
-  const project = store.projects.find((entry) => entry.id === store.activeProjectId && entry.hostId === location.hostId);
+  const project = store.projects.find((entry) => entry.id === (projectID ?? store.activeProjectId) && entry.hostId === location.hostId);
   const remoteProjectId = project && 'remoteProjectId' in project && typeof project.remoteProjectId === 'string' ? project.remoteProjectId : null;
   if (!project || !remoteProjectId || !Array.isArray(project.paths)) return null;
   if (!isWorkspaceId(remoteProjectId) && !isMultiPathWorkspace(project)) return null;
@@ -99,11 +99,11 @@ function RemoteChatOwner(props: Props & { registry: HostRuntimeRegistry }) {
   const state = owner.state;
   useRemoteSessionViewed(props.registry, state.entry, props.sessionId, props.active !== false);
   return <RemoteChatContext.Provider value={state}>
-    <RemoteChatLocation key={JSON.stringify(runtime.entry.queryScope)} {...props} state={state} />
+    <RemoteChatLocation key={JSON.stringify(runtime.entry.queryScope)} {...props} state={state} retainOwner={owner.retain} />
   </RemoteChatContext.Provider>;
 }
 
-function RemoteChatLocation(props: Props & { state: ReturnType<typeof createRemoteSessionState> }) {
+function RemoteChatLocation(props: Props & { state: ReturnType<typeof createRemoteSessionState>; retainOwner: () => () => void }) {
   const { sessionId, state } = props;
   const sessionViewKey = state.sessionKey(sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID);
   const [previousView, setPreviousView] = React.useState({ sessionId, key: sessionViewKey });
@@ -140,7 +140,7 @@ function RemoteTranscriptStatus({ state, sessionId }: { state: ReturnType<typeof
   </div>;
 }
 
-function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadOnly = false, composerPresentation = 'panel', contextPanel, onNavigateSession, state, viewKey }: Props & { state: ReturnType<typeof createRemoteSessionState>; viewKey: string }) {
+function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadOnly = false, composerPresentation = 'panel', contextPanel, onNavigateSession, state, viewKey, retainOwner }: Props & { state: ReturnType<typeof createRemoteSessionState>; viewKey: string; retainOwner: () => () => void }) {
   const { t } = useI18n();
   const isMounted = useMountedState();
   const entry = state.entry;
@@ -300,8 +300,10 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
     if (!project) throw new Error('Remote Project is no longer selected');
     useSessionNavigationStore.getState().openRemoteSession(project, { ...location, directory }, id, draft);
   });
-  const send = useEvent(async (request: ChatInputDeliveryRequest) => {
-    assertWritable();
+  const isDraftVisible = useEvent(() => isMounted() && active && !readOnly && !sessionId);
+  async function deliver(request: ChatInputDeliveryRequest, retained?: { navigate: typeof navigate; sourceRevision: number | undefined; workspace: ReturnType<typeof remoteWorkspaceForLocation> }) {
+    const assertSendCurrent = retained ? () => { entry.sdk(); } : assertWritable;
+    assertSendCurrent();
     const references = request.references ?? [];
     for (const reference of references) {
       if (reference.type === 'session' && reference.target && (reference.target.hubId !== location.hubId
@@ -318,7 +320,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
     let sendSelection = request.providerID && request.modelID ? { providerID: request.providerID, modelID: request.modelID, agent: request.agent, variant: request.variant } : undefined;
     if (!sendSelection && (request.options?.delivery !== 'queue' || !request.sessionID)) {
       const catalog = await client.fetchQuery(providerCatalogQueryOptions(location.directory, transportIdentity, entry));
-      assertWritable();
+      assertSendCurrent();
       const configured = Object.entries(catalog.default).find(([providerID, modelID]) => catalog.providers.some((provider) => provider.id === providerID && provider.models[modelID]));
       if (!configured) throw new Error('Remote default model unavailable; select a model');
       sendSelection = { providerID: configured[0], modelID: configured[1], agent: request.agent, variant: request.variant };
@@ -331,27 +333,30 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
       if (draftOptions?.pendingWorktreeRequestId || draftOptions?.bootstrapStatus?.status === 'pending' && draftOptions.bootstrapWaitEnabled !== false) throw new Error('Remote worktree is still preparing');
       if (draftOptions?.bootstrapStatus?.status === 'failed') throw new Error(draftOptions.bootstrapStatus.error || 'Remote worktree setup failed');
       // Same contract as a local workspace session, keyed by the Host's own workspace ID.
-      const workspace = remoteWorkspaceForLocation(location);
+      const workspace = retained ? retained.workspace : remoteWorkspaceForLocation(location);
       workspaceContext = workspace ? buildWorkspacePromptContext(workspace, location.directory) : null;
       const created = await entry.service().createSession({ ...(draftOptions?.title ? { title: draftOptions.title } : {}), ...(draftOptions?.parentID ? { parentID: draftOptions.parentID } : {}),
         ...(workspace && !draftOptions?.parentID ? { metadata: buildSessionWorkspaceMetadataPatch(workspace.id) } : {}) }, location.directory);
       id = created.id;
+      assertSendCurrent();
       initialSelections.current.add(id);
       // Keep a failed first prompt on its created session rather than creating duplicates.
       const input = useInputStore.getState();
       const destination = remoteSessionDraftKey(location, id);
       const sourceDraft = input.getDraft(draftKey);
-      const moved = input.moveDraftWithAttachments(draftKey, destination);
-      // The store changes ownership in memory before persistence settles.
-      if (sourceDraft && !useInputStore.getState().getDraft(draftKey)) request.onDraftMoved?.(destination);
-      await moved;
+      if (!retained || sourceDraft?.revision === retained.sourceRevision) {
+        const moved = input.moveDraftWithAttachments(draftKey, destination, retained?.sourceRevision);
+        // The store changes ownership in memory before persistence settles.
+        if (sourceDraft && !useInputStore.getState().getDraft(draftKey)) request.onDraftMoved?.(destination);
+        await moved;
+      }
       if (sendSelection) {
         setPicks((previous) => ({ ...previous, [state.sessionKey(id!)]: sendSelection }));
         state.selectModel(id, sendSelection.providerID, sendSelection.modelID);
         if (sendSelection.agent) state.selectAgent(id, sendSelection.agent);
       }
       if (request.options?.messageID) state.moveComposerSend(request.options.messageID, id);
-      navigate(id, location.directory, draftOptions);
+      (retained?.navigate ?? navigate)(id, location.directory, draftOptions);
     }
     if (draftOptions) {
       if (draftOptions.permissionAutoAcceptEnabled) {
@@ -379,7 +384,6 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
         entry.sdk();
         client.setQueryData([...entry.queryScope, 'session-folders'], { ...folders, foldersMap });
       }
-      navigate(id);
     }
     const creationParts = request.sessionID === null ? (draftOptions?.syntheticParts ?? []).filter((part, index) => !submittedSynthetic.has(part.partID ?? `remote-draft-metadata:${index}`)) : [];
     const outboundAttachments = [...new Map([...(request.attachments ?? []), ...[...(request.parts ?? []), ...creationParts].flatMap((part) => part.attachments ?? [])].map((file) => [file.id, file])).values()];
@@ -392,11 +396,11 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
       }
       return { uri, name: file.filename };
     }));
-    assertWritable();
+    assertSendCurrent();
     const sessionIDs = [...new Set(references.flatMap((reference) => reference.type === 'session' ? [reference.sessionId] : []))];
     const sessionContext = buildSessionMentionInstruction(await Promise.all(sessionIDs.map(async (sessionID) => {
       const referenced = await entry.service().getSession(sessionID);
-      assertWritable();
+      assertSendCurrent();
       return { id: sessionID, title: referenced.title || sessionID, directory: referenced.directory, messages: [] };
     })));
     const baseText = [request.text ?? '', ...[...(request.parts ?? []), ...creationParts].map((part) => part.text), ...(request.systemContext ?? []).map((part) => part.text), sessionContext].filter(Boolean).join('\n\n');
@@ -424,17 +428,20 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
     if (command?.[1] === 'redo') { await postSessionRevertClear({ scope: entry, sessionID: id }); await state.refreshMetadata(id); return; }
     if (command?.[1] === 'fork') {
       const before = await fetchForkBoundary(entry.sdk(), id, undefined, busy, () => { try { entry.sdk(); return true; } catch { return false; } });
-      const fork = await entry.service().forkSession(id, before, location.directory); navigate(fork.id); return;
+      const fork = await entry.service().forkSession(id, before, location.directory); (retained?.navigate ?? navigate)(fork.id); return;
     }
     if ((command || request.inputMode === 'shell') && request.options?.delivery !== 'queue' && sendSelection) {
       await entry.service().applySendSelection(id, { model: { providerID: sendSelection.providerID, id: sendSelection.modelID, ...(sendSelection.variant ? { variant: sendSelection.variant } : {}) }, ...(sendSelection.agent ? { agent: sendSelection.agent } : {}) }, location.directory);
     }
-    if (request.inputMode === 'shell') return entry.sdk().session.shell({ sessionID: id, command: text });
-    if (command) return entry.sdk().session.command({ sessionID: id, name: command[1], text: command[2] ?? '', files, skills, agents, delivery: request.options?.delivery === 'queue' ? 'queue' : 'steer' });
-    if (snapshot.session?.revert) await postSessionRevertCommit({ scope: entry, sessionID: id, directory: location.directory });
-    const result = await state.send({ sessionID: id, messageID: request.options?.messageID ?? ascendingId('msg'), text, files, skills, agents,
-      delivery: request.options?.delivery === 'queue' ? 'queue' : 'steer',
-      selection: sendSelection });
+    const delivery = request.options?.delivery === 'queue' ? 'queue' : 'steer';
+    let result: unknown;
+    if (request.inputMode === 'shell') result = await entry.sdk().session.shell({ sessionID: id, command: text });
+    else if (command) result = await entry.sdk().session.command({ sessionID: id, name: command[1], text: command[2] ?? '', files, skills, agents, delivery });
+    else {
+      if (snapshot.session?.revert) await postSessionRevertCommit({ scope: entry, sessionID: id, directory: location.directory });
+      result = await state.send({ sessionID: id, messageID: request.options?.messageID ?? ascendingId('msg'), text, files, skills, agents, delivery, selection: sendSelection });
+    }
+    entry.sdk();
     initialSelections.current.delete(id);
     if (request.sessionID === null) {
       const destination = remoteSessionDraftKey(location, id);
@@ -447,6 +454,21 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
     }
     setError(null);
     return result;
+  }
+  const send = useEvent(deliver);
+  const retainDraftSend = useEvent(() => {
+    assertWritable();
+    const sourceRevision = useInputStore.getState().getDraft(draftKey)?.revision;
+    const workspace = remoteWorkspaceForLocation(location, remoteNavigation?.projectId);
+    const release = retainOwner();
+    const navigateDraft: typeof navigate = (id, directory = location.directory, draft) => {
+      if (!isDraftVisible() || useSessionNavigationStore.getState().remoteSession !== remoteNavigation) return;
+      if (onNavigateSession) { onNavigateSession(id, directory); return; }
+      const store = useProjectsStore.getState();
+      const project = store.projects.find((item) => item.id === remoteNavigation?.projectId && item.id === store.activeProjectId && item.hostId === location.hostId);
+      if (project) useSessionNavigationStore.getState().openRemoteSession(project, { ...location, directory }, id, draft);
+    };
+    return { send: (request: ChatInputDeliveryRequest) => deliver(request, { navigate: navigateDraft, sourceRevision, workspace }), release };
   });
   const change = useEvent((next: ChatInputSurface['selection']['value']) => {
     assertWritable();
@@ -518,6 +540,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
         ...message, messageID, sessionID: target, providerID: providerID ?? '', modelID: modelID ?? '',
       }));
     },
+    retainDraftSend: sessionId ? undefined : retainDraftSend,
     backend: { send, sendQueued: send, create: send,
       compact: async () => { assertWritable(); if (sessionId) await postSessionCompact({ scope: entry, sessionID: sessionId, directory: location.directory }); },
       abort: async () => { assertWritable(); if (sessionId) await state.interrupt(sessionId); } },
@@ -612,7 +635,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
   });
   const nativeInboxAction = useEvent((action: 'edit' | 'steer' | 'queue' | 'cancel', id: string) => action === 'edit' ? editInbox(id) : inboxAction(action, id));
   surface.nativeInbox = <NativeSessionInboxChips items={inbox.filter((item) => !data?.messagesByID[item.id])} readOnly={readOnly || !active} onAction={nativeInboxAction} />;
-  const transcriptStatusRow = <StatusRow isWorking={busy} isGenericStatus={!sending} showTodos={false}
+  const transcriptStatusRow = <StatusRow viewKey={viewKey} isWorking={busy} isGenericStatus={!sending} showTodos={false}
     statusText={busy ? t(sending ? sessionId ? 'chat.assistantStatus.sendingMessage' : 'chat.emptyState.establishingConversation' : 'chat.assistantStatus.working') : null}
     isWaitingForPermission={snapshot.permissions.length > 0} isTurnSettled={!sending && snapshot.status?.type === 'idle'}
     retryInfo={snapshot.status?.type === 'retry' ? snapshot.status : null} agentName={selection.agent}
@@ -621,7 +644,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
   return <SessionSurfaceContext.Provider value={sessionSurface}>
     <ChatSessionFrame shell={shell} swap={transcriptVisible && composerPresentation === 'primary'} className="min-h-0" data-remote-chat={locationKey(location)}>
       {active && !isMobile && sessionId && !pendingComposerMessage ? <RemoteTranscriptStatus state={state} sessionId={sessionId} /> : null}
-      {transcriptVisible || isMobile ? <ChatTranscript shell={shell} active={active} expandedInput={expanded}
+      {transcriptVisible || isMobile ? <ChatTranscript key="transcript" shell={shell} active={active} expandedInput={expanded}
         sessionId={sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID} viewKey={viewKey} directory={location.directory} searchMessages={messages}
         working={busy} streamingMessageId={null} activeStreamingPhase={null}
         retryOverlay={sessionId && snapshot.status?.type === 'retry' ? { sessionId, message: snapshot.status.message } : null}

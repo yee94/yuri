@@ -68,7 +68,6 @@ import {
 } from './speech';
 import { app, captureHostRequest, createChat, epoch, refresh, run, sessionWork } from './state';
 import {
-  confirmNativeHistoryRevert,
   createNativeTranscriptHistory,
   NativeMessageActions,
 } from './transcript-actions';
@@ -86,8 +85,8 @@ import {
   createNativeReplyStatusPresentation,
   createNativeTurnModelNames,
   NativeSessionReplyStatus,
-  NativeTurnError,
   NativeTurnHeader,
+  NativeTurnInterruption,
 } from './transcript-tools-turn';
 import {
   createNativePendingHeaders,
@@ -769,7 +768,6 @@ export function DesktopChat(props: DesktopChatProps) {
       messages: chat.visibleMessages(),
     }),
     onError: key => showActionToast(t(key), 'error'),
-    onWarning: key => showActionToast(t(key), 'info'),
   });
 
   operations.onRetire(() => {
@@ -1593,7 +1591,6 @@ export function DesktopChat(props: DesktopChatProps) {
     if (
       !message() ||
       actions.pending() ||
-      !(await confirmNativeHistoryRevert()) ||
       !lane.current() ||
       readOnlyPrompt() ||
       !message()
@@ -2261,7 +2258,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   </If>
 
                                   <If when={session}>
-                                    <NativeTurnError
+                                    <NativeTurnInterruption
                                       row={row()}
                                       executionError={
                                         row().isLastTurn && chat.active() && !readOnlyPrompt()

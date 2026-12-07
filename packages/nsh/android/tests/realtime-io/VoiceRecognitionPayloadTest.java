@@ -110,6 +110,14 @@ public final class VoiceRecognitionPayloadTest {
         Check.equal(1, parsed.revision, "revision");
         Check.equal("local", parsed.provider, "provider");
         Check.equal(scope, parsed.expectedHost, "scope");
+        Check.isFalse(parsed.streaming, "legacy start");
+
+        Map<String, Object> composer = new LinkedHashMap<>(start);
+        composer.put("provider", "openai-compatible");
+        composer.put("streaming", true);
+        Check.equal(true, VoiceRecognitionCore.Request.parse(composer, true).streaming, "composer streaming start");
+        composer.put("streaming", 1L);
+        Check.failure("invalid", () -> VoiceRecognitionCore.Request.parse(composer, true), "streaming flag must be a boolean");
 
         Map<String, Object> extra = new LinkedHashMap<>(start);
         extra.put("apiKey", "x");

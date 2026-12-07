@@ -1,0 +1,220 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import * as previewModel from './native-image-preview-model';
+import * as imageViewerTransform from '../ui/src/components/chat/message/imageViewerTransform';
+
+type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
+
+function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boolean; active?: boolean; width?: number; height?: number }) {
+  let src = initial.src ?? '';
+  let showLoadingPlaceholder = initial.showLoadingPlaceholder ?? true;
+  let active = initial.active ?? true;
+  let width = initial.width;
+  let height = initial.height;
+  const effects: Array<() => void> = [];
+  const cleanups: Array<() => void> = [];
+
+  const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
+    const visit: ts.Visitor = node => {
+      const next = ts.visitEachChild(node, visit, context);
+      if (!ts.isCallExpression(next) || !ts.isIdentifier(next.expression) || next.expression.text !== 'h') return next;
+      const [type, props, ...children] = next.arguments;
+      const getters = props && ts.isObjectLiteralExpression(props) ? ts.factory.updateObjectLiteralExpression(props, props.properties.map(property => ts.isPropertyAssignment(property)
+        ? ts.factory.createGetAccessorDeclaration(undefined, property.name, [], undefined, ts.factory.createBlock([ts.factory.createReturnStatement(property.initializer)])) : property)) : props;
+      return ts.factory.updateCallExpression(next, next.expression, next.typeArguments, [type, getters, ...children]);
+    };
+    return ts.visitNode(file, visit) as ts.SourceFile;
+  };
+
+  const anim = () => {
+    const node = {
+      set: vi.fn(),
+      timing: vi.fn(),
+      stop: vi.fn(),
+      interpolate: () => node,
+      mul: () => node,
+      div: () => node,
+    };
+    return node;
+  };
+
+  const modules: Record<string, unknown> = {
+    nsh: {
+      View: 'View',
+      Text: 'Text',
+      Image: 'Image',
+      Easing: { bezier: () => () => 0 },
+      reduceMotion: () => false,
+      safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      windowSize: () => ({ width: 390, height: 844 }),
+      createAnimatedValue: anim,
+      computed: (fn: () => unknown) => fn,
+      signal: (initialValue: unknown) => {
+        let value = initialValue;
+        return Object.assign(() => value, { set(next: unknown) { value = next; } });
+      },
+      effect: (fn: () => void) => { effects.push(fn); },
+      cleanup: (fn: () => void) => { cleanups.push(fn); },
+      untracked: (fn: () => unknown) => fn(),
+      batch: (fn: () => unknown) => fn(),
+    },
+    './kit/store': {
+      createActive: (active: () => boolean = () => true) => {
+        let alive = true;
+        cleanups.push(() => { alive = false; });
+        return () => alive && active();
+      },
+      createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+        cleanups.push(clear);
+        return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, ms)); }, active: () => handle !== undefined };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const values = { ...initial };
+        const state = Object.fromEntries(Object.keys(initial).map(k => [k, () => values[k]])) as Record<string, () => unknown>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') { values[keyOrPartial as keyof T] = (typeof val === 'function' ? (val as (p: unknown) => unknown)(values[keyOrPartial]) : val) as T[keyof T]; return; }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial({ ...values }) : keyOrPartial;
+          Object.assign(values, patch);
+        };
+        return [state, Object.assign(set, { peek: () => ({ ...values }), reset: (next?: Partial<T>) => Object.assign(values, initial, next) })];
+      },
+    },
+    'nsh/base': { Button: 'Button', Dialog: 'Dialog' },
+    './Icon': { Icon: 'Icon' },
+    './i18n': { t: (key: string) => key },
+    './image-loading-placeholder': { NativeImageLoadingPlaceholder: 'LoadingPlaceholder' },
+    './native-image-preview-model': previewModel,
+    '../ui/src/components/chat/message/imageViewerTransform': imageViewerTransform,
+  };
+
+  const output = ts.transpileModule(
+    readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-image-preview.tsx'), 'utf8'),
+    {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'h' },
+      transformers: { after: [lazy] },
+    },
+  ).outputText;
+
+  const exports: { NativeContentImage?: (props: object) => Node } = {};
+  vm.runInNewContext(output, {
+    exports,
+    If: 'If',
+    Each: 'Each',
+    h: (type: string | ((props: object) => Node), props: Node['props'], ...children: unknown[]) => {
+      if (type === 'If') return { type, props, children };
+      if (type === 'Each') return { type: 'View', props: {}, children: (props.of as unknown[]).map(value => (children[0] as (read: () => unknown) => Node)(() => value)) };
+      if (typeof type === 'function') {
+        if (type.name === 'NativeImagePreview') return { type: 'NativeImagePreview', props, children };
+        return type(props);
+      }
+      return { type, props, children };
+    },
+    require: (name: string) => {
+      if (!(name in modules)) throw Error('Unexpected import: ' + name);
+      return modules[name];
+    },
+  });
+
+  const tree = exports.NativeContentImage!({
+    get src() { return src; },
+    get showLoadingPlaceholder() { return showLoadingPlaceholder; },
+    get active() { return active; },
+    get width() { return width; },
+    get height() { return height; },
+    current: () => active,
+    thumbnailPosition: 'left',
+  });
+
+  const nodes = (value: unknown): Node[] => {
+    if (!value || typeof value !== 'object') return [];
+    const node = value as Node;
+    if (node.type === 'If') return nodes(node.props.when ? node.children[0] : node.props.else);
+    return [node, ...node.children.flatMap(child => Array.isArray(child) ? child.flatMap(entry => nodes(entry)) : nodes(child))];
+  };
+
+  return {
+    sync: () => effects.forEach(fn => fn()),
+    dispose: () => cleanups.forEach(fn => fn()),
+    image: () => nodes(tree).find(node => node.type === 'Image'),
+    placeholder: () => nodes(tree).find(node => node.type === 'LoadingPlaceholder'),
+    setSrc(next: string) { src = next; },
+    setShowLoading(next: boolean) { showLoadingPlaceholder = next; },
+    setActive(next: boolean) { active = next; },
+    setMeta(nextWidth?: number, nextHeight?: number) { width = nextWidth; height = nextHeight; },
+  };
+}
+
+describe('NativeContentImage loading placeholder lifecycle', () => {
+  it('hides loading placeholder after onLoad even when the same src effect re-runs', () => {
+    const f = mountContentImage({ src: '' });
+    f.sync();
+    expect(f.placeholder()).toBeDefined();
+
+    f.setSrc('data:image/jpeg;base64,AAA=');
+    f.sync();
+    expect(f.placeholder()).toBeDefined();
+    expect(f.image()).toBeDefined();
+
+    (f.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 320, height: 240 } });
+    expect(f.placeholder()).toBeUndefined();
+
+    // Re-running effects with the same src (e.g. parent row re-render / message stream update) must NOT reset loadedSrc.
+    f.sync();
+    expect(f.placeholder()).toBeUndefined();
+  });
+
+  it('hides loading placeholder even if onLoad fires before the src-change effect runs (synchronous native cache hit)', () => {
+    const f = mountContentImage({ src: '' });
+    f.sync();
+
+    f.setSrc('data:image/jpeg;base64,BBB=');
+    // Native Image fires onLoad synchronously before the queued JS effect executes.
+    (f.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 120, height: 80 } });
+    expect(f.placeholder()).toBeUndefined();
+
+    // Effect now runs for the src transition and must see loadedSrc() === nextSrc and keep placeholder dismissed.
+    f.sync();
+    expect(f.placeholder()).toBeUndefined();
+  });
+
+  it('hides loading placeholder even when onLoad reports zero pixel dimensions', () => {
+    const f = mountContentImage({ src: 'data:image/jpeg;base64,CCC=' });
+    f.sync();
+    expect(f.placeholder()).toBeDefined();
+
+    (f.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 0, height: 0 } });
+    expect(f.placeholder()).toBeUndefined();
+  });
+
+  it('re-shows loading placeholder when src genuinely changes to a different image, and clears on error', () => {
+    const f = mountContentImage({ src: 'data:image/jpeg;base64,FIRST=' });
+    f.sync();
+    (f.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 100, height: 100 } });
+    expect(f.placeholder()).toBeUndefined();
+
+    f.setSrc('data:image/jpeg;base64,SECOND=');
+    f.sync();
+    expect(f.placeholder()).toBeDefined();
+
+    (f.image()!.props.onError as () => void)();
+    expect(f.placeholder()).toBeUndefined();
+    f.dispose();
+  });
+
+  it('forwards active state and unmounts loading placeholder when inactive', () => {
+    const f = mountContentImage({ src: '', active: true });
+    f.sync();
+    expect(f.placeholder()?.props.active).toBe(true);
+    f.setActive(false);
+    expect(f.placeholder()).toBeUndefined();
+    f.setActive(true);
+    expect(f.placeholder()?.props.active).toBe(true);
+    f.dispose();
+  });
+});

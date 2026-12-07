@@ -1,14 +1,9 @@
 import React from 'react';
-import { motion, useReducedMotion } from 'motion/react';
 import { useEvent } from '@reactuses/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { Icon } from '@/components/icon/Icon';
-import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
-import { formatTimeForPreference } from '@/lib/timeFormat';
-import { useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
+import { selectHasUnreadLowQuota, useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
 import { useUIStore, type UsageInsightsView as UsageTab } from '@/stores/useUIStore';
 import {
   fetchUsageAnalytics,
@@ -22,53 +17,27 @@ import type {
 } from '@/types/usageAnalytics';
 import { UsageOverviewPanel } from './UsageOverviewPanel';
 import { UsageLimitsPanel } from './UsageLimitsPanel';
-import { CARD_EASE } from './UsageFormatters';
-import { UsageSegmentedControl } from './UsageMotion';
+import { UsageSegment } from './UsageMotion';
 import './usage-insights.css';
 
-function selectLowQuotaCount(state: ReturnType<typeof useQuotaStore.getState>): number {
-  let count = 0;
-  for (const result of state.results) {
-    if (!result.configured || !result.ok || !result.usage) continue;
-    let isLow = false;
-    for (const win of Object.values(result.usage.windows ?? {})) {
-      if (typeof win?.remainingPercent === 'number' && win.remainingPercent <= 20) {
-        isLow = true;
-        break;
-      }
-    }
-    if (!isLow && result.usage.accounts) {
-      for (const acc of result.usage.accounts) {
-        for (const win of Object.values(acc.windows ?? {})) {
-          if (typeof win?.remainingPercent === 'number' && win.remainingPercent <= 20) {
-            isLow = true;
-            break;
-          }
-        }
-        if (isLow) break;
-      }
-    }
-    if (isLow) count += 1;
-  }
-  return count;
-}
+const REFRESH_TOAST_MS = 2800;
 
 export const UsageInsightsView: React.FC = () => {
-  const { t } = useI18n();
-  const prefersReduced = useReducedMotion();
+  const { t, locale } = useI18n();
   const queryClient = useQueryClient();
 
   const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);
+  const isSettingsDialogOpen = useUIStore((state) => state.isSettingsDialogOpen);
   const isMobile = useUIStore((state) => state.isMobile);
-  const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
   const activeTab = useUIStore((state) => state.usageInsightsView);
   const setActiveTab = useUIStore((state) => state.setUsageInsightsView);
 
   const loadQuotaSettings = useQuotaStore((state) => state.loadSettings);
   const fetchAllQuotas = useQuotaStore((state) => state.fetchAllQuotas);
   const quotaLoading = useQuotaStore((state) => state.isLoading);
-  const quotaLastUpdated = useQuotaStore((state) => state.lastUpdated);
-  const lowQuotaCount = useQuotaStore(selectLowQuotaCount);
+  const hasUnreadLowQuota = useQuotaStore(selectHasUnreadLowQuota);
+  const markLowQuotaRead = useQuotaStore((state) => state.markLowQuotaRead);
+  const isViewingLimits = activeTab === 'limits' && !isSettingsDialogOpen;
 
   useQuotaAutoRefresh();
 
@@ -77,8 +46,19 @@ export const UsageInsightsView: React.FC = () => {
   const [provider, setProvider] = React.useState<string | null>(null);
   const [model, setModel] = React.useState<string | null>(null);
   const [project, setProject] = React.useState<string | null>(null);
-  const [currency, setCurrency] = React.useState<UsageAnalyticsCurrency>('USD');
+  const [currencyOverride, setCurrencyOverride] = React.useState<{
+    locale: typeof locale;
+    currency: UsageAnalyticsCurrency;
+  } | null>(null);
   const [isManualRefreshing, setIsManualRefreshing] = React.useState(false);
+  const [refreshNonce, setRefreshNonce] = React.useState(0);
+  const [toastVisible, setToastVisible] = React.useState(false);
+
+  const defaultCurrency = locale === 'zh-CN' || locale === 'zh-TW' ? 'CNY' : 'USD';
+  const currency = currencyOverride?.locale === locale ? currencyOverride.currency : defaultCurrency;
+  if (currencyOverride && currencyOverride.locale !== locale) {
+    setCurrencyOverride(null);
+  }
 
   const queryParams = React.useMemo(
     () => ({ range, groupBy, provider, model, project }),
@@ -87,10 +67,29 @@ export const UsageInsightsView: React.FC = () => {
 
   const analyticsQuery = useUsageAnalyticsQuery(queryParams, true);
 
+  // Entrance choreography replays once fresh data for a new filter set has settled
+  // (placeholder data from the previous filter set does not replay it).
+  const paramsKey = `${range}|${groupBy}|${provider ?? ''}|${model ?? ''}|${project ?? ''}`;
+  const settledParamsKey = analyticsQuery.data && !analyticsQuery.isPlaceholderData ? paramsKey : null;
+  const [choreographyKey, setChoreographyKey] = React.useState<string | null>(null);
+  if (settledParamsKey && settledParamsKey !== choreographyKey) {
+    setChoreographyKey(settledParamsKey);
+  }
+
   React.useEffect(() => {
     void loadQuotaSettings();
     void fetchAllQuotas();
   }, [loadQuotaSettings, fetchAllQuotas]);
+
+  React.useEffect(() => {
+    if (isViewingLimits && hasUnreadLowQuota) markLowQuotaRead();
+  }, [isViewingLimits, hasUnreadLowQuota, markLowQuotaRead]);
+
+  React.useEffect(() => {
+    if (!toastVisible) return;
+    const timer = window.setTimeout(() => setToastVisible(false), REFRESH_TOAST_MS);
+    return () => window.clearTimeout(timer);
+  }, [toastVisible, refreshNonce]);
 
   const handleResetFilters = useEvent(() => {
     setProvider(null);
@@ -101,8 +100,9 @@ export const UsageInsightsView: React.FC = () => {
   const handleRefresh = useEvent(async () => {
     if (isManualRefreshing) return;
     setIsManualRefreshing(true);
+    setToastVisible(false);
     try {
-      await Promise.allSettled([
+      const [analytics] = await Promise.allSettled([
         fetchUsageAnalytics(queryParams, { refresh: true }).then((fresh) => {
           queryClient.setQueryData(
             queryKeys.usageAnalytics.query({
@@ -117,6 +117,10 @@ export const UsageInsightsView: React.FC = () => {
         }),
         fetchAllQuotas(),
       ]);
+      if (analytics.status === 'fulfilled') {
+        setRefreshNonce((n) => n + 1);
+        setToastVisible(true);
+      }
     } finally {
       setIsManualRefreshing(false);
     }
@@ -158,147 +162,138 @@ export const UsageInsightsView: React.FC = () => {
     };
   }, [handleKeyDown]);
 
-  const tabOptions = React.useMemo(
-    () => [
-      { value: 'overview' as const, label: t('usageInsights.tabs.overview') },
-      {
-        value: 'limits' as const,
-        label: t('usageInsights.tabs.limits'),
-        badge: lowQuotaCount > 0 ? lowQuotaCount : null,
-      },
-    ],
-    [t, lowQuotaCount],
-  );
+  const segmentOptions = [
+    { value: 'overview' as const, label: t('usageInsights.tabs.overview') },
+    { value: 'limits' as const, label: t('usageInsights.tabs.limits'), dot: !isViewingLimits && hasUnreadLowQuota },
+  ] as const;
 
   const refreshing = isManualRefreshing || analyticsQuery.isFetching || quotaLoading;
-  const lastUpdatedTs = activeTab === 'limits'
-    ? quotaLastUpdated
-    : (analyticsQuery.data?.meta.lastSyncedAt ?? analyticsQuery.data?.meta.generatedAt ?? null);
-  const lastUpdatedText = lastUpdatedTs
-    ? formatTimeForPreference(lastUpdatedTs, timeFormatPreference, { fallback: '' })
-    : '';
+
+  const refreshButton = isMobile ? (
+    <button
+      type="button"
+      className="us-ios-circle"
+      onClick={() => void handleRefresh()}
+      aria-label={t('usageInsights.actions.refresh')}
+      title={t('usageInsights.actions.refresh')}
+    >
+      <Icon name="refresh" className={`size-4${refreshing ? ' us-spin' : ''}`} />
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="us-icon-btn"
+      onClick={() => void handleRefresh()}
+      aria-label={t('usageInsights.actions.refresh')}
+      title={t('usageInsights.actions.refresh')}
+    >
+      <Icon name="refresh" className={`size-[15px]${refreshing ? ' us-spin' : ''}`} />
+    </button>
+  );
+
+  const stageKey = activeTab === 'limits'
+    ? `limits:${refreshNonce}`
+    : `overview:${choreographyKey ?? 'pending'}:${refreshNonce}`;
 
   return (
-    <div className="yuri-usage-canvas flex h-full w-full flex-col overflow-hidden bg-[var(--surface-background)]">
-      <div className="yuri-usage-aura" aria-hidden="true" />
-
-      {/* macOS-native sticky titlebar */}
-      <header
-        className="app-region-drag flex shrink-0 items-center justify-between gap-3 border-b border-[var(--interactive-border)]/65 bg-[var(--surface-background)]/85 px-5 backdrop-blur-md"
-        style={{
-          minHeight: 'var(--yuri-header-height, 48px)',
-          paddingLeft: !isMobile && !isSidebarOpen
-            ? 'calc(var(--yuri-titlebar-controls-width, 0px) + 16px)'
-            : undefined,
-        }}
-      >
-        <div className="app-region-no-drag flex min-w-0 items-center gap-2.5">
-          <div className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--interactive-border)]/70 bg-[var(--surface-elevated)] text-[var(--primary-base)]">
-            <Icon name="bar-chart-2" className="size-4" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="truncate text-[14px] font-semibold tracking-tight text-[var(--surface-foreground)]">
-              {t('usageInsights.title')}
-            </h1>
-          </div>
-        </div>
-
-        <div className="app-region-no-drag flex items-center justify-center">
-          <UsageSegmentedControl<UsageTab>
-            options={tabOptions}
-            value={activeTab}
-            onChange={setActiveTab}
-            layoutId="usage-primary-segment-pill"
-            ariaLabel={t('usageInsights.tabs.ariaLabel')}
-          />
-        </div>
-
-        <div className="app-region-no-drag flex items-center gap-1.5">
-          {lastUpdatedText ? (
-            <span className="hidden text-[11px] tabular-nums text-[var(--surface-mutedForeground)] xl:inline">
-              {t('usageInsights.status.updatedAt', { time: lastUpdatedText })}
-            </span>
-          ) : null}
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
+    <div className={`yuri-usage${isMobile ? ' is-ios' : ' is-mac'}`}>
+      {isMobile ? (
+        <header className="us-ios-header">
+          <div className="us-ios-bar">
+            <button
+              type="button"
+              className="us-ios-circle"
+              onClick={() => useUIStore.getState().setActiveMainTab('chat')}
+              aria-label={t('usageInsights.actions.back')}
+              title={t('usageInsights.actions.back')}
+            >
+              <Icon name="arrow-left-s" className="size-5" />
+            </button>
+            <h1>{t('usageInsights.title')}</h1>
+            <div className="us-ios-actions">
+              {refreshButton}
+              <button
                 type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 rounded-lg text-[var(--surface-mutedForeground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
-                onClick={() => void handleRefresh()}
-                aria-label={t('usageInsights.actions.refresh')}
-              >
-                <Icon
-                  name="refresh"
-                  className={cn('size-4', refreshing ? 'motion-safe:animate-spin' : '')}
-                />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{t('usageInsights.actions.refresh')}</TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 rounded-lg text-[var(--surface-mutedForeground)] hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
+                className="us-ios-circle"
                 onClick={handleOpenUsageSettings}
                 aria-label={t('usageInsights.actions.settings')}
+                title={t('usageInsights.actions.settings')}
               >
                 <Icon name="settings-3" className="size-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{t('usageInsights.actions.settings')}</TooltipContent>
-          </Tooltip>
-        </div>
-      </header>
+              </button>
+            </div>
+          </div>
+          <UsageSegment<UsageTab>
+            options={segmentOptions}
+            value={activeTab}
+            onChange={setActiveTab}
+            variant="ios"
+            ariaLabel={t('usageInsights.tabs.ariaLabel')}
+          />
+        </header>
+      ) : (
+        <header
+          className="us-mac-header app-region-drag"
+          style={!isSidebarOpen ? { paddingLeft: 'calc(var(--yuri-titlebar-controls-width, 0px) + 26px)' } : undefined}
+        >
+          <div className="us-mac-title app-region-no-drag">
+            <h1>{activeTab === 'limits' ? t('usageInsights.tabs.limits') : t('usageInsights.tabs.overview')}</h1>
+          </div>
+          <div className="us-mac-actions app-region-no-drag">
+            <UsageSegment<UsageTab>
+              options={segmentOptions}
+              value={activeTab}
+              onChange={setActiveTab}
+              variant="mac"
+              ariaLabel={t('usageInsights.tabs.ariaLabel')}
+            />
+            {refreshButton}
+            <button
+              type="button"
+              className="us-icon-btn"
+              onClick={handleOpenUsageSettings}
+              aria-label={t('usageInsights.actions.settings')}
+              title={t('usageInsights.actions.settings')}
+            >
+              <Icon name="settings-3" className="size-[15px]" />
+            </button>
+          </div>
+        </header>
+      )}
 
-      {/* Main Scroll Canvas */}
-      <div className="flex-1 overflow-y-auto px-5 py-5 md:px-7">
-        <div className="mx-auto w-full max-w-[1160px] pb-8">
-          {activeTab === 'overview' ? (
-            <motion.div
-              key="overview"
-              initial={prefersReduced ? { opacity: 1 } : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={prefersReduced ? { duration: 0.01 } : { duration: 0.24, ease: CARD_EASE }}
-            >
-              <UsageOverviewPanel
-                data={analyticsQuery.data}
-                isLoading={analyticsQuery.isLoading}
-                isFetching={analyticsQuery.isFetching}
-                error={analyticsQuery.error instanceof Error ? analyticsQuery.error : null}
-                range={range}
-                onRangeChange={setRange}
-                groupBy={groupBy}
-                onGroupByChange={setGroupBy}
-                provider={provider}
-                onProviderChange={setProvider}
-                model={model}
-                onModelChange={setModel}
-                project={project}
-                onProjectChange={setProject}
-                currency={currency}
-                onCurrencyChange={setCurrency}
-                onResetFilters={handleResetFilters}
-                onRetry={() => void handleRefresh()}
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="limits"
-              initial={prefersReduced ? { opacity: 1 } : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={prefersReduced ? { duration: 0.01 } : { duration: 0.24, ease: CARD_EASE }}
-            >
-              <UsageLimitsPanel onOpenUsageSettings={handleOpenUsageSettings} />
-            </motion.div>
-          )}
+      {toastVisible ? (
+        <div className="us-toast" role="status">
+          <Icon name="check" className="size-[13px]" />
+          <span>{t('usageInsights.status.refreshed')}</span>
         </div>
+      ) : null}
+
+      <div key={activeTab} className="us-scroll-body">
+        {activeTab === 'overview' ? (
+          <UsageOverviewPanel
+            key={stageKey}
+            data={analyticsQuery.data}
+            isLoading={analyticsQuery.isLoading}
+            error={analyticsQuery.error instanceof Error ? analyticsQuery.error : null}
+            isIos={isMobile}
+            range={range}
+            onRangeChange={setRange}
+            groupBy={groupBy}
+            onGroupByChange={setGroupBy}
+            provider={provider}
+            onProviderChange={setProvider}
+            model={model}
+            onModelChange={setModel}
+            project={project}
+            onProjectChange={setProject}
+            currency={currency}
+            onCurrencyChange={(next) => setCurrencyOverride({ locale, currency: next })}
+            onResetFilters={handleResetFilters}
+            onRetry={() => void handleRefresh()}
+          />
+        ) : (
+          <UsageLimitsPanel key={stageKey} onOpenUsageSettings={handleOpenUsageSettings} />
+        )}
       </div>
     </div>
   );

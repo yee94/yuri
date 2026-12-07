@@ -4,151 +4,64 @@ import type { NativeHistoryPresentation } from './history-presentation';
 
 type OffsetEvent = { offset: { y: number } };
 type LayoutEvent = { bounds: { size: { height: number } } };
-export type NativeHistoryFooterControllerSnapshot = NativeHistoryFooterSnapshot & {
-  naturalGeneration: number; eventGeneration: number; measuring: boolean; measurementError: string;
-};
+export type NativeHistoryFooterControllerSnapshot = NativeHistoryFooterSnapshot & { naturalGeneration: number; eventGeneration: number; measuring: boolean; measurementError: string };
 export type NativeHistoryFooterConfirmation = 'confirmed' | 'stale' | 'unavailable' | 'failed';
 
 /** Presentation/measurement only. All scroll geometry writes remain inside inverted List. */
-export function createNativeHistoryFooterController(options: {
-  current: () => boolean;
-  changed?: (value: NativeHistoryFooterControllerSnapshot) => void;
-}) {
-  let facts: NativeHistoryPresentation | undefined, enabled = false, contentKey = '', disposed = false;
-  let naturalGeneration = 0, eventGeneration = 0, eventCapture = 0, confirmation = 0;
-  let measuring = false, measurementError = '', publishing = 0;
-  let wasActive = false;
-  const footer = createNativeHistoryFooter(() => publish());
-  const reader = createNaturalFooterReader((scope, height, key) => footer.onLayout(scope, height, key));
-  const snapshot = (): NativeHistoryFooterControllerSnapshot => ({ ...footer.snapshot(), naturalGeneration, eventGeneration, measuring, measurementError });
-  function publish() { if (!publishing) options.changed?.(snapshot()); }
-  function transaction(work: () => void) { publishing++; try { work(); } finally { publishing--; publish(); } }
-  function context() {
-    if (!facts) return null;
-    const s = facts.scope;
-    return { scope: JSON.stringify([s.hostID, s.generation, s.owner, s.historyGeneration, s.targetKind, s.targetID, s.directory]),
-      active: !disposed && options.current(), enabled,
-      visible: facts.more || !!facts.historyError || facts.boundaryMissing || facts.repairPending || facts.hasGap,
-      readError: !!facts.readError,
-      contentKey: JSON.stringify([facts.more, facts.historyError, facts.boundaryMissing, facts.repairPending, facts.hasGap, contentKey]) };
-  }
-  function invalidateNatural() {
-    naturalGeneration++; confirmation++; measuring = false; measurementError = '';
-    reader.invalidate(); footer.invalidateMeasurement();
-  }
+export function createNativeHistoryFooterController(options: { current: () => boolean; changed?: (value: NativeHistoryFooterControllerSnapshot) => void }) {
+  let facts: NativeHistoryPresentation | undefined, enabled = false, contentKey = '', disposed = false, wasActive = false, naturalGeneration = 0, eventGeneration = 0, eventCapture = 0, confirmation = 0, measuring = false, measurementError = '', publishing = 0;
+  const footer = createNativeHistoryFooter(() => publish()), reader = createNaturalFooterReader((scope, height, key) => footer.onLayout(scope, height, key));
+  const snapshot = (): NativeHistoryFooterControllerSnapshot => ({ ...footer.snapshot(), naturalGeneration, eventGeneration, measuring, measurementError }), publish = () => { if (!publishing) options.changed?.(snapshot()); };
+  const transaction = (work: () => void) => { publishing++; try { work(); } finally { publishing--; publish(); } }, resetMeasure = () => { confirmation++; measuring = false; footer.invalidateMeasurement(); }, bumpNatural = () => { naturalGeneration++; confirmation++; measuring = false; measurementError = ''; };
+  const context = () => !facts ? null : { scope: JSON.stringify([facts.scope.hostID, facts.scope.generation, facts.scope.owner, facts.scope.historyGeneration, facts.scope.targetKind, facts.scope.targetID, facts.scope.directory]), active: !disposed && options.current(), enabled, visible: facts.more || !!facts.historyError || facts.boundaryMissing || facts.repairPending || facts.hasGap, readError: !!facts.readError, contentKey: JSON.stringify([facts.more, facts.historyError, facts.boundaryMissing, facts.repairPending, facts.hasGap, contentKey]) };
+  const invalidateAll = (resetFooter = false) => { bumpNatural(); reader.invalidate(); footer.invalidateMeasurement(); eventGeneration++; eventCapture++; footer.invalidateScroll(); if (resetFooter) footer.reset(); };
   function apply(authority: NativeHistoryPresentation['authority'] = 'presentation') {
     const next = context(); if (!next) return;
-    const previous = footer.snapshot();
-    const scopeChanged = next.scope !== previous.scope, deactivated = previous.active && !next.active;
-    const reset = authority === 'reset';
-    const reactivated = !scopeChanged && !previous.active && next.active && wasActive;
+    const prev = footer.snapshot(), scopeChanged = next.scope !== prev.scope, reset = authority === 'reset';
     if (scopeChanged || reset) wasActive = false;
-    if (scopeChanged || deactivated || reactivated || reset) {
-      invalidateNatural(); eventGeneration++; eventCapture++; footer.invalidateScroll();
-      if (reset) footer.reset();
-    } else if (next.visible !== previous.visible || next.contentKey !== previous.contentKey) {
-      // Keep the pre-hide height until successful authority has decided the footprint.
-      naturalGeneration++; confirmation++; measuring = false; measurementError = '';
-    }
-    footer.update(next, authority === 'successful-history' ? authority : 'presentation');
-    reader.update(next);
-    wasActive ||= next.active;
+    if (scopeChanged || (prev.active && !next.active) || (!scopeChanged && !prev.active && next.active && wasActive) || reset) invalidateAll(reset);
+    // Keep the pre-hide height until successful authority has decided the footprint.
+    else if (next.visible !== prev.visible || next.contentKey !== prev.contentKey) bumpNatural();
+    footer.update(next, authority === 'successful-history' ? authority : 'presentation'); reader.update(next); wasActive ||= next.active;
   }
-  function live() {
-    if (disposed || !options.current()) {
-      if (!disposed && footer.snapshot().active) transaction(() => apply());
-      return false;
-    }
-    return footer.snapshot().active;
-  }
+  const live = () => { if (!disposed && options.current()) return footer.snapshot().active; if (!disposed && footer.snapshot().active) transaction(() => apply()); return false; };
   return {
     snapshot,
-    beforeHistoryPresentationFlush(next: NativeHistoryPresentation) {
-      if (disposed) return;
-      transaction(() => { facts = next; apply(next.authority); });
-    },
+    beforeHistoryPresentationFlush(next: NativeHistoryPresentation) { if (!disposed) transaction(() => { facts = next; apply(next.authority); }); },
     syncActivity() { if (!disposed) transaction(() => apply()); },
-    setEnabled(value: boolean) {
-      if (disposed || !value && footer.snapshot().minHeight > 0) return false;
-      if (enabled === value) return true;
-      transaction(() => { enabled = value; apply(); });
-      return true;
-    },
-    setContentKey(value: string) {
-      if (disposed || contentKey === value) return;
-      transaction(() => { contentKey = value; apply(); });
-    },
+    setEnabled(value: boolean) { if (disposed || !value && footer.snapshot().minHeight > 0) return false; if (enabled !== value) transaction(() => { enabled = value; apply(); }); return true; },
+    setContentKey(value: string) { if (!disposed && contentKey !== value) transaction(() => { contentKey = value; apply(); }); },
     captureNatural() {
-      const scope = footer.snapshot().scope, key = footer.snapshot().contentKey ?? '', generation = naturalGeneration;
-      const source = reader.captureSource(scope ?? '', key);
-      let retired = false;
-      transaction(() => { confirmation++; measuring = false; measurementError = ''; footer.invalidateMeasurement(); });
+      const { scope, contentKey: key = '' } = footer.snapshot(), generation = naturalGeneration, source = reader.captureSource(scope ?? '', key);
+      let retired = false; transaction(() => { measurementError = ''; resetMeasure(); });
       const matches = () => !disposed && !retired && generation === naturalGeneration && footer.snapshot().scope === scope;
-      function retire() {
-        if (retired) return;
-        const owned = matches() && source.current(); source.retire(); retired = true;
-        if (owned) transaction(() => { confirmation++; measuring = false; footer.invalidateMeasurement(); });
-      }
-      async function confirm(): Promise<NativeHistoryFooterConfirmation> {
-        if (!matches() || !live() || !source.current() || !footer.snapshot().visible) return 'unavailable';
-        const id = ++confirmation;
-        transaction(() => { measuring = true; measurementError = ''; });
-        try {
-          const admitted = await reader.measure();
-          if (!matches() || id !== confirmation || !live() || !source.current()) return 'stale';
-          if (admitted || footer.snapshot().measuredHeight > 0) return 'confirmed';
-          measurementError = 'unmeasured-natural-height';
-          return 'unavailable';
-        } catch {
-          if (!matches() || id !== confirmation || !live() || !source.current()) return 'stale';
-          measurementError = 'natural-measurement-failed';
-          return 'failed';
-        } finally {
-          if (matches() && id === confirmation) transaction(() => { measuring = false; });
-        }
-      }
+      const retire = () => { if (retired) return; const owned = matches() && source.current(); source.retire(); retired = true; if (owned) transaction(resetMeasure); };
       return {
-        ref(node: NativeHistoryNaturalRef | null) {
-          if (!matches()) return false;
-          if (!node) { retire(); return true; }
-          const owned = source.current(), admitted = source.ref(node);
-          if (owned && !admitted) transaction(() => { confirmation++; measuring = false; footer.invalidateMeasurement(); });
-          return admitted;
+        retire,
+        ref(node: NativeHistoryNaturalRef | null) { if (!matches()) return false; if (!node) { retire(); return true; } const owned = source.current(), admitted = source.ref(node); if (owned && !admitted) transaction(resetMeasure); return admitted; },
+        onLayout(event: LayoutEvent) { if (!matches() || !source.current()) return false; if (footer.snapshot().active && !options.current()) { live(); return false; } let admitted = false; transaction(() => { admitted = source.onLayout(event); if (admitted && footer.snapshot().measuredHeight > 0) measurementError = ''; }); return admitted; },
+        async confirm(): Promise<NativeHistoryFooterConfirmation> {
+          if (!matches() || !live() || !source.current() || !footer.snapshot().visible) return 'unavailable';
+          const id = ++confirmation, stillValid = () => matches() && id === confirmation && live() && source.current();
+          transaction(() => { measuring = true; measurementError = ''; });
+          try { const admitted = await reader.measure(); if (!stillValid()) return 'stale'; if (admitted || footer.snapshot().measuredHeight > 0) return 'confirmed'; measurementError = 'unmeasured-natural-height'; return 'unavailable'; }
+          catch { if (!stillValid()) return 'stale'; measurementError = 'natural-measurement-failed'; return 'failed'; }
+          finally { if (matches() && id === confirmation) transaction(() => { measuring = false; }); }
         },
-        onLayout(event: LayoutEvent) {
-          if (!matches() || !source.current()) return false;
-          if (footer.snapshot().active && !options.current()) { live(); return false; }
-          let admitted = false;
-          transaction(() => {
-            admitted = source.onLayout(event);
-            if (admitted && footer.snapshot().measuredHeight > 0) measurementError = '';
-          });
-          return admitted;
-        },
-        confirm, retire,
       };
     },
     captureEvents() {
-      const generation = eventGeneration, capture = ++eventCapture;
-      footer.invalidateScroll();
-      let retired = false;
-      const admit = () => !retired && capture === eventCapture && generation === eventGeneration && live();
+      const generation = eventGeneration, capture = ++eventCapture; footer.invalidateScroll();
+      let retired = false; const admit = () => !retired && capture === eventCapture && generation === eventGeneration && live();
       return {
-        onScrollDragStart(event: OffsetEvent) { if (admit()) footer.onScrollDragStart(event.offset.y); },
-        onScroll(event: OffsetEvent) { if (admit()) footer.onScroll(event.offset.y); },
-        onScrollEnd(event: OffsetEvent) { if (admit()) footer.onScrollEnd(event.offset.y); },
+        onScrollDragStart: (e: OffsetEvent) => { if (admit()) footer.onScrollDragStart(e.offset.y); }, onScroll: (e: OffsetEvent) => { if (admit()) footer.onScroll(e.offset.y); },
+        onScrollEnd: (e: OffsetEvent) => { if (admit()) footer.onScrollEnd(e.offset.y); },
         // Call only from the existing historyScroll loadLatest admission, not another native listener.
-        onLatest() { if (admit()) footer.onLatest(); },
-        retire() { if (!retired && capture === eventCapture) footer.invalidateScroll(); retired = true; },
+        onLatest: () => { if (admit()) footer.onLatest(); },
+        retire: () => { if (!retired && capture === eventCapture) footer.invalidateScroll(); retired = true; },
       };
     },
-    reset() {
-      if (disposed) return;
-      transaction(() => { facts = undefined; wasActive = false; invalidateNatural(); eventGeneration++; eventCapture++; footer.reset(); });
-    },
-    dispose() {
-      if (disposed) return;
-      transaction(() => { disposed = true; facts = undefined; invalidateNatural(); eventGeneration++; eventCapture++; footer.reset(); });
-    },
+    reset() { if (!disposed) transaction(() => { facts = undefined; wasActive = false; invalidateAll(true); }); },
+    dispose() { if (!disposed) transaction(() => { disposed = true; facts = undefined; invalidateAll(true); }); },
   };
 }

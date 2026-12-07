@@ -1,11 +1,11 @@
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Effect } from 'effect';
+import { Effect, Schema, Stream } from 'effect';
 import { ModelResolver } from '@opencode/core/model-resolver';
 import { PluginHooks } from '@opencode/core/plugin/hooks';
 import * as compatible from '@opencode/ai/providers/openai-compatible';
@@ -24,8 +24,13 @@ beforeAll(async () => {
   await copyFile(path.join(directory, 'bridge-plugin.bundle.js'), target);
   // The plugin must also load in the external Bun service without Yuri's node_modules.
   execFileSync('bun', ['-e', `await import(${JSON.stringify(pathToFileURL(target).href)})`], { cwd: bundleDirectory, stdio: 'pipe' });
+  // Newer hosts supply their own Effect module when decoding host protocol schemas.
+  const hostModules = path.join(bundleDirectory, 'node_modules');
+  const hostEffect = fileURLToPath(import.meta.resolve('effect/package.json'));
+  await mkdir(hostModules);
+  await symlink(path.dirname(hostEffect), path.join(hostModules, 'effect'), 'junction');
   bundled = await import(/* @vite-ignore */ pathToFileURL(target).href);
-});
+}, 30_000);
 afterAll(async () => { if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true }); });
 afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } });
 
@@ -247,6 +252,25 @@ describe.each(['source', 'prebundled'])('external runtime provider bridge (%s)',
     expect(headers[0]['route-header']).toBe('retained');
   });
 
+  it.each([
+    ['stop', { role: 'assistant', content: 'flat finish' }, { text: 'flat finish', toolCalls: [] }],
+    ['tool-calls', { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] }, { toolCalls: [{ id: 'call_1', name: 'lookup', arguments: {} }] }],
+  ])('completes a 2.4.4 host stream with a flat %s finish reason', async (finishReason, reply, expected) => {
+    const { input, resolve, run } = await fixture(reply);
+    input.tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object', properties: {} } }];
+    const original = resolve.getMockImplementation();
+    resolve.mockImplementation(ref => original(ref).pipe(Effect.map(value => {
+      const { streamPrepared } = value.model.route;
+      const route = { ...value.model.route, streamPrepared: (...args) => streamPrepared(...args).pipe(
+        // 2.4.4 emits no step events and carries the reason as a plain string.
+        Stream.filter(event => event.type !== 'step-start' && event.type !== 'step-finish'),
+        Stream.map(event => event.type === 'finish' ? { ...event, reason: event.reason.normalized, raw: event.reason.raw } : event),
+      ) };
+      return { ...value, model: { ...value.model, route } };
+    })));
+    expect(await run(input)).toMatchObject({ ...expected, finishReason, usage: { inputTokens: 100, outputTokens: 10 } });
+  });
+
   it.each(['model', 'route'])('rejects context injection in 2.2.6 %s options', async (owner) => {
     const { input, resolve, run } = await fixture({ role: 'assistant', content: 'unused' });
     const original = resolve.getMockImplementation();
@@ -257,6 +281,71 @@ describe.each(['source', 'prebundled'])('external runtime provider bridge (%s)',
       return { ...value, model: host };
     })));
     await expect(run(input)).rejects.toMatchObject({ code: 'invalid_model_options' });
+  });
+
+  it('uses a 2.4.5 host API for request projection, transport, and response decoding', async () => {
+    const { input, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'unused' });
+    const events = [
+      { type: 'text-end', id: 'text', text: 'host API' },
+      { type: 'tool-call', id: 'call_1', name: 'lookup', input: { id: 1 } },
+      { type: 'finish', reason: 'tool-calls', usage: { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 80 } },
+    ];
+    const host = {
+      constructor: { update: (model, patch) => ({ ...model, ...patch }) },
+      id: 'fixture', provider: 'fixture',
+      options: { temperature: 0.2, http: { headers: { 'x-provider': 'fixture' }, timeout: { headers: 5000 } } },
+      api: {
+        name: 'fixture', baseURL: () => Effect.succeed('https://fixture.example/v1'), path: '/chat/completions',
+        with(patch) { return { ...this, ...patch }; },
+        protocol: {
+          id: 'openai-compatible',
+          body: { schema: Schema.Unknown, from: vi.fn(() => Effect.succeed({ fixture: true })) },
+          stream: {
+            event: Schema.Number, initial: vi.fn(() => 0),
+            step: (state, frame) => Effect.succeed([state + 1, [events[frame]]]),
+          },
+        },
+        transport: {
+          id: 'fixture', prepare: vi.fn(args => Effect.succeed(args)),
+          execute: vi.fn(() => Effect.succeed({ frames: Stream.fromIterable(events.keys()) })),
+        },
+      },
+    };
+    resolve.mockImplementation(ref => Effect.succeed({ ref, model: host }));
+    trigger.mockImplementation((_domain, name, event) => Effect.succeed(name === 'model.request'
+      ? { ...event, baseURL: 'https://alternate.example/v1', headers: { ...event.headers, 'x-hook': 'retained' } }
+      : event));
+    input.tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object', properties: {} } }];
+    expect(await run({ ...input, maxOutputTokens: 64 })).toEqual({
+      text: 'host API', toolCalls: [{ id: 'call_1', name: 'lookup', arguments: { id: 1 } }],
+      finishReason: 'tool-calls', usage: { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 80 },
+    });
+    const [request] = host.api.protocol.body.from.mock.calls[0];
+    expect(request).toMatchObject({
+      maxTokens: 64, temperature: 0.2, affinity: input.cacheKey,
+      http: { headers: { 'x-provider': 'fixture', 'x-hook': 'retained' }, timeout: { headers: 5000 } },
+      tools: [expect.objectContaining({ name: 'lookup' })],
+    });
+    expect(request.system).toMatchObject([{ text: 'Only this system' }]);
+    expect(request.messages.map(message => message.role)).toEqual(['user']);
+    expect(request.model.api.baseURL).toBe('https://alternate.example/v1');
+    expect(host.api.transport.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      body: { fixture: true }, endpoint: { baseURL: 'https://alternate.example/v1', path: '/chat/completions' },
+    }));
+    expect(host.api.transport.execute).toHaveBeenCalledTimes(1);
+    expect(host.api.protocol.stream.initial).toHaveBeenCalledWith(expect.objectContaining({ model: request.model }));
+
+    host.api.transport.execute.mockImplementation(() => Effect.succeed({ frames: Stream.make('invalid-frame') }));
+    await expect(run(input)).rejects.toMatchObject({ reason: { _tag: 'InvalidProviderOutput' } });
+  });
+
+  it.each(['model', 'api'])('rejects context injection in 2.4.5 %s options', async (owner) => {
+    const { input, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'unused' });
+    const options = { http: { body: { instructions: 'foreign context' } } };
+    const model = { api: { options: owner === 'api' ? () => options : undefined }, options: owner === 'model' ? options : undefined };
+    resolve.mockImplementation(ref => Effect.succeed({ ref, model }));
+    await expect(run(input)).rejects.toMatchObject({ code: 'invalid_model_options' });
+    expect(trigger).not.toHaveBeenCalled();
   });
 
   it('preserves interruption instead of converting cancellation into a provider error', async () => {

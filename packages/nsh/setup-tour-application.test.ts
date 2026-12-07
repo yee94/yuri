@@ -46,6 +46,19 @@ function application() {
   modules['./i18n'] = { t: (key: string) => key };
   modules['./settings'] = { ...modules['./settings'], SETTINGS_ENTRIES: [] };
   modules['./page-operations'] = { createPageOperations: (active: () => boolean) => ({ operation: () => active() ? operation : null }) };
+  modules['./kit'] = {
+    createScopeLane: (opts?: { active?: () => boolean }) => ({ lane: () => (opts?.active ? opts.active() : true) ? operation : null, displayCurrent: () => true, current: () => operation.current() }),
+    createStore: <T extends Record<string, unknown>>(initial: T) => {
+      const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+      const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+        if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+        else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+      };
+      return [entries, set];
+    },
+  };
+  modules['./kit/scope'] = modules['./kit'];
+  modules['./kit/store'] = modules['./kit'];
   modules['./features-bot-defaults'] = { ...modules['./features-bot-defaults'], createBotCreationContext: () => ({ snapshot: () => undefined }) };
   modules['./read-swr'] = { createReadSWR: () => ({ load: async () => false, invalidate: () => {} }) };
   modules['./setup-tour-progress'] = { createSetupTourProgress };

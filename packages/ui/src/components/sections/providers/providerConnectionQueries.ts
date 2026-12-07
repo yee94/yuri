@@ -11,6 +11,9 @@ export const providerConnectionQueryOptions = (directory = opencodeClient.getDir
       sdk.provider.list({ location }, { signal }),
       sdk.integration.list({ location }, { signal }),
     ]);
+    if (!Array.isArray(providers?.data) || !Array.isArray(integrations?.data)) {
+      throw new Error('Invalid provider connection catalog response');
+    }
     return { providers: providers.data, integrations: integrations.data };
   },
 });

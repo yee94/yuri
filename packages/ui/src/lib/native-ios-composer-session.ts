@@ -17,7 +17,7 @@ import {
 
 export type NativeIosComposerSessionHandlers = {
   onText: (text: string, composing: boolean, selection: { start: number; end: number } | null) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, sourceFrame?: NativeIosComposerEventPayload['sourceFrame']) => void;
   onAbort: () => void;
   onAttach: () => void;
   onFiles: (files: File[], skipped: string[]) => void;
@@ -88,7 +88,10 @@ export const createNativeIosComposerSession = (
         const text = typeof payload.text === 'string' ? payload.text : lastText;
         if (owner && (foregroundOwner !== owner || !foregroundReady)) return;
         lastText = text;
-        deliver('onSend', text);
+        const frame = payload.sourceFrame;
+        if (frame && [frame.left, frame.top, frame.width, frame.height].every(Number.isFinite)
+          && frame.width > 0 && frame.height > 0) deliver('onSend', text, frame);
+        else deliver('onSend', text);
       }),
       plugin.addListener('abort', () => { deliver('onAbort'); }),
       plugin.addListener('attach', () => { deliver('onAttach'); }),

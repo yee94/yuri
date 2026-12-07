@@ -36,6 +36,7 @@ function makeSignal<T>(initial: T) {
 function loadWelcome() {
   const component = (name: string) => (props: Record<string, unknown>) => ({ __kind: name, ...props });
   const nsh = {
+    batch: <T>(work: () => T) => work(),
     cleanup: () => {},
     createAnimatedValue: (initial: number) => Object.assign(makeSignal(initial), {
       keyframes: mocks.keyframes, timing: mocks.timing, interpolate: () => initial, stop: async () => ({ value: initial }),
@@ -98,6 +99,15 @@ function loadWelcome() {
     }, { filename: file });
     return exports;
   }
+  const kitStore = load('./kit/store.ts') as { createStore: unknown };
+  imports['./kit'] = {
+    ...kitStore,
+    createActive: (active: () => boolean = () => true, requireLifecycle = true) => {
+      let alive = true;
+      nsh.cleanup();
+      return () => alive && active() && (!requireLifecycle || nsh.lifecycle() === 'active');
+    },
+  };
   imports['./mobile-welcome-art'] = load('./mobile-welcome-art.tsx');
   imports['./native-input-metadata'] = load('./native-input-metadata.tsx');
   imports['./subview-navigation'] = load('./subview-navigation.tsx');
@@ -197,6 +207,12 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     mocks.reduceMotion = true;
     resolveTree(StartupConnectionSplash({ surface: { phase: 'splash', recovery: 'none', connectingLabel: 'Saved host' } }));
     expect(mocks.keyframes).not.toHaveBeenCalled();
+
+    mocks.reduceMotion = false;
+    tree = resolveTree(StartupConnectionSplash({ connecting: true, surface: { phase: 'splash', recovery: 'none', connectingLabel: null } }));
+    const genericStatus = findByTestId(tree, 'startup-splash-status');
+    expect(genericStatus).toBeDefined();
+    expect(collectText(genericStatus)).toContain('mobile.connect.connecting');
   });
 
   test('first launch has an 88pt wordmark, 144pt art mark, no inputs, and opens shared More options sheet', () => {
@@ -276,6 +292,11 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     visible.set(true);
     controller.isScanning.set(true);
     expect(dots().paused).toBe(true);
+    const busyProps = { ...props, isBusy: () => true };
+    const busyScanTree = resolveTree(MobileConnectionWelcome(busyProps));
+    const scanButton = findByTestId(busyScanTree, 'welcome-scan-qr');
+    expect(collectText(scanButton)).toContain('mobile.connect.connecting');
+    expect(walk(scanButton?.children ?? [], node => node.props.class === 'animate-spin')).toHaveLength(1);
     controller.isScanning.set(false);
     mocks.lifecycle = 'background';
     expect(dots().paused).toBe(true);

@@ -664,7 +664,7 @@ const MobileFileDetail: React.FC<{
         : 'flex min-h-0 flex-1 flex-col overflow-hidden bg-background'}
     >
       {htmlFullscreen ? (
-        <header className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+        <header className="flex shrink-0 items-center gap-2 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
           <Button
             type="button"
             variant="ghost"
@@ -698,7 +698,7 @@ const MobileFileDetail: React.FC<{
     {({ preview, controls }) => (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground" data-mobile-edge-to-edge-preview="true">
       {!hideHeader ? (
-        <header className="flex h-[var(--yuri-header-height,56px)] shrink-0 items-center gap-3 border-b border-border/50 px-3 text-foreground">
+        <header className="flex h-[var(--yuri-header-height,56px)] shrink-0 items-center gap-3 px-3 text-foreground">
           <button
             type="button"
             className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"

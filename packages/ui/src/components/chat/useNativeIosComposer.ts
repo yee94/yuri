@@ -32,6 +32,7 @@ import {
   resolveNativeComposerTextWrite,
   shouldIgnoreNativeComposerTextEcho,
   type NativeIosComposerAttachmentPreview,
+  type NativeIosComposerEventPayload,
   type NativeIosComposerAutocomplete,
   type NativeIosComposerChipHighlight,
   type NativeIosComposerState,
@@ -112,7 +113,7 @@ export type UseNativeIosComposerArgs = {
   attachments: readonly NativeIosComposerAttachmentSource[];
   removeAttachmentNamedAria: (name: string) => string;
   onText: (text: string, composing: boolean, selection: { start: number; end: number } | null) => void;
-  onSend: (text: string, isCurrent: () => boolean) => void;
+  onSend: (text: string, isCurrent: () => boolean, sourceFrame?: NativeIosComposerEventPayload['sourceFrame']) => void;
   onAbort: () => void;
   onAttach: () => void;
   onFiles: (files: File[], skipped: string[]) => void;
@@ -189,10 +190,10 @@ function useNativeIosComposer(args: UseNativeIosComposerArgs): boolean {
       echoingNativeRef.current = true;
       onText(text, composing, selection);
     },
-    onSend: (text: string) => {
+    onSend: (text: string, sourceFrame?: NativeIosComposerEventPayload['sourceFrame']) => {
       if (!nativeIosComposerSession.owns(owner)) return;
       nativeTextRef.current = text;
-      onSend(text, () => nativeIosComposerSession.owns(owner));
+      onSend(text, () => nativeIosComposerSession.owns(owner), sourceFrame);
     },
     onAbort,
     onAttach,

@@ -1,11 +1,10 @@
 import { notificationAdmission, type NotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
 import { notificationPreferenceValue, type NotificationPreferences } from './notification-preferences-core';
-import type { NotificationLanguage, NotificationScope, NotificationTarget, NotificationLiveEvent } from './notification-core';
+import { boundedAdd, createCoalescedFlight, notificationEventMap, sameNotificationScope, type NotificationLanguage, type NotificationScope, type NotificationTarget, type NotificationLiveEvent } from './notification-core';
 import type { RuntimeEvent } from './model';
 
-const preference = { completion: 'notifyOnCompletion', subtask: 'notifyOnSubtasks', error: 'notifyOnError', question: 'notifyOnQuestion', permission: 'notifyOnPermission', schedule: 'notifyOnScheduledTasks', assistant: 'notifyOnAssistants', goal: 'notifyOnGoals' } as const;
-const same = (a: NotificationScope, b: NotificationScope | null) => !!b && a.hostID === b.hostID && a.generation === b.generation;
-type Pending = { admission: NotificationAdmission; scope: NotificationScope; language: NotificationLanguage };
+const isKindEnabled = (settings: NotificationPreferences, kind: NotificationAdmission['kind']) =>
+  notificationPreferenceValue(settings, 'nativeNotificationsEnabled') && notificationPreferenceValue(settings, notificationEventMap[kind]);
 
 /** One existing observer supplies admitted events. Never projects raw execution, history, token or status traffic. */
 export function createNotificationGlobalAdmission(input: {
@@ -17,61 +16,46 @@ export function createNotificationGlobalAdmission(input: {
   resolved?: (eventID: string) => void;
 }) {
   let alive = true, bound: NotificationScope | null = null, revision = 0;
-  let flight: Promise<void> | null = null, dirty = false;
-  const pending = new Map<string, Pending>(), seen = new Set<string>();
-  function bind() {
+  const pending = new Map<string, { admission: NotificationAdmission; scope: NotificationScope; language: NotificationLanguage }>(), seen = new Set<string>();
+  const bind = () => {
     const next = input.scope();
-    if (next && bound && same(next, bound) || !next && !bound) return;
-    revision++; bound = next ? { ...next } : null; pending.clear(); seen.clear(); flight = null;
-  }
-  const remember = (id: string) => { seen.add(id); if (seen.size > 256) seen.delete(seen.values().next().value!); };
+    if (sameNotificationScope(next, bound) || (!next && !bound)) return;
+    revision++; bound = next ? { ...next } : null; pending.clear(); seen.clear(); flight.reset();
+  };
+  const finish = (id: string) => { boundedAdd(seen, id); pending.delete(id); input.resolved?.(id); };
+  const flight = createCoalescedFlight(async () => {
+    const turn = revision, batch = [...pending.values()]; let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(2, batch.length) }, async () => {
+      while (cursor < batch.length && alive && turn === revision && input.active()) {
+        const entry = batch[cursor++], { admission } = entry;
+        const valid = () => alive && turn === revision && sameNotificationScope(entry.scope, input.scope()) && entry.language === input.language() && input.active() && pending.get(admission.eventID) === entry;
+        const settings = valid() ? input.settings() : null;
+        if (!settings) continue;
+        if (!isKindEnabled(settings, admission.kind)) { finish(admission.eventID); continue; }
+        try {
+          const matches = await input.resolve(admission, valid); if (!valid()) continue;
+          if (matches.length !== 1 || matches[0].kind !== admission.target.kind || matches[0].id !== admission.target.id) { input.error('unavailable', admission.eventID); continue; }
+          const confirmed = input.settings();
+          if (!confirmed || !isKindEnabled(confirmed, admission.kind)) continue;
+          const result = await input.deliver({ origin: 'live', scope: entry.scope, eventID: admission.eventID, kind: admission.kind, target: { ...admission.target } }, admission);
+          if (valid() && result !== 'stale') finish(admission.eventID);
+        } catch (error) {
+          if (valid() && !(error instanceof Error && error.message === 'notification_catalog_incomplete')) input.error('readFailed', admission.eventID);
+        }
+      }
+    }));
+  }, () => alive && input.active());
   async function retry() {
     bind();
     if (!alive || !bound || !input.active()) return;
     for (const [id, entry] of pending) if (entry.language !== input.language()) pending.set(id, { ...entry, language: input.language() });
-    if (flight) { dirty = true; return flight; }
-    const turn = revision;
-    const work = (async () => {
-      do {
-        dirty = false;
-        const batch = [...pending.values()]; let cursor = 0;
-        await Promise.all(Array.from({ length: Math.min(2, batch.length) }, async () => {
-          while (cursor < batch.length && alive && turn === revision && input.active()) {
-            const entry = batch[cursor++], { admission } = entry;
-            const valid = () => alive && turn === revision && same(entry.scope, input.scope()) && entry.language === input.language() && input.active() && pending.get(admission.eventID) === entry;
-            if (!valid()) continue;
-            const settings = input.settings();
-            if (!settings) continue;
-            if (!notificationPreferenceValue(settings, 'nativeNotificationsEnabled') || !notificationPreferenceValue(settings, preference[admission.kind])) {
-              remember(admission.eventID); pending.delete(admission.eventID); input.resolved?.(admission.eventID); continue;
-            }
-            try {
-              const matches = await input.resolve(admission, valid);
-              if (!valid()) continue;
-              if (matches.length !== 1 || matches[0].kind !== admission.target.kind || matches[0].id !== admission.target.id) { input.error('unavailable', admission.eventID); continue; }
-              const confirmed = input.settings();
-              if (!confirmed || !notificationPreferenceValue(confirmed, 'nativeNotificationsEnabled') || !notificationPreferenceValue(confirmed, preference[admission.kind])) continue;
-              const result = await input.deliver({ origin: 'live', scope: entry.scope, eventID: admission.eventID, kind: admission.kind, target: { ...admission.target } }, admission);
-              if (!valid() || result === 'stale') continue;
-              remember(admission.eventID); pending.delete(admission.eventID); input.resolved?.(admission.eventID);
-            } catch (error) {
-              if (valid() && !(error instanceof Error && error.message === 'notification_catalog_incomplete')) input.error('readFailed', admission.eventID);
-            }
-          }
-        }));
-      } while (dirty && alive && turn === revision && input.active());
-    })();
-    flight = work;
-    try { await work; } finally { if (flight === work) flight = null; }
+    return flight.trigger();
   }
   return {
     retry,
-    retire(clear = false) {
-      revision++; flight = null; dirty = false;
-      if (clear) { pending.clear(); seen.clear(); bound = null; }
-    },
+    retire(clear = false) { revision++; flight.reset(); if (clear) { pending.clear(); seen.clear(); bound = null; } },
     onEvent(event: RuntimeEvent, scope: NotificationScope) {
-      if (!alive || event.key !== 'global' || !input.active() || !same(scope, input.scope())) return;
+      if (!alive || event.key !== 'global' || !input.active() || !sameNotificationScope(scope, input.scope())) return;
       bind();
       if (event.type === 'reconnected' || event.type === 'server.connected') { void retry(); return; }
       if (event.type !== 'yuri:notification-admitted') return;

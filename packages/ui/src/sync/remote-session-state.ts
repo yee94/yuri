@@ -17,7 +17,7 @@ import type { TranscriptDurableStore } from './transcript-durable-store'
 import type { TranscriptScope } from './transcript-repository'
 import { normalizeOpenCodeEvent } from './opencode-event-normalizer'
 import type { Event } from './types'
-import { applySessionInboxEvent, postSessionPrompt, postSessionInterrupt, type PostSessionPromptInput } from './session-prompt-api'
+import { applySessionInboxEvent, isPromptAdmissionRejected, postSessionPrompt, postSessionInterrupt, reconcilePromptAdmission, type PostSessionPromptInput } from './session-prompt-api'
 import { refreshSessionInbox } from './session-inbox-query'
 import { readSessionModelId, readSessionModelProviderId, readSessionModelVariant, normalizeSelectionVariant, toOfficialModelRef, type DesiredSendSelection } from './session-send-selection'
 import { useSelectionStore } from './selection-store'
@@ -397,14 +397,17 @@ export function createRemoteSessionState(
         assertCurrent()
         const host = registry.getHost(entry.location.hostId!)
         if (host?.state !== 'connected') throw new Error(`Remote Host is ${host?.state ?? 'unavailable'}`)
-        const optimistic = captured.delivery !== 'queue' ? normalizeSessionProjectionMessage(captured.sessionID, {
+        const snapshot = snapshots.get(captured.sessionID)
+        const preview = snapshot?.pendingComposerMessage
+        const firstSend = snapshot?.pendingComposerFromDraft && preview?.info.id === captured.messageID
+        const optimistic = captured.delivery !== 'queue' ? (firstSend ? preview : normalizeSessionProjectionMessage(captured.sessionID, {
           id: captured.messageID, type: 'user', text: captured.text, time: { created: Date.now() },
           model: captured.selection ? toOfficialModelRef(captured.selection) : undefined,
           agent: captured.selection?.agent,
           files: captured.files?.map((file) => ({ name: file.name, source: { type: 'uri', uri: file.uri } })),
-        }) : null
+        })) : null
         if (optimistic) repository.apply(scope(captured.sessionID), { type: 'optimistic-add', message: optimistic.info,
-          parts: optimistic.parts.map((part) => ({ ...part, __yuriOptimistic: true })) })
+          parts: optimistic.parts.map((part) => ({ ...part, sessionID: captured.sessionID, messageID: captured.messageID, __yuriOptimistic: true })) })
         if (optimistic) publish(captured.sessionID, { pendingSendMessageID: captured.messageID })
         try {
           const sdk = entry.sdk()
@@ -423,7 +426,15 @@ export function createRemoteSessionState(
               assertCurrent()
             }
           }
-          const result = await postSessionPrompt({ ...captured, scope: entry, directory: entry.location.directory })
+          const result = await postSessionPrompt({ ...captured, scope: entry, directory: entry.location.directory }).catch(async (error: unknown) => {
+            if (!firstSend || isPromptAdmissionRejected(error)) throw error
+            assertCurrent()
+            const admission = await reconcilePromptAdmission({ scope: entry, directory: entry.location.directory,
+              sessionID: captured.sessionID, inputID: captured.messageID, signal: captured.signal })
+            if (admission.status === 'pending') return admission.item
+            if (admission.status === 'promoted') return admission.id
+            throw error
+          })
           assertCurrent()
           promoteProject(captured.sessionID)
           return result

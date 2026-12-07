@@ -22,14 +22,16 @@ export function createHost() {
       else if (path.startsWith('/api/session?')) body = { data: [{ id: 'prior', title: 'Prior neutral work', location: { directory: '/other' } }], cursor: {} };
       else if (path.startsWith('/api/session/reference-chat/prompt?')) {
         const prompt = input.body;
-        const reference = JSON.parse(prompt.text.split('\n').at(-1))[0];
-        const valid = prompt?.files?.some(file => file.uri === 'file:///workspace/src/neutral.ts')
+        const valid = typeof prompt?.text === 'string' && prompt.files?.some(file => file.uri === 'file:///workspace/src/neutral.ts')
           && prompt.files?.some(file => file.uri === 'file:///workspace/src')
           && prompt.agents?.some(agent => agent.name === 'reviewer')
           && prompt.skills?.some(skill => skill.id === 'real-skill')
-          && reference?.id === 'prior' && reference.title === 'Prior neutral work' && reference.directory === '/other' && reference.messages?.length === 0
           && prompt.text.includes('[skill:real-skill]');
         if (!valid) return { status: 400, body: { message: 'Reference wire was incomplete' } };
+        const reference = JSON.parse(prompt.text.split('\n').at(-1))[0];
+        if (reference?.id !== 'prior' || reference.title !== 'Prior neutral work' || reference.directory !== '/other' || reference.messages?.length !== 0) {
+          return { status: 400, body: { message: 'Reference wire was incomplete' } };
+        }
         sent = true;
         body = { id: prompt.id, sessionID: 'reference-chat', type: 'user', payload: { text: prompt.text } };
       } else if (path.startsWith('/api/session/reference-chat/message?')) body = { data: sent ? [{ id: 'reply', type: 'assistant', content: [{ type: 'text', text: 'Five-domain native prompt admitted' }] }] : [], cursor: {} };

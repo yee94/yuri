@@ -17,6 +17,113 @@ import { parse as parseYaml } from 'yaml';
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
+test('NSH OTA-only derives the installer version separately from the active package version', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-ota-version-'));
+  const installerUrl = 'https://github.com/yee94/yuri/releases/download/v0.4.0-beta.19/YuriNative-0.4.0-beta.19-android.apk';
+  const run = async (manifestVersion, releaseVersion, releaseTag = '', androidUrl = installerUrl) => {
+    await writeFile(path.join(directory, 'previous.json'), JSON.stringify({
+      version: manifestVersion, package: { version: '0.4.0-beta.20', build: 1119 },
+      platforms: { android: { url: androidUrl } },
+    }));
+    return exec('bash', ['-c', `
+      git() {
+        if [[ "$1" == show ]]; then
+          case "$2" in
+            */last-build) printf '1119\\n' ;;
+            */latest.json) cat "$RUNNER_TEMP/previous.json" ;;
+          esac
+        fi
+      }
+      gh() { return 1; }
+      node() {
+        if [[ "$1" == packages/nsh/scripts/build-ota-release.mjs ]]; then
+          printf '%s\\n' "\${YURI_NSH_OTA_INSTALLER_VERSION:-}" "$YURI_NSH_ANDROID_INSTALL_URL"
+        else
+          command node "$@"
+        fi
+      }
+      ${build}
+    `], { cwd: root, env: {
+      ...process.env, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '10', OTA_ONLY: releaseTag ? '0' : '1',
+      OTA_ORIGIN: 'https://example.com', RELEASE_TAG: releaseTag, YURI_NSH_OTA_NATIVE_ONLY: '0',
+      GITHUB_REPOSITORY: 'yee94/yuri',
+      YURI_NSH_RELEASE_BUILD: '1120', YURI_NSH_RELEASE_VERSION: releaseVersion,
+      MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
+    } });
+  };
+  try {
+    const fromLegacy = await run('0.4.0-beta.20', '0.4.0-beta.21');
+    assert.equal(fromLegacy.stdout.trim(), `0.4.0-beta.19\n${installerUrl}`);
+    const fromSeparated = await run('0.4.0-beta.19', '0.4.0-beta.21');
+    assert.equal(fromSeparated.stdout, fromLegacy.stdout);
+    const fromReleasePage = await run('0.4.0-beta.19', '0.4.0-beta.21', '', 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.19');
+    assert.equal(fromReleasePage.stdout.trim(), '0.4.0-beta.19\nhttps://github.com/yee94/yuri/releases/tag/v0.4.0-beta.19');
+    await assert.rejects(() => run('0.4.0-beta.19', '0.4.0-beta.20'), /must advance the active version/);
+    const fullRelease = await run('0.4.0-beta.19', '0.4.0-beta.21', 'v0.4.0-beta.21');
+    const releasePage = 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.21';
+    assert.equal(fullRelease.stdout.trim(), `${releasePage}\n\n${releasePage}`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatible feeds', async (mode) => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const publish = workflow.jobs.release.steps.find(step => step.name === 'Publish signed channel and verify EdgeOne').run;
+  const otaOnly = mode === 'ota-only';
+  const nativeOnly = mode === 'native-only';
+  const old = { version: '0.4.0-beta.18' };
+  const installer = { version: '0.4.0-beta.19', platforms: { android: { url: 'https://example.com/yuri.apk' } } };
+  const current = nativeOnly ? installer : { ...installer, package: { build: 1118 } };
+  const currentSignature = nativeOnly ? 'installer' : 'package';
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-publish-'));
+  const feeds = path.join(directory, 'deploy/update-service/nsh-ota');
+  const runner = path.join(directory, 'runner');
+  const verified = path.join(directory, 'verified');
+  const writeManifest = async (folder, manifest, signature) => {
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'latest.json'), JSON.stringify(manifest));
+    await writeFile(path.join(folder, 'latest.json.sig'), signature);
+  };
+  try {
+    for (const feed of ['8/beta', '9/beta', '11/beta', '8/stable']) {
+      await writeManifest(path.join(feeds, feed), old, 'old');
+    }
+    await writeManifest(path.join(runner, 'nsh-release/manifest'), current, currentSignature);
+    if (mode === 'full') await writeManifest(path.join(runner, 'nsh-installers/manifest'), installer, 'installer');
+    await exec('bash', ['-c', `
+      git() { return 0; }
+      node() {
+        if [[ "$1" == */verify-ota-distribution.mjs ]]; then
+          printf '%s\n' "$2" >> "$VERIFIED"
+        fi
+      }
+      ${publish}
+    `], { cwd: directory, env: {
+      ...process.env, RUNNER_TEMP: runner, VERIFIED: verified, CHANNEL: 'beta', OTA_EPOCH: '10',
+      OTA_ORIGIN: 'https://example.com', YURI_NSH_RELEASE_BUILD: '1118', YURI_NSH_OTA_NATIVE_ONLY: nativeOnly ? '1' : '0',
+      YURI_NSH_RELEASE_VERSION: installer.version, OTA_ONLY: otaOnly ? '1' : '0',
+      RELEASE_TAG: mode === 'full' ? `v${installer.version}` : '',
+    } });
+    const olderManifest = otaOnly ? old : installer;
+    const olderSignature = otaOnly ? 'old' : 'installer';
+    for (const [feed, manifest, signature] of [
+      ['8/beta', olderManifest, olderSignature], ['9/beta', olderManifest, olderSignature],
+      ['10/beta', current, currentSignature], ['11/beta', old, 'old'], ['8/stable', old, 'old'],
+    ]) {
+      assert.deepEqual(JSON.parse(await readFile(path.join(feeds, feed, 'latest.json'), 'utf8')), manifest, feed);
+      assert.equal(await readFile(path.join(feeds, feed, 'latest.json.sig'), 'utf8'), signature, feed);
+    }
+    const checked = (await readFile(verified, 'utf8')).trim().split('\n').sort();
+    const expected = (otaOnly ? ['10'] : ['10', '8', '9']).map(epoch => `https://example.com/nsh-ota/${epoch}/beta`);
+    assert.deepEqual(checked, expected);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('every OTA publication requires complete local EdgeOne downloads, including same-version distribution repair', async () => {
   for (const [name, job] of [['release.yml', 'mobile-native-targets'], ['mobile-beta-ota.yml', 'deploy'], ['mobile-beta-rollout.yml', 'rollout']]) {
     const workflow = parseYaml(await readFile(path.join(root, '.github/workflows', name), 'utf8'));
@@ -37,12 +144,44 @@ test('every OTA publication requires complete local EdgeOne downloads, including
     const verify = steps[verifyIndex].run;
     assert.doesNotMatch(verify, /VERCEL/);
     assert.match(verify, /--base "\$OTA_MIRROR_URL" --require-local/);
+    if (name === 'release.yml') {
+      const originProbe = workflow.jobs['ota-origin-check']?.steps?.find((step) => step.id === 'probe');
+      assert.match(originProbe?.env?.OTA_BASE_URL ?? '', /vars\.YURI_OTA_MIRROR_URL/);
+      const vercelDetect = steps.find((step) => step.name === 'Verify Vercel client update detectability');
+      assert.ok(vercelDetect, 'release.yml must keep optional Vercel detectability verification');
+      assert.match(vercelDetect.if ?? '', /vars\.YURI_OTA_WRITE_VERCEL == 'true'/);
+      assert.equal(vercelDetect['continue-on-error'], true);
+    }
     if (name === 'mobile-beta-rollout.yml') {
       assert.ok(workflow.on.workflow_dispatch.inputs.action.options.includes('refresh-distribution'));
       assert.match(steps[triggerIndex].env.EDGEONE_FORCE_DEPLOY, /refresh-distribution/);
       assert.ok(steps.some((step) => /--action snapshot --channel "\$CHANNEL"/.test(step.run ?? '')));
     }
   }
+});
+
+test('a full release builds shared OTA alongside installers and publishes it after finalization', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
+  const build = workflow.jobs['build-shared-ota'];
+  const publish = workflow.jobs['mobile-native-targets'];
+  assert.equal(build.needs, 'create-release');
+  assert.match(build.if, /!inputs\.dry_run && !inputs\.skip_ota/);
+  assert.equal(build.permissions.contents, 'read');
+  assert.ok(build.steps.some(step => step.run?.includes('desktop-ota-assets.mjs')));
+  assert.ok(build.steps.some(step => step.run?.includes('bundle zip')));
+  assert.doesNotMatch(JSON.stringify(build.steps), /CAPGO_PRIVATE_KEY_V2|commit-edgeone-manifests/);
+
+  const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  const restore = publish.steps.findIndex(step => step.uses?.startsWith('actions/download-artifact@'));
+  const prepare = publish.steps.findIndex(step => step.id === 'prepare');
+  assert.ok(restore >= 0 && restore < prepare);
+  assert.equal(publish.steps[restore].with.name, upload.with.name);
+  for (const job of ['build-shared-ota', 'finalize-release', 'ota-origin-check']) {
+    assert.ok(publish.needs.includes(job));
+  }
+  assert.match(publish.if, /needs\.build-shared-ota\.result == 'success'/);
+  assert.match(publish.if, /needs\.finalize-release\.result == 'success'/);
+  assert.equal(publish.concurrency.group, 'mobile-ota-production');
 });
 
 test('service changes automatically refresh both origins without publishing a new App or recursively deploying manifests', async () => {
@@ -233,4 +372,71 @@ test('publishing and rollout retain both majors, channels and referenced bundles
     await new Promise((resolve) => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('full release fails fast in create-release when NSH shell fingerprint mismatches repository variables', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
+  const steps = workflow.jobs['create-release'].steps;
+  const checkIndex = steps.findIndex(step => step.name === 'Validate NSH OTA shell fingerprint');
+  const createIndex = steps.findIndex(step => step.name === 'Create GitHub Release');
+  assert.ok(checkIndex >= 0 && checkIndex < createIndex, 'shell fingerprint gate must run before creating a release or building installers');
+
+  const step = steps[checkIndex];
+  assert.match(step.if, /!inputs\.dry_run && !inputs\.skip_ota/);
+  assert.match(step.if, /nsh_android_required/);
+  assert.match(step.env.OTA_EPOCH, /vars\.YURI_NSH_OTA_BETA_EPOCH/);
+  assert.match(step.env.OTA_EPOCH, /vars\.YURI_NSH_OTA_EPOCH/);
+  assert.match(step.env.EXPECTED_FINGERPRINT, /vars\.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT/);
+  assert.match(step.env.EXPECTED_FINGERPRINT, /vars\.YURI_NSH_OTA_SHELL_FINGERPRINT/);
+
+  const actual = (await exec(process.execPath, ['packages/nsh/scripts/ota-shell-fingerprint.mjs'], { cwd: root })).stdout.trim();
+  const runCheck = (env) => exec('bash', ['-c', step.run], { cwd: root, env: { ...process.env, ...env } });
+
+  const ok = await runCheck({
+    CHANNEL: 'beta',
+    OTA_EPOCH: '12',
+    EXPECTED_FINGERPRINT: actual,
+    USE_BETA_VARS: 'true',
+  });
+  assert.match(ok.stdout, new RegExp(`verified for channel 'beta' \\(epoch 12\\): ${actual}`));
+
+  await assert.rejects(
+    () => runCheck({
+      CHANNEL: 'beta',
+      OTA_EPOCH: '11',
+      EXPECTED_FINGERPRINT: '0'.repeat(64),
+      USE_BETA_VARS: 'true',
+    }),
+    (error) => {
+      assert.match(error.stderr, /YURI_NSH_OTA_BETA_PREVIOUS_EPOCH --body 11/);
+      assert.match(error.stderr, /YURI_NSH_OTA_BETA_EPOCH --body 12/);
+      assert.match(error.stderr, new RegExp(`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT --body ${actual}`));
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => runCheck({
+      CHANNEL: 'stable',
+      OTA_EPOCH: '1',
+      EXPECTED_FINGERPRINT: '0'.repeat(64),
+      USE_BETA_VARS: 'false',
+    }),
+    (error) => {
+      assert.match(error.stderr, /YURI_NSH_OTA_PREVIOUS_EPOCH --body 1/);
+      assert.match(error.stderr, /YURI_NSH_OTA_EPOCH --body 2/);
+      assert.match(error.stderr, new RegExp(`YURI_NSH_OTA_SHELL_FINGERPRINT --body ${actual}`));
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => runCheck({
+      CHANNEL: 'beta',
+      OTA_EPOCH: '',
+      EXPECTED_FINGERPRINT: actual,
+      USE_BETA_VARS: 'true',
+    }),
+    /Invalid NSH OTA epoch/,
+  );
 });

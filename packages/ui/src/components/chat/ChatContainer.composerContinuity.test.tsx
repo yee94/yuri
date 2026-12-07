@@ -59,9 +59,11 @@ afterEach(async () => {
 
 const render = async (overrides: Record<string, unknown>) => {
     const scope: Record<string, unknown> = {
-        React, cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
+        React, Boolean, cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
         currentSessionId: 'session', isMobile: false, isDesktopExpandedInput: false,
         draftOpen: false, draftSubmitting: false, draftEstablishing: false,
+        draftPreviewMessages: null, StatusRowContainer: Empty,
+        active: true,
         useCompactDraftLayout: true, newSessionDraft: { draftID: 'draft' },
         DraftPresetChips: Empty, renderDraftTitle: (title: string) => title, BusyDots: Empty,
         hasSessionHistoryLoadError: false, isSessionHydrating: false, sessionIsWorking: false,
@@ -99,14 +101,15 @@ describe('session loading composer continuity', () => {
         { isMobile: false, isDesktopExpandedInput: true, useCompactDraftLayout: false },
     ])('preserves the focused input from draft through first send ($isMobile, $isDesktopExpandedInput)', async (layout) => {
         const draft = { ...layout, currentSessionId: null, draftOpen: true };
+        const preview = [{ info: { id: 'message' }, parts: [] }];
         await render(draft);
         const textarea = host.querySelector('textarea')!;
         textarea.focus();
         for (const state of [
             { ...draft, draftEstablishing: true },
             draft,
-            { ...draft, draftEstablishing: true, draftPendingMessage: { info: { id: 'message' }, parts: [] } },
-            { ...draft, draftSubmitting: true, draftPendingMessage: { info: { id: 'message' }, parts: [] } },
+            { ...draft, draftEstablishing: true, draftPreviewMessages: preview },
+            { ...draft, draftSubmitting: true, draftPreviewMessages: preview },
             { ...layout, sessionIsWorking: true },
         ]) {
             await render(state);

@@ -85,6 +85,16 @@ header and transport boundaries. Host capabilities retain prompt-cache and
 effort-update semantics. Both legacy defaults and flat options are checked for
 context/tool body overrides. Legacy hosts retain their existing path; no host
 version guessing, dependency upgrade or parallel model resolver is required.
+OpenCode 2.4.4 emits `finish` events with a string `reason` beside `raw` and
+`detail`; the bridge nests them at `streamPrepared` so the bundled response fold
+can complete. Without this, every successful stream reports
+`InvalidProviderOutput`.
+OpenCode 2.4.5 exposes the model's protocol and transport through `model.api`.
+For this shape the bridge projects the compiled request into the host's API,
+uses the host's Effect decoder for incoming frames, and normalizes finish and
+usage values for the bundled fold. The host still owns authentication, the
+provider protocol, and transport. The bridge selects this adapter by the
+resolved model shape and checks body overrides on both the model and API.
 It never instantiates an embedded OpenCode host. Requests use stateless HTTP,
 including for providers whose durable
 Agent sessions prefer WebSocket; providers requiring WebSocket-only operation are
@@ -102,10 +112,11 @@ with the inference SDK and service tags, not a driver registry. OpenCode core/AI
 are build-only dependencies. The build reads the installed core's two service
 keys and emits lookup-only Effect tags, excluding the host's service layers,
 database and tool implementations. The plugin still gets the actual resolver
-and hooks from the external service's Context. The output is one self-contained
-ESM file because staging copies a single plugin file; no external chunks or
-Yuri node_modules are required. The provider regression suite runs against both
-source and the isolated prebundle, including a Bun import outside the workspace.
+and hooks from the external service's Context. Staging copies one ESM file with
+no external chunks or Yuri node_modules. The `model.api` adapter lazily imports
+`effect/Schema` from the OpenCode plugin runtime. The provider regression suite
+runs against both source and the isolated prebundle, including a Bun import
+outside the workspace.
 The build must not execute upstream core sources under Node 22: they contain
 `await using`, which Node 22 cannot parse. `scripts/build-llm-bridge.test.js`
 exercises the package command with the test runner's Node first on PATH and

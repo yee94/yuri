@@ -18,38 +18,31 @@ physical connection instance, and must not commit across either boundary.
 
 ## Add-project directory entry
 
-`DirectoryExplorerDialog` orchestrates machine → directory selection; with no
-remote Hosts it retains the direct local entry. `DirectoryExplorerViews` owns the
-shared Dialog/MobileResizableSheet presentation for all three steps and the pure
-machine list. `RemoteDirectoryExplorerDialog` only adapts model state to that
-presentation. It adds no separate configuration inventory or mobile terminal.
+`DirectoryExplorerDialog` opens directly on the current machine's directories.
+The header always identifies the current machine. When the catalog has available
+remote Hosts, the label becomes a machine selector in place. `DirectoryExplorerViews` owns the shared Dialog/MobileResizableSheet
+presentation, the selector and the recent repository rows.
 
 Only available saved Hosts count as additional machines; disconnected saved Hosts
-remain choices, while removed references do not. Cold catalog discovery shows only
-loading, never a speculative machine step. Empty/unsupported catalogs go directly
-to the existing local picker; discovery failures expose an error alongside local
-browsing. The machine step's footer opens Remote Instances Settings directly in
+remain choices, while removed references do not. Cold, empty and unsupported
+catalogs allow immediate local browsing. Catalog failures use the header error
+indicator. The footer SSH action opens Remote Instances Settings directly in
 the shared SSH editor's new-entry mode (`settingsRemoteInstancesSelectedId: 'new'`).
 Settings' Add SSH actions use that same mode. Opening it does not persist a
 placeholder Host or connect; Create saves, while Connect saves then connects.
 
 `useDirectoryMachineModel` owns selection and the Query connection mutation.
-Remote Next uses `registry.connectHost(hostId, { verify: true })`: cached online or
-connecting badges do not authorize entering the directory step. The shared flight
-awaits the Hub's SSH preparation and authenticated capability admission. Pending
-stays on the machine step; failure preserves selection/error for explicit retry.
+Selecting a remote uses `registry.connectHost(hostId, { verify: true })`. The shared
+flight awaits the Hub's SSH preparation and authenticated capability admission
+before any directory reads. The selected Host remains visible during connection
+and on failure, with an explicit retry action.
 Changing selection (including A→B→A), closing/reopening, unmounting or switching
-Hub fences late navigation. Local Next remains immediate. No polling or extra
+Hub fences late navigation. Selecting the local machine remains immediate. No polling or extra
 status/content stream is introduced for readiness.
 
-Picker errors do not insert banners or retry rows. Connection failures occupy the
-machine row's fixed status slot; catalog and directory-operation failures use the
-same reserved header slot. The shared Tooltip reveals details on hover/keyboard
-focus (long press on touch). The existing primary action owns connection retry.
-Success/error states retain row, header and footer geometry; both footer actions
-use the same compact button recipe, and machine labels/status/steps share sizing.
-The SSH action aligns its plus icon and label with the machine icons and names;
-hover/focus and the existing Settings navigation remain intact.
+Connection, catalog and directory-operation errors use the same header slot.
+The shared Tooltip reveals details on hover or keyboard focus (long press on
+touch).
 
 `remoteDirectoryQueries` owns home/list Query options, DTO parsing and the
 post-body scope fence. `useRemoteDirectoryExplorerModel` owns path selection,
@@ -58,8 +51,12 @@ ReactUse `useEvent` and `useMountedState` own event-time callbacks and mount che
 Same-tick submissions use Query's synchronous mutation registry to deduplicate.
 No polling, second cache or manually mirrored pending/error/alive state is added.
 
-The machine step performs no filesystem IO. A cold directory open requests home
-once and then one listing; physical transport-status changes do not restart them.
+`recentRepositoryQueries` reads discovery results only for the open add-project
+picker. The query is scoped to the selected Host and preserves the server order.
+The picker excludes registered workspace paths and shows up to five candidates.
+When none remain, the current directory list takes over inline. Older Hosts and
+VS Code fall back to the directory browser if repository discovery is unavailable.
+Physical transport-status changes do not restart filesystem reads.
 Changing authorization/Hub scope cancels stale reads and fences response-body
 completion. After mkdir, scope/departure is checked before project registration;
 late registration cannot navigate a departed picker. If mkdir succeeds but

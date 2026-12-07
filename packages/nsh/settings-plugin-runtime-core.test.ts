@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { findRuntimeMatches, nativePluginInventory, nativePluginTarget, readNativePluginInventory, readNativePluginRegistry, reloadNativePlugins, resolveLoadState, resolveUpdateFlag, updateNativePlugin } from './settings-plugin-runtime-core';
+import { findRuntimeMatches, nativePluginInventory, nativePluginRegistryWarning, nativePluginTarget, readNativePluginInventory, readNativePluginRegistries, readNativePluginRegistry, reloadNativePlugins, resolveLoadState, resolveUpdateFlag, updateNativePlugin } from './settings-plugin-runtime-core';
 import type { SettingsRequest } from './settings-protocol';
 
 const target = { kind: 'package' as const, target: 'example-plugin@latest' };
@@ -64,5 +64,20 @@ describe('native plugin runtime preserves Web matching and official methods', ()
     await expect(updateNativePlugin(send, { kind: 'local', path: '/plugin.js' }, '', null, undefined, () => true)).rejects.toThrow();
     await expect(reloadNativePlugins(send, () => false)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
+  });
+  test('batch registry lookup chunks and refreshes cleanly, and registry warnings map kinds', async () => {
+    const send = vi.fn(async () => ({
+      results: [
+        { spec: 'a@1', kind: 'npm-ok', name: 'a', latestVersion: '2', hasUpdate: true },
+        { spec: 'b@1', kind: 'npm-missing-package', name: 'b', error: '404' },
+      ],
+    }));
+    const map = await readNativePluginRegistries(send, ['a@1', 'a@1', 'b@1'], '/workspace', true);
+    expect(send).toHaveBeenCalledExactlyOnceWith('/api/config/plugins/registry?specs=a%401,b%401&refresh=true&directory=%2Fworkspace');
+    expect(map['a@1']?.latestVersion).toBe('2');
+    expect(nativePluginRegistryWarning(map['a@1'])).toBeNull();
+    expect(nativePluginRegistryWarning(map['b@1'])).toEqual({ tone: 'error', kind: 'npm-missing-package' });
+    expect(nativePluginRegistryWarning({ kind: 'npm-network' })).toEqual({ tone: 'muted', kind: 'npm-network' });
+    expect(nativePluginRegistryWarning({ kind: 'path-unreadable' })).toEqual({ tone: 'warning', kind: 'path-unreadable' });
   });
 });

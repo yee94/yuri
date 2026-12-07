@@ -37,10 +37,10 @@ describe('Settings public entrypoint and trigger structure (not an engine test)'
     expect(basics.slice(basics.indexOf('export function SettingsBasics('), forward)).toContain("props.page === 'chat'");
     expect(source('appearance-settings-test-app.tsx')).toContain('<SettingsBasics page="appearance"');
   });
-  it('places a SettingsChoice testID on the custom Select trigger, never its non-pressable component host', () => {
+  it('routes SettingsSelect test IDs to the pressable combobox', () => {
     const controls = source('settings-controls.tsx');
-    expect(controls).not.toContain('<Select testID={props.testID}');
-    expect(controls).toContain('trigger={<View testID={props.testID}');
+    expect(controls).toMatch(/<Select value=\{props\.value\}[^>]+testID=\{props\.testID\}/);
+    expect(source('native-select.tsx')).toContain('<View testID={props.testID} role="combobox"');
   });
   it('routes About to the dedicated owner rather than mounting the legacy basic loader', () => {
     const basics = source('settings-basics.tsx');

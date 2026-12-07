@@ -41,8 +41,9 @@ function source(providerID: string) {
   return [...new Set(candidates.filter(candidate => candidate && candidate !== 'magpie')), ...fallback].map(candidate => assets[candidate]).find(Boolean);
 }
 
-export function HeaderProviderLogo(props: { providerID: string }) {
+export function HeaderProviderLogo(props: { providerID: string; size?: number; color?: string; opacity?: number }) {
   const failed = signal(false);
   effect(() => { props.providerID; failed.set(false); });
-  return <If when={!failed() && source(props.providerID)} else={<Icon name="stack" size={16} />}><Image src={source(props.providerID)!} accessible={false} style={{ width: 16, height: 16, objectFit: 'contain', tintColor: source(props.providerID) === wafer ? undefined : token('foreground') }} onError={() => failed.set(true)} /></If>;
+  const size = () => props.size ?? 16;
+  return <If when={!failed() && source(props.providerID)} else={<Icon name="stack" size={size()} color={props.color} opacity={props.opacity} />}><Image src={source(props.providerID)!} accessible={false} style={{ width: size(), height: size(), objectFit: 'contain', opacity: props.opacity, tintColor: source(props.providerID) === wafer ? undefined : (props.color ?? token('foreground')) }} onError={() => failed.set(true)} /></If>;
 }

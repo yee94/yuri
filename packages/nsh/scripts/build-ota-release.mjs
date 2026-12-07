@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { readOtaConfig } from './ota-config.mjs';
-import { nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
+import { assertNshRevision, nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { otaShellFingerprint } from './ota-shell-fingerprint.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
 
@@ -11,6 +11,7 @@ const [channel, directory] = process.argv.slice(2);
 if (!['stable', 'beta'].includes(channel) || !directory) throw new Error('Usage: node build-ota-release.mjs stable|beta <output directory>');
 const output = path.resolve(directory);
 const release = await readOtaConfig();
+const installerVersion = process.env.YURI_NSH_OTA_INSTALLER_VERSION || release.version;
 const notes = process.env.YURI_NSH_OTA_NOTES;
 const artifactBase = new URL(process.env.YURI_NSH_OTA_ARTIFACT_BASE);
 if (!release.updater || new URL('../bundles/', release.updater.url).href !== `${artifactBase.href.replace(/\/$/, '')}/`) {
@@ -21,15 +22,14 @@ if ((!manifestOnly && (await otaShellFingerprint()) !== process.env.YURI_NSH_OTA
   throw new Error('NSH OTA requires a compatible released shell and a stable version on the stable channel');
 }
 const nsh = await resolveNshExecutable();
-const [publisher, publisherVersion] = execFileSync(nsh, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/);
-if (publisher !== 'nsh' || publisherVersion !== nshVersion) throw new Error(`NSH OTA uses the ${nshVersion} publisher`);
+assertNshRevision(nsh);
 const work = await mkdtemp(path.join(os.tmpdir(), 'yuri-nsh-ota-'));
 try {
   await mkdir(path.join(output, 'manifest'), { recursive: true });
   const manifestArgs = [];
   const project = path.join(work, 'manifest-source');
   await mkdir(project);
-  const config = { ...release.app, version: release.version, build: release.build, updater: release.updater };
+  const config = { ...release.app, version: installerVersion, build: release.build, updater: release.updater };
   await writeFile(path.join(project, 'nsh.json'), JSON.stringify(config));
   await writeFile(path.join(project, 'App.tsx'), '');
   if (!manifestOnly) {
@@ -58,6 +58,7 @@ try {
   execFileSync(nsh, ['update-manifest', '--entry', project, '--key', path.resolve(process.env.YURI_NSH_OTA_MANIFEST_SECRET_FILE),
     '--base-url', artifactBase.href.replace(/\/$/, ''), '--out', path.join(output, 'manifest'), ...manifestArgs], { stdio: 'inherit' });
   const manifest = JSON.parse(await readFile(path.join(output, 'manifest/latest.json'), 'utf8'));
+  if (manifest.version !== installerVersion) throw new Error('NSH manifest does not match the installer version');
   if (!manifestOnly && (manifest.package?.build !== release.build || manifest.package?.version !== release.version || manifest.package.size >= 24 * 1024 * 1024)) {
     throw new Error('NSH manifest package does not match this release or exceeds the distribution size limit');
   }

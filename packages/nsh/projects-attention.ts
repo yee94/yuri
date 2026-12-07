@@ -4,153 +4,80 @@ import { createProjectsUnread } from './projects-unread';
 
 type UnreadRequest = Parameters<typeof createProjectsUnread>[0]['request'];
 type AttentionSession = Pick<Session, 'id' | 'parentID' | 'directory'>;
-
 export type ProjectsAttentionSnapshot = { unseenBySession: Readonly<Record<string, number>>; currentSessionID: string | null; blockingByDirectory: ProjectsBlockingSnapshot };
+
 const emptySnapshot: ProjectsAttentionSnapshot = { unseenBySession: {}, currentSessionID: null, blockingByDirectory: {} };
-const attentionEventTypes = new Set(['session.execution.started', 'session.retry.scheduled', 'session.status', 'session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error', 'session.execution.interrupted']);
+const attentionEvents = new Set(['session.execution.started', 'session.retry.scheduled', 'session.status', 'session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error', 'session.execution.interrupted']);
 const unreadRefreshEvents = new Set(['yuri:session-unread-changed', 'yuri:event-stream-ready', 'yuri:session-work-ready', 'reconnected']);
-export function isProjectsAttentionEvent(event: RuntimeEvent) {
-  return event.key === 'global' && (attentionEventTypes.has(event.type) || unreadRefreshEvents.has(event.type) || isProjectsBlockingEvent(event) || isProjectsBlockingRefreshEvent(event));
-}
+const terminalEvents = new Set(['session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error']);
+export const isProjectsAttentionEvent = (e: RuntimeEvent) => e.key === 'global' && (attentionEvents.has(e.type) || unreadRefreshEvents.has(e.type) || isProjectsBlockingEvent(e) || isProjectsBlockingRefreshEvent(e));
+
 /** Root owner must set the actually viewed Chat, including cover/background/back. */
 export function createProjectsAttention() {
-  let activeKey: string | null = null;
   type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; acceptStatus: ReturnType<typeof createSessionStatusEventFence>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread> };
-  const scopes = new Map<string, Scope>();
-  function scope(key: string) {
-    let value = scopes.get(key);
-    if (!value) {
-      const blocking = createProjectsBlocking(blockingByDirectory => {
-        const live = scopes.get(key); if (!live || live.retired) return;
-        live.snapshot = { ...live.snapshot, blockingByDirectory }; live.listeners.forEach(listener => listener());
-      });
-      value = { snapshot: emptySnapshot, settled: new Set(), events: new Set(), acceptStatus: createSessionStatusEventFence(), listeners: new Set(), retired: false, blocking }; scopes.set(key, value);
-    }
-    return value;
-  }
-  function retire(key: string) {
+  let activeKey: string | null = null;
+  const scopes = new Map<string, Scope>(), notify = (v: Scope, p: Partial<ProjectsAttentionSnapshot>) => { v.snapshot = { ...v.snapshot, ...p }; v.listeners.forEach(fn => fn()); };
+  const scope = (key: string) => scopes.get(key) ?? (() => {
+    const blocking = createProjectsBlocking(blockingByDirectory => { const live = scopes.get(key); if (live && !live.retired) notify(live, { blockingByDirectory }); });
+    const v: Scope = { snapshot: emptySnapshot, settled: new Set(), events: new Set(), acceptStatus: createSessionStatusEventFence(), listeners: new Set(), retired: false, blocking };
+    scopes.set(key, v); return v;
+  })();
+  const retire = (key: string) => {
     if (activeKey === key) activeKey = null;
-    const value = scopes.get(key); if (!value || value.retired) return;
-    value.unread?.dispose(); value.unread = undefined;
-    value.retired = true; value.blocking.dispose(); value.snapshot = emptySnapshot; value.settled.clear(); value.events.clear();
-    value.listeners.forEach(listener => listener());
-    if (!value.listeners.size) scopes.delete(key);
-  }
-  function activate(key: string) {
-    if (activeKey === key) return;
-    if (activeKey) retire(activeKey);
-    activeKey = key;
-    const value = scope(key); value.retired = false;
-  }
-  function markSessionViewed(key: string, id: string) {
+    const v = scopes.get(key); if (!v || v.retired) return;
+    v.unread?.dispose(); v.unread = undefined; v.retired = true; v.blocking.dispose(); v.settled.clear(); v.events.clear();
+    notify(v, emptySnapshot); if (!v.listeners.size) scopes.delete(key);
+  };
+  const markSessionViewed = (key: string, id: string) => {
     if (activeKey !== key) return;
-    const value = scope(key);
-    if (value.unread) { value.unread.read(id); return; }
-    if (!value.snapshot.unseenBySession[id]) return;
-    const unseenBySession = { ...value.snapshot.unseenBySession }; delete unseenBySession[id];
-    value.snapshot = { ...value.snapshot, unseenBySession }; value.listeners.forEach(listener => listener());
-  }
-  function markSessionUnread(key: string, id: string) {
-    if (activeKey !== key || !id) return;
-    const value = scope(key);
-    if (value.unread) { void value.unread.markUnread(id); return; }
-    if (value.snapshot.unseenBySession[id]) return;
-    value.snapshot = { ...value.snapshot, unseenBySession: { ...value.snapshot.unseenBySession, [id]: 1 } };
-    value.listeners.forEach(listener => listener());
-  }
-  function setViewedSession(key: string, id: string | null) {
-    if (activeKey !== key) return;
-    const value = scope(key);
-    if (value.snapshot.currentSessionID === id) return;
-    value.snapshot = { ...value.snapshot, currentSessionID: id }; value.listeners.forEach(listener => listener());
-    if (id) markSessionViewed(key, id);
-  }
-  function ingest(key: string, event: RuntimeEvent, session: Pick<Session, 'id' | 'parentID'> | undefined) {
-    if (activeKey !== key || !isProjectsAttentionEvent(event) || !session || session.parentID || eventSessionID(event) !== session.id) return;
-    const value = scope(key), id = session.id;
-    const busy = eventBusy(event);
-    if (busy === undefined) return;
-    if (event.id) {
-      if (value.events.has(event.id)) return;
-      value.events.add(event.id); if (value.events.size > 1000) value.events.delete(value.events.values().next().value!);
-    }
-    if (!value.acceptStatus(id, event)) return;
-    if (busy && event.type !== 'session.execution.interrupted') { value.settled.delete(id); return; }
-    if (!['session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error'].includes(event.type)) return;
-    // Native failed + legacy error/idle (including events without IDs) are one terminal turn.
-    if (value.settled.has(id)) return;
-    value.settled.add(id);
-    if (value.snapshot.currentSessionID === id) return;
-    if (value.unread) { value.unread.complete(id); return; }
-    value.snapshot = { ...value.snapshot, unseenBySession: { ...value.snapshot.unseenBySession, [id]: (value.snapshot.unseenBySession[id] ?? 0) + 1 } };
-    value.listeners.forEach(listener => listener());
-  }
+    const v = scope(key); if (v.unread) return v.unread.read(id);
+    if (v.snapshot.unseenBySession[id]) { const u = { ...v.snapshot.unseenBySession }; delete u[id]; notify(v, { unseenBySession: u }); }
+  };
   return {
     snapshot: (key: string) => scopes.get(key)?.snapshot ?? emptySnapshot,
-    observe(key: string, listener: () => void) {
-      const value = scope(key); value.listeners.add(listener);
-      return () => { value.listeners.delete(listener); if (!value.listeners.size && (value.retired || activeKey !== key) && scopes.get(key) === value) scopes.delete(key); };
+    observe(key: string, fn: () => void) { const v = scope(key); v.listeners.add(fn); return () => { v.listeners.delete(fn); if (!v.listeners.size && (v.retired || activeKey !== key) && scopes.get(key) === v) scopes.delete(key); }; },
+    activate(key: string) { if (activeKey !== key) { if (activeKey) retire(activeKey); activeKey = key; scope(key).retired = false; } },
+    retire, markSessionViewed,
+    markSessionUnread(key: string, id: string) { if (activeKey !== key || !id) return; const v = scope(key); if (v.unread) { void v.unread.markUnread(id); return; } if (!v.snapshot.unseenBySession[id]) notify(v, { unseenBySession: { ...v.snapshot.unseenBySession, [id]: 1 } }); },
+    setViewedSession(key: string, id: string | null) { if (activeKey !== key) return; const v = scope(key); if (v.snapshot.currentSessionID !== id) { notify(v, { currentSessionID: id }); if (id) markSessionViewed(key, id); } },
+    ingest(key: string, event: RuntimeEvent, session: Pick<Session, 'id' | 'parentID'> | undefined) {
+      if (activeKey !== key || !isProjectsAttentionEvent(event) || !session || session.parentID || eventSessionID(event) !== session.id) return;
+      const v = scope(key), id = session.id, busy = eventBusy(event); if (busy === undefined) return;
+      if (event.id) { if (v.events.has(event.id)) return; v.events.add(event.id); if (v.events.size > 1000) v.events.delete(v.events.values().next().value!); }
+      if (!v.acceptStatus(id, event)) return;
+      if (busy && event.type !== 'session.execution.interrupted') { v.settled.delete(id); return; }
+      if (!terminalEvents.has(event.type) || v.settled.has(id)) return;
+      v.settled.add(id); if (v.snapshot.currentSessionID === id) return;
+      if (v.unread) return v.unread.complete(id);
+      notify(v, { unseenBySession: { ...v.snapshot.unseenBySession, [id]: (v.snapshot.unseenBySession[id] ?? 0) + 1 } });
     },
-    activate, retire, markSessionViewed, markSessionUnread, setViewedSession, ingest,
-    refreshUnread(key: string, request: UnreadRequest, current: () => boolean, onWriteFailure?: (error: unknown) => void) {
-      if (activeKey !== key) return;
-      const value = scope(key);
-      value.unread ??= createProjectsUnread({ request, current, onWriteFailure, viewed: () => value.snapshot.currentSessionID, publish: unseenBySession => {
-        value.snapshot = { ...value.snapshot, unseenBySession }; value.listeners.forEach(listener => listener());
-      } });
-      void value.unread.refresh();
-    },
+    refreshUnread(key: string, request: UnreadRequest, current: () => boolean, onWriteFailure?: (e: unknown) => void) { if (activeKey !== key) return; const v = scope(key); v.unread ??= createProjectsUnread({ request, current, onWriteFailure, viewed: () => v.snapshot.currentSessionID, publish: unseenBySession => notify(v, { unseenBySession }) }); void v.unread.refresh(); },
     ingestBlocking(key: string, event: RuntimeEvent, directory?: string) { if (activeKey === key) scopes.get(key)?.blocking.accept(event, directory); },
-    refreshBlocking(key: string, send: ProjectsAttentionRequest, current: () => boolean) {
-      if (activeKey !== key) return Promise.resolve();
-      const value = scopes.get(key);
-      return value?.blocking.refresh(send, () => activeKey === key && scopes.get(key) === value && !value.retired && current()) ?? Promise.resolve();
-    },
-    pauseBlocking(key: string) { scopes.get(key)?.blocking.pause(); },
-    retainedScopeCount: () => scopes.size,
+    refreshBlocking(key: string, send: ProjectsAttentionRequest, current: () => boolean) { const v = activeKey === key ? scopes.get(key) : undefined; return v?.blocking.refresh(send, () => activeKey === key && scopes.get(key) === v && !v.retired && current()) ?? Promise.resolve(); },
+    pauseBlocking: (key: string) => scopes.get(key)?.blocking.pause(), retainedScopeCount: () => scopes.size,
   };
 }
 export const projectsAttention = createProjectsAttention();
 
 /** One root event consumer; token/draft paths cannot read or rebuild this identity index. */
-export function createProjectsAttentionSource(input: { attention: ReturnType<typeof createProjectsAttention>; sessions: () => readonly Session[]; workSession?: (id: string) => AttentionSession | undefined; request?: UnreadRequest; current?: (key: string) => boolean; syncUnread?: boolean; onUnreadWriteFailure?: (error: unknown) => void }) {
-  let indexedScope: string | undefined, rows: readonly Session[] | undefined;
-  let activeScope: string | undefined;
-  const identities = new Map<string, Session>();
-  function dispose() { if (activeScope) input.attention.pauseBlocking(activeScope); activeScope = undefined; indexedScope = undefined; rows = undefined; identities.clear(); }
-  function refresh(key: string) { if (input.request && activeScope === key) void input.attention.refreshBlocking(key, input.request, () => activeScope === key && (input.current?.(key) ?? true)); }
-  function refreshUnread(key: string) {
-    if (input.syncUnread && input.request && activeScope === key) input.attention.refreshUnread(key, input.request,
-      () => activeScope === key && (input.current?.(key) ?? true), input.onUnreadWriteFailure);
-  }
+export function createProjectsAttentionSource(input: { attention: ReturnType<typeof createProjectsAttention>; sessions: () => readonly Session[]; workSession?: (id: string) => AttentionSession | undefined; request?: UnreadRequest; current?: (key: string) => boolean; syncUnread?: boolean; onUnreadWriteFailure?: (e: unknown) => void }) {
+  let indexedScope: string | undefined, rows: readonly Session[] | undefined, activeScope: string | undefined;
+  const identities = new Map<string, Session>(), isCurrent = (k: string) => () => activeScope === k && (input.current?.(k) ?? true);
+  const refresh = (k: string) => { if (input.request && activeScope === k) void input.attention.refreshBlocking(k, input.request, isCurrent(k)); };
+  const refreshUnread = (k: string) => { if (input.syncUnread && input.request && activeScope === k) input.attention.refreshUnread(k, input.request, isCurrent(k), input.onUnreadWriteFailure); };
   return {
-    setActive(key: string | undefined, active: boolean) {
-      const next = active ? key : undefined;
-      if (activeScope === next) return;
-      if (activeScope) input.attention.pauseBlocking(activeScope);
-      activeScope = next;
-      if (next) { refresh(next); refreshUnread(next); }
-    },
+    setActive(key: string | undefined, active: boolean) { const next = active ? key : undefined; if (activeScope === next) return; if (activeScope) input.attention.pauseBlocking(activeScope); activeScope = next; if (next) { refresh(next); refreshUnread(next); } },
     accept(key: string, event: RuntimeEvent) {
-      if (!isProjectsAttentionEvent(event)) return;
-      if (input.request && activeScope !== key) return;
-      if (unreadRefreshEvents.has(event.type)) {
-        refreshUnread(key);
-        if (!isProjectsBlockingRefreshEvent(event)) return;
-      }
-      if (isProjectsBlockingRefreshEvent(event)) { refresh(key); return; }
-      const blocking = isProjectsBlockingEvent(event);
-      const id = blocking ? projectsBlockingSessionID(event) : eventSessionID(event);
+      if (!isProjectsAttentionEvent(event) || (input.request && activeScope !== key)) return;
+      if (unreadRefreshEvents.has(event.type)) { refreshUnread(key); if (!isProjectsBlockingRefreshEvent(event)) return; }
+      if (isProjectsBlockingRefreshEvent(event)) return refresh(key);
+      const blocking = isProjectsBlockingEvent(event), id = blocking ? projectsBlockingSessionID(event) : eventSessionID(event);
       if (!id) { if (blocking) input.attention.ingestBlocking(key, event); return; }
       const next = input.sessions();
-      if (indexedScope !== key || rows !== next) {
-        identities.clear(); for (const row of next) identities.set(row.id, row);
-        indexedScope = key; rows = next;
-      }
+      if (indexedScope !== key || rows !== next) { identities.clear(); for (const r of next) identities.set(r.id, r); indexedScope = key; rows = next; }
       const session = identities.get(id) ?? input.workSession?.(id);
-      if (isProjectsBlockingEvent(event)) { input.attention.ingestBlocking(key, event, session?.directory); return; }
-      if (session) input.attention.ingest(key, event, session);
+      if (blocking) input.attention.ingestBlocking(key, event, session?.directory); else if (session) input.attention.ingest(key, event, session);
     },
-    dispose,
+    dispose() { if (activeScope) input.attention.pauseBlocking(activeScope); activeScope = indexedScope = rows = undefined; identities.clear(); },
   };
 }

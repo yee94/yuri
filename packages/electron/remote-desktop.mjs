@@ -115,27 +115,22 @@ export function createRemoteDesktopAdapter({ approvalsStore } = {}) {
         if (!enabled()) throw failure('disabled');
         if (!permissions.ready) throw failure('permission_required');
         displayBlocker = powerSaveBlocker.start('prevent-display-sleep');
-        stage = 'screen-discovery';
-        let sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+        stage = 'display-wake';
+        // A display-sleep blocker cannot wake an already sleeping display. macOS still enumerates a display that is off
+        // (and CGDisplayIsAsleep stays false), but captures it as black frames, so every capture declares user activity first.
+        const woke = await new Promise(resolve => {
+          execFile('/usr/bin/caffeinate', ['-u', '-t', '1'],
+            { timeout: 3000, windowsHide: true, signal: wakeAbort.signal }, error => resolve(!error));
+        });
         if (disposed) throw failure('permission_denied');
-        if (sources.length === 0) {
-          stage = 'display-wake';
-          // A display-sleep blocker cannot wake an already sleeping display; macOS returns no capture sources until it wakes.
-          await new Promise((resolve, reject) => {
-            execFile('/usr/bin/caffeinate', ['-u', '-t', '1'],
-              { timeout: 3000, windowsHide: true, signal: wakeAbort.signal }, error => {
-                if (error) reject(failure('display_unavailable')); else resolve();
-              });
-          });
+        stage = 'screen-discovery';
+        let sources = [];
+        for (let attempt = 0; attempt < 9; attempt++) {
+          if (attempt) await new Promise(resolve => { discoveryTimer = setTimeout(resolve, 250); });
           if (disposed) throw failure('permission_denied');
-          stage = 'screen-discovery';
-          for (let attempt = 0; attempt < 9; attempt++) {
-            if (attempt) await new Promise(resolve => { discoveryTimer = setTimeout(resolve, 250); });
-            if (disposed) throw failure('permission_denied');
-            sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-            if (disposed) throw failure('permission_denied');
-            if (sources.length) break;
-          }
+          sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+          if (disposed) throw failure('permission_denied');
+          if (sources.length || !woke) break;
         }
         const display = screen.getPrimaryDisplay();
         const source = sources.find(item => item.display_id === String(display.id));

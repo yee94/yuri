@@ -3,9 +3,10 @@ import { isDesktopShell, requestFileAccess, startDesktopWindowDrag } from '@/lib
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
+import { YuriLogo } from '@/components/ui/YuriLogo';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { copyTextToClipboard } from '@/lib/clipboard';
-import { restartDesktopApp } from '@/lib/desktop';
+import { restartDesktopApp, type SetupTourRemoteHost } from '@/lib/desktop';
 import { cn } from '@/lib/utils';
 import { RemoteConnectionForm } from './RemoteConnectionForm';
 import { desktopHostsGet, desktopHostsSet } from '@/lib/desktopHosts';
@@ -23,9 +24,42 @@ type OnboardingPlatform = 'macos' | 'linux' | 'windows' | 'unknown';
 type ChooserScreenProps = {
   /** Callback when CLI becomes available */
   onCliAvailable?: () => void;
+  onStartupConnect?: (host: SetupTourRemoteHost) => Promise<void>;
 };
 
-function BashCommand({ onCopy, copyTitle }: { onCopy: () => void; copyTitle: string }) {
+function BashCommand({
+  onCopy,
+  copyTitle,
+  tourMode = false,
+}: {
+  onCopy: () => void;
+  copyTitle: string;
+  tourMode?: boolean;
+}) {
+  if (tourMode) {
+    return (
+      <div className="yuri-setup-cmd-row">
+        <span className="yuri-setup-cmd-prompt" aria-hidden="true">$</span>
+        <code className="yuri-setup-cmd-code">
+          <span className="yuri-setup-cmd-kw">curl</span>
+          <span className="yuri-setup-cmd-flag"> -fsSL </span>
+          <span className="yuri-setup-cmd-url">https://opencode.ai/v2/install</span>
+          <span className="yuri-setup-cmd-flag"> | </span>
+          <span className="yuri-setup-cmd-kw">bash</span>
+        </code>
+        <button
+          type="button"
+          onClick={onCopy}
+          className="yuri-setup-copy-btn"
+          title={copyTitle}
+          aria-label={copyTitle}
+        >
+          <Icon name="file-copy" className="size-3.5" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex items-center justify-between gap-3 w-full">
       <code className="flex-1 text-left overflow-x-auto whitespace-nowrap">
@@ -47,7 +81,66 @@ function BashCommand({ onCopy, copyTitle }: { onCopy: () => void; copyTitle: str
   );
 }
 
-export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
+function SetupStageBeacon({
+  mode,
+  checking,
+  hasError,
+}: {
+  mode: 'local' | 'remote';
+  checking: boolean;
+  hasError: boolean;
+}) {
+  const idBase = React.useId();
+  const arcGradId = `${idBase}-setup-arc`;
+  return (
+    <div
+      className={cn(
+        'yuri-setup-beacon',
+        mode === 'remote' && 'is-remote',
+        checking && 'is-checking',
+        mode === 'local' && hasError && 'is-error',
+      )}
+      aria-hidden="true"
+    >
+      <span className="yuri-setup-beacon-halo" />
+      {mode === 'local' && !hasError && <span className="yuri-setup-beacon-sonar" />}
+      <svg className="yuri-setup-beacon-ring" viewBox="0 0 88 88" fill="none">
+        <defs>
+          <linearGradient id={arcGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop
+              offset="0%"
+              stopColor={mode === 'remote' ? '#818cf8' : hasError ? '#fb7185' : '#38bdf8'}
+              stopOpacity="0.9"
+            />
+            <stop offset="55%" stopColor="#818cf8" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="#7dd3fc" stopOpacity="0.58" />
+          </linearGradient>
+        </defs>
+        <circle cx="44" cy="44" r="39" className="yuri-setup-beacon-dash" strokeDasharray="3 6" />
+        <circle
+          cx="44"
+          cy="44"
+          r="33"
+          stroke={`url(#${arcGradId})`}
+          strokeWidth="1.25"
+          strokeLinecap="round"
+          strokeDasharray="58 34 16 100"
+          className="yuri-setup-beacon-arc"
+        />
+      </svg>
+      <span className="yuri-setup-beacon-core">
+        {mode === 'remote' ? (
+          <Icon name="server" className="size-5" />
+        ) : (
+          <YuriLogo width={28} height={28} />
+        )}
+        <i className="yuri-setup-beacon-led" />
+      </span>
+    </div>
+  );
+}
+
+export function ChooserScreen({ onCliAvailable, onStartupConnect }: ChooserScreenProps) {
   const { t } = useI18n();
   const [copied, setCopied] = React.useState(false);
   const [isDesktopApp, setIsDesktopApp] = React.useState(false);
@@ -122,7 +215,7 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
     if (availabilityAnnouncedRef.current) return;
     availabilityAnnouncedRef.current = true;
     try {
-      if (isDesktopApp) {
+      if (isDesktopApp && !onStartupConnect) {
         await persistFirstChoice('local');
       }
       await onCliAvailable?.();
@@ -130,7 +223,7 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
       availabilityAnnouncedRef.current = false;
       throw error;
     }
-  }, [isDesktopApp, onCliAvailable, persistFirstChoice]);
+  }, [isDesktopApp, onCliAvailable, onStartupConnect, persistFirstChoice]);
 
   // Background polling: while the local tab is visible, periodically check
   // whether the OpenCode CLI is reachable. As soon as it is, transition
@@ -164,13 +257,13 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
       }
     };
 
-    timer = setTimeout(tick, POLL_INTERVAL_MS);
+    timer = setTimeout(tick, onStartupConnect ? 0 : POLL_INTERVAL_MS);
 
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activeTab, announceAvailable]);
+  }, [activeTab, announceAvailable, onStartupConnect]);
 
   const handleManualCheck = React.useCallback(async () => {
     setIsManualChecking(true);
@@ -211,7 +304,7 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
     try {
       await updateDesktopSettings({ opencodeBinary: opencodeBinary.trim() });
       if (isDesktopApp) {
-        await persistFirstChoice('local');
+        if (!onStartupConnect) await persistFirstChoice('local');
         await restartDesktopApp();
         return;
       }
@@ -219,7 +312,7 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
     } finally {
       setTimeout(() => setIsApplyingPath(false), 1000);
     }
-  }, [isDesktopApp, opencodeBinary, persistFirstChoice]);
+  }, [isDesktopApp, onStartupConnect, opencodeBinary, persistFirstChoice]);
 
   const handleCopy = React.useCallback(async () => {
     const result = await copyTextToClipboard(INSTALL_COMMAND);
@@ -240,6 +333,245 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
         : '/Users/you/.bun/bin/opencode';
 
   const showLocal = !isDesktopApp || activeTab === 'local';
+  const isTourSetup = Boolean(onStartupConnect);
+
+  if (isTourSetup) {
+    return (
+      <div
+        className="yuri-setup-shell app-region-drag"
+        data-setup-mode={showLocal ? 'local' : 'remote'}
+        onMouseDown={handleDragStart}
+      >
+        <div className="yuri-setup-scroll">
+          <div className="yuri-setup-stage">
+            <div className="yuri-setup-stage-inner">
+              <header className="yuri-setup-hero yuri-tour-rise" style={{ '--d': '0ms' } as React.CSSProperties}>
+                <SetupStageBeacon
+                  mode={showLocal ? 'local' : 'remote'}
+                  checking={isManualChecking}
+                  hasError={Boolean(checkError)}
+                />
+                <div className="yuri-setup-hero-copy">
+                  <h1 className="yuri-setup-title">
+                    {t(showLocal ? 'onboarding.localSetup.title' : 'onboarding.remoteConnection.title')}
+                  </h1>
+                  <p className="yuri-setup-subtitle">
+                    {t(showLocal ? 'onboarding.chooser.description' : 'onboarding.remoteConnection.description')}
+                  </p>
+                </div>
+              </header>
+
+              {isDesktopApp && (
+                <div
+                  className="app-region-no-drag yuri-setup-mode-nav yuri-tour-rise"
+                  style={{ '--d': '40ms' } as React.CSSProperties}
+                  role="group"
+                  aria-label={t('onboarding.chooser.description')}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={activeTab === 'local'}
+                    className={cn('yuri-setup-mode-btn', activeTab === 'local' && 'is-active')}
+                    onClick={() => setActiveTab('local')}
+                  >
+                    <Icon name="terminal" className="size-3.5 shrink-0" />
+                    <span>{t('onboarding.chooser.tabs.localInstall')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={activeTab === 'remote'}
+                    className={cn('yuri-setup-mode-btn', activeTab === 'remote' && 'is-active')}
+                    onClick={() => setActiveTab('remote')}
+                  >
+                    <Icon name="server" className="size-3.5 shrink-0" />
+                    <span>{t('onboarding.chooser.tabs.connectRemote')}</span>
+                  </button>
+                </div>
+              )}
+
+              {isDesktopApp && activeTab === 'remote' ? (
+                <div className="app-region-no-drag yuri-setup-body yuri-tour-rise" style={{ '--d': '70ms' } as React.CSSProperties}>
+                  <RemoteConnectionForm
+                    onBack={() => setActiveTab('local')}
+                    showBackButton={false}
+                    onSwitchToLocal={() => setActiveTab('local')}
+                    onStartupConnect={onStartupConnect}
+                    tourPresentation
+                  />
+                </div>
+              ) : null}
+
+              {showLocal && (
+                <div className="yuri-setup-body yuri-tour-rise" style={{ '--d': '70ms' } as React.CSSProperties}>
+                  <section className={cn('yuri-setup-card', checkError && 'is-error')}>
+                    <span className="yuri-tour-light-thread is-setup" aria-hidden="true" />
+
+                    <div
+                      className={cn('yuri-setup-status', checkError && 'is-error')}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <span className="yuri-setup-status-indicator" aria-hidden="true">
+                        {isManualChecking ? (
+                          <Icon name="loader-4" className="size-3.5 motion-safe:animate-spin" />
+                        ) : (
+                          <span className="yuri-setup-pulse">
+                            <span className="yuri-setup-pulse-core" />
+                            <span className="yuri-setup-pulse-ring" />
+                          </span>
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="yuri-setup-status-title">
+                          {t('onboarding.localSetup.status.watching')}
+                        </div>
+                        <div className="yuri-setup-status-sub">
+                          {t('onboarding.localSetup.status.autoContinue')}
+                        </div>
+                      </div>
+                    </div>
+
+                    {platform === 'windows' && (
+                      <div className="yuri-setup-wsl-box">
+                        <div className="yuri-setup-wsl-title">{t('onboarding.localSetup.windows.title')}</div>
+                        <ol className="yuri-setup-wsl-list">
+                          <li>{t('onboarding.localSetup.windows.stepRunInstallInWsl')}</li>
+                          <li>{t('onboarding.localSetup.windows.stepSetBinaryPath')}</li>
+                        </ol>
+                      </div>
+                    )}
+
+                    <div className="yuri-setup-install-block">
+                      <p className="yuri-setup-intro">
+                        {t('onboarding.localSetup.intro')}
+                      </p>
+
+                      <div className={cn('app-region-no-drag yuri-setup-terminal', copied && 'is-copied')}>
+                        {copied ? (
+                          <div className="yuri-setup-copied" role="status">
+                            <Icon name="check" className="size-4 shrink-0" />
+                            <span>{t('onboarding.common.status.copiedToClipboard')}</span>
+                          </div>
+                        ) : (
+                          <BashCommand
+                            onCopy={handleCopy}
+                            copyTitle={t('onboarding.common.copyToClipboard')}
+                            tourMode
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {checkError && (
+                      <p role="alert" className="yuri-setup-feedback is-error">
+                        <span>{checkError}</span>
+                      </p>
+                    )}
+
+                    <div className="app-region-no-drag yuri-setup-card-foot">
+                      <a
+                        href={docsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="yuri-tour-ext-link"
+                      >
+                        {platform === 'windows' ? t('onboarding.localSetup.docs.windows') : t('onboarding.localSetup.docs.default')}
+                        <Icon name="external-link" className="size-3" />
+                      </a>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleManualCheck}
+                        disabled={isManualChecking}
+                        aria-busy={isManualChecking}
+                        className="yuri-tour-cta-primary yuri-setup-check-btn"
+                      >
+                        <Icon
+                          name="refresh"
+                          className={cn('size-3.5', isManualChecking && 'motion-safe:animate-spin')}
+                        />
+                        {isManualChecking ? t('onboarding.localSetup.actions.checking') : t('onboarding.localSetup.actions.checkNow')}
+                      </Button>
+                    </div>
+                  </section>
+
+                  <div className="yuri-setup-disclosures">
+                    <details
+                      className="app-region-no-drag group yuri-setup-disclosure"
+                      open={advancedOpen}
+                      onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
+                    >
+                      <summary className="yuri-setup-disclosure-summary">
+                        <span>{t('onboarding.localSetup.advanced.title')}</span>
+                        <Icon name="arrow-down-s" className="yuri-setup-disclosure-chevron size-4" />
+                      </summary>
+                      <div className="yuri-setup-disclosure-body">
+                        <div className="yuri-setup-path-row">
+                          <Input
+                            value={opencodeBinary}
+                            onChange={(e) => setOpencodeBinary(e.target.value)}
+                            placeholder={binaryPlaceholder}
+                            disabled={isApplyingPath}
+                            className="yuri-setup-input flex-1 font-mono text-xs"
+                          />
+                          <div className="yuri-setup-path-actions">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={handleBrowse}
+                              disabled={isApplyingPath || !isDesktopApp}
+                              className="yuri-tour-cta-secondary yuri-setup-inline-btn"
+                            >
+                              {t('onboarding.localSetup.actions.browse')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={handleApplyPath}
+                              disabled={isApplyingPath || !opencodeBinary.trim()}
+                              className="yuri-tour-cta-primary yuri-setup-inline-btn"
+                            >
+                              {t('onboarding.localSetup.actions.apply')}
+                            </Button>
+                          </div>
+                        </div>
+                        <p className="yuri-setup-helper">
+                          {t('onboarding.localSetup.helper.saveAndReload')}
+                        </p>
+                      </div>
+                    </details>
+
+                    <details
+                      className="app-region-no-drag group yuri-setup-disclosure"
+                      open={troubleOpen}
+                      onToggle={(e) => setTroubleOpen((e.currentTarget as HTMLDetailsElement).open)}
+                    >
+                      <summary className="yuri-setup-disclosure-summary">
+                        <span>{t('onboarding.localSetup.troubleshoot.title')}</span>
+                        <Icon name="arrow-down-s" className="yuri-setup-disclosure-chevron size-4" />
+                      </summary>
+                      <ul className="yuri-setup-disclosure-body yuri-setup-hint-list">
+                        {platform === 'windows' ? (
+                          <li>{t('onboarding.localSetup.windows.hintDetectionFailed')}</li>
+                        ) : (
+                          <>
+                            <li>{t('onboarding.localSetup.hint.ensurePath')}</li>
+                            <li>{t('onboarding.localSetup.hint.setEnv')}</li>
+                            <li>{t('onboarding.localSetup.hint.missingRuntime')}</li>
+                          </>
+                        )}
+                      </ul>
+                    </details>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -249,7 +581,7 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
       <div className="w-full max-w-md space-y-7">
         <header className="text-center space-y-1.5">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('onboarding.chooser.title')}
+            {t(onStartupConnect ? 'onboarding.localSetup.title' : 'onboarding.chooser.title')}
           </h1>
           <p className="text-sm text-muted-foreground">
             {t('onboarding.chooser.description')}
@@ -291,6 +623,7 @@ export function ChooserScreen({ onCliAvailable }: ChooserScreenProps) {
               onBack={() => setActiveTab('local')}
               showBackButton={false}
               onSwitchToLocal={() => setActiveTab('local')}
+              onStartupConnect={onStartupConnect}
             />
           </div>
         ) : null}

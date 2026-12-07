@@ -32,6 +32,7 @@ import {
   run,
   runtimeLifecycle,
 } from './state';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import { DesktopChat } from './desktop-chat';
 import {
   DesktopGuiPluginCatalogProbe,
@@ -1121,6 +1122,7 @@ function YuriDesktopShell() {
             open={() => desktopState.addConnectionDialogOpen()}
             onClose={() => desktopState.addConnectionDialogOpen.set(false)}
           />
+          <NativeConfirmDialogHost />
         </View>
       </If>
     </View>

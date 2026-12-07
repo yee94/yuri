@@ -235,6 +235,65 @@ describe('production session attachment citations', () => {
   });
 });
 
+describe('native assistant read receipts', () => {
+  it('confirms a loaded reply only while viewing the latest messages and deduplicates stale snapshots', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const position = (ordinal: number, messageID: string, generation = 1) => ({ generation, ordinal, messageID });
+    const read = position(3, 'loaded-reply');
+    let unread = position(5, 'not-loaded');
+    const normal = handle;
+    const row = (ordinal: number, messageID: string, content: string, status = 'complete') => ({
+      ordinal, messageID, assistantID: 'bot', role: 'assistant', status, parts: [{ type: 'text', text: content }],
+    });
+    let generation = 1, viewingLatest = false, nextReply = false, writeFailed = false;
+    handle = (path, method, body) => {
+      if (path.endsWith('/contact/read')) {
+        if (writeFailed) throw new Error('Host unavailable');
+        return { assistantID: 'bot', changed: true, unreadCount: 1, readWatermark: body, readTip: unread, revision: 6 };
+      }
+      if (path.endsWith('/assistants/snapshot')) return { revision: 5, assistants: [{ id: 'bot', unreadCount: 2, readWatermark: position(2, 'prior'), readTip: unread }] };
+      if (path.includes('/contact/messages')) return { generation, revision: 5, complete: true,
+        messages: [row(3, 'loaded-reply', 'Hello'), row(4, 'streaming', 'In progress', 'streaming'), row(5, 'settle', 'oc.settle.done'),
+          ...(nextReply ? [row(6, 'next-reply', 'Next')] : [])] };
+      return normal(path, method, body);
+    };
+    const chat = state.createChat({ kind: 'assistant', id: 'bot', title: 'Bot', directory: '' },
+      { canMarkAssistantRead: () => viewingLatest });
+    const receipts = () => requests().filter(input => input.path.endsWith('/contact/read'));
+    await flush();
+    expect(chat.messages().some(message => message.id === 'loaded-reply')).toBe(true);
+    expect(receipts()).toEqual([]);
+
+    viewingLatest = true;
+    generation = 2;
+    await chat.load(); await flush();
+    expect(receipts()).toEqual([]);
+    generation = 1;
+    const reopened = state.createChat({ kind: 'assistant', id: 'bot', title: 'Bot', directory: '' },
+      { canMarkAssistantRead: () => viewingLatest });
+    await flush();
+    expect(receipts()).toEqual([expect.objectContaining({
+      method: 'POST', path: '/api/yuri/assistants/bot/contact/read', body: read, expectedHost: fixtureScope,
+    })]);
+    for (let index = 0; index < 50; index++) await reopened.load();
+    expect(receipts()).toHaveLength(1);
+
+    nextReply = true; unread = position(6, 'next-reply');
+    harness.lifecycle = 'inactive';
+    await reopened.load(); await flush();
+    expect(receipts()).toHaveLength(1);
+    harness.lifecycle = 'active'; writeFailed = true;
+    await reopened.load(); await flush();
+    expect(receipts().map(input => input.body)).toEqual([read, unread]);
+    writeFailed = false;
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(receipts()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await reopened.load(); await flush();
+    expect(receipts().map(input => input.body)).toEqual([read, unread, unread]);
+  });
+});
+
 describe('production contact attachment pipeline', () => {
   const botTarget = { kind: 'assistant' as const, id: 'bot', title: 'Bot', directory: '' };
   const descriptor = (mime: string, filename: string) => ({ type: 'file' as const, attachmentID: `att_${filename.replace(/\W/g, '_')}`, sha256: 'a'.repeat(64), size: 12, mime, filename, generation: 1 });
@@ -614,16 +673,20 @@ describe('native chat authority and lifecycle', () => {
     handle = (path, method, body) => path.includes('/prompt?') ? { id: (body as Record<string, unknown>).id, sessionID: 's', type: 'user' } : normal(path, method, body);
     const prompts = () => requests().filter(input => input.method === 'POST' && input.path.includes('/prompt?'));
     chat.draft.set('Use the selected model');
-    const sending = chat.send(); await flush();
+    const onPromptPreview = vi.fn();
+    const sending = chat.send({ onPromptPreview }); await flush();
     if (outcome === 'queued') {
       expect(prompts()).toEqual([expect.objectContaining({ body: expect.objectContaining({ delivery: 'queue' }) })]);
     } else {
+      // The send button shows loading; the message has not been staged yet.
       expect(chat.sending()).toBe(true);
+      expect(onPromptPreview).not.toHaveBeenCalled();
       expect(prompts()).toHaveLength(0);
     }
     modelWrite.resolve(outcome === 'confirmed');
     expect(await sending).toBe(outcome !== 'rejected');
     expect(prompts()).toHaveLength(outcome === 'rejected' ? 0 : 1);
+    if (outcome !== 'queued') expect(onPromptPreview).toHaveBeenCalledTimes(outcome === 'confirmed' ? 1 : 0);
     if (outcome === 'rejected') {
       expect(chat.draft()).toBe('Use the selected model');
       expect(chat.pendingSend()).toBeNull();
@@ -1179,6 +1242,56 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.messages().find(message => message.id === 'new')?.text).toBe('final');
     expect(chat.busy()).toBe(false);
   });
+  it('heals nameless mid-lifecycle tool events from in-flight GET and schedules recovery when no GET is in flight', async () => {
+    const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();
+    emit('server.connected', {}); await vi.advanceTimersByTimeAsync(120);
+    // Case 1: mid-turn tool.success (no name in OpenCode v2 schema) arrives while GET /message is in flight.
+    const late = deferred<unknown>(), normal = handle;
+    handle = (path, method, body) => path.includes('/message?') ? late.promise : normal(path, method, body);
+    const read = chat.load();
+    emit('session.tool.success', { sessionID: 's', assistantMessageID: 'step-a', id: 'call-16', content: [{ type: 'text', text: 'LIVE OUTPUT' }] });
+    emit('session.tool.input.started', { sessionID: 's', assistantMessageID: 'step-a', id: 'call-17', name: 'bash' });
+    emit('session.tool.called', { sessionID: 's', assistantMessageID: 'step-a', id: 'call-17', input: { command: 'sleep 10' } });
+    late.resolve({
+      data: [{
+        id: 'step-a', type: 'assistant', modelID: 'claude', providerID: 'anthropic',
+        content: [
+          { type: 'text', text: 'Inspecting.' },
+          { type: 'tool', id: 'call-15', name: 'grep', state: { status: 'completed', input: { pattern: 'foo' }, output: 'hit' } },
+          { type: 'tool', id: 'call-16', name: 'read', time: { ran: 50 }, state: { status: 'running', input: { filePath: 'src/a.ts' } } },
+        ],
+      }],
+    });
+    await read;
+    const healed = chat.messages().find(message => message.id === 'step-a')!;
+    expect(healed.modelID).toBe('claude');
+    expect(healed.content?.map(part => part.type === 'tool' ? `${part.id}:${part.name}:${(part.state as { status?: string }).status}` : part.type))
+      .toEqual(['text', 'call-15:grep:completed', 'call-16:read:completed', 'call-17:bash:running']);
+    expect(healed.tools.find(tool => tool.id === 'call-16')?.state).toMatchObject({
+      status: 'completed',
+      input: { filePath: 'src/a.ts' },
+      output: 'LIVE OUTPUT',
+      time: { start: 50 },
+    });
+
+    // Case 2: mid-lifecycle nameless tool event arrives with no GET in flight -> recovers real name via targeted messages read.
+    harness.call.mockClear();
+    handle = (path, method, body) => path.includes('/message?')
+      ? {
+          data: [
+            { id: 'step-a', type: 'assistant', content: healed.content },
+            { id: 'step-b', type: 'assistant', content: [{ type: 'tool', id: 'call-18', name: 'grep', state: { status: 'running', input: { pattern: 'bar' } } }] },
+          ],
+        }
+      : normal(path, method, body);
+    emit('session.tool.called', { sessionID: 's', assistantMessageID: 'step-b', id: 'call-18', input: { pattern: 'bar' } });
+    emit('session.tool.progress', { sessionID: 's', assistantMessageID: 'step-b', id: 'call-18', metadata: { count: 2 } });
+    await vi.advanceTimersByTimeAsync(120);
+    const messageReads = requests().filter(request => request.path.includes('/message?'));
+    expect(messageReads).toHaveLength(1);
+    const recovered = chat.messages().find(message => message.id === 'step-b')!;
+    expect(recovered.tools[0]).toMatchObject({ id: 'call-18', name: 'grep', state: { status: 'running', input: { pattern: 'bar' }, metadata: { count: 2 } } });
+  });
   it('keeps global disconnect offline through old HTTP completions and only recovers after a successful reconnect snapshot', async () => {
     const state = await import('./state'); await state.loadConnections();
     const normal = handle;
@@ -1428,7 +1541,7 @@ describe('native chat authority and lifecycle', () => {
     const question = { id: 'frm_q', sessionID: 's', metadata: { kind: 'question' }, fields: [{ key: 'pick', type: 'string', options: [{ label: 'iOS', value: 'ios' }] }, { key: 'areas', type: 'multiselect', options: [{ label: 'UI', value: 'ui' }] }] };
     handle = (path, method, body) => {
       if (method === 'POST') { if (path.includes('/reply?')) replied = true; return null; }
-      if (path.includes('/form/frm_q?')) return question;
+      if (path.includes('/form/frm_q?')) return { data: question };
       if (path.includes('/form?')) return replied ? [] : [question];
       return normal(path, method, body);
     };
@@ -1581,6 +1694,34 @@ describe('native chat authority and lifecycle', () => {
     expect(post.body.text).toContain(`[/host/${selected[0]!.name}]`);
     expect(chat.attachments()).toEqual([]);
     expect(harness.call.mock.calls.filter(([name]) => name === 'runtime.discardStagedAttachment').map(([, input]) => input.uri)).toEqual(files.map(file => file.uri));
+  });
+  it('previews a staged attachment prompt before its upload and returns a failed one to the composer on edit', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const chat = state.createChat(target);
+    await chat.draftReady;
+    const file = { uri: 'local-attachment:00000000-0000-4000-8000-000000000004', name: 'shot.png', mime: 'image/png' };
+    expect(chat.captureAttachment({ scope: fixtureScope, current: () => true }).adopt(file)).toBe(true);
+    chat.setDraftText(`look ${chat.draft()}`.trimEnd());
+    const document = chat.referenceDocument();
+    const bridge = harness.call.getMockImplementation()!;
+    const order: string[] = [];
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') { order.push('upload'); throw new Error('offline'); }
+      return bridge(name, input);
+    });
+    const previews: Array<{ id: string; text: string; files: Array<{ uri: string; name?: string }> }> = [];
+    expect(await chat.send({ onPromptPreview: input => { order.push('preview'); previews.push(input); } })).toBe(false);
+    expect(order).toEqual(['preview', 'upload']);
+    expect(previews[0]?.files).toEqual([{ uri: file.uri, name: file.name }]);
+    expect(chat.pendingSend()).toMatchObject({ id: previews[0]?.id, uncertain: false });
+    expect(chat.pendingPreview()).toMatchObject({ id: previews[0]?.id, files: [{ uri: file.uri, name: file.name }] });
+    chat.setDraftText('typed after the failure');
+    expect(await chat.editPendingSend()).toBe(true);
+    expect(chat.pendingSend()).toBeNull();
+    expect(chat.draft()).toBe(`${document.text}\ntyped after the failure`);
+    expect(chat.attachments()).toEqual([expect.objectContaining({ uri: file.uri, name: file.name })]);
+    expect(harness.call.mock.calls.some(([name]) => name === 'runtime.discardStagedAttachment')).toBe(false);
   });
   it('sends a staged remote attachment through the same captured target as its prompt', async () => {
     const state = await import('./state');

@@ -1,6 +1,7 @@
 import type { Theme } from '../ui/src/types/theme';
 import { getDefaultTheme, getThemeById } from '../ui/src/lib/theme/themes';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
+import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import { UI_FONT_OPTIONS, CODE_FONT_OPTIONS, DEFAULT_UI_FONT, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { MOBILE_SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey } from '../ui/src/lib/typography';
 import { agentAvatarThemeTokens } from '../ui/src/lib/agentAvatarPalette';
@@ -11,193 +12,148 @@ import type { NativeMessageStreamTransport } from './runtime';
 import { editorWeekPreference, type EditorWeekPreference } from './features-calendar';
 import { nativePadding } from './native-density';
 import type { NativeFontState } from './native-font-projection';
+import { settingsObject } from './settings-protocol';
+
 // Structurally matches Web TimeFormatPreference without pulling its React/store type-check graph into NSH.
 export type NativeTimeFormatPreference = 'auto' | '12h' | '24h';
-
 export type NativeAppearanceMode = 'light' | 'dark' | 'system';
 export type NativeAppearance = {
-  mode: NativeAppearanceMode;
-  themeIDs: { light: string; dark: string };
+  mode: NativeAppearanceMode; themeIDs: { light: string; dark: string };
   cssVars: { light: Record<string, string>; dark: Record<string, string> };
   agentAvatarTokens: { light: Readonly<Record<string, string>>; dark: Readonly<Record<string, string>> };
   toolTokens: { light: ReturnType<typeof nativeToolThemeTokens>; dark: ReturnType<typeof nativeToolThemeTokens> };
   contextUsageTokens: { light: ContextUsagePalette; dark: ContextUsagePalette };
-  fonts: { ui: string; mono: string; assistantLight: string; assistantDark: string };
-  fontSize: number;
-  padding?: number;
+  fonts: { ui: string; mono: string; assistantLight: string; assistantDark: string }; fontSize: number; padding?: number;
   /** Device-local projection, never read from or written to Host settings. */
   codeFontSize?: number | null;
-  terminalFontSize: number;
-  timeFormatPreference: NativeTimeFormatPreference | null;
-  collapsibleUserMessages: boolean | null;
-  chatRenderMode: 'sorted' | 'live';
-  activityRenderMode: 'collapsed' | 'summary';
-  showReasoningTraces: boolean;
-  sessionGoalEnabled: boolean | null;
-  showAssistantTps: boolean | null;
-  showTurnChangedFiles: boolean | null;
-  collapsibleThinkingBlocks: boolean | null;
-  followUpBehavior: FollowUpBehavior | null;
-  diffLayoutPreference: NativeDiffLayoutPreference | null;
-  messageStreamTransport: NativeMessageStreamTransport | null;
-  weekStartPreference: EditorWeekPreference;
+  terminalFontSize: number; timeFormatPreference: NativeTimeFormatPreference | null;
+  collapsibleUserMessages: boolean | null; chatRenderMode: 'sorted' | 'live'; activityRenderMode: 'collapsed' | 'summary';
+  sessionGoalEnabled: boolean | null; showAssistantTps: boolean | null; showTurnChangedFiles: boolean | null;
+  collapsibleThinkingBlocks: boolean | null; followUpBehavior: FollowUpBehavior | null;
+  diffLayoutPreference: NativeDiffLayoutPreference | null; messageStreamTransport: NativeMessageStreamTransport | null; weekStartPreference: EditorWeekPreference;
   /** Read-only Web projection from this same canonical snapshot. Never sent in
    * appearance.apply; UIKit's semantic palette is not a complete Web theme. */
   webTheme?: { light: Theme; dark: Theme; uiStack: string; monoStack: string };
 };
-export type AppliedNativeAppearance = NativeAppearance & NativeFontState & {
-  uiFontFamily: string; monoFontFamily: string; assistantFontFamilies: { light: string; dark: string }; unsupportedFonts: string[];
-  systemColorScheme?: 'light' | 'dark';
-  sourceHost?: Readonly<AppearanceScope>;
-};
+export type AppliedNativeAppearance = NativeAppearance & NativeFontState & { uiFontFamily: string; monoFontFamily: string; assistantFontFamilies: { light: string; dark: string }; unsupportedFonts: string[]; systemColorScheme?: 'light' | 'dark'; sourceHost?: Readonly<AppearanceScope> };
 export type AppearanceScope = { hostID: string; generation: number; url: string };
-const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-const nonempty = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined;
-const enabledPreference = (value: unknown): boolean | null => value === undefined ? true : typeof value === 'boolean' ? value : null;
+
+const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+const nonempty = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
+const enabledPreference = (v: unknown): boolean | null => v === undefined ? true : typeof v === 'boolean' ? v : null;
+const isHex = (c: string) => c.trim() === c && /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(c);
+const boundedNum = (v: unknown, def: number, min: number, max: number, err: string): number => {
+  const n = v === undefined ? def : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max) throw new Error(err);
+  return n;
+};
 
 export function nativeAppearanceModeFromSettings(value: unknown): NativeAppearanceMode {
-  const settings = object(value);
-  if (settings.useSystemTheme === true) return 'system';
-  if (settings.themeVariant === 'light' || settings.themeVariant === 'dark') return settings.themeVariant;
-  return getThemeById(nonempty(settings.themeId) ?? '')?.metadata.variant ?? 'system';
+  const s = object(value);
+  return s.useSystemTheme === true ? 'system' : s.themeVariant === 'light' || s.themeVariant === 'dark' ? s.themeVariant : getThemeById(nonempty(s.themeId) ?? '')?.metadata.variant ?? 'system';
 }
 
 /** Same explicit preference fields written by Web ThemeSystemProvider; never PUT an entire settings snapshot. */
 export function nativeAppearanceModePatch(appearance: NativeAppearance, mode: NativeAppearanceMode, systemVariant: 'light' | 'dark') {
   const variant = mode === 'system' ? systemVariant : mode;
-  return {
-    useSystemTheme: mode === 'system', themeVariant: variant, themeId: appearance.themeIDs[variant],
-    lightThemeId: appearance.themeIDs.light, darkThemeId: appearance.themeIDs.dark,
-  };
+  return { useSystemTheme: mode === 'system', themeVariant: variant, themeId: appearance.themeIDs[variant], lightThemeId: appearance.themeIDs.light, darkThemeId: appearance.themeIDs.dark };
 }
 
 /** Same semantic sources as CSSVariableGenerator, with NSH's existing neutral-action tokens. */
 export function nativeThemeTokens(theme: Theme): Record<string, string> {
-  const { surface, interactive, status, chat } = theme.colors;
+  const { surface: s, interactive: i, status: st, chat: c } = theme.colors;
   const tokens = {
-    background: surface.background, foreground: surface.foreground,
-    card: surface.elevated, 'card-foreground': surface.elevatedForeground,
-    primary: surface.foreground, 'primary-foreground': surface.background,
-    secondary: surface.muted, 'secondary-foreground': surface.foreground,
-    muted: surface.muted, 'muted-foreground': surface.mutedForeground,
-    accent: interactive.selection, 'accent-foreground': interactive.selectionForeground,
-    border: interactive.border, input: interactive.border, ring: interactive.focusRing,
-    destructive: status.error, success: status.success,
-    'chat-user': chat?.userMessageBackground || surface.elevated,
-    'chat-user-foreground': chat?.userMessage || surface.foreground,
-    'chat-assistant': chat?.assistantMessageBackground || surface.background,
-    'chat-assistant-foreground': chat?.assistantMessage || surface.foreground,
+    background: s.background, foreground: s.foreground, card: s.elevated, 'card-foreground': s.elevatedForeground,
+    primary: s.foreground, 'primary-foreground': s.background, secondary: s.muted, 'secondary-foreground': s.foreground,
+    muted: s.muted, 'muted-foreground': s.mutedForeground, accent: i.selection, 'accent-foreground': i.selectionForeground,
+    border: i.border, input: i.border, ring: i.focusRing, destructive: st.error, success: st.success,
+    'chat-user': c?.userMessageBackground || s.elevated, 'chat-user-foreground': c?.userMessage || s.foreground,
+    'chat-assistant': c?.assistantMessageBackground || s.background, 'chat-assistant-foreground': c?.assistantMessage || s.foreground,
   };
-  for (const color of Object.values(tokens)) {
-    if (color.trim() !== color || !/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) throw new Error('Native appearance requires hexadecimal semantic colors');
-  }
+  if (Object.values(tokens).some(v => !isHex(v))) throw new Error('Native appearance requires hexadecimal semantic colors');
   return tokens;
 }
 
 /** Resolves the transcript's tool palette from the selected theme colors. */
 export function nativeToolThemeTokens(theme: Theme) {
-  const { surface, tools, status, interactive } = theme.colors;
-  function rgba(color: string) {
-    if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) throw new Error('Native tool appearance requires hexadecimal semantic colors');
-    const value = color.slice(1), hex = value.length <= 4 ? [...value].map(char => char + char).join('') : value;
-    return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).concat(hex.length === 8 ? parseInt(hex.slice(6), 16) / 255 : 1);
-  }
-  const hex = (values: number[]) => '#' + values.map(value => Math.round(value).toString(16).padStart(2, '0')).join('');
-  const title = rgba(tools?.title || surface.foreground), muted = rgba(surface.mutedForeground), alpha = (title[3] + muted[3]) / 2;
-  const mixed = hex([0, 1, 2].map(index => alpha ? (title[index] * title[3] + muted[index] * muted[3]) / (2 * alpha) : 0).concat(alpha * 255));
-  const icon = tools?.icon || surface.mutedForeground;
-  const description = tools?.description || hex(muted.slice(0, 3).concat(0.6 * 255));
+  const { surface: s, tools, status, interactive } = theme.colors;
+  const rgba = (c: string) => {
+    if (!isHex(c)) throw new Error('Native tool appearance requires hexadecimal semantic colors');
+    const v = c.slice(1), h = v.length <= 4 ? [...v].map(x => x + x).join('') : v;
+    return [0, 2, 4].map(o => parseInt(h.slice(o, o + 2), 16)).concat(h.length === 8 ? parseInt(h.slice(6), 16) / 255 : 1);
+  };
+  const hex = (vals: number[]) => '#' + vals.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  const title = rgba(tools?.title || s.foreground), muted = rgba(s.mutedForeground), alpha = (title[3] + muted[3]) / 2;
+  const mixed = hex([0, 1, 2].map(i => alpha ? (title[i] * title[3] + muted[i] * muted[3]) / (2 * alpha) : 0).concat(alpha * 255));
+  const icon = tools?.icon || s.mutedForeground, description = tools?.description || hex(muted.slice(0, 3).concat(0.6 * 255));
   // cssGenerator `--tools-border`, then Web's `opacity-40` on the indent rail (a bar cannot take opacity here: it is a container's border).
   const border = tools?.border || hex(rgba(interactive.border).slice(0, 3).concat(0.3 * 255)), [r, g, b, a] = rgba(border);
-  const rail = hex([r, g, b, a * 255 * 0.4]);
   rgba(icon); rgba(description);
-  return { icon, title: mixed, description, error: status.error, border, rail, mutedForeground: surface.mutedForeground };
+  return { icon, title: mixed, description, error: status.error, border, rail: hex([r, g, b, a * 255 * 0.4]), mutedForeground: s.mutedForeground };
 }
 
 /** Only a successful Host snapshot may choose defaults; missing themes remain a failure. */
 export async function appearanceFromSettings(value: unknown, loadCustom: () => Promise<unknown>): Promise<NativeAppearance> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Host appearance settings');
-  const settings = object(value);
-  const legacyID = nonempty(settings.themeId);
+  const s = object(value), legacyID = nonempty(s.themeId);
   let custom: Theme[] | undefined;
-  async function lookup(id: string) {
-    const builtIn = getThemeById(id);
-    if (builtIn) return builtIn;
+  const lookup = async (id: string) => {
+    const builtIn = getThemeById(id); if (builtIn) return builtIn;
     if (!custom) {
       const payload = object(await loadCustom());
       if (!Array.isArray(payload.themes) || payload.themes.length > 256) throw new Error('Invalid Host theme catalog');
       custom = payload.themes.filter(isValidTheme);
     }
-    return custom.find(item => item.metadata.id === id);
-  }
-  const legacyTheme = legacyID && settings.themeVariant === undefined ? await lookup(legacyID) : legacyID ? getThemeById(legacyID) : undefined;
-  if (legacyID && settings.themeVariant === undefined && !legacyTheme) throw new Error('Host selected theme is unavailable in native appearance');
-  const variant = settings.themeVariant === 'light' || settings.themeVariant === 'dark' ? settings.themeVariant : legacyTheme?.metadata.variant;
-  const mode: NativeAppearanceMode = settings.useSystemTheme === true ? 'system' : variant ?? 'system';
-  const ids = {
-    light: nonempty(settings.lightThemeId) || (variant === 'light' ? legacyID : undefined) || getDefaultTheme(false).metadata.id,
-    dark: nonempty(settings.darkThemeId) || (variant === 'dark' ? legacyID : undefined) || getDefaultTheme(true).metadata.id,
+    return custom.find(t => t.metadata.id === id);
   };
-  async function resolve(id: string, expected: 'light' | 'dark') {
-    const theme = await lookup(id);
-    if (!theme || theme.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
-    const agentTokens = agentAvatarThemeTokens(theme.colors);
-    if (Object.values(agentTokens).some(color => color.trim() !== color || !/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color))) throw new Error('Native Agent appearance requires hexadecimal semantic colors');
+  const legacyTheme = legacyID && s.themeVariant === undefined ? await lookup(legacyID) : legacyID ? getThemeById(legacyID) : undefined;
+  if (legacyID && s.themeVariant === undefined && !legacyTheme) throw new Error('Host selected theme is unavailable in native appearance');
+  const variant = s.themeVariant === 'light' || s.themeVariant === 'dark' ? s.themeVariant : legacyTheme?.metadata.variant;
+  const mode: NativeAppearanceMode = s.useSystemTheme === true ? 'system' : variant ?? 'system';
+  const ids = { light: nonempty(s.lightThemeId) || (variant === 'light' ? legacyID : undefined) || getDefaultTheme(false).metadata.id, dark: nonempty(s.darkThemeId) || (variant === 'dark' ? legacyID : undefined) || getDefaultTheme(true).metadata.id };
+  const resolve = async (id: string, expected: 'light' | 'dark') => {
+    const resolved = await lookup(id);
+    if (!resolved || resolved.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
+    // Same primary-text brightness floor as Web's ThemeSystemContext/CSS generator.
+    const theme = withBaseTextFloor(resolved), agentTokens = agentAvatarThemeTokens(theme.colors);
+    if (Object.values(agentTokens).some(c => !isHex(c))) throw new Error('Native Agent appearance requires hexadecimal semantic colors');
     return { tokens: nativeThemeTokens(theme), agentTokens, toolTokens: nativeToolThemeTokens(theme), contextUsageTokens: contextUsageThemeTokens(theme), theme };
-  }
+  };
   // Fixed mode paints both native appearances with the selected palette; system owns two palettes.
-  const light = mode === 'dark' ? undefined : await resolve(ids.light, 'light');
-  const dark = mode === 'light' ? undefined : await resolve(ids.dark, 'dark');
-  function family(value: unknown, options: typeof UI_FONT_OPTIONS | typeof CODE_FONT_OPTIONS, fallback: string, system: string) {
-    const option = options.find(item => item.id === (value ?? fallback));
-    if (!option) throw new Error('Host selected font is unsupported');
-    return option.source?.family || system;
-  }
-  const fontSize = settings.fontSize === undefined ? 100 : settings.fontSize;
-  if (typeof fontSize !== 'number' || !Number.isFinite(fontSize) || fontSize < 50 || fontSize > 200) throw new Error('Invalid Host font scale');
-  const terminalFontSize = settings.terminalFontSize === undefined ? 13 : settings.terminalFontSize;
-  if (typeof terminalFontSize !== 'number' || !Number.isFinite(terminalFontSize) || terminalFontSize < 9 || terminalFontSize > 52) throw new Error('Invalid Host terminal font size');
-  const ui = family(settings.uiFont, UI_FONT_OPTIONS, DEFAULT_UI_FONT, 'system-ui');
-  const uiStack = UI_FONT_OPTIONS.find(item => item.id === (settings.uiFont ?? DEFAULT_UI_FONT))!.stack;
-  const monoStack = CODE_FONT_OPTIONS.find(item => item.id === (settings.monoFont ?? DEFAULT_MONO_FONT))?.stack;
+  const light = mode === 'dark' ? undefined : await resolve(ids.light, 'light'), dark = mode === 'light' ? undefined : await resolve(ids.dark, 'dark');
+  const L = light ?? dark!, D = dark ?? light!;
+  const fontOpt = <T extends readonly { id: string; stack: string; source?: { family: string } }[]>(val: unknown, opts: T, fallback: string) => {
+    const opt = opts.find(item => item.id === (val ?? fallback));
+    if (!opt) throw new Error('Host selected font is unsupported');
+    return opt;
+  };
+  const uiOpt = fontOpt(s.uiFont, UI_FONT_OPTIONS, DEFAULT_UI_FONT), monoOpt = fontOpt(s.monoFont, CODE_FONT_OPTIONS, DEFAULT_MONO_FONT), ui = uiOpt.source?.family || 'system-ui';
+  const fontSize = boundedNum(s.fontSize, 100, 50, 200, 'Invalid Host font scale');
+  const terminalFontSize = Math.round(boundedNum(s.terminalFontSize, 13, 9, 52, 'Invalid Host terminal font size'));
   // Host settings follow persistence.ts precedence, not the local queue store's `immediate` migration.
-  const followUpBehavior = isFollowUpBehavior(settings.followUpBehavior) ? settings.followUpBehavior
-    : typeof settings.queueModeEnabled === 'boolean' ? normalizeFollowUpBehavior(undefined, settings.queueModeEnabled)
-    : settings.followUpBehavior === undefined && settings.queueModeEnabled === undefined ? DEFAULT_FOLLOW_UP_BEHAVIOR : null;
-  function rendererFamily(theme: Theme) {
+  const followUpBehavior = isFollowUpBehavior(s.followUpBehavior) ? s.followUpBehavior : typeof s.queueModeEnabled === 'boolean' ? normalizeFollowUpBehavior(undefined, s.queueModeEnabled) : s.followUpBehavior === undefined && s.queueModeEnabled === undefined ? DEFAULT_FOLLOW_UP_BEHAVIOR : null;
+  const rendererFamily = (theme: Theme) => {
     // The renderer's scoped font follows theme config, independently of the user/composer UI font.
-    const source = theme.config?.fonts?.sans;
-    if (!source) return ui;
+    const source = theme.config?.fonts?.sans; if (!source) return ui;
     const first = source.split(',')[0].trim().replace(/^["']|["']$/g, '');
     if (['system-ui', 'sans-serif', '-apple-system', 'BlinkMacSystemFont', 'ui-sans-serif'].includes(first)) return 'system-ui';
     if (['monospace', 'ui-monospace'].includes(first)) return 'monospace';
     if (!/^[a-zA-Z0-9 -]{1,64}$/.test(first) || first.trim() !== first) throw new Error('Host renderer font is unsupported');
     return first;
-  }
+  };
   return {
-    mode, themeIDs: ids, cssVars: { light: (light ?? dark!).tokens, dark: (dark ?? light!).tokens }, fontSize, padding: nativePadding(settings.padding), terminalFontSize: Math.round(terminalFontSize),
-    agentAvatarTokens: { light: (light ?? dark!).agentTokens, dark: (dark ?? light!).agentTokens },
-    toolTokens: { light: (light ?? dark!).toolTokens, dark: (dark ?? light!).toolTokens },
-    contextUsageTokens: { light: (light ?? dark!).contextUsageTokens, dark: (dark ?? light!).contextUsageTokens },
-    timeFormatPreference: settings.timeFormatPreference === 'auto' || settings.timeFormatPreference === '12h' || settings.timeFormatPreference === '24h' ? settings.timeFormatPreference : null,
-    collapsibleUserMessages: settings.collapsibleUserMessages === undefined ? true : typeof settings.collapsibleUserMessages === 'boolean' ? settings.collapsibleUserMessages : null,
-    chatRenderMode: settings.chatRenderMode === 'live' ? 'live' : 'sorted',
-    activityRenderMode: settings.activityRenderMode === 'summary' ? 'summary' : 'collapsed',
-    showReasoningTraces: settings.showReasoningTraces !== false,
-    sessionGoalEnabled: enabledPreference(settings.sessionGoalEnabled),
-    showAssistantTps: enabledPreference(settings.showAssistantTps),
-    showTurnChangedFiles: enabledPreference(settings.showTurnChangedFiles),
-    collapsibleThinkingBlocks: enabledPreference(settings.collapsibleThinkingBlocks),
-    followUpBehavior,
-    diffLayoutPreference: settings.diffLayoutPreference === undefined ? 'inline' : nativeDiffLayoutPreference(settings.diffLayoutPreference),
-    messageStreamTransport: settings.messageStreamTransport === undefined ? 'auto' : settings.messageStreamTransport === 'auto' || settings.messageStreamTransport === 'ws' || settings.messageStreamTransport === 'sse' ? settings.messageStreamTransport : null,
-    weekStartPreference: editorWeekPreference(settings),
-    fonts: {
-      ui,
-      mono: family(settings.monoFont, CODE_FONT_OPTIONS, DEFAULT_MONO_FONT, 'monospace'),
-      assistantLight: rendererFamily((light ?? dark!).theme), assistantDark: rendererFamily((dark ?? light!).theme),
-    },
-    webTheme: { light: JSON.parse(JSON.stringify((light ?? dark!).theme)), dark: JSON.parse(JSON.stringify((dark ?? light!).theme)), uiStack, monoStack: monoStack! },
+    mode, themeIDs: ids, cssVars: { light: L.tokens, dark: D.tokens }, fontSize, padding: nativePadding(s.padding), terminalFontSize,
+    agentAvatarTokens: { light: L.agentTokens, dark: D.agentTokens }, toolTokens: { light: L.toolTokens, dark: D.toolTokens }, contextUsageTokens: { light: L.contextUsageTokens, dark: D.contextUsageTokens },
+    timeFormatPreference: s.timeFormatPreference === 'auto' || s.timeFormatPreference === '12h' || s.timeFormatPreference === '24h' ? s.timeFormatPreference : null,
+    collapsibleUserMessages: enabledPreference(s.collapsibleUserMessages), chatRenderMode: s.chatRenderMode === 'live' ? 'live' : 'sorted',
+    activityRenderMode: s.activityRenderMode === 'summary' ? 'summary' : 'collapsed',
+    sessionGoalEnabled: enabledPreference(s.sessionGoalEnabled), showAssistantTps: enabledPreference(s.showAssistantTps),
+    showTurnChangedFiles: enabledPreference(s.showTurnChangedFiles), collapsibleThinkingBlocks: enabledPreference(s.collapsibleThinkingBlocks), followUpBehavior,
+    diffLayoutPreference: s.diffLayoutPreference === undefined ? 'inline' : nativeDiffLayoutPreference(s.diffLayoutPreference),
+    messageStreamTransport: s.messageStreamTransport === undefined ? 'auto' : s.messageStreamTransport === 'auto' || s.messageStreamTransport === 'ws' || s.messageStreamTransport === 'sse' ? s.messageStreamTransport : null,
+    weekStartPreference: editorWeekPreference(s),
+    fonts: { ui, mono: monoOpt.source?.family || 'monospace', assistantLight: rendererFamily(L.theme), assistantDark: rendererFamily(D.theme) },
+    webTheme: { light: JSON.parse(JSON.stringify(L.theme)), dark: JSON.parse(JSON.stringify(D.theme)), uiStack: uiOpt.stack, monoStack: monoOpt.stack },
   };
 }
 
@@ -205,131 +161,86 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
  * browser runtime modules into the native appearance sync's dependency graph. */
 export function nativeFullThemeCSS(appearance: NativeAppearance | null, variant: 'light' | 'dark', generate: (theme: Theme) => string): string {
   if (!appearance?.webTheme) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
-  const mode = appearance.mode === 'system' ? variant : appearance.mode;
-  const { uiStack, monoStack } = appearance.webTheme;
-  const vars = generate(appearance.webTheme[mode]);
+  const mode = appearance.mode === 'system' ? variant : appearance.mode, { uiStack, monoStack } = appearance.webTheme;
   const typography = (Object.keys(MOBILE_SEMANTIC_TYPOGRAPHY) as SemanticTypographyKey[]).map(key => {
     // Device code scale is projected by the single native appearance root.
-    const points = parseFloat(MOBILE_SEMANTIC_TYPOGRAPHY[key]) * 16 * (key === 'code' ? (appearance.codeFontSize ?? 100) / 100 : appearance.fontSize / 100);
-    return `${getTypographyVariable(key)}: calc(${Math.round(points * 1000) / 1000} * var(--dpt, 1px));`;
+    const pt = parseFloat(MOBILE_SEMANTIC_TYPOGRAPHY[key]) * 16 * (key === 'code' ? (appearance.codeFontSize ?? 100) / 100 : appearance.fontSize / 100);
+    return `${getTypographyVariable(key)}: calc(${Math.round(pt * 1000) / 1000} * var(--dpt, 1px));`;
   }).join('\n');
-  return `:root {\n${vars}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n${typography}\n}\nbody { font-family: var(--font-sans); }`;
+  return `:root {\n${generate(appearance.webTheme[mode])}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n${typography}\n}\nbody { font-family: var(--font-sans); }`;
 }
 
 export function nativeTypographyStyle(appearance: AppliedNativeAppearance | null, role: SemanticTypographyKey) {
   const scale = (role === 'code' ? appearance?.codeFontSize ?? 100 : appearance?.fontSize ?? 100) / 100;
-  const style = {
-    fontFamily: role === 'code' ? appearance?.monoFontFamily ?? 'monospace' : appearance?.uiFontFamily ?? 'system-ui',
-    fontSize: parseFloat(MOBILE_SEMANTIC_TYPOGRAPHY[role]) * 16 * scale,
-  };
+  const style = { fontFamily: role === 'code' ? appearance?.monoFontFamily ?? 'monospace' : appearance?.uiFontFamily ?? 'system-ui', fontSize: parseFloat(MOBILE_SEMANTIC_TYPOGRAPHY[role]) * 16 * scale };
   // Same leading-relaxed body contract as shared CSSVariableGenerator, in native points.
   return role === 'markdown' ? { ...style, lineHeight: style.fontSize * 1.625 } : style;
 }
 
 export function createNativeAppearanceSync(deps: {
-  readSettings: () => Promise<unknown>;
-  readThemes: () => Promise<unknown>;
-  reset: (scope: AppearanceScope | null) => Promise<number>;
+  readSettings: () => Promise<unknown>; readThemes: () => Promise<unknown>; reset: (scope: AppearanceScope | null) => Promise<number>;
   apply: (scope: AppearanceScope, revision: number, appearance: NativeAppearance) => Promise<Pick<AppliedNativeAppearance, 'uiFontFamily' | 'monoFontFamily' | 'assistantFontFamilies' | 'unsupportedFonts' | 'systemColorScheme'> & NativeFontState>;
-  changed: (value: AppliedNativeAppearance | null) => void;
-  failed: (message: string) => void;
+  changed: (value: AppliedNativeAppearance | null) => void; reasoningChanged?: (enabled: boolean) => void; failed: (message: string) => void;
 }) {
-  let generation = 0;
-  let scope: AppearanceScope | null = null;
-  let revision: Promise<number> = Promise.resolve(0);
-  let resetFailed = false;
-  let paused = false;
-  let flight: Promise<void> | undefined;
-  let signature = '';
-  let value: AppliedNativeAppearance | null = null;
+  let generation = 0, scope: AppearanceScope | null = null, revision: Promise<number> = Promise.resolve(0);
+  let resetFailed = false, paused = false, flight: Promise<void> | undefined, signature = '', value: AppliedNativeAppearance | null = null;
   let readers = { readSettings: deps.readSettings, readThemes: deps.readThemes };
+  const trackReset = (cap: number, fallback: string) => { void revision.catch(e => { if (cap === generation) { resetFailed = true; deps.failed(e instanceof Error ? e.message : fallback); } }); };
   function setScope(next: AppearanceScope | null) {
-    generation++; scope = next; flight = undefined; signature = ''; resetFailed = false; paused = false;
-    value = null; deps.changed(null); deps.failed('');
-    const captured = generation;
+    generation++; scope = next; flight = undefined; signature = ''; resetFailed = paused = false;
+    deps.reasoningChanged?.(false); value = null; deps.changed(null); deps.failed('');
     revision = deps.reset(next);
     // Observe a reset failure even if this scope is disconnected and no GET follows.
-    void revision.catch(error => {
-      if (captured !== generation) return;
-      resetFailed = true;
-      deps.failed(error instanceof Error ? error.message : 'Native appearance reset failed');
-    });
+    trackReset(generation, 'Native appearance reset failed');
   }
-  function pause() {
-    generation++; flight = undefined; paused = true;
-  }
+  const pause = () => { generation++; flight = undefined; paused = true; };
   /** Renew the native revision and confirm the retained appearance before the next GET. */
   function rebind(hold = false, next?: { scope: AppearanceScope; readSettings: () => Promise<unknown>; readThemes: () => Promise<unknown> }) {
     if (!scope) return;
     if (next) {
       if (next.scope.hostID !== scope.hostID || next.scope.url !== scope.url) throw new Error('Native appearance reader Host changed');
-      scope = next.scope;
-      readers = { readSettings: next.readSettings, readThemes: next.readThemes };
+      scope = next.scope; readers = { readSettings: next.readSettings, readThemes: next.readThemes };
     }
     generation++; flight = undefined; resetFailed = false; paused = hold;
-    const captured = generation, selected = scope, previous = value;
+    const cap = generation, selected = scope, prev = value;
     revision = (async () => {
-      const nextRevision = await deps.reset(selected);
-      if (captured === generation && previous) {
-        const resolved = await deps.apply(selected, nextRevision, previous);
-        if (captured === generation) { value = { ...previous, ...resolved, sourceHost: { ...selected } }; deps.changed(value); }
+      const nextRev = await deps.reset(selected);
+      if (cap === generation && prev) {
+        const resolved = await deps.apply(selected, nextRev, prev);
+        if (cap === generation) { value = { ...prev, ...resolved, sourceHost: { ...selected } }; deps.changed(value); }
       }
-      return nextRevision;
+      return nextRev;
     })();
-    void revision.catch(error => {
-      if (captured !== generation) return;
-      resetFailed = true;
-      deps.failed(error instanceof Error ? error.message : 'Native appearance restore failed');
-    });
+    trackReset(generation, 'Native appearance restore failed');
   }
   function refresh(): Promise<void> {
     if (!scope || paused) return Promise.resolve();
     if (flight) return flight;
-    if (resetFailed) {
-      resetFailed = false; signature = '';
-      const captured = generation;
-      revision = deps.reset(scope);
-      void revision.catch(() => { if (captured === generation) resetFailed = true; });
-    }
-    const captured = generation, selected = scope, reset = revision, selectedReaders = readers;
-    const current = () => captured === generation;
-    const pending = (async () => {
+    if (resetFailed) { resetFailed = false; signature = ''; const cap = generation; revision = deps.reset(scope); void revision.catch(() => { if (cap === generation) resetFailed = true; }); }
+    const cap = generation, selected = scope, reset = revision, selectedReaders = readers, current = () => cap === generation;
+    return (flight = Promise.resolve().then(async () => {
       try {
-        const nativeRevision = await reset;
         if (!current()) return;
-        const settings = await selectedReaders.readSettings();
+        const settings = settingsObject(await selectedReaders.readSettings());
         if (!current()) return;
-        const appearance = await appearanceFromSettings(settings, selectedReaders.readThemes);
-        if (!current()) return;
+        deps.reasoningChanged?.(settings.showReasoningTraces === undefined || settings.showReasoningTraces === true);
+        const nativeRev = await reset; if (!current()) return;
+        const appearance = await appearanceFromSettings(settings, selectedReaders.readThemes); if (!current()) return;
         const next = JSON.stringify(appearance);
         if (next !== signature) {
-          const resolved = await deps.apply(selected, nativeRevision, appearance);
-          if (!current()) return;
-          signature = next;
-          value = { ...appearance, ...resolved, sourceHost: { ...selected } }; deps.changed(value);
+          const resolved = await deps.apply(selected, nativeRev, appearance); if (!current()) return;
+          signature = next; value = { ...appearance, ...resolved, sourceHost: { ...selected } }; deps.changed(value);
         }
         deps.failed('');
-      } catch (error) {
-        if (current()) deps.failed(error instanceof Error ? error.message : 'Native appearance sync failed');
-      } finally { if (current()) flight = undefined; }
-    })();
-    flight = pending;
-    return pending;
+      } catch (e) { if (current()) deps.failed(e instanceof Error ? e.message : 'Native appearance sync failed'); }
+      finally { if (current()) flight = undefined; }
+    }));
   }
   /** Confirmation must not adopt a read which started before its caller's ACK. */
   async function refreshAfterCurrent(isCurrent: () => boolean): Promise<void> {
-    const captured = generation, selected = scope;
-    const current = () => !!selected && scope === selected && generation === captured && !paused && isCurrent();
-    if (!current()) throw new Error('Native appearance confirmation retired');
-    const previous = flight;
-    if (previous) await previous;
-    if (!current()) throw new Error('Native appearance confirmation retired');
-    await refresh();
-    if (!current()) throw new Error('Native appearance confirmation retired');
+    const cap = generation, selected = scope;
+    const assertCurrent = () => { if (!selected || scope !== selected || generation !== cap || paused || !isCurrent()) throw new Error('Native appearance confirmation retired'); };
+    assertCurrent(); if (flight) await flight; assertCurrent(); await refresh(); assertCurrent();
   }
-  return {
-    setScope, pause, rebind, refresh, refreshAfterCurrent,
-    hold: async () => { rebind(true); await revision; },
-    resume: () => { paused = false; },
-  };
+  return { setScope, pause, rebind, refresh, refreshAfterCurrent, hold: async () => { rebind(true); await revision; }, resume: () => { paused = false; } };
 }

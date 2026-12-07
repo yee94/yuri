@@ -75,7 +75,11 @@ and mounted only for a visible, writable child. The disabled path keeps the
 parent-presence selector and does not start composer draft, catalog, inbox, or
 request-card work. Panel pickers and timeline are local to
 the panel; it does not register as the main composer's global shortcut target
-or follow its expanded state. The panel's Enter/Send follows the queue/steer
+or follow its expanded state. Tab and Shift+Tab cycle the focused composer's
+Agent. Timeline, picker, thinking variant, favorite model, focus-input and
+compact shortcuts use the visible panel composer when the key event originates
+in the panel. A panel without a writable composer leaves the main conversation
+untouched. The panel's Enter/Send follows the queue/steer
 preference, and Ctrl/Cmd+Enter steers a running child directly.
 
 The native bridge is keyed by the complete DraftKey, not raw session/directory.
@@ -1403,6 +1407,8 @@ Reply history remains upstream-owned: `ToolPart` displays parsed Q&A from a comp
 
 Chat settings expose `questionAutoDelegateEnabled` (default true) through the existing `RuntimeAPIs.settings.save` and `chat.question-auto-delegate` search anchor. Authoritative GET supplies the toggle state; failed saves preserve the prior value. The server owns off/on cancellation and fresh deadlines. Question cards do not offer an immediate-delegation button, whether automatic countdown is enabled or disabled. Shared controls, wrapping actions, and all shipped locales apply across runtimes; runtimeFetch bridge delivery belongs to the runtime adapter.
 
+`lib/questionAutoDelegateData.ts` holds the dependency-free snapshot merge shared with the NSH native client, which implements the same countdown, interaction-pause and submission-lock contract in `packages/nsh/question-delegate.tsx`.
+
 Focused coverage: `QuestionCard.autoDelegate.test.tsx`, `QuestionCard.customTextarea.test.tsx`, `lib/questionAutoDelegate.test.ts`, and `sections/yuri/QuestionAutoDelegateSetting.test.tsx`. Browser/native visual, network, and bridge integration require their owning runtime checks.
 
 Assistant model headers show recorded non-default thinking intensity on desktop and mobile. Both turn-owned and standalone headers prefer the assistant execution message's `model.variant`, falling back to stamped user/pending metadata only when absent. Historical variants do not depend on the current model catalog or composer selection; missing values and `default` remain hidden. Projection-to-render coverage includes assistant history arriving before its user row and an unavailable model catalog.
@@ -1607,7 +1613,12 @@ Primary sends reuse the Assistant send flight (`assistants/contactSendFlight.ts`
 
 When sending away from the bottom, the new row can first mount below the Composer. The stand-in holds at the visible source until the row comes up into reach, then starts the flight on the browser timeline while follow-scroll continues. If scrolling never brings it into reach within 600ms, the stand-in is removed and the real row is revealed.
 
-Remote Project sends clear the submitted Composer body before remote preparation or optimistic transcript insertion. An acknowledgement does not clear text again. On failure, the captured body is restored ahead of any newer edits; if a first send moved the draft to a newly created remote session, recovery follows that draft to its destination.
+Remote Project sends capture the flight origin and publish the optimistic transcript before remote preparation, then clear the submitted Composer body in the same event. The active draft and its new session share a keyed transcript and status slot. An acknowledgement does not clear text again. On failure, the captured body is restored ahead of any newer edits; if a first send moved the draft to a newly created remote session, recovery follows that draft to its destination.
+The remote transcript keeps the same Composer preview, including image parts and their local sources, after prompt acknowledgment. Authoritative parts replace that preview in the same message row.
+An accepted remote first send retains the captured Host chat owner through
+catalog preparation and dispatch. A late create only selects the resulting
+session if the original draft is still visible. Host authority changes still
+invalidate the retained operation.
 
 Desktop draft titles and preset chips are welcome-only chrome: they leave when `draftEstablishing` or `draftSubmitting` starts, not when the real session ID arrives. Keeping preset chips under the establishing editor reserves an extra 40px and makes the editor jump again at claim. `ChatInput.hooks.test.tsx` guards both production welcome conditions, including their return after submission failure.
 

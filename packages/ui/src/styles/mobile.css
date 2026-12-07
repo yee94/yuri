@@ -3199,6 +3199,19 @@ button.yuri-mobile-schedule-assistant::before {
   }
 
   :root.mobile-pointer:not(.desktop-runtime)
+    button[data-usage-refresh-btn="true"] {
+    min-height: 0 !important;
+    min-width: 0 !important;
+  }
+
+  /* Usage & Limits page sizes every control itself; dense heatmap cells and
+     filter chips must not inflate to the 36px touch floor. */
+  :root.mobile-pointer:not(.desktop-runtime) .yuri-usage button {
+    min-height: 0 !important;
+    min-width: 0 !important;
+  }
+
+  :root.mobile-pointer:not(.desktop-runtime)
     .yuri-transcript-scroll-controls button {
     min-height: 0 !important;
     min-width: 0 !important;

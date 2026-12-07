@@ -46,7 +46,7 @@ it('the resource SDK delegate compiles every production Swift source, including 
   expect(delegate).toContain('typechecked: true, changedAfterSnapshot: []');
   const builder = readFileSync(path.join(root, 'scripts/check-resource-html-sdk.mjs'), 'utf8');
   expect(builder).toContain("const sources = (await readdir(path.join(root, 'ios'))).filter(value => value.endsWith('.swift')).sort().map(value => 'packages/nsh/ios/' + value)");
-  expect(builder).toContain("sources.push('packages/mobile/ios/App/App/YuriViewExportRenderer.swift')");
+  expect(builder).toMatch(/sources\.push\(\s*'packages\/mobile\/ios\/App\/App\/YuriViewExportRenderer\.swift',/);
   expect(builder).toContain("run(['swiftc', ...flags, '-typecheck', ...sources], output)");
   const sources = readdirSync(path.join(root, 'ios')).filter(value => value.endsWith('.swift'));
   for (const file of ['RuntimeBridge.swift', 'AttachmentUploadPolicy.swift', 'ResourceBridge.swift', 'ResourceWebPreviewBridge.swift',

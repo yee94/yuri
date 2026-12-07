@@ -27,6 +27,7 @@ npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web` 
 | 默认新版本，纯 web 变更（`mode: "ota"`） | 桌面 macOS/Win/Linux + Android APK/AAB + npm + 同版本 OTA。**不上 iOS / TestFlight**。 | `vX.Y.Z-beta.N` | `release.yml`（含 `mobile-native-targets`） |
 | 新版本含原生壳变更（`mode: "native"`，即 break change） | 上行全部 + iOS 内测 TestFlight；端内检测抬 `minShellReleaseVersion` 引导重装 | `vX.Y.Z-beta.N` | `release.yml`（`build_ios` 由 plan mode 决定） |
 | 用户明确只要已装手机 App 的 web 热更、不要任何安装包 | 仅 web bundle OTA（无 iOS） | `mobile-beta/vX.Y.Z-beta.N` | `mobile-beta-ota.yml` |
+| 用户只更新已安装的 NSH Beta，且 NSH 壳指纹兼容 | 仅已签名的 NSH `.nshpkg` 和 Beta 清单 | `nsh-beta/vX.Y.Z-beta.N` | `release.yml` → `nsh-beta-ota-only` |
 | 稳定版 | 桌面 + Android APK/AAB + npm + 同版本 OTA + iOS TestFlight（关联外测组 + Beta App Review） | `vX.Y.Z` | `release.yml`（`build_ios: true`） |
 | 仅 Relay 服务（npm + Docker） | 只发 `@yuriai/relay-server`（含 Layer 1 与 Push CLI）与同一 immutable Relay Docker 镜像。**不**触发桌面、Android、iOS/TestFlight、OTA。 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml`（先跑包测试门禁，再复用 `relay-docker.yml`） |
 | 稳定通道同等判定 | 上表把 `beta` 换成 `stable`，默认新版本用无后缀 `vX.Y.Z`；仅热更用 `mobile-stable/vX.Y.Z` | 同上 | 同上 |
@@ -105,6 +106,12 @@ VERSION=1.15.8
 
 ## 触发发布
 
+### 仅 NSH Beta OTA
+
+使用 `nsh-beta/vX.Y.Z-beta.N`，先在 `main` 提交匹配的根版本和 CHANGELOG，再推送该标签。此入口和完整发布共用 `Release` 工作流的构建号序列及生产 OTA 锁，只调用 `Yuri NSH OTA` 构建签名包、归档并发布 EdgeOne Beta 清单。清单携带本版更新说明，并沿用当前代际的原生安装入口。现有 `mobile-beta/v*` 仍用于桌面与 Capacitor WebView OTA。
+
+标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。仅 OTA 发布只更新当前壳代际。原生桥、能力或 SDK 变更用完整 `v*`，且**必须在推送 `v*` 标签之前**把 GitHub Actions 仓库变量升级到新代际（Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新 `YURI_NSH_OTA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_EPOCH` 和 `YURI_NSH_OTA_SHELL_FINGERPRINT`），以便原生安装包内嵌新代际且 `create-release` 的 NSH 壳指纹前置校验通过。完整发布为新壳发布签名包，并同步同渠道所有已发布旧壳的安装入口，让旧客户端直接升级到这次的原生版本。已有发布的重试沿用原标签及构建号。
+
 ### 明确不发布 OTA
 
 用户明确要求安装包发布但不更新 OTA 时，提交版本与 changelog 后推送当前发布分支，通过 `workflow_dispatch` 传入 `skip_ota=true`：
@@ -114,11 +121,11 @@ gh workflow run release.yml --repo yee94/yuri --ref <release-branch> \
   -f version="$VERSION" -f dry_run=false -f skip_ota=true
 ```
 
-此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过整个 `mobile-native-targets` job（包括 OTA bundle、nativeTargets 与部署）。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
+此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过 `build-shared-ota` 和 `mobile-native-targets`。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
 
 ### OTA 源站不可用时自动跳过
 
-EdgeOne 构建要从 Vercel 源站（`YURI_OTA_BASE_URL`）镜像全部 OTA 产物，源站不可用时两端都无法发布新 OTA。`release.yml` 在 `mobile-native-targets` 之前先运行 `ota-origin-check`，探测本通道的 `/ota/channels/<channel>.json`；非 2xx（如 Vercel 额度用尽返回 402）时输出 warning 并跳过 `mobile-native-targets`，安装包、npm 与 Relay 照常发布，Release 不因此失败。源站恢复后，在该次 run 中重跑 `Check OTA origin availability` job，依赖它的 OTA job 会随之重跑；不要为补发 OTA 重新推送同版本 tag。
+EdgeOne（`YURI_OTA_MIRROR_URL`）是共享 OTA 的主发布与验证源，从 GitHub 取共享 OTA ZIP。`release.yml` 在 `mobile-native-targets` 之前运行 `ota-origin-check`，探测 EdgeOne 本通道的 `/ota/channels/<channel>.json`。非 2xx 时跳过共享 OTA，安装包、npm、Relay 和使用独立签名清单的 NSH OTA 照常发布；恢复后在原 run 中重跑 `Check OTA origin availability` job 及其下游任务，沿用原版本和 tag。可选的 Vercel 镜像发布与可检测性校验仅在 `YURI_OTA_WRITE_VERCEL == 'true'` 时以 `continue-on-error` 运行，不再阻塞 EdgeOne 共享 OTA。
 
 ### 明确不发布 TestFlight
 
@@ -140,7 +147,7 @@ git push origin main
 git push origin "v$VERSION"
 ```
 
-`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。同版本 web bundle 由 `mobile-native-targets` 写入 OTA。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
+`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。`build-shared-ota` 与安装包并行构建同版本的桌面及移动 OTA ZIP。Release 公开且 EdgeOne 探活通过后，`mobile-native-targets` 取回 ZIP，在生产发布锁内读取线上清单、上传 ZIP 并切换更新清单。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
 
 npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。Linux 的 `scripts/install.sh` 和新建 SSH 连接默认使用自包含 CLI 发行包；显式保存的 npm/bun 安装选择保持原行为。完整 `v*` 仍会同时发布 `@yuriai/web` 与 `@yuriai/relay-server` 以及 Relay Docker；只发 Relay 时改用 `relay/v*`（见下文）。
 
@@ -243,6 +250,8 @@ gh run watch <run-id> --repo yee94/yuri
 
 ### iOS 外测自动发布
 
+`mobile-release.yml` 的 iOS 发布任务使用 GitHub 托管的 `xcode-27` 镜像，在安装签名材料前检查实际选中的 iPhoneOS SDK 至少为 27。Apple 的 ITMS-90725 通知指出，2027 年 4 月起上传 iOS 和 iPadOS 构建须使用 Xcode 27 和 iOS 27 SDK 或更新版本。此处的 SDK 版本是编译要求，设备最低系统版本仍由 Xcode 工程的 Deployment Target 定义。
+
 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 设置：
 
 - `TESTFLIGHT_EXTERNAL_BETA_GROUP_ID`：App Store Connect 外测群组 UUID。
@@ -261,7 +270,7 @@ gh workflow run testflight-review.yml --repo yee94/yuri --ref main \
 
 外测滚动清理只在本次送审成功或确认已送审后执行，保留当前构建及上传时间最新的 3 个构建；其余构建只有在删除前读取到 `externalBuildState: WAITING_FOR_BETA_REVIEW`（等待审核）时才可移出外测组。已获批、正在外测、正在审核及未知状态一律保留，不因连续发版撤回任何已审核可用版本（直至 Apple 自然过期）。状态读取失败、上传时间缺失或群组列表不完整时不做对应删除；送审失败或被限流推迟时不清理。
 
-### 恢复被旧版同步外测阻塞的 Release
+### 恢复已有草稿的 Release
 
 原运行使用旧 commit，重跑不会加载新的 workflow。使用 `release.yml` 的 `resume_run_id` 恢复已有 Draft：
 
@@ -270,7 +279,7 @@ gh workflow run release.yml --repo yee94/yuri --ref main \
   -f version=0.1.0 -f resume_run_id=40268802312
 ```
 
-恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的成功记录；稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。任何构建、签名或上传失败都不能绕过。复用原始 build number 和现有安装包，跳过重新构建及 npm/IPA 上传，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产并校验恰好 17 个产物（含自包含 Linux CLI 与校验和）。旧运行保留真实失败记录，新恢复运行必须通过；不移动原 tag。
+恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的成功记录。稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。复用原始 build number 和现有安装包，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。若原运行的 NSH Android 任务失败，恢复入口先确认 NSH TestFlight 已分发或原运行明确跳过 iOS，再用原 tag 源码和构建号重跑 NSH Android 的构建、签名和上传。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产，并校验该版本应有的发行资产。恢复运行沿用原 tag。
 
 同一入口也可恢复 GitHub Release 已公开、但 `finalize-release` 的 `Deploy update service to Vercel` 失败的运行：必须有原运行发布 Release 成功的步骤记录，且唯一失败步骤为该部署。无需撤回 Release、移动 tag 或重复上传 IPA。修复 workflow 后从 `main` 传入原 `resume_run_id`；直接 rerun 旧运行不会加载新的 workflow。稳定版 finalize job 显式安装 Bun 1.3.14，供 Vercel 按 `bun.lock` 打包 Node Functions 时使用，即使更新服务自身没有包依赖也不能省略。
 

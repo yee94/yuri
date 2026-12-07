@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan } from './mobile-init-model';
+import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan, scanConnectingLabel } from './mobile-init-model';
 
 const conn = { id: 'h1', label: 'Mac Studio', url: 'wss://relay.example/ws', lastUsedAt: 1000, transport: 'relay' as const };
 
@@ -23,6 +23,7 @@ describe('mobile initialization state machine & connect error mapping', () => {
 
   test('maps structured native connect and camera errors without exposing raw payloads', () => {
     expect(isCameraScanCancelled(new Error('camera_cancelled'))).toBe(true);
+    expect(isCameraScanCancelled(new Error('camera_scan_cancelled'))).toBe(true);
     expect(isCameraScanCancelled(new Error('扫描已取消'))).toBe(true);
     expect(isCameraScanCancelled(new Error('camera_denied'))).toBe(false);
 
@@ -36,6 +37,7 @@ describe('mobile initialization state machine & connect error mapping', () => {
     expect(connectErrorKey(new Error('unlock_failed'))).toBe('mobile.connect.error.passwordFailed');
     expect(connectErrorKey(new Error('invalid_url'))).toBe('mobile.connect.error.invalidUrl');
     expect(connectErrorKey(new Error('camera_denied'))).toBe('mobile.connect.scan.permissionDenied');
+    expect(connectErrorKey(new Error('camera_permission_denied'))).toBe('mobile.connect.scan.permissionDenied');
     expect(connectErrorKey(new Error('camera_unavailable'))).toBe('mobile.connect.scan.unsupported');
     expect(connectErrorKey(new Error('connection_editor_stale'))).toBe('mobile.instances.nativeEditor.stale');
   });
@@ -47,5 +49,15 @@ describe('mobile initialization state machine & connect error mapping', () => {
     expect(parseDirectOrPairingScan('yuri://connect?v=1&p=abc')).toEqual({ kind: 'invalid' });
     expect(parseDirectOrPairingScan('https://user:secret@bad.example')).toEqual({ kind: 'invalid' });
     expect(parseDirectOrPairingScan('not-a-valid-code')).toEqual({ kind: 'invalid' });
+  });
+
+  test('extracts connecting labels from UTF-8 pairing payloads and direct origins', () => {
+    const encoded = Buffer.from(JSON.stringify({ v: 2, label: '工作室 Mac Studio', pairingId: 'p1', secret: 's1' }), 'utf8').toString('base64url');
+    expect(scanConnectingLabel(parseDirectOrPairingScan(`yuri://connect?v=2&p=${encoded}`))).toBe('工作室 Mac Studio');
+    const noLabel = Buffer.from(JSON.stringify({ v: 2, pairingId: 'p1', secret: 's1' }), 'utf8').toString('base64url');
+    expect(scanConnectingLabel(parseDirectOrPairingScan(`yuri://connect?v=2&p=${noLabel}`))).toBeNull();
+    expect(scanConnectingLabel(parseDirectOrPairingScan('yuri://connect?v=2&p=%%%invalid'))).toBeNull();
+    expect(scanConnectingLabel(parseDirectOrPairingScan('http://192.168.1.10:3000/'))).toBe('192.168.1.10:3000');
+    expect(scanConnectingLabel(parseDirectOrPairingScan('invalid'))).toBeNull();
   });
 });

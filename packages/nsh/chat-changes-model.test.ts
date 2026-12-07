@@ -58,6 +58,30 @@ describe('native Changes authority', () => {
     expect(reader.state().diff).toEqual({ path: 'thin.ts', before: '', after: '' }); expect(reader.state().diffError).toBe('');
     expect(calls).toHaveLength(3); expect(calls.every(path => path.startsWith('/api/yuri/sessions/s/changes?'))).toBe(true);
   });
+  test('historical failures that retry cannot fix are unavailable; transient Host failures stay retryable', async () => {
+    let next: () => unknown = () => ({ diff: { file: 'thin.ts', after: 'only after' } });
+    const reader = createChangesReader({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [{ path: 'thin.ts', after: 'only after' }] }, async () => next());
+    await reader.select('thin.ts');
+    expect(reader.state()).toMatchObject({ diff: null, diffError: 'Historical diff body unavailable', diffUnavailable: true });
+    next = () => { throw Object.assign(new Error('HTTP 502: upstream'), { status: 502 }); };
+    await reader.retryDiff();
+    expect(reader.state()).toMatchObject({ diff: null, diffError: 'HTTP 502: upstream', diffUnavailable: false });
+    next = () => { throw Object.assign(new Error('HTTP 400: messageID is required'), { status: 400, code: 'invalid_message' }); };
+    await reader.retryDiff();
+    expect(reader.state()).toMatchObject({ diff: null, diffUnavailable: true });
+    next = () => { throw Object.assign(new Error('HTTP 404: not found'), { status: 404 }); };
+    await reader.retryDiff();
+    expect(reader.state()).toMatchObject({ diff: null, diffUnavailable: true });
+    reader.back();
+    expect(reader.state()).toMatchObject({ path: '', diffError: '', diffUnavailable: false });
+    await reader.select('missing.ts');
+    expect(reader.state()).toMatchObject({ diffError: 'Historical file unavailable', diffUnavailable: true });
+  });
+  test('workspace diff failures remain retryable even when the Host answers 404', async () => {
+    const reader = createChangesReader({ kind: 'workspace', directory: '/fixture' }, async () => { throw Object.assign(new Error('HTTP 404: gone'), { status: 404 }); });
+    await reader.select('a.ts');
+    expect(reader.state()).toMatchObject({ diff: null, diffError: 'HTTP 404: gone', diffUnavailable: false });
+  });
   test.each([
     { name: 'apply_patch', state: { metadata: { files: [{ relativePath: 'tool.ts' }] } } },
     { name: 'write', state: { input: { path: 'tool.ts', content: 'only new side' } } },

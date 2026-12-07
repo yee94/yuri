@@ -46,7 +46,7 @@ export function createRetentionController(options: { send: RetentionRequest; sto
     publish({ busy: true, error: '' });
     try { return await work(lane); }
     catch { if (lane.current()) publish({ error, count: error === 'catalog' ? null : state.count }); return null; }
-    finally { if (lane.current()) publish({ busy: false, error: state.error || (state.ready ? 'admission' : '') }); }
+    finally { if (lane.current()) publish({ busy: false }); }
   }
   async function catalog(lane: SettingsRequestLane, action = state.preferences.sessionRetentionAction) {
     const sessions = await scanRetentionCatalog(lane.request, lane.current);

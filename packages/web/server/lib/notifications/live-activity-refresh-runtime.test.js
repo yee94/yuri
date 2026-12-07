@@ -110,6 +110,21 @@ describe('computeLiveActivityRefreshSnapshot', () => {
     expect(result).toBeNull();
   });
 
+  it('removes confirmed hidden rows from an existing snapshot even without live state', async () => {
+    const snapshot = [
+      { sessionId: 'scheduled', title: 'Scheduled task', status: 'working', startedAt: 1 },
+      { sessionId: 'ordinary', title: 'Ordinary session', status: 'working', startedAt: 2 },
+    ];
+    const result = await computeLiveActivityRefreshSnapshot(baseInput({
+      entry: { token: 't', sessionId: 'live', snapshot },
+      resolveSession: async (sessionId) => {
+        if (sessionId === 'scheduled') return { visible: false };
+        throw new Error('temporary failure');
+      },
+    }));
+    expect(result).toEqual({ items: [snapshot[1]] });
+  });
+
   it('adds new busy sessions only when the resolver marks them visible', async () => {
     const resolveSession = vi.fn(async (sessionId) => (
       sessionId === 'ses_child'
@@ -211,6 +226,23 @@ describe('createLiveActivityRefreshRuntime', () => {
     release();
     await first;
     expect(refreshLiveActivityTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares visibility lookups across tokens for one tick', async () => {
+    const resolveSession = vi.fn(async () => ({ visible: true, title: 'One' }));
+    const runtime = createLiveActivityRefreshRuntime({
+      intervalMs: 1000,
+      refreshLiveActivityTokens: async ({ computeSnapshot }) => {
+        await computeSnapshot({ snapshot: [] });
+        await computeSnapshot({ snapshot: [{ sessionId: 'ses_1', title: 'One', status: 'working', startedAt: 1 }] });
+      },
+      getSessionStateSnapshot: () => ({ ses_1: { status: 'busy' } }),
+      resolveSession,
+    });
+    await runtime.tick();
+    expect(resolveSession).toHaveBeenCalledTimes(1);
+    await runtime.tick();
+    expect(resolveSession).toHaveBeenCalledTimes(2);
   });
 
   it('never schedules a timer when disabled (interval 0) and disposes cleanly', async () => {

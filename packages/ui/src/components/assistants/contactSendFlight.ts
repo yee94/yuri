@@ -21,6 +21,7 @@ type Box = { left: number; top: number; width: number; height: number }
 export type ContactSendFlightSource = {
   textBox: Box
   text: string
+  media?: boolean
 }
 
 const px = (value: string) => Number.parseFloat(value) || 0
@@ -60,11 +61,10 @@ const BOX_STYLES = [
 const TEXT_STYLES = ['color', 'font-family', 'font-size', 'font-weight', 'font-feature-settings', 'letter-spacing', 'line-height'] as const
 
 /**
- * A plain stand-in for the bubble: one div with its shape, fill and type, and
- * the sent text as a single text node. Nothing Markdown, chip or measurement
- * related travels, so the flight element costs one paint.
+ * Text sends use a single text node with the bubble's typography. Media sends
+ * copy the rendered content once so the attachment can travel with its bubble.
  */
-const proxy = (bubble: HTMLElement, rect: DOMRect, text: string): HTMLElement => {
+const proxy = (bubble: HTMLElement, rect: DOMRect, source: ContactSendFlightSource): HTMLElement => {
   const style = window.getComputedStyle(bubble)
   // Contact bubbles paint their fill through an SVG outline; session bubbles use background-color.
   const outline = bubble.querySelector('.yuri-contact-bubble-outline path')
@@ -74,10 +74,14 @@ const proxy = (bubble: HTMLElement, rect: DOMRect, text: string): HTMLElement =>
     acceptNode: (node) => node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
   }).nextNode()
   const typeStyle = window.getComputedStyle(firstText?.parentElement ?? bubble)
-  const clone = document.createElement('div')
+  const clone = source.media ? bubble.cloneNode(true) as HTMLElement : document.createElement('div')
+  if (source.media) {
+    clone.removeAttribute('data-user-message-bubble')
+    for (const node of clone.querySelectorAll('[id]')) node.removeAttribute('id')
+  }
   for (const name of BOX_STYLES) clone.style.setProperty(name, style.getPropertyValue(name))
   for (const name of TEXT_STYLES) clone.style.setProperty(name, typeStyle.getPropertyValue(name))
-  clone.textContent = text
+  if (!source.media) clone.textContent = source.text
   Object.assign(clone.style, {
     backgroundColor: fill,
     whiteSpace: 'pre-wrap',
@@ -94,6 +98,7 @@ const proxy = (bubble: HTMLElement, rect: DOMRect, text: string): HTMLElement =>
     zIndex: '60',
     pointerEvents: 'none',
     visibility: 'visible',
+    opacity: '1',
     willChange: 'transform',
   })
   clone.setAttribute('aria-hidden', 'true')
@@ -235,7 +240,7 @@ export const startContactSendFlight = (
   }
   // The clone replaces the cleared field text in the mount frame, fully opaque,
   // so the bubble is visibly leaving the composer rather than appearing mid-air.
-  clone = proxy(bubble, bubble.getBoundingClientRect(), source.text)
+  clone = proxy(bubble, bubble.getBoundingClientRect(), source)
   document.body.appendChild(clone)
   if (!aim()) {
     stop()

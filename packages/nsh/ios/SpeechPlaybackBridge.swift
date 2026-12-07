@@ -30,9 +30,11 @@ struct NativeSpeechSettings {
     var publicValue: [String: Any] { ["provider": provider, "mode": mode, "visible": visible] }
 }
 enum SpeechFailure: LocalizedError {
-    case invalid, unavailable, audio
+    case invalid, unavailable, audio, cancelled
     var errorDescription: String? {
         if case .unavailable = self { return "speech_unavailable" }
+        // Android's SpeechFailure code for the same lost prepare; the JS owner classifies it.
+        if case .cancelled = self { return "cancelled" }
         return "原生朗读失败，请重试或检查语音设置"
     }
 }
@@ -139,8 +141,14 @@ import NativeShell
             let transport = try self.capture()
             guard let read = transport.speech else { throw SpeechFailure.unavailable }
             let task = Task { try await read("/api/voice/settings", nil) }; self.fetching = task
-            let response = try await task.value
-            guard self.preparing == ticket, transport.isCurrent(), UIApplication.shared.applicationState == .active else { throw CancellationError() }
+            let response: SpeechResourceResponse
+            do { response = try await task.value }
+            catch {
+                // A read another owner took over, a retired lease or the background ended is a lost race.
+                guard self.preparing == ticket, transport.isCurrent(), UIApplication.shared.applicationState == .active else { throw SpeechFailure.cancelled }
+                throw error
+            }
+            guard self.preparing == ticket, transport.isCurrent(), UIApplication.shared.applicationState == .active else { throw SpeechFailure.cancelled }
             self.fetching = nil; self.preparing = nil
             guard (200..<300).contains(response.status), response.mime.lowercased().hasPrefix("application/json") else { throw SpeechFailure.unavailable }
             let settings = try NativeSpeechSettings(response.data)

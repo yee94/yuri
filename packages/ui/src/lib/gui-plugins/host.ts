@@ -611,6 +611,23 @@ export class GuiPluginHost {
         void this.invoke(handler.instance, () => handler.value.open(input)); return true;
     }
 
+    fileExtensions(): readonly string[] {
+        if (this.ended) return [];
+        const handlers: Gui.LinkHandler[] = [];
+        for (const instance of this.instances.values()) if (instance.status === 'active') {
+            for (const entry of instance.contributions) if (entry.registry === Gui.LinkHandler.id) {
+                const value = entry.read() as Gui.LinkHandler | undefined;
+                if (value) handlers.push(value);
+            }
+        }
+        if (!handlers.length) return [];
+        const session = this.session[0]();
+        return this.fileIcons.extensions().filter((extension) => {
+            const link: Gui.Link = { href: `/preview.${extension}`, base: '/', exact: true, session };
+            return handlers.some((handler) => { try { return Boolean(handler.match(link)); } catch { return false; } });
+        });
+    }
+
     private filePath(path: string, base = this.session[0]()?.directory): string {
         const normalized = normalizeGuiPath(path);
         return /^(?:\/|[a-z]:\/)/i.test(normalized) || !base ? normalized : normalizeGuiPath(`${base}/${normalized}`);

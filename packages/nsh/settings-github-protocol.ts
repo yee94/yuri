@@ -55,16 +55,16 @@ export function gitHubComplete(value: unknown): 'connected' | 'authorization_pen
   if (row.connected !== false || !['authorization_pending', 'slow_down', 'expired_token', 'access_denied'].includes(String(row.status))) throw new Error('Invalid GitHub completion');
   return row.status as 'authorization_pending' | 'slow_down' | 'expired_token' | 'access_denied';
 }
+const githubRejections = { github_account_changed: 409, github_account_not_found: 404, github_invalid_selection: 400, github_cli_managed_externally: 400, github_auth_busy: 409 } as const;
 export function gitSettingsResponse(value: unknown): unknown {
   const response = gitObject(value);
   if (typeof response.status !== 'number' || response.status < 200 || response.status >= 300) {
     const body = response.body && typeof response.body === 'object' ? response.body as Record<string, unknown> : {};
-    const rejection = { github_account_changed: 409, github_account_not_found: 404, github_invalid_selection: 400, github_cli_managed_externally: 400, github_auth_busy: 409 };
-    const code = typeof body.code === 'string' && Object.hasOwn(rejection, body.code) && rejection[body.code as keyof typeof rejection] === response.status ? body.code : undefined;
+    const code = typeof body.code === 'string' && Object.hasOwn(githubRejections, body.code) && githubRejections[body.code as keyof typeof githubRejections] === response.status ? body.code : undefined;
     throw Object.assign(new Error('Git settings request failed'), { ...(code ? { code, status: response.status } : {}) });
   }
   return response.body;
 }
 export function gitHubRemovalRejected(value: unknown): boolean {
-  return value instanceof Error && Object.hasOwn(value, 'code') && ['github_account_changed', 'github_account_not_found', 'github_invalid_selection', 'github_cli_managed_externally', 'github_auth_busy'].includes(String((value as Error & { code: string }).code));
+  return value instanceof Error && Object.hasOwn(value, 'code') && Object.hasOwn(githubRejections, String((value as Error & { code: string }).code));
 }

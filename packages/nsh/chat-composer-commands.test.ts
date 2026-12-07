@@ -202,7 +202,6 @@ function fixture() {
     current: () => true,
     active,
     readOnlyPrompt,
-    canExpandComposer: () => false,
     goalEnabled: () => false,
     editorFocused: () => false,
     selectedQuote: () => null,

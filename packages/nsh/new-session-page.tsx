@@ -1,687 +1,493 @@
 import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
-import { Speech, type SpeechSession } from './system-speech';
 import { Button, Input } from 'nsh/base';
-import { androidNavigationHeaderTopInset } from './navigation-inset';
-import { NavPage } from './navigation-page';
-import { chatHeaderLayout } from './chat-header-layout';
+import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
-import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
-import { ChatModels } from './chat-models';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+import { getWorkspacePaths, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
+import { nativeDensity } from './appearance';
+import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText, type NativeSendFlightSource } from './assistants-send-flight';
+import { NativeAttachmentCard } from './attachment-card';
+import { createAttachmentPick } from './attachment-pick';
+import { pickedAttachmentsFrom } from './attachments';
+import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { NativeComposerSelectionControls } from './chat-composer-selection';
-import { NativeCommandSuggestions } from './composer-controls';
-import { NativeSessionComposer } from './session-composer';
+import { chatHeaderLayout } from './chat-header-layout';
+import { createChatModeAdapter } from './chat-mode';
+import { ChatModels } from './chat-models';
+import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
 import { createNativeComposerCommandRouter } from './composer-command-router';
+import { NativeCommandSuggestions } from './composer-controls';
 import { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { NativeReferencePicker } from './composer-references-controls';
 import { NativeComposerSend } from './composer-send';
-import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText, type NativeSendFlightSource } from './assistants-send-flight';
+import { NativeToast, type ToastMessage } from './error-notice';
+import { Icon } from './Icon';
+import { t } from './i18n';
+import { createActive, createStore, createTimeout } from './kit';
+import { messageFrom, nameOf, record, rowsFrom, sessionsFrom, text, type ChatTarget, type Message, type Project, type Row, type Session } from './model';
+import { ModelPickerFooter } from './model-picker-footer';
+import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
+import { NavPage } from './navigation-page';
+import { createNativeNewSessionOwnership, pendingNativeNewSession, type NativeNewSessionPageHandoff } from './new-session';
+import { deliverDetachedNewSession } from './new-session-admission';
+import { createDraftBranchCatalog, NewSessionBranches } from './new-session-branches';
+import { newSessionText } from './new-session-copy';
+import { NativeNewSessionModal } from './new-session-modal';
+import { NativeNewSessionInputAX } from './new-session-native-owners';
+import { createNewSessionCatalog } from './new-session-selection';
+import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
+import { createNewSessionVoice } from './new-session-voice';
+import { ProjectDirectorySheet } from './project-directory-sheet';
+import { NativeProjectIcon } from './projects-icon';
+import { remoteProjectDraft, remoteProjectEntries, type RemoteProjectDraftTarget } from './projects-remote-catalog';
+import { native } from './runtime';
+import { NativeSessionComposer } from './session-composer';
+import { NativeSheetSearch } from './sheet-search';
+import { app, captureHostOperation, reportOwnedError } from './state';
+import { NativeProvisionalUserActions } from './transcript-actions';
 import { NativeTranscriptBody } from './transcript-body';
 import { nativeBodyRows } from './transcript-body-model';
 import { createNativeReplyStatusPresentation, NativeSessionReplyStatus, NativeTurnHeader } from './transcript-tools-turn';
-import { NativeToast, type ToastMessage } from './error-notice';
-import { nativeDensity } from './appearance';
-import { Icon } from './Icon';
-import { t } from './i18n';
-import { messageFrom, nameOf, record, rowsFrom, sessionsFrom, text, type ChatTarget, type Project, type Row, type Session } from './model';
-import { createNativeNewSessionOwnership, type NativeNewSessionPageHandoff } from './new-session';
-import { newSessionText } from './new-session-copy';
-import { NativeNewSessionModal } from './new-session-modal';
-import { createDraftBranchCatalog, NewSessionBranches } from './new-session-branches';
-import { NativeNewSessionInputAX } from './new-session-native-owners';
-import { NativeSheetSearch } from './sheet-search';
-import { ModelPickerFooter } from './model-picker-footer';
-import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
-import { NativeProjectIcon } from './projects-icon';
-import { native } from './runtime';
-import { app, captureHostOperation, reportOwnedError } from './state';
-import { remoteProjectDraft, remoteProjectEntries, type RemoteProjectDraftTarget } from './projects-remote-catalog';
-import { ProjectDirectorySheet } from './project-directory-sheet';
-import { createAttachmentPick } from './attachment-pick';
-import { NativeAttachmentCard } from './attachment-card';
-import { pickedAttachmentsFrom } from './attachments';
-import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
-import { createNewSessionCatalog } from './new-session-selection';
-import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
-import { getWorkspacePaths, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
-import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
 
 type Ownership = ReturnType<typeof createNativeNewSessionOwnership>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+const projectRowClass = 'min-h-[64px] px-3 py-2 gap-3 flex-row items-center rounded-xl active:bg-accent disabled:opacity-40';
 
-export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean; keyboardHandoff?: number; previewed?: boolean };
-
+export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean; keyboardHandoff?: number; preview?: Message };
 export interface NativeNewSessionPageProps {
   deviceChatPreferences?: Parameters<typeof createNativeNewSessionOwnership>[0]['deviceChatPreferences'];
-  project?: Project;
-  directory?: string;
-  remote?: RemoteProjectDraftTarget;
+  project?: Project; directory?: string; remote?: RemoteProjectDraftTarget;
   sessionMetadata?: Parameters<typeof createNativeNewSessionOwnership>[0]['sessionMetadata'];
-  active: boolean;
-  projects?: Project[];
+  active: boolean; projects?: Project[];
   /** Current active owner only; undefined clears the model but retains directory. */
   onSelection?: (directory: string, selection?: { providerID: string; modelID: string; variant?: string }, agent?: string) => void;
   onOpenChat: (target: ChatTarget, handoff: NativeNewSessionPageHandoff, presentation?: NativeFirstSendPresentation) => void;
-  page?: typeof NavPage;
+  onOpenProviders?: (directory: string) => void; page?: typeof NavPage;
   /** Notification only: native NavStack has already popped. Do not pop again. */
   onBack?: () => void;
 }
 
 export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
-  const Page = props.page ?? NavPage;
-  let alive = true;
-  const current = () => alive && props.active && lifecycle() === 'active';
-  const ownership = signal<Ownership | null>(null), switching = signal(false), notice = signal<ToastMessage | null>(null), starterGesture = signal(false);
-  const branchNotice = signal<ToastMessage | null>(null);
+  const Page = props.page ?? NavPage, alive = createActive(() => true, false), current = () => alive() && props.active && lifecycle() === 'active';
+  const [state, setState] = createStore({ ownership: null as Ownership | null, switching: false, notice: null as ToastMessage | null, starterGesture: false, branchNotice: null as ToastMessage | null });
+
   function open(project?: Project, directory?: string, remote?: RemoteProjectDraftTarget) {
     try {
+      const pending = pendingNativeNewSession({ project, directory, remote });
+      if (pending) { void pending.then(() => { if (alive()) open(project, directory, remote); }); return; }
       const initialDirectory = props.directory ?? getWorkspacePrimaryPath(props.project);
       const sessionMetadata = project?.id === props.project?.id && (directory ?? getWorkspacePrimaryPath(project)) === initialDirectory ? props.sessionMetadata : undefined;
       const next = createNativeNewSessionOwnership({ project, directory, remote, sessionMetadata, active: current, deviceChatPreferences: props.deviceChatPreferences });
-      ownership.set(next);
+      setState('ownership', next);
       // A receipt left in `installed` by an interrupted handoff would freeze Agent/Model forever.
       if (!remote) void next.owner.ready.then(() => next.owner.phase() === 'installed' && !next.transferred() ? next.owner.discardStale() : false).catch(() => {});
-    }
-    catch { notice.set({ kind: 'error', title: t('common.unavailable') }); }
+    } catch { setState('notice', { kind: 'error', title: t('common.unavailable') }); }
   }
-  open(props.remote?.project ?? props.project, props.remote?.directory ?? props.directory, props.remote);
+  // Same default as the WebView draft: active project, then the first one. Only when the caller picked nothing.
+  const defaultProject = !props.project && !props.directory && !props.remote ? app.projects().find(p => p.id === app.activeProjectId()) ?? app.projects()[0] : undefined;
+  open(props.remote?.project ?? props.project ?? defaultProject, props.remote?.directory ?? props.directory, props.remote);
+
   async function changeProject(project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) {
-    const previous = ownership();
-    if (!current() || switching() || !previous || previous.owner.phase() !== 'draft' || previous.owner.submitting()) return;
+    const previous = state.ownership();
+    if (!current() || state.switching() || !previous || previous.owner.phase() !== 'draft' || previous.owner.submitting()) return;
     const operation = previous.owner.operation()!;
-    switching.set(true); notice.set(null);
+    setState({ switching: true, notice: null });
     try {
       // Flush before retiring the current partition. Failed persistence keeps the
       // existing page/input instead of silently opening an empty new partition.
       await previous.owner.durable.flush();
       if (!current() || !operation.current()) return;
       await previous.disposePage();
-      if (!alive || !operation.current()) return;
-      open(project, directory, remote);
-    } catch (failure) {
-      reportOwnedError(failure, { scope: operation.scope, current: () => current() && operation.current() });
-    }
-    finally { if (alive) switching.set(false); }
+      if (alive() && operation.current()) open(project, directory, remote);
+    } catch (failure) { reportOwnedError(failure, { scope: operation.scope, current: () => current() && operation.current() }); }
+    finally { if (alive()) setState('switching', false); }
   }
-  effect(() => {
-    const entry = ownership();
-    if (!current() || !entry?.transferred() || !entry.released()) return;
-    open(entry.owner.project.id ? entry.owner.project : undefined, entry.owner.directory, entry.owner.remoteProject);
-  });
-  cleanup(() => { alive = false; void ownership()?.disposePage().catch(() => {}); });
-  return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
-    <NativeToast testID="new-session-branch-complete" message={branchNotice()} active={current()} />
-     <NativeToast testID="new-session-open-notice" message={notice()} active={current()} />
-    <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} transparentHeader={!!props.page} />}</Each>
+  effect(() => { const entry = state.ownership(); if (current() && entry?.transferred() && entry.released()) open(entry.owner.project.id ? entry.owner.project : undefined, entry.owner.directory, entry.owner.remoteProject); });
+  cleanup(() => { void state.ownership()?.disposePage().catch(() => {}); });
+
+  return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !state.starterGesture()} onDismiss={() => { setState('starterGesture', false); void state.ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
+    <NativeToast testID="new-session-branch-complete" message={state.branchNotice()} active={current()} /><NativeToast testID="new-session-open-notice" message={state.notice()} active={current()} />
+    <Each of={state.ownership() ? [state.ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={state.switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => setState('starterGesture', active)} onBranchNotice={message => setState('branchNotice', message)} transparentHeader={!!props.page} deviceChatPreferences={props.deviceChatPreferences} />}</Each>
   </Page>;
 }
 
-function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean }) {
-  const ownership = props.ownership, owner = ownership.owner;
-  const remote = owner.remoteProject?.remote;
+function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onOpenProviders?: NativeNewSessionPageProps['onOpenProviders']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
+  const ownership = props.ownership, owner = ownership.owner, remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
-  const panel = signal<'model' | 'agent' | 'project' | 'branch' | null>(null), mode = signal<'normal' | 'shell'>('normal');
-  const branchBusy = signal(false), addingProject = signal(false);
-  let addProjectRequested = false;
-  const notice = signal<ToastMessage | null>(null), pending = signal(false), attaching = signal(false), recording = signal(false), commands = signal<Row[]>([]);
-  const anchor = signal<ViewRef | null>(null);
-  let editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false;
-  let alive = true, speech: SpeechSession | undefined, speechOperation = 0;
+  const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null });
+  let addProjectRequested = false, openProvidersRequested = false, editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false, restoreModelKeyboard = false, publishedSelection: string | undefined;
   let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
-  const current = () => alive && props.active() && owner.current() && !props.switching();
+  const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching();
   const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
-  const preview = signal<ReturnType<typeof nativeBodyRows>[number] | null>(null);
-  const headerInset = () => props.transparentHeader && platform.os === 'ios'
-    ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight
-    : androidNavigationHeaderTopInset();
-  const previewFlight = createNativeSendFlight(false);
-  const submittedText = () => {
-    const message = preview()?.head;
-    return message ? previewFlight.composerSnapshot('', true, message) : '';
-  };
-  const showDraftAttachments = () => {
-    const row = preview();
-    return !row || previewFlight.awaitsReveal(row.head.id);
-  };
-  const previewStatus = createNativeReplyStatusPresentation(() => {
-    const row = preview();
-    return row ? { turnID: row.key, label: t('chat.assistantStatus.sendingMessage'), generic: false } : null;
-  }, current);
-  const showError = (title: string) => notice.set({ kind: 'error', title });
-  const attachmentPicker = createAttachmentPick({ target: previewTarget, current, call: native,
-    busy: value => attaching.set(value),
-    failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
+  const previewMode = createChatModeAdapter(previewTarget, { transcriptDensity: () => nativeDensity().chat.transcript });
+  const headerInset = () => props.transparentHeader && platform.os === 'ios' ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight : androidNavigationHeaderTopInset();
+  const previewFlight = createNativeSendFlight(false), showError = (title: string) => setState('notice', { kind: 'error', title });
+  const submittedText = () => { const msg = state.preview()?.head; return msg ? previewFlight.composerSnapshot('', true, msg) : ''; };
+  const showDraftAttachments = () => { const row = state.preview(); return !row || previewFlight.awaitsReveal(row.head.id); };
+  // Chat derives the same establishing label and turn clock for this input ID, so the handoff repaints nothing.
+  const previewStatus = createNativeReplyStatusPresentation(() => { const row = state.preview(); return row ? nativeSessionReplyStatus(row, { sending: false, pendingID: row.head.id, establishing: true, live: false, sessionID: '', translate: t }) : null; }, current);
+  const attachmentPicker = createAttachmentPick({ target: previewTarget, current, call: native, busy: value => setState('attaching', value), failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
-  const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project);
-  const branches = createDraftBranchCatalog(owner, branchRoot, current);
+  const openPanel = (value: 'model' | 'agent' | 'project' | 'branch') => { if (state.panel() === value) return; restoreModelKeyboard = value === 'model' && editorFocused && keyboardFrame().height > 0; Keyboard.dismiss(); setState('panel', value); };
+  const restoreModelPanelKeyboard = (value: string) => { if (value !== 'model' || state.panel()) return; const shouldRestore = restoreModelKeyboard; restoreModelKeyboard = false; if (shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus(); };
+  const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project), branches = createDraftBranchCatalog(owner, branchRoot, current);
   const pickerLabelStyle = { fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 } as const;
   const pickerChip = 'h-[26px] px-1.5 flex-row items-center gap-1.5 rounded-lg active:bg-accent disabled:opacity-40';
-  const catalog = createNewSessionCatalog(owner.directory, () => alive && owner.current(), request, remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined, !!remote);
-  let publishedSelection: string | undefined;
+  const catalogScope = stableCatalogScope(app.connection?.(), remote) ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
+  const catalog = createNewSessionCatalog(owner.directory, () => alive() && owner.current(), request, catalogScope, !!remote);
   effect(() => {
     if (remote || !props.onSelection || !current()) { publishedSelection = undefined; return; }
     const draftSelection = owner.selection(), model = draftSelection.model;
     const selection = model?.providerID && model.id ? { providerID: model.providerID, modelID: model.id, ...(model.variant !== undefined ? { variant: model.variant } : {}) } : undefined;
     const signature = JSON.stringify([owner.directory, selection, draftSelection.agent]);
     if (signature === publishedSelection) return;
-    publishedSelection = signature;
-    untracked(() => props.onSelection?.(owner.directory, selection, draftSelection.agent));
+    publishedSelection = signature; untracked(() => props.onSelection?.(owner.directory, selection, draftSelection.agent));
   });
+  effect(() => { catalogHydrationRevision(); untracked(() => catalog.syncFromCache?.()); });
   const commandContext = { hasSession: false, hasMessages: false, hasNewDraft: true };
   const commandRouter = createNativeComposerCommandRouter({
-    read: () => {
-      const operation = owner.operation();
-      if (!current() || !operation?.current() || owner.phase() !== 'draft' || owner.submitting() || ownership.transferred() || owner.durable.status() !== 'ready' || owner.durable.pendingSend() || owner.durable.queueEdit()) return null;
-      return { owner: operation, revision: owner.durable.revision(), document: owner.durable.document(), context: commandContext, inputMode: mode() };
-    },
-    write: (next, expected) => {
-      if (!current() || owner.operation() !== expected.owner || owner.durable.revision() !== expected.revision) return false;
-      owner.durable.setDocument(next); return true;
-    },
+    read: () => { const op = owner.operation(); return !current() || !op?.current() || owner.phase() !== 'draft' || owner.submitting() || ownership.transferred() || owner.durable.status() !== 'ready' || owner.durable.pendingSend() || owner.durable.queueEdit() ? null : { owner: op, revision: owner.durable.revision(), document: owner.durable.document(), context: commandContext, inputMode: state.mode() }; },
+    write: (next, expected) => { if (!current() || owner.operation() !== expected.owner || owner.durable.revision() !== expected.revision) return false; owner.durable.setDocument(next); return true; },
     actions: {
-      model: () => { Keyboard.dismiss(); panel.set('model'); },
+      model: () => openPanel('model'),
       // This route already is the unsent draft. Reopening it is idempotent and
       // must not replace its durable owner, selection, references or attachments.
-      new: () => { Keyboard.dismiss(); panel.set(null); },
+      new: () => { Keyboard.dismiss(); setState('panel', null); },
     },
     notify: notice => showError(t(notice === 'session-required' ? 'chat.btw.sessionRequired' : notice === 'plain-text-required' ? 'chat.btw.plainTextRequired' : 'common.unavailable')),
     submitPass: presetText => { void submit(presetText); },
   });
-  const keyboard = createNativeReferenceKeyboard({ active: () => current() && !panel() && mode() === 'normal' && !recording(), scope: () => owner.durable.scope, text: owner.durable.draft, references: owner.durable.references, insert: owner.insertReference,
-    editAttachmentCitations: owner.durable.editAttachmentCitations,
-    chooseCommand: commandRouter.choose,
-    commandActions: () => ['new', 'model', 'compact'],
-    commandOwner: owner.operation,
+  const keyboard = createNativeReferenceKeyboard({ active: () => current() && !state.panel() && state.mode() === 'normal' && !state.recording(), scope: () => owner.durable.scope, text: owner.durable.draft, references: owner.durable.references, insert: owner.insertReference, editAttachmentCitations: owner.durable.editAttachmentCitations, chooseCommand: commandRouter.choose, commandActions: () => ['new', 'model', 'compact'], commandOwner: owner.operation });
+  const hasContent = () => !!owner.durable.draft().trim() || owner.durable.attachments().length > 0;
+  const sendDisabled = () => !current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || state.pending() || state.attaching() || state.recording() || keyboard.composing() || !owner.directory || (!hasContent() && owner.phase() === 'draft') || owner.creationUnknown();
+  const voice = createNewSessionVoice({
+    current, canHold: () => owner.durable.draft() === '' && !keyboard.composing() && keyboardFrame().height === 0,
+    canStart: () => state.mode() === 'normal' && !state.panel() && !state.addingProject() && !state.preview() && !state.pending() && !state.attaching() && !state.branchBusy() && !ownership.transferred() && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && !owner.creationUnknown(),
+    recording: () => state.recording(), setRecording: value => setState('recording', value), draft: owner.durable.draft, draftRevision: owner.durable.draftRevision, attachments: owner.durable.attachments,
+    setDraft: owner.setDraftText, send: () => { if (!sendDisabled()) void submit(); }, focus: () => keyboard.focus(), failed: () => showError(t('chat.dictation.failed')),
   });
-  const stopSpeech = () => { speechOperation++; speech?.abort(); speech = undefined; recording.set(false); };
-  effect(() => {
-    owner.operation();
-    untracked(attachmentPicker.sync);
-    if (current()) return;
-    panel.set(null); keyboard.dismiss(); stopSpeech(); void owner.durable.flush().catch(() => {});
-  });
-  cleanup(() => { alive = false; stopSpeech(); attachmentPicker.dispose(); catalog.dispose(); });
+  const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.dictation.inputPlaceholder');
+  effect(() => { owner.operation(); untracked(attachmentPicker.sync); if (current()) return; restoreModelKeyboard = false; setState('panel', null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {}); });
+  cleanup(() => { attachmentPicker.dispose(); catalog.dispose(); });
   const storageFailed = () => owner.durable.status() === 'error' || owner.error() === 'new-session-restore-failed';
-  effect(() => {
-    const operation = owner.operation();
-    if (!storageFailed() || !current() || !operation?.current()) return;
-    untracked(() => reportOwnedError(undefined, {
-      scope: operation.scope,
-      current: () => current() && owner.operation() === operation && operation.current(),
-      retry: owner.retryStorage,
-    }));
-  });
+  effect(() => { const op = owner.operation(); if (storageFailed() && current() && op?.current()) untracked(() => reportOwnedError(undefined, { scope: op.scope, current: () => current() && owner.operation() === op && op.current(), retry: owner.retryStorage })); });
+
   async function perform(work: () => Promise<unknown>) {
-    if (!current() || pending()) return;
-    pending.set(true); notice.set(null);
+    if (!current() || state.pending()) return;
+    setState({ pending: true, notice: null });
     try { await work(); }
-    catch (failure) {
-      if (current() && !storageFailed()) showError(failure instanceof Error && failure.message === 'new-session-recovery-not-empty' ? newSessionText('recoveryNotEmpty') : failure instanceof Error && failure.message === 'new-session-recovery-directory-mismatch' ? newSessionText('recoveryMismatch') : newSessionText('operationFailed'));
-    } finally { if (alive) pending.set(false); }
+    catch (failure) { if (current() && !storageFailed()) showError(failure instanceof Error && failure.message === 'new-session-recovery-not-empty' ? newSessionText('recoveryNotEmpty') : failure instanceof Error && failure.message === 'new-session-recovery-directory-mismatch' ? newSessionText('recoveryMismatch') : newSessionText('operationFailed')); }
+    finally { if (alive()) setState('pending', false); }
   }
   async function submit(presetText?: string, starter?: ViewRef | null) {
-    if (!current() || pending() || owner.submitting() || ownership.transferred() || branchBusy() || keyboard.composing()) return;
+    if (!current() || state.pending() || owner.submitting() || ownership.transferred() || state.branchBusy() || keyboard.composing()) return;
     if (owner.phase() === 'draft' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && commandRouter.submit() !== 'pass') return;
-    const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments();
-    const pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
-    const pressedViewport = windowSize();
-    const pressedMeasurement = pressedSource?.measure().catch(() => null);
-    await batch(() => perform(async () => {
-      const receipt = await owner.submit({ inputMode: mode(), ...(presetText !== undefined ? { presetText } : {}), onPreview: input => {
+    const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments(), pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
+    const pressedViewport = windowSize(), pressedMeasurement = pressedSource?.measure().catch(() => null), operation = captureHostOperation(remote);
+    const keepForeground = async (receipt: Parameters<typeof ownership.transfer>[0]) => { if (current()) return true; await deliverDetachedNewSession(ownership.transfer(receipt, operation), operation, props.deviceChatPreferences); return false; };
+    await batch(() => ownership.submit(() => perform(async () => {
+      const receipt = await owner.submit({ inputMode: state.mode(), ...(presetText !== undefined ? { presetText } : {}), onPreview: input => {
         if (!current()) return;
-        const selection = owner.selection();
-        const media = input.files.length > 0;
-        const message = messageFrom({ id: input.id, role: 'user', parts: [
-          ...(input.text.trim() ? [{ type: 'text', text: input.text }] : []),
-          ...input.files.map(file => ({ ...file, type: 'file', filename: file.name })),
-        ], model: selection.model, agent: selection.agent, time: { created: Date.now() } });
-        const row = message && nativeBodyRows([message])[0];
-        if (!row) return;
-        batch(() => {
-          if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: media || starter ? 0 : 10, requireUpward: false, media });
-          preview.set(row);
-        });
-      } });
-      if (!receipt || !current()) return;
-      const pending = owner.durable.pendingSend();
-      const useStarter = !pending?.files.length && !!starter;
-      const source = pending?.files.length ? attachmentStrip : starter ?? editor;
-      const viewport = source === pressedSource ? pressedViewport : windowSize();
-      const previewed = !!preview();
-      const measurement = previewed ? null : await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
-      if (!current()) return;
-      const mobile = platform.os === 'ios' || platform.os === 'android';
-      const focus = editorFocused && (!mobile || keyboardFrame().height > 0);
-      const keyboardHandoff = mobile && focus
-        ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
-      const cancelKeyboardHandoff = () => {
-        if (keyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: keyboardHandoff }).catch(() => {});
-      };
-      if (!current()) { cancelKeyboardHandoff(); return; }
-      const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0,
-        viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, previewed };
-      panel.set(null); stopSpeech();
+        const sel = owner.selection(), media = input.files.length > 0;
+        const msg = messageFrom({ id: input.id, role: 'user', parts: [...(input.text.trim() ? [{ type: 'text', text: input.text }] : []), ...input.files.map(file => ({ ...file, type: 'file', filename: file.name }))], model: sel.model, agent: sel.agent, time: { created: Date.now() } });
+        const row = msg && nativeBodyRows([msg])[0];
+        if (row) batch(() => { if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: media || starter ? 0 : 10, requireUpward: false, media }); setState('preview', row); });
+      } }, operation);
+      if (!receipt || !(await keepForeground(receipt))) return;
+      const flight = previewFlight.whenSettled(); if (flight) await flight;
+      if (!(await keepForeground(receipt))) return;
+      const pending = owner.durable.pendingSend(), useStarter = !pending?.files.length && !!starter, source = pending?.files.length ? attachmentStrip : starter ?? editor;
+      const viewport = source === pressedSource ? pressedViewport : windowSize(), previewMessage = state.preview()?.head;
+      const measurement = previewMessage ? null : await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
+      if (!(await keepForeground(receipt))) return;
+      const mobile = platform.os === 'ios' || platform.os === 'android', focus = editorFocused && (!mobile || keyboardFrame().height > 0);
+      const keyboardHandoff = mobile && focus ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
+      const cancelKeyboardHandoff = () => { if (keyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: keyboardHandoff }).catch(() => {}); };
+      if (!current()) { cancelKeyboardHandoff(); await keepForeground(receipt); return; }
+      const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0, viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, preview: previewMessage };
+      setState('panel', null); voice.cancel();
       let handoff: NativeNewSessionPageHandoff | undefined;
-      try {
-        handoff = ownership.transfer(receipt);
-        props.onOpenChat(receipt.target, handoff, presentation);
-      } catch (failure) {
-        if (handoff) ownership.reclaim(handoff);
-        if (keyboardHandoff != null && current()) keyboard.focus();
-        cancelKeyboardHandoff();
-        throw failure;
-      }
-    }));
-    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); preview.set(null); });
+      try { handoff = ownership.transfer(receipt); props.onOpenChat(receipt.target, handoff, presentation); }
+      catch (failure) { if (handoff) ownership.reclaim(handoff); if (keyboardHandoff != null && current()) keyboard.focus(); cancelKeyboardHandoff(); throw failure; }
+    })));
+    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); setState('preview', null); });
   }
-  const attachDisabled = () => !current() || !!preview() || attaching() || mode() === 'shell' || owner.durable.status() !== 'ready';
+  const attachDisabled = () => !current() || !!state.preview() || state.attaching() || state.mode() === 'shell' || owner.durable.status() !== 'ready';
   async function attach(kind: 'images' | 'files') {
     if (attachDisabled()) return;
-    const captured = owner.captureOperation();
-    if (!captured.scope) return;
-    const attachmentOwner = { hostID: captured.scope.hostID, target: previewTarget };
-    const selection = keyboard.selection(), revision = owner.durable.draftRevision();
+    const captured = owner.captureOperation(); if (!captured.scope) return;
+    const attachmentOwner = { hostID: captured.scope.hostID, target: previewTarget }, selection = keyboard.selection(), revision = owner.durable.draftRevision();
     let caret: number | undefined, insertedRevision: number | undefined;
     const added = await attachmentPicker.pick(captured, kind, {
-      adopt(raw) {
-        let files;
-        try { files = pickedAttachmentsFrom(raw, attachmentOwner); }
-        catch { return false; }
-        caret = owner.durable.addPickedAttachments(files, revision === owner.durable.draftRevision() ? selection : undefined);
-        insertedRevision = owner.durable.draftRevision();
-        return true;
-      },
+      adopt(raw) { let files; try { files = pickedAttachmentsFrom(raw, attachmentOwner); } catch { return false; } caret = owner.durable.addPickedAttachments(files, revision === owner.durable.draftRevision() ? selection : undefined); insertedRevision = owner.durable.draftRevision(); return true; },
       retire() {},
     });
-    if (!added || !captured.current() || !current() || panel() || mode() !== 'normal' || recording()) return;
-    if (caret !== undefined && insertedRevision === owner.durable.draftRevision()) keyboard.restoreSelection(caret, true);
-    else keyboard.focus();
+    if (!added || !captured.current() || !current() || state.panel() || state.mode() !== 'normal' || state.recording()) return;
+    if (caret !== undefined && insertedRevision === owner.durable.draftRevision()) keyboard.restoreSelection(caret, true); else keyboard.focus();
   }
-  async function dictate() {
-    if (recording()) { speech?.stop(); return; }
-    if (!current()) return;
-    const captured = owner.captureOperation();
-    const operation = ++speechOperation;
-    try {
-      if (!await Speech.available()) throw new Error('unavailable');
-      if (!current() || !captured.current() || operation !== speechOperation) return;
-      const initial = owner.durable.draft(); speech = Speech.start({ interim: true }); recording.set(true);
-      speech.on('result', result => { if (current() && captured.current() && operation === speechOperation) owner.setDraftText(initial + (initial ? '\n' : '') + result.text); });
-      speech.on('end', result => { if (operation === speechOperation) { speech = undefined; recording.set(false); if (result.error && current()) showError(t('chat.dictation.failed')); } });
-    } catch { if (current() && operation === speechOperation) showError(t('chat.dictation.failed')); }
-  }
-  async function loadCommands() {
-    if (!current() || !owner.directory) return;
-    const captured = owner.captureOperation();
-    const result = rowsFrom(await captured.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(owner.directory)}`));
-    if (current() && captured.current()) commands.set(result);
-  }
-  const hasContent = () => !!owner.durable.draft().trim() || owner.durable.attachments().length > 0;
+  const loadCommands = async () => { if (!current() || !owner.directory) return; const cap = owner.captureOperation(), result = rowsFrom(await cap.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(owner.directory)}`)); if (current() && cap.current()) setState('commands', result); };
   const welcomeTitle = () => owner.project.name ? t('chat.emptyState.draftTitleWithProject', { project: owner.project.name }) : t('chat.emptyState.draftTitle');
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
+  const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: windowSize().width - 24 }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
+
   return <View class="flex-1">
-    <NativeToast testID="new-session-action-notice" message={notice()} active={current()} />
-    <If when={ownership.transferred() && !preview()} else={<>
+    <NativeToast testID="new-session-action-notice" message={state.notice()} active={current()} />
+    <If when={ownership.transferred() && !state.preview()} else={<>
       <View class="flex-1" ref={previewFlight.transcriptRef}>
-      <If when={preview()} else={<Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
-        <View class="items-center">
-          <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
-          <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
-            if (!selectionEnabled() || pending() || recording() || attaching()) return;
-            const draft = owner.durable.draft();
-            mode.set('normal');
-            if (item.ref.type === 'skill') owner.insertReference({ kind: 'skill', value: item.ref.name, label: item.ref.name, scope: owner.durable.scope }, 0, 0);
-            else owner.setDraftText(`${item.submitText}${draft.trim() ? `\n${draft}` : ''}`);
-            void submit(undefined, source);
-          }} /></If>
-        </View>
-        <If when={owner.creationUnknown() && !owner.submitting()}><NewSessionRecovery owner={owner} current={current} pending={pending} perform={perform} /></If>
-        <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
-        <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
-      </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: headerInset() + nativeDensity().chat.transcript.paddingTop + 8 }}>
-        <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} />} />
-        <View class="mt-8">
-          <NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(provider => provider.id === row().head.providerID), row().head.modelID)} />
-          <NativeSessionReplyStatus presentation={previewStatus} current={current} />
-        </View>
-      </View>}</If>
+        <If when={state.preview()} else={<Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
+          <View class="items-center">
+            <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
+            <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !state.panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
+              if (!selectionEnabled() || state.pending() || state.recording() || state.attaching()) return;
+              const draft = owner.durable.draft(); setState('mode', 'normal');
+              if (item.ref.type === 'skill') owner.insertReference({ kind: 'skill', value: item.ref.name, label: item.ref.name, scope: owner.durable.scope }, 0, 0);
+              else owner.setDraftText(`${item.submitText}${draft.trim() ? `\n${draft}` : ''}`);
+              void submit(undefined, source);
+            }} /></If>
+          </View>
+          <If when={owner.creationUnknown() && !owner.submitting()}><NewSessionRecovery owner={owner} current={current} pending={state.pending} perform={perform} /></If>
+          <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
+          <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
+        </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
+          {/* Same row geometry as Chat: bubble, its inert footer once landed, then the 28pt user-row gap before the reply. */}
+          <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <View style={{ flexShrink: 0 }}><NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} /><NativeProvisionalUserActions message={() => row().head} concealed={previewFlight.hidden(row().head.id)} /></View>} />
+          <View style={{ marginTop: 28 }}><NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(p => p.id === row().head.providerID), row().head.modelID)} /><NativeSessionReplyStatus presentation={previewStatus} current={current} /></View>
+        </View>}</If>
       </View>
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
-        <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
-          <Button testID="new-session-project" class={pickerChip} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
-            accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => { Keyboard.dismiss(); panel.set('project'); }}>
+        {/* Chat has no target bar; it leaves on send so the flying bubble is never covered and the handoff keeps the composer still. */}
+        <If when={!state.preview() && !owner.submitting()}><View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
+          <Button testID="new-session-project" class={pickerChip} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => openPanel('project')}>
             <If when={!!remote} else={<NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />}><Icon name="computer" size={14} /></If>
             <Text class="text-foreground" style={pickerLabelStyle}>{owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}</Text>
           </Button>
           <If when={!!remote}><Text testID="new-session-remote-host" class="min-w-0 shrink text-muted-foreground" style={pickerLabelStyle}>{owner.remoteProject?.hostLabel}</Text></If>
-          <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}>
-            <Button testID="new-session-branch" class={pickerChip} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
-              accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => { Keyboard.dismiss(); panel.set('branch'); }}>
-              <Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text>
-            </Button>
-          </If>
-        </View>
-        <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach" dictationID="new-session-dictate"
-          surfaceRef={node => anchor.set(node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !panel()} decorate={current()}
-          value={preview() ? '' : owner.durable.draft()} decorationText={preview() ? '' : owner.durable.draft()} references={preview() ? [] : owner.durable.references()}
-          showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />}
-          attachments={mode() === 'normal' ? owner.durable.attachments() : undefined}
-          label={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')}
-          placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} readonly={recording() || !current() || !!preview()}
-          onChange={event => { if (preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
-           onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()}
-          voiceVisible recording={recording()} voiceDisabled={!current() || owner.submitting()} onDictation={() => { void dictate(); }}
-          modeControl={<If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
+          <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}><Button testID="new-session-branch" class={pickerChip} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => openPanel('branch')}><Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text></Button></If>
+        </View></If>
+        <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach" surfaceRef={node => setState('anchor', node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !state.panel()} decorate={current()}
+          value={state.preview() ? '' : voice.text()} decorationText={state.preview() ? '' : owner.durable.draft()} references={state.preview() ? [] : owner.durable.references()}
+          showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
+          label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview()}
+          onChange={event => { if (state.preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && state.mode() === 'normal' && value.startsWith('!')) { setState('mode', 'shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
+          onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} voiceTouch={voice.touch}
+          modeControl={<If when={state.mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => setState('mode', 'normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
-           <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={value => { Keyboard.dismiss(); panel.set(value); }} onError={() => showError(newSessionText('operationFailed'))} />
-          <NativeComposerSend filledWhenDisabled optimistic={!!preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
+          <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
+          <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} optimistic={!!state.preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
-        <If when={!!keyboard.commandTrigger() && !!anchor() && !panel()}><Overlay testID="new-session-command-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
-        <If when={!!keyboard.trigger() && !!anchor() && !panel()}><Overlay testID="new-session-reference-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
+        <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
+        <If when={!!keyboard.trigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-reference-panel" {...overlayProps()}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
       </View>
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
-    <NativeNewSessionModal value={panel()} active={selectionEnabled} dismissible={!branchBusy()} onClose={() => panel.set(null)} onDismiss={value => {
+    {voice.overlay}
+    <NativeNewSessionModal value={state.panel()} active={selectionEnabled} dismissible={!state.branchBusy()} onClose={() => setState('panel', null)} onDismissing={restoreModelPanelKeyboard} onDismiss={value => {
+      if (value === 'model' && openProvidersRequested) { openProvidersRequested = false; restoreModelKeyboard = false; if (selectionEnabled() && !state.panel()) props.onOpenProviders?.(owner.directory); return; }
+      restoreModelPanelKeyboard(value);
       if (value !== 'project' && value !== 'branch') return;
-      if (addProjectRequested) { addProjectRequested = false; if (selectionEnabled() && !panel()) addingProject.set(true); return; }
+      if (addProjectRequested) { addProjectRequested = false; if (selectionEnabled() && !state.panel()) setState('addingProject', true); return; }
       const choice = pendingProject; pendingProject = undefined;
-      if (choice && selectionEnabled() && !panel() && (choice.directory !== owner.directory || choice.project?.id !== (owner.project.id || undefined) || JSON.stringify(choice.remote?.remote) !== JSON.stringify(remote))) void props.onChangeProject(choice.project, choice.directory, choice.remote);
+      if (choice && selectionEnabled() && !state.panel() && (choice.directory !== owner.directory || choice.project?.id !== (owner.project.id || undefined) || JSON.stringify(choice.remote?.remote) !== JSON.stringify(remote))) void props.onChangeProject(choice.project, choice.directory, choice.remote);
     }} height={pickerSheetHeight(windowSize().height, safeArea())}>{(value, active, close, sheet) => <>
-      <If when={value === 'model' || value === 'agent'}><ChatModels draft={owner} initialTab={value === 'agent' ? 'agent' : 'model'} active={active} onDone={close} sheet={sheet} embedded /></If>
-      <If when={value === 'project'}><NewSessionProjects owner={owner} sheet={sheet} projects={props.projects} current={active} onChoose={async (project, directory, remote) => { if (active()) { pendingProject = { project, directory, remote }; close(); } }}
-        onAddProject={() => { if (active()) { addProjectRequested = true; close(); } }} /></If>
-      <If when={value === 'branch'}><NewSessionBranches owner={owner} sheet={sheet} catalog={branches} active={active} close={close} onBusy={value => branchBusy.set(value)} onNotice={props.onBranchNotice}
-        onChoose={directory => { if (active()) { pendingProject = { project: owner.project.id ? owner.project : undefined, directory, remote: owner.remoteProject && { ...owner.remoteProject, directory, folderId: undefined } }; close(); } }} /></If>
+      <If when={value === 'model' || value === 'agent'}><ChatModels draft={owner} initialTab={value === 'agent' ? 'agent' : 'model'} active={active} onDone={close} onOpenProviders={!remote && props.onOpenProviders ? () => { if (active()) { openProvidersRequested = true; close(); } } : undefined} sheet={sheet} embedded /></If>
+      <If when={value === 'project'}><NewSessionProjects owner={owner} sheet={sheet} projects={props.projects} current={active} onChoose={async (project, directory, remote) => { if (active()) { pendingProject = { project, directory, remote }; close(); } }} onAddProject={() => { if (active()) { addProjectRequested = true; close(); } }} /></If>
+      <If when={value === 'branch'}><NewSessionBranches owner={owner} sheet={sheet} catalog={branches} active={active} close={close} onBusy={value => setState('branchBusy', value)} onNotice={props.onBranchNotice} onChoose={directory => { if (active()) { pendingProject = { project: owner.project.id ? owner.project : undefined, directory, remote: owner.remoteProject && { ...owner.remoteProject, directory, folderId: undefined } }; close(); } }} /></If>
     </>}</NativeNewSessionModal>
-    <If when={addingProject()}><ProjectDirectorySheet active={selectionEnabled} onClosed={() => addingProject.set(false)}
-      onAdded={project => { void props.onChangeProject(project, getWorkspacePrimaryPath(project)); }}
-      onRemoteAdded={draft => { void props.onChangeProject(draft.project, draft.directory, draft); }} /></If>
+    <If when={state.addingProject()}><ProjectDirectorySheet active={selectionEnabled} onClosed={() => setState('addingProject', false)} onAdded={project => { void props.onChangeProject(project, getWorkspacePrimaryPath(project)); }} onRemoteAdded={draft => { void props.onChangeProject(draft.project, draft.directory, draft); }} /></If>
   </View>;
 }
 
 function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: ReturnType<typeof createNewSessionCatalog>; active: () => boolean; onOpen: (value: 'agent' | 'model') => void; onError: () => void }) {
-  let alive = true, wasActive = false, labelTimer: ReturnType<typeof setTimeout> | undefined;
-  const current = () => alive && props.active() && props.owner.current();
-  const catalog = props.catalog, pending = signal(false), labelVisible = signal(false);
+  const alive = createActive(() => true, false), labelTimer = createTimeout(), catalog = props.catalog, current = () => alive() && props.active() && props.owner.current();
+  const [state, setState] = createStore({ pending: false, labelVisible: false });
+  let wasActive = false;
   const primaryAgents = computed(() => catalog.agents().map(agent => ({ name: text(agent.name), mode: agent.mode === 'primary' ? 'primary' as const : agent.mode === 'all' ? 'all' as const : undefined })));
   async function applyDefaults() {
     const selection = props.owner.selection();
     // Selections saved before agent projection hold the display label ("Plan"); the server needs the id.
     const stored = selection.agent ? findDraftAgent(catalog.agents(), selection.agent) : undefined, canonical = stored && text(stored.name) !== selection.agent ? text(stored.name) : undefined;
-    if (!current() || (selection.agent && selection.model && !canonical) || props.owner.phase() !== 'draft' || props.owner.submitting() || catalog.error() || !catalog.agents().length) return;
+    if (!current() || (selection.agent && selection.model && !canonical) || props.owner.phase() !== 'draft' || props.owner.submitting() || (!catalog.agents().length && !catalog.providers().length)) return;
     const defaults = defaultDraftSelection(catalog.agents(), catalog.providers(), catalog.preferences(), catalog.opencode());
     // Fill only what is missing; a remembered/explicit pick always wins.
     const agent = canonical ?? selection.agent ?? defaults.agent, model = selection.model ?? defaults.model;
-    const next = { ...(agent ? { agent } : {}), ...(model ? { model } : {}) };
-    if (!next.agent && !next.model) return;
-    try { await props.owner.select(next); } catch { /* A concurrent explicit pick wins; the next load retries. */ }
+    if (!agent && !model) return;
+    try { await props.owner.select({ ...(agent ? { agent } : {}), ...(model ? { model } : {}) }); } catch { /* A concurrent explicit pick wins; the next load retries. */ }
   }
-  async function load() { await catalog.load('agent'); if (current() && !catalog.error()) await catalog.load('model'); if (current() && !catalog.error()) await catalog.loadOpencode(); await applyDefaults(); }
+  async function load(force = false) {
+    const jobs = [...(force || !catalog.agentsReady() ? [catalog.load('agent')] : []), ...(force || !catalog.providersReady() ? [catalog.load('model')] : [])];
+    if (jobs.length) await Promise.allSettled(jobs);
+    if (!current()) return;
+    const s = props.owner.selection();
+    if (!s.agent || !s.model) { if (force || (!catalog.opencode().defaultAgent && !catalog.opencode().defaultModel)) await catalog.loadOpencode(); if (current()) await applyDefaults(); }
+  }
   async function cycle() {
-    if (!current() || pending()) return;
-    pending.set(true);
+    if (!current() || state.pending()) return;
+    setState('pending', true);
     try {
-      if (!catalog.resolved() || catalog.error()) await load();
+      if (!catalog.agents().length) await load(true);
       if (!current()) return;
-      if (catalog.error()) throw new Error('catalog-unavailable');
+      if (!catalog.agents().length) throw new Error('catalog-unavailable');
       const previous = props.owner.selection().agent, next = getCycledPrimaryAgentName(primaryAgents(), previous);
       if (!next) return;
       await props.owner.select(agentDraftSelection(props.owner.selection(), next, catalog.agents(), catalog.providers()));
       if (!current() || !previous || previous === next) return;
-      if (labelTimer) clearTimeout(labelTimer);
-      labelVisible.set(true); labelTimer = setTimeout(() => { labelTimer = undefined; if (alive) labelVisible.set(false); }, 1000);
-    } catch { if (current()) props.onError(); }
-    finally { if (alive) pending.set(false); }
+      setState('labelVisible', true); labelTimer.schedule(() => { if (alive()) setState('labelVisible', false); }, 1000);
+    } catch { if (current()) props.onError(); } finally { if (alive()) setState('pending', false); }
   }
   effect(() => {
-    if (!current()) { wasActive = false; labelVisible.set(false); if (labelTimer) clearTimeout(labelTimer); labelTimer = undefined; }
-    else if (!wasActive) { wasActive = true; untracked(() => { void load(); }); }
+    if (!current()) { wasActive = false; setState('labelVisible', false); labelTimer.clear(); }
+    else if (!wasActive) { wasActive = true; untracked(() => { catalog.syncFromCache?.(); const s = props.owner.selection(); if (!catalog.agentsReady() || !catalog.providersReady() || !s.agent || !s.model) void load(false); }); }
   });
-  cleanup(() => { alive = false; if (labelTimer) clearTimeout(labelTimer); });
-  const agent = () => props.owner.selection().agent ?? '';
-  const agentLabel = () => agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent');
-  const model = computed(() => {
-    const selected = props.owner.selection().model;
-    return { providerID: selected?.providerID ?? '', modelID: selected?.id ?? '', variant: selected?.variant };
-  });
-  const modelLabel = () => getProviderModelDisplayName(catalog.providers().find(provider => provider.id === model().providerID), model().modelID) || t('chat.modelControls.selectModel');
-  return <NativeComposerSelectionControls agentID="new-session-agent" modelID="new-session-model" agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agentLabel()}
-    agentLabelVisible={labelVisible()} agentDisabled={!current() || pending()} model={model()} modelLabel={modelLabel()}
-    modelLoading={false} modelUnavailable={false} modelDisabled={!current()} onCycle={() => { void cycle(); }} onOpen={value => { if (current()) props.onOpen(value); }} />;
+  const agent = () => props.owner.selection().agent ?? '', agentLabel = () => agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent');
+  const model = computed(() => { const s = props.owner.selection().model; return { providerID: s?.providerID ?? '', modelID: s?.id ?? '', variant: s?.variant }; });
+  const modelLabel = () => getProviderModelDisplayName(catalog.providers().find(p => p.id === model().providerID), model().modelID) || t('chat.modelControls.selectModel');
+  return <NativeComposerSelectionControls agentID="new-session-agent" modelID="new-session-model" agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agentLabel()} agentLabelVisible={state.labelVisible()} agentDisabled={!current() || state.pending()} model={model()} modelLabel={modelLabel()} modelLoading={false} modelUnavailable={false} modelDisabled={!current()} active={current()} onCycle={() => { void cycle(); }} onOpen={value => { if (current()) props.onOpen(value); }} />;
 }
 
 function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: () => boolean; visible: () => boolean; onSubmit: (item: StarterItem, source?: ViewRef | null) => void; onGestureActiveChange?: (active: boolean) => void }) {
-  const global = signal<DraftStarterRef[]>([]), project = signal<DraftStarterRef[]>([]), commands = signal<Row[]>([]), skills = signal<Row[]>([]);
-  const globalReady = signal(false), projectReady = signal(false), loading = signal(false), catalogBusy = signal(false), saving = signal(false);
-  const notice = signal<ToastMessage | null>(null);
-  const expanded = signal(false), overflow = signal(false);
-  const drag = signal<{ id: string; dx: number; dy: number; over: string | null; rects: StarterRect[]; hidden: Set<string>; shifts: Map<string, { x: number; y: number }> } | null>(null);
-  const refs = new Map<string, ViewRef>();
-  const chipRects = signal(new Map<string, StarterRect>());
-  let alive = true, wasActive = false, timer: ReturnType<typeof setTimeout> | undefined, gesture = 0, suppressed = false, origin: { x: number; y: number } | undefined;
-  let layout: { width: number; height: number } | undefined;
-  let touchActive = false, pressedID: string | undefined, measuredItems: StarterItem[] | undefined;
-  const current = () => alive && props.active() && props.owner.current();
-  const chipsActive = () => current() && props.visible();
-  const chipVisible = (id: string) => { const rect = chipRects().get(id); return expanded() || !!rect && rect.y >= 0 && rect.y + rect.height <= 28; };
-  const hasProject = !!props.owner.project.id && !!props.owner.project.path;
-  const canWrite = (group: StarterGroup) => group === 'global' ? globalReady() : projectReady();
-  const items = computed(() => [...resolveStarters(global(), 'global', commands(), skills(), t), ...resolveStarters(project(), 'project', commands(), skills(), t)]);
-  async function send(path: string, method?: string, body?: unknown) {
-    if (!current()) throw new Error('new-session-stale-starters');
-    const result = await props.owner.captureOperation().request(path, method, body);
-    if (!current()) throw new Error('new-session-stale-starters');
-    return result;
-  }
-  async function projectConfig() {
-    const home = record(await send('/api/fs/home'));
-    const location = projectStarterLocation(text(home.home), props.owner.project.path);
-    const raw = await send(`/api/fs/read?path=${encodeURIComponent(location.path)}&optional=true`);
-    const config = projectStarterConfig(raw);
-    if (typeof raw === 'string' && !raw.trim()) return { location, config: projectStarterConfig(await send(`/api/fs/read?path=${encodeURIComponent(location.legacy)}&optional=true`)) };
-    return { location, config };
-  }
+  const [state, setState] = createStore({
+    global: [] as DraftStarterRef[], project: [] as DraftStarterRef[], commands: [] as Row[], skills: [] as Row[],
+    globalReady: false, projectReady: false, loading: false, catalogBusy: false, saving: false, notice: null as ToastMessage | null, expanded: false, overflow: false,
+    drag: null as { id: string; dx: number; dy: number; over: string | null; rects: StarterRect[]; hidden: Set<string>; shifts: Map<string, { x: number; y: number }> } | null, chipRects: new Map<string, StarterRect>(),
+  });
+  const refs = new Map<string, ViewRef>(), alive = createActive(() => true, false), holdTimer = createTimeout();
+  let wasActive = false, gesture = 0, suppressed = false, origin: { x: number; y: number } | undefined, layout: { width: number; height: number } | undefined, touchActive = false, pressedID: string | undefined, measuredItems: StarterItem[] | undefined;
+  const current = () => alive() && props.active() && props.owner.current(), chipsActive = () => current() && props.visible(), hasProject = !!props.owner.project.id && !!props.owner.project.path;
+  const chipVisible = (id: string) => { const rect = state.chipRects().get(id); return state.expanded() || (!!rect && rect.y >= 0 && rect.y + rect.height <= 28); };
+  const items = computed(() => [...resolveStarters(state.global(), 'global', state.commands(), state.skills(), t), ...resolveStarters(state.project(), 'project', state.commands(), state.skills(), t)]);
+  const send = async (path: string, method?: string, body?: unknown) => { if (!current()) throw new Error('new-session-stale-starters'); const r = await props.owner.captureOperation().request(path, method, body); if (!current()) throw new Error('new-session-stale-starters'); return r; };
+  const projectConfig = async () => { const loc = projectStarterLocation(text(record(await send('/api/fs/home')).home), props.owner.project.path), raw = await send(`/api/fs/read?path=${encodeURIComponent(loc.path)}&optional=true`); return { location: loc, config: projectStarterConfig(typeof raw === 'string' && !raw.trim() ? await send(`/api/fs/read?path=${encodeURIComponent(loc.legacy)}&optional=true`) : raw) }; };
   async function loadCatalog() {
-    if (!current() || catalogBusy()) return;
-    catalogBusy.set(true);
-    const directory = encodeURIComponent(props.owner.directory);
-    const results = await Promise.allSettled([send(`/api/config/commands/metadata?directory=${directory}`, 'POST', { catalog: true }), send(`/api/config/skills?summary=true&directory=${directory}`)]);
-    if (!current()) { if (alive) catalogBusy.set(false); return; }
-    const [commandResult, skillResult] = results;
-    const commandRows = commandResult.status === 'fulfilled' ? record(commandResult.value).commands : undefined;
-    const skillRows = skillResult.status === 'fulfilled' ? record(skillResult.value).skills : undefined;
-    if (Array.isArray(commandRows)) commands.set(commandRows.map(record));
-    if (Array.isArray(skillRows)) skills.set(skillRows.map(record));
-    catalogBusy.set(false);
+    if (!current() || state.catalogBusy()) return;
+    setState('catalogBusy', true);
+    const dir = encodeURIComponent(props.owner.directory);
+    const [cmdRes, skillRes] = await Promise.allSettled([send(`/api/config/commands/metadata?directory=${dir}`, 'POST', { catalog: true }), send(`/api/config/skills?summary=true&directory=${dir}`)]);
+    if (!current()) { if (alive()) setState('catalogBusy', false); return; }
+    const cmds = cmdRes.status === 'fulfilled' ? record(cmdRes.value).commands : undefined, sks = skillRes.status === 'fulfilled' ? record(skillRes.value).skills : undefined;
+    setState({ ...(Array.isArray(cmds) ? { commands: cmds.map(record) } : {}), ...(Array.isArray(sks) ? { skills: sks.map(record) } : {}), catalogBusy: false });
   }
   async function load() {
-    if (!current() || loading()) return;
-    loading.set(true);
-    const results = await Promise.allSettled([send('/api/config/settings'), hasProject ? projectConfig() : null]);
-    if (!current()) { if (alive) loading.set(false); return; }
-    const shared = results[0], scoped = results[1];
-    if (shared.status === 'fulfilled' && pickerPreferences(shared.value)) { global.set(globalStarterRefs(record(shared.value))); globalReady.set(true); }
-    if (scoped.status === 'fulfilled') { project.set(scoped.value ? sanitizeStarterRefs(scoped.value.config.draftStarters) : []); projectReady.set(true); }
-    loading.set(false);
-    if ([...global(), ...project()].some(ref => ref.type === 'skill' || !getBuiltInStarter(ref.name))) await loadCatalog();
+    if (!current() || state.loading()) return;
+    setState('loading', true);
+    const [shared, scoped] = await Promise.allSettled([send('/api/config/settings'), hasProject ? projectConfig() : null]);
+    if (!current()) { if (alive()) setState('loading', false); return; }
+    setState({ ...(shared.status === 'fulfilled' && pickerPreferences(shared.value) ? { global: globalStarterRefs(record(shared.value)), globalReady: true } : {}), ...(scoped.status === 'fulfilled' ? { project: scoped.value ? sanitizeStarterRefs(scoped.value.config.draftStarters) : [], projectReady: true } : {}), loading: false });
+    if ([...state.global(), ...state.project()].some(ref => ref.type === 'skill' || !getBuiltInStarter(ref.name))) await loadCatalog();
   }
   async function persist(group: StarterGroup, update: (previous: DraftStarterRef[]) => DraftStarterRef[], active: () => boolean = current) {
-    if (!current() || !active() || saving() || !canWrite(group)) return;
-    saving.set(true); notice.set(null);
+    if (!current() || !active() || state.saving() || !(group === 'global' ? state.globalReady() : state.projectReady())) return;
+    setState({ saving: true, notice: null });
     try {
       if (group === 'global') {
         const settings = pickerPreferences(await send('/api/config/settings'));
         if (!active()) return;
         if (!settings) throw new Error('invalid-settings');
-        const next = update(globalStarterRefs(settings));
-        const result = record(await send('/api/config/settings', 'PUT', { draftStarters: next }));
-        if (result.ok === false || result.success === false) throw new Error('save-failed');
-        global.set(next);
-      } else {
-        if (!hasProject) return;
+        const next = update(globalStarterRefs(settings)), res = record(await send('/api/config/settings', 'PUT', { draftStarters: next }));
+        if (res.ok === false || res.success === false) throw new Error('save-failed');
+        setState('global', next);
+      } else if (hasProject) {
         const { location, config } = await projectConfig(), next = update(sanitizeStarterRefs(config.draftStarters));
         if (!active()) return;
         const made = record(await send('/api/fs/mkdir', 'POST', { path: location.directory }));
         if (!active()) return;
         if (made.success !== true) throw new Error('mkdir-failed');
-        const result = record(await send('/api/fs/write', 'POST', { path: location.path, content: JSON.stringify({ ...config, draftStarters: next, projectPath: location.root }, null, 2) }));
-        if (result.success !== true) throw new Error('save-failed');
-        project.set(next);
+        if (record(await send('/api/fs/write', 'POST', { path: location.path, content: JSON.stringify({ ...config, draftStarters: next, projectPath: location.root }, null, 2) })).success !== true) throw new Error('save-failed');
+        setState('project', next);
       }
-    } catch { if (current() && active()) notice.set({ kind: 'error', title: newSessionText('operationFailed') }); }
-    finally { if (alive) saving.set(false); }
+    } catch { if (current() && active()) setState('notice', { kind: 'error', title: newSessionText('operationFailed') }); }
+    finally { if (alive()) setState('saving', false); }
   }
-  function cancelDrag() { const held = !!origin; gesture++; if (timer) clearTimeout(timer); timer = undefined; origin = undefined; drag.set(null); if (held) props.onGestureActiveChange?.(false); }
+  const cancelDrag = () => { const held = !!origin; gesture++; holdTimer.clear(); origin = undefined; setState('drag', null); if (held) props.onGestureActiveChange?.(false); };
+  const abortDrag = () => { suppressed = true; cancelDrag(); };
   async function beginDrag(item: StarterItem, ticket: number) {
-    const measured = await Promise.all([...items().map(item => item.id), STARTER_TRASH].map(async id => { const size = await refs.get(id)?.measure(); return size ? { id, x: size.pagePosition.x, y: size.pagePosition.y, width: size.bounds.size.width, height: size.bounds.size.height } : null; }));
+    const measured = await Promise.all([...items().map(i => i.id), STARTER_TRASH].map(async id => { const size = await refs.get(id)?.measure(); return size ? { id, x: size.pagePosition.x, y: size.pagePosition.y, width: size.bounds.size.width, height: size.bounds.size.height } : null; }));
     if (!chipsActive() || ticket !== gesture || !origin) { if (ticket === gesture) cancelDrag(); return; }
-    const rects = measured.filter((rect): rect is StarterRect => !!rect), own = rects.find(rect => rect.id === item.id);
-    if (!own) { cancelDrag(); return; }
-    const hidden = new Set(rects.filter(rect => rect.id !== STARTER_TRASH && !chipVisible(rect.id)).map(rect => rect.id));
-    if (hidden.has(item.id)) { cancelDrag(); return; }
-    suppressed = true; drag.set({ id: item.id, dx: 0, dy: 0, over: item.id, rects: rects.filter(rect => !hidden.has(rect.id)), hidden, shifts: new Map() });
+    const rects = measured.filter((rect): rect is StarterRect => !!rect), hidden = new Set(rects.filter(r => r.id !== STARTER_TRASH && !chipVisible(r.id)).map(r => r.id));
+    if (!rects.some(rect => rect.id === item.id) || hidden.has(item.id)) { cancelDrag(); return; }
+    suppressed = true; setState('drag', { id: item.id, dx: 0, dy: 0, over: item.id, rects: rects.filter(r => !hidden.has(r.id)), hidden, shifts: new Map() });
   }
   function startDrag(item: StarterItem, x: number, y: number) {
     cancelDrag(); touchActive = true; pressedID = item.id; suppressed = true;
-    if (!chipsActive() || !chipVisible(item.id) || saving()) return;
-    suppressed = false;
-    origin = { x, y }; props.onGestureActiveChange?.(true); const ticket = gesture;
-    timer = setTimeout(() => { timer = undefined; suppressed = true; void beginDrag(item, ticket).catch(() => { if (ticket === gesture) cancelDrag(); }); }, 200);
+    if (!chipsActive() || !chipVisible(item.id) || state.saving()) return;
+    suppressed = false; origin = { x, y }; props.onGestureActiveChange?.(true); const ticket = gesture;
+    holdTimer.schedule(() => { suppressed = true; void beginDrag(item, ticket).catch(() => { if (ticket === gesture) cancelDrag(); }); }, 200);
   }
   function moveDrag(x: number, y: number, fingers: number) {
     if (!origin) return;
-    if (fingers > 1) { suppressed = true; cancelDrag(); return; }
-    const dx = x - origin.x, dy = y - origin.y, active = drag();
-    if (!active) { if (Math.hypot(dx, dy) > 6) { suppressed = true; cancelDrag(); } return; }
-    const own = active.rects.find(rect => rect.id === active.id)!;
-    const over = closestStarter(active.rects, own, dx, dy);
-    drag.set({ ...active, dx, dy, over, shifts: over === active.over ? active.shifts : starterShifts(active.id, over, active.rects) });
+    if (fingers > 1) { abortDrag(); return; }
+    const dx = x - origin.x, dy = y - origin.y, active = state.drag();
+    if (!active) { if (Math.hypot(dx, dy) > 6) abortDrag(); return; }
+    const over = closestStarter(active.rects, active.rects.find(rect => rect.id === active.id)!, dx, dy);
+    setState('drag', { ...active, dx, dy, over, shifts: over === active.over ? active.shifts : starterShifts(active.id, over, active.rects) });
   }
   function finishDrag(event?: { touches: readonly unknown[] }) {
-    if (event && event.touches.length > 0) { touchActive = true; suppressed = true; cancelDrag(); return; }
-    touchActive = false;
-    const active = drag(); cancelDrag();
+    if (event && event.touches.length > 0) { touchActive = true; abortDrag(); return; }
+    touchActive = false; const active = state.drag(); cancelDrag();
     if (!active || !chipsActive()) return;
-    suppressed = true;
-    const item = items().find(item => item.id === active.id);
+    suppressed = true; const item = items().find(i => i.id === active.id);
     if (!item || !active.over) return;
     if (active.over === STARTER_TRASH) void persist(item.group, refs => refs.filter(ref => starterKey(ref) !== starterKey(item.ref)), chipsActive);
     else if (active.over !== active.id && active.over.startsWith(`${item.group}:`)) void persist(item.group, refs => moveStarter(refs, item.group, active.id, active.over!), chipsActive);
   }
-  function layoutChips(next: { width: number; height: number }) {
-    if (layout && (next.width !== layout.width || next.height !== layout.height) && origin) { suppressed = true; cancelDrag(); }
-    layout = { width: next.width, height: next.height };
-    const more = next.height > 32; overflow.set(more); if (!more && expanded()) expanded.set(false);
-  }
-  function layoutChip(id: string, bounds: { origin: { x: number; y: number }; size: { width: number; height: number } }) {
-    const next = { id, x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height }, previous = chipRects().get(id);
-    if (previous && previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height) return;
-    if (origin) { suppressed = true; cancelDrag(); }
-    const rects = new Map(chipRects()); rects.set(id, next); chipRects.set(rects);
-  }
-  function pressStarter(item: StarterItem) {
-    if (suppressed || !chipsActive() || !chipVisible(item.id) || saving() || pressedID && pressedID !== item.id) return;
-    const currentItem = items().find(next => next.id === item.id);
-    if (!currentItem) return;
-    suppressed = true; props.onSubmit(currentItem, refs.get(currentItem.id));
-  }
-  const translation = (id: string) => { const active = drag(); return !active ? { x: 0, y: 0 } : active.id === id ? { x: active.dx, y: active.dy } : active.shifts.get(id) ?? { x: 0, y: 0 }; };
-  effect(() => {
-    const next = items();
-    untracked(() => {
-      if (measuredItems && measuredItems !== next && origin) { suppressed = true; cancelDrag(); }
-      measuredItems = next;
-      const ids = new Set(next.map(item => item.id)), previous = chipRects();
-      for (const id of refs.keys()) if (id !== STARTER_TRASH && !ids.has(id)) refs.delete(id);
-      if ([...previous.keys()].some(id => !ids.has(id))) chipRects.set(new Map([...previous].filter(([id]) => ids.has(id))));
-    });
-  });
-  effect(() => {
-    const active = props.active(), enabled = chipsActive();
-    untracked(() => { if (!active) wasActive = false; else if (!wasActive) { wasActive = true; void load(); } if (!enabled) { suppressed = true; cancelDrag(); } });
-  });
-  cleanup(() => { alive = false; suppressed = true; cancelDrag(); refs.clear(); });
+  const layoutChips = (next: { width: number; height: number }) => { if (layout && (next.width !== layout.width || next.height !== layout.height) && origin) abortDrag(); layout = { width: next.width, height: next.height }; const more = next.height > 32; setState({ overflow: more, ...(!more && state.expanded() ? { expanded: false } : {}) }); };
+  const layoutChip = (id: string, bounds: { origin: { x: number; y: number }; size: { width: number; height: number } }) => {
+    const next = { id, x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height }, prev = state.chipRects().get(id);
+    if (prev && prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return;
+    if (origin) abortDrag();
+    const rects = new Map(state.chipRects()); rects.set(id, next); setState('chipRects', rects);
+  };
+  const pressStarter = (item: StarterItem) => { if (suppressed || !chipsActive() || !chipVisible(item.id) || state.saving() || (pressedID && pressedID !== item.id)) return; const cur = items().find(n => n.id === item.id); if (cur) { suppressed = true; props.onSubmit(cur, refs.get(cur.id)); } };
+  const translation = (id: string) => { const a = state.drag(); return !a ? { x: 0, y: 0 } : a.id === id ? { x: a.dx, y: a.dy } : a.shifts.get(id) ?? { x: 0, y: 0 }; };
+  effect(() => { const next = items(); untracked(() => { if (measuredItems && measuredItems !== next && origin) abortDrag(); measuredItems = next; const ids = new Set(next.map(i => i.id)), prev = state.chipRects(); for (const id of refs.keys()) if (id !== STARTER_TRASH && !ids.has(id)) refs.delete(id); if ([...prev.keys()].some(id => !ids.has(id))) setState('chipRects', new Map([...prev].filter(([id]) => ids.has(id)))); }); });
+  effect(() => { const active = props.active(), enabled = chipsActive(); untracked(() => { if (!active) wasActive = false; else if (!wasActive) { wasActive = true; void load(); } if (!enabled) abortDrag(); }); });
+  cleanup(() => { abortDrag(); refs.clear(); });
   return <>
-    <If when={props.visible()}><View class="mt-8 w-full gap-2" style={{ maxWidth: 448 }}>
-      <View class="flex-row items-start gap-0.5">
-        <View class="flex-1" style={{ maxHeight: expanded() ? undefined : 28, overflow: expanded() || !!drag() ? 'visible' : 'hidden' }}><View class="flex-row flex-wrap items-center justify-center gap-0.5" onLayout={event => layoutChips(event.bounds.size)}><Each of={items()}>{item => <View ref={ref => refs.set(item().id, ref)} onLayout={event => layoutChip(item().id, event.bounds)} accessibilityElementsHidden={!chipVisible(item().id)} style={{ zIndex: drag()?.id === item().id ? 10 : 0, opacity: !chipVisible(item().id) ? 0 : drag()?.id === item().id ? 0.6 : 1, pointerEvents: !chipVisible(item().id) ? 'none' : 'auto', transform: [{ translateX: translation(item().id).x }, { translateY: translation(item().id).y }], transitionProperty: 'transform', transitionDuration: drag()?.id === item().id ? 0 : 200, transitionTimingFunction: 'ease' }} onTouchStartCapture={event => { if (event.touches.length > 1) { touchActive = true; pressedID = undefined; suppressed = true; cancelDrag(); } else startDrag(item(), event.pageX, event.pageY); }} onTouchMoveCapture={event => moveDrag(event.pageX, event.pageY, event.touches.length)} onTouchEndCapture={finishDrag} onTouchCancel={() => { touchActive = false; suppressed = true; cancelDrag(); }} onMoveShouldSetResponderCapture={() => !!drag()} onResponderGrant={() => true} onResponderMove={event => moveDrag(event.pageX, event.pageY, event.touches.length)} onResponderRelease={finishDrag} onResponderTerminate={() => { touchActive = false; suppressed = true; cancelDrag(); }} onResponderTerminationRequest={() => !drag()} onBlur={() => { suppressed = true; cancelDrag(); }}>
-          <Button testID={`new-session-preset-${item().submitText.startsWith('/') ? item().submitText.slice(1) : `skill-${item().ref.name}`}`} class="h-7 px-2 flex-row items-center gap-1 rounded-md active:bg-accent disabled:opacity-40" disabled={!chipsActive() || !chipVisible(item().id) || saving()} onPressDown={() => { if (!touchActive && chipsActive() && chipVisible(item().id) && !saving()) { pressedID = item().id; suppressed = false; } }} onPress={() => pressStarter(item())}><View style={{ opacity: 0.6 }}><Icon name={item().icon} size={12} color={token('muted-foreground')} /></View><Text class="text-xs text-muted-foreground">{item().label}</Text></Button>
-        </View>}</Each></View></View>
-        <If when={overflow() || expanded()}><Button testID="new-session-presets-expand" class="size-6 rounded-md items-center justify-center active:bg-accent" hitSlop={6} accessibilityLabel={t(expanded() ? 'chat.draftStarters.collapse' : 'chat.draftStarters.expand')} onPress={() => { if (!chipsActive() || saving()) return; if (touchActive) suppressed = true; cancelDrag(); expanded.set(!expanded()); }}><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
-        <View ref={ref => refs.set(STARTER_TRASH, ref)} class="absolute -top-8 right-0 h-8 w-9" style={{ pointerEvents: 'none' }}><If when={!!drag()}><View testID="new-session-presets-trash" accessibilityLabel={t('chat.draftStarters.remove')} class="flex-1 items-center justify-center rounded-md"><Icon name="delete-bin" size={14} color={token(drag()?.over === STARTER_TRASH ? 'destructive' : 'muted-foreground')} /></View></If></View>
-      </View>
-     </View></If>
-     <NativeToast testID="new-session-presets-write-notice" message={notice()} active={props.active()} />
+    <If when={props.visible()}><View class="mt-8 w-full gap-2" style={{ maxWidth: 448 }}><View class="flex-row items-start gap-0.5">
+      <View class="flex-1" style={{ maxHeight: state.expanded() ? undefined : 28, overflow: state.expanded() || !!state.drag() ? 'visible' : 'hidden' }}><View class="flex-row flex-wrap items-center justify-center gap-0.5" onLayout={e => layoutChips(e.bounds.size)}><Each of={items()}>{item => <View ref={ref => refs.set(item().id, ref)} onLayout={e => layoutChip(item().id, e.bounds)} accessibilityElementsHidden={!chipVisible(item().id)} style={{ zIndex: state.drag()?.id === item().id ? 10 : 0, opacity: !chipVisible(item().id) ? 0 : state.drag()?.id === item().id ? 0.6 : 1, pointerEvents: !chipVisible(item().id) ? 'none' : 'auto', transform: [{ translateX: translation(item().id).x }, { translateY: translation(item().id).y }], transitionProperty: 'transform', transitionDuration: state.drag()?.id === item().id ? 0 : 200, transitionTimingFunction: 'ease' }} onTouchStartCapture={e => { if (e.touches.length > 1) { touchActive = true; pressedID = undefined; abortDrag(); } else startDrag(item(), e.pageX, e.pageY); }} onTouchMoveCapture={e => moveDrag(e.pageX, e.pageY, e.touches.length)} onTouchEndCapture={finishDrag} onTouchCancel={() => { touchActive = false; abortDrag(); }} onMoveShouldSetResponderCapture={() => !!state.drag()} onResponderGrant={() => true} onResponderMove={e => moveDrag(e.pageX, e.pageY, e.touches.length)} onResponderRelease={finishDrag} onResponderTerminate={() => { touchActive = false; abortDrag(); }} onResponderTerminationRequest={() => !state.drag()} onBlur={abortDrag}>
+        <Button testID={`new-session-preset-${item().submitText.startsWith('/') ? item().submitText.slice(1) : `skill-${item().ref.name}`}`} class="h-7 px-2 flex-row items-center gap-1 rounded-md active:bg-accent disabled:opacity-40" disabled={!chipsActive() || !chipVisible(item().id) || state.saving()} onPressDown={() => { if (!touchActive && chipsActive() && chipVisible(item().id) && !state.saving()) { pressedID = item().id; suppressed = false; } }} onPress={() => pressStarter(item())}><View style={{ opacity: 0.6 }}><Icon name={item().icon} size={12} color={token('muted-foreground')} /></View><Text class="text-xs text-muted-foreground">{item().label}</Text></Button>
+      </View>}</Each></View></View>
+      <If when={state.overflow() || state.expanded()}><Button testID="new-session-presets-expand" class="size-6 rounded-md items-center justify-center active:bg-accent" hitSlop={6} accessibilityLabel={t(state.expanded() ? 'chat.draftStarters.collapse' : 'chat.draftStarters.expand')} onPress={() => { if (!chipsActive() || state.saving()) return; if (touchActive) suppressed = true; cancelDrag(); setState('expanded', !state.expanded()); }}><Icon name={state.expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
+      <View ref={ref => refs.set(STARTER_TRASH, ref)} class="absolute -top-8 right-0 h-8 w-9" style={{ pointerEvents: 'none' }}><If when={!!state.drag()}><View testID="new-session-presets-trash" accessibilityLabel={t('chat.draftStarters.remove')} class="flex-1 items-center justify-center rounded-md"><Icon name="delete-bin" size={14} color={token(state.drag()?.over === STARTER_TRASH ? 'destructive' : 'muted-foreground')} /></View></If></View>
+    </View></View></If>
+    <NativeToast testID="new-session-presets-write-notice" message={state.notice()} active={props.active()} />
   </>;
 }
 
 function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPickerSheet; projects: () => Project[]; current: () => boolean; onChoose: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onAddProject: () => void }) {
-  const directory = signal(props.owner.directory), pending = signal(false), search = signal('');
-  const remoteProjects = signal<ReturnType<typeof remoteProjectEntries>['entries']>([]);
-  const operation = captureHostOperation();
-  if (operation.scope) void operation.request('/api/hosts').then(value => {
-    if (operation.current() && props.current()) remoteProjects.set(remoteProjectEntries(value).entries);
-  }).catch(() => {});
-  const results = computed(() => scoreByFuzzyQuery(props.projects(), search().trim(), project => [project.name, ...getWorkspacePaths(project)]).map(entry => entry.item));
-  const remoteResults = computed(() => scoreByFuzzyQuery(remoteProjects(), search().trim(), ({ project, host }) => [project.label || nameOf(project.path), project.path, host?.name ?? '']).map(entry => entry.item));
-  async function choose(project: Project | undefined, path: string, remote?: RemoteProjectDraftTarget) { if (!props.current() || pending() || !path.trim()) return; pending.set(true); try { await props.onChoose(project, path.trim(), remote); } finally { pending.set(false); } }
+  const directory = signal(props.owner.directory), [state, setState] = createStore({ pending: false, search: '', remoteProjects: [] as ReturnType<typeof remoteProjectEntries>['entries'] }), operation = captureHostOperation();
+  if (operation.scope) void operation.request('/api/hosts').then(value => { if (operation.current() && props.current()) setState('remoteProjects', remoteProjectEntries(value).entries); }).catch(() => {});
+  const results = computed(() => scoreByFuzzyQuery(props.projects(), state.search().trim(), project => [project.name, ...getWorkspacePaths(project)]).map(e => e.item));
+  const remoteResults = computed(() => scoreByFuzzyQuery(state.remoteProjects(), state.search().trim(), ({ project, host }) => [project.label || nameOf(project.path), project.path, host?.name ?? '']).map(e => e.item));
+  const choose = async (project: Project | undefined, path: string, remote?: RemoteProjectDraftTarget) => { if (!props.current() || state.pending() || !path.trim()) return; setState('pending', true); try { await props.onChoose(project, path.trim(), remote); } finally { setState('pending', false); } };
   function chooseDirectory() {
-    const path = normalizeWorkspacePath(directory());
-    const match = (project: Project) => getWorkspacePaths(project).reduce((size, root) => path === root || path.startsWith(root === '/' ? '/' : `${root}/`) ? Math.max(size, root.length) : size, 0);
-    const current = props.owner.project;
-    if (current.id && (path === normalizeWorkspacePath(props.owner.directory) || match(current))) {
-      const remote = props.owner.remoteProject;
-      void choose(current, path, remote && { ...remote, directory: path, folderId: path === remote.directory ? remote.folderId : undefined }); return;
-    }
+    const path = normalizeWorkspacePath(directory()), match = (p: Project) => getWorkspacePaths(p).reduce((size, root) => path === root || path.startsWith(root === '/' ? '/' : `${root}/`) ? Math.max(size, root.length) : size, 0), cur = props.owner.project;
+    if (cur.id && (path === normalizeWorkspacePath(props.owner.directory) || match(cur))) { const remote = props.owner.remoteProject; void choose(cur, path, remote && { ...remote, directory: path, folderId: path === remote.directory ? remote.folderId : undefined }); return; }
     if (props.owner.remoteProject) return;
-    const matches = props.projects().map(project => ({ project, size: match(project) })).filter(entry => entry.size > 0).sort((a, b) => b.size - a.size);
-    const project = matches[0]?.size !== matches[1]?.size ? matches[0]?.project : undefined;
-    void choose(project ?? { id: '', name: nameOf(path), path }, path);
+    const matches = props.projects().map(project => ({ project, size: match(project) })).filter(e => e.size > 0).sort((a, b) => b.size - a.size);
+    void choose((matches[0]?.size !== matches[1]?.size ? matches[0]?.project : undefined) ?? { id: '', name: nameOf(path), path }, path);
   }
+  const projectLabel = (title: string, subtitle: string) => <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{title}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{subtitle}</Text></View>;
   return <View class="flex-1 px-4 gap-3">
-    <View class="pt-3"><NativeModelPickerHandle sheet={props.sheet} />
-    <NativeSheetSearch compact testID="new-session-project-search" value={search()} readonly={!props.current()}
-      placeholder={t('chat.chatInput.draftPicker.searchProjects')} accessibilityLabel={t('chat.chatInput.draftPicker.searchProjects')}
-      registration={<NativeNewSessionInputAX field="project" label={t('chat.chatInput.draftPicker.searchProjects')} />}
-      onChange={event => { if (props.current()) search.set(event.value); }} onClear={() => search.set('')} /></View>
+    <View class="pt-3"><NativeModelPickerHandle sheet={props.sheet} /><NativeSheetSearch compact testID="new-session-project-search" value={state.search()} readonly={!props.current()} placeholder={t('chat.chatInput.draftPicker.searchProjects')} accessibilityLabel={t('chat.chatInput.draftPicker.searchProjects')} registration={<NativeNewSessionInputAX field="project" label={t('chat.chatInput.draftPicker.searchProjects')} />} onChange={event => { if (props.current()) setState('search', event.value); }} onClear={() => setState('search', '')} /></View>
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-4" contentStyle={props.sheet.native ? { paddingBottom: 16 + props.sheet.clippedBottom() } : undefined}>
-      <If when={results().length > 0}><View class="rounded-2xl bg-card overflow-hidden px-1 py-1">
-      <Each of={results()}>{project => <Button testID={`new-session-project-${project().id}`} class="min-h-[64px] px-3 py-2 gap-3 flex-row items-center rounded-xl active:bg-accent disabled:opacity-40"
-        disabled={!props.current() || pending()} selected={!props.owner.remoteProject && project().id === props.owner.project.id} onPress={() => { void choose(project(), !props.owner.remoteProject && project().id === props.owner.project.id ? props.owner.directory : getWorkspacePrimaryPath(project())); }}>
-        <NativeProjectIcon project={project()} active={props.current()} size={20} fallback={<Icon name="folder" size={20} />} />
-        <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{project().name}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{getWorkspacePrimaryPath(project())}</Text></View>
-        <If when={!props.owner.remoteProject && project().id === props.owner.project.id}><Icon name="check" size={16} /></If>
-      </Button>}</Each></View></If>
-      <Each of={remoteResults()} key={entry => entry.key}>{value => {
-        const entry = value(), hostLabel = entry.host?.name ?? entry.project.hostId, label = entry.project.label || nameOf(entry.project.path);
-        return <Button testID={`new-session-remote-project-${entry.project.id}`} class="min-h-[64px] px-3 py-2 gap-3 flex-row items-center rounded-xl active:bg-accent disabled:opacity-40" disabled={!props.current() || pending() || !entry.online} onPress={() => {
-          if (!entry.target) return;
-          const draft = remoteProjectDraft(entry.project, entry.target, hostLabel);
-          void choose(draft.project, draft.directory, draft);
-        }}><Icon name="computer" size={20} /><View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{label}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{hostLabel} · {entry.project.path}</Text></View></Button>;
-      }}</Each>
-      <If when={search().trim() && !results().length && !remoteResults().length}><Text class="p-3 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>
+      <If when={results().length > 0}><View class="rounded-2xl bg-card overflow-hidden px-1 py-1"><Each of={results()}>{project => <Button testID={`new-session-project-${project().id}`} class={projectRowClass} disabled={!props.current() || state.pending()} selected={!props.owner.remoteProject && project().id === props.owner.project.id} onPress={() => { void choose(project(), !props.owner.remoteProject && project().id === props.owner.project.id ? props.owner.directory : getWorkspacePrimaryPath(project())); }}><NativeProjectIcon project={project()} active={props.current()} size={20} fallback={<Icon name="folder" size={20} />} />{projectLabel(project().name, getWorkspacePrimaryPath(project()))}<If when={!props.owner.remoteProject && project().id === props.owner.project.id}><Icon name="check" size={16} /></If></Button>}</Each></View></If>
+      <Each of={remoteResults()} key={entry => entry.key}>{value => { const entry = value(), hostLabel = entry.host?.name ?? entry.project.hostId; return <Button testID={`new-session-remote-project-${entry.project.id}`} class={projectRowClass} disabled={!props.current() || state.pending() || !entry.online} onPress={() => { if (!entry.target) return; const draft = remoteProjectDraft(entry.project, entry.target, hostLabel); void choose(draft.project, draft.directory, draft); }}><Icon name="computer" size={20} />{projectLabel(entry.project.label || nameOf(entry.project.path), `${hostLabel} · ${entry.project.path}`)}</Button>; }}</Each>
+      <If when={state.search().trim() && !results().length && !remoteResults().length}><Text class="p-3 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>
     </Scroll>
-    <ModelPickerFooter sheet={props.sheet} nativeClass="px-4">{() => <View class="gap-1 pt-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}><View class="flex-row gap-2">
-      <Input testID="new-session-directory" class="flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70" value={directory()} onChange={event => directory.set(event.value)} readonly={!props.current()}
-        placeholder={t('directoryExplorerDialog.pathInput.placeholder')} accessibilityLabel={t('directoryExplorerDialog.pathInput.placeholder')} autoCapitalize="none" autoCorrect={false} />
-      <NativeNewSessionInputAX field="directory" label={t('directoryExplorerDialog.pathInput.placeholder')} />
-      <Button testID="new-session-directory-choose" class={action} disabled={!props.current() || pending() || !directory().trim()} onPress={chooseDirectory}><Text class="text-foreground">{t('directoryExplorerDialog.footer.select')}</Text></Button>
-    </View>
-      <Button testID="new-session-add-project" class="min-h-11 px-2 flex-row items-center gap-2 rounded-xl active:bg-accent disabled:opacity-40" disabled={!props.current() || pending()} onPress={props.onAddProject}>
-        <Icon name="folder-add" size={16} /><Text class="text-sm text-foreground">{t('chat.chatInput.draftPicker.newProject')}</Text>
-      </Button>
+    <ModelPickerFooter sheet={props.sheet} nativeClass="px-4">{() => <View class="gap-1 pt-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
+      <View class="flex-row gap-2">
+        <Input testID="new-session-directory" class="flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70" value={directory()} onChange={event => directory.set(event.value)} readonly={!props.current()} placeholder={t('directoryExplorerDialog.pathInput.placeholder')} accessibilityLabel={t('directoryExplorerDialog.pathInput.placeholder')} autoCapitalize="none" autoCorrect={false} />
+        <NativeNewSessionInputAX field="directory" label={t('directoryExplorerDialog.pathInput.placeholder')} />
+        <Button testID="new-session-directory-choose" class={action} disabled={!props.current() || state.pending() || !directory().trim()} onPress={chooseDirectory}><Text class="text-foreground">{t('directoryExplorerDialog.footer.select')}</Text></Button>
+      </View>
+      <Button testID="new-session-add-project" class="min-h-11 px-2 flex-row items-center gap-2 rounded-xl active:bg-accent disabled:opacity-40" disabled={!props.current() || state.pending()} onPress={props.onAddProject}><Icon name="folder-add" size={16} /><Text class="text-sm text-foreground">{t('chat.chatInput.draftPicker.newProject')}</Text></Button>
     </View>}</ModelPickerFooter>
   </View>;
 }
 
 function NewSessionRecovery(props: { owner: Ownership['owner']; current: () => boolean; pending: () => boolean; perform: (work: () => Promise<unknown>) => Promise<void> }) {
-  const sessionID = signal(''), candidates = signal<Session[]>([]), loading = signal(false);
-  async function load() {
-    await props.perform(async () => {
-      const captured = props.owner.captureOperation();
-      loading.set(true);
-      try { const sessions = sessionsFrom(await captured.request('/api/yuri/session-index')); if (props.current() && captured.current()) candidates.set(sessions.filter(session => session.directory === props.owner.directory).slice(0, 20)); }
-      finally { loading.set(false); }
-    });
-  }
-  return <View testID="new-session-create-unknown" class="rounded-2xl bg-card p-4 gap-3"><Text role="alert" class="text-base font-semibold text-foreground">{newSessionText('unknownTitle')}</Text><Text class="text-sm text-muted-foreground">{newSessionText('unknownBody')}</Text><Text testID="new-session-stable-id" class="text-xs text-muted-foreground">{props.owner.inputID()}</Text><Button testID="new-session-recovery-refresh" class={action} disabled={!props.current() || props.pending() || loading()} onPress={() => { void load(); }}><Text class="text-foreground">{newSessionText('reviewSessions')}</Text></Button><Each of={candidates()}>{session => <Button testID={`new-session-recovery-candidate-${session().id}`} class={action + ' items-start'} disabled={props.pending()} selected={sessionID() === session().id} onPress={() => sessionID.set(session().id)}><Text class="text-foreground">{session().title}</Text><Text class="text-xs text-muted-foreground">{session().id}</Text></Button>}</Each><Input testID="new-session-recovery-id" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground android:placeholder:text-foreground/70" value={sessionID()} onChange={event => sessionID.set(event.value)} autoCapitalize="none" autoCorrect={false} placeholder={newSessionText('recoveryID')} accessibilityLabel={newSessionText('recoveryID')} /><Button testID="new-session-recovery-use" class={action} disabled={!props.current() || props.pending() || !sessionID().trim()} onPress={() => { void props.perform(() => props.owner.recoverCreatedSession(sessionID())); }}><Text class="text-foreground">{newSessionText('recoveryChoose')}</Text></Button></View>;
+  const [state, setState] = createStore({ sessionID: '', candidates: [] as Session[], loading: false });
+  const load = () => props.perform(async () => { const cap = props.owner.captureOperation(); setState('loading', true); try { const sessions = sessionsFrom(await cap.request('/api/yuri/session-index')); if (props.current() && cap.current()) setState('candidates', sessions.filter(s => s.directory === props.owner.directory).slice(0, 20)); } finally { setState('loading', false); } });
+  return <View testID="new-session-create-unknown" class="rounded-2xl bg-card p-4 gap-3"><Text role="alert" class="text-base font-semibold text-foreground">{newSessionText('unknownTitle')}</Text><Text class="text-sm text-muted-foreground">{newSessionText('unknownBody')}</Text><Text testID="new-session-stable-id" class="text-xs text-muted-foreground">{props.owner.inputID()}</Text><Button testID="new-session-recovery-refresh" class={action} disabled={!props.current() || props.pending() || state.loading()} onPress={() => { void load(); }}><Text class="text-foreground">{newSessionText('reviewSessions')}</Text></Button><Each of={state.candidates()}>{session => <Button testID={`new-session-recovery-candidate-${session().id}`} class={action + ' items-start'} disabled={props.pending()} selected={state.sessionID() === session().id} onPress={() => setState('sessionID', session().id)}><Text class="text-foreground">{session().title}</Text><Text class="text-xs text-muted-foreground">{session().id}</Text></Button>}</Each><Input testID="new-session-recovery-id" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground android:placeholder:text-foreground/70" value={state.sessionID()} onChange={event => setState('sessionID', event.value)} autoCapitalize="none" autoCorrect={false} placeholder={newSessionText('recoveryID')} accessibilityLabel={newSessionText('recoveryID')} /><Button testID="new-session-recovery-use" class={action} disabled={!props.current() || props.pending() || !state.sessionID().trim()} onPress={() => { void props.perform(() => props.owner.recoverCreatedSession(state.sessionID())); }}><Text class="text-foreground">{newSessionText('recoveryChoose')}</Text></Button></View>;
 }

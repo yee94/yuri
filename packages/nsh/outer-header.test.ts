@@ -38,4 +38,8 @@ describe('outer header collapse', () => {
     expect(headerFadeGradient('#101010ff', 84)).toBe('linear-gradient(to bottom, #101010d9 0%, #101010d9 35.00%, #10101000 100%)');
   });
 
+  test('the Android edge-to-edge fade can shield the status icons before fading the header', () => {
+    expect(headerFadeGradient('#101010', 120, 30, true)).toBe('linear-gradient(to bottom, #101010 0%, #101010 25.00%, #101010d9 60.00%, #10101000 100%)');
+  });
+
 });

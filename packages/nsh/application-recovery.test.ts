@@ -11,11 +11,11 @@ import { inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { createProjectsDeletes } from './projects-delete';
 import { createProjectsAttention } from './projects-attention';
 import { createNativeHistoryFooterController } from './history-footer-controller';
-import { createChatChromeState, createNativeChatChrome } from './chat-chrome';
+import { createChatChromeState, createComposerOutsideTap, createNativeChatChrome } from './chat-chrome';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createNativeHistoryScroll } from './history-scroll';
 import { createDeviceChatPreferences } from './settings-preferences-device-core';
-import { createSpeechController, retrySpeechSettingsRead } from './speech-core';
+import { createSpeechController, retrySpeechSettingsRead, speechSettings } from './speech-core';
 import { createAttachmentPick } from './attachment-pick';
 import { attachmentFrom } from './attachments';
 import { sameRuntimeScope } from './runtime-scope';
@@ -35,7 +35,8 @@ const deferred = <T>() => { let resolve!: (next: T) => void; const promise = new
 describe('resource navigation retains only the explicit owning session', () => {
   function openFrom(source: unknown, directory = '/project', file = 'report.eficy') {
     const pushed: unknown[] = [];
-    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, resourcePath, resourceWithin, t: (key: string) => key });
+    // displayedRoute only substitutes draft chats for `new-session` routes, which these sources never are.
+    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, displayedRoute: (route: unknown) => route, resourcePath, resourceWithin, t: (key: string) => key });
     open(file, directory, 12);
     return pushed[0];
   }
@@ -48,7 +49,8 @@ describe('resource navigation retains only the explicit owning session', () => {
   it('does not invent a session for project files, contacts, or another directory', () => {
     for (const source of [{ kind: 'project' }, { kind: 'chat', target: { kind: 'contact', id: 'bot-a', directory: '/project' } },
       { kind: 'chat', target: { kind: 'session', id: 'session-b', directory: '/other' } }, { kind: 'files', directory: '/other', sessionId: 'session-b' }]) {
-      expect(openFrom(source)).not.toHaveProperty('sessionId');
+      // The route now always carries the `sessionId` key; an absent owner is an explicit undefined.
+      expect((openFrom(source) as { sessionId?: unknown }).sessionId).toBeUndefined();
     }
   });
   it('rejects a file outside the captured directory before navigating', () => {
@@ -114,7 +116,14 @@ function harness() {
   const captureHostRequest = () => captureHostOperation().request;
   const ports = { ...reactive, app, lifecycle, epoch: generation, captureHostOperation, captureHostRequest };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
-  return { ...ports, createPageOperations, ready, accepted, rejected,
+  const makeAbortController = production('kit/scope.ts', 'makeAbortController', {});
+  const isLifecycleActive = production('kit/scope.ts', 'isLifecycleActive', { lifecycle });
+  const createScopeLane = production('kit/scope.ts', 'createScopeLane', { ...ports, makeAbortController, isLifecycleActive, createSettingsTransaction: () => async () => ({}) });
+  const createActive = production('kit/scope.ts', 'createActive', { ...ports, isLifecycleActive });
+  const createStore = production('kit/store.ts', 'createStore', ports);
+  const createKeySet = production('kit/store.ts', 'createKeySet', ports);
+  const createTimeout = production('kit/primitives.ts', 'createTimeout', ports);
+  return { ...ports, createPageOperations, createScopeLane, createActive, createStore, createKeySet, createTimeout, ready, accepted, rejected,
     respond(work: typeof response) { response = work; },
     background() { batch(() => { ready.set(false); generation.set(generation() + 1); runtimeScope.set(null); lifecycle.set('background'); }); },
     foreground() { lifecycle.set('active'); },
@@ -143,7 +152,7 @@ describe('collection route and native Back assembly', () => {
     const h = setup(), route = { kind: 'settings', route: { page: 'agents', directory: '/old' } };
     const routes = h.signal([route]), replace = vi.fn();
     const page = production('workspace-surfaces.tsx', 'SettingsOperationPage', {
-      createPageOperations: h.createPageOperations, nav: { routes }, settingsCallbacks: {},
+      createScopeLane: h.createScopeLane, nav: { routes }, settingsCallbacks: {},
       retentionController: () => undefined, replaceCollectionDirectory: replace,
       React: { createElement: (_type: unknown, props: Record<string, unknown>) => props }, SettingsPage: 'SettingsPage',
     })({ route });
@@ -157,7 +166,7 @@ describe('collection route and native Back assembly', () => {
   it('forwards the full copy draft and delegates dirty Back to the collection owner', () => {
     const reactive = signals(); disposers.push(reactive.dispose);
     type Element = { type: string; props: Record<string, any>; children: Element[] };
-    const leafNames = ['NavPage', 'If', 'SettingsProjectsPage', 'SettingsPreferences', 'SettingsGit', 'SettingsUsage', 'SettingsAbout', 'SettingsArchive', 'SettingsMagicPrompts', 'SettingsCollection', 'SettingsBasics'];
+    const leafNames = ['NavPage', 'If', 'SettingsProjectsPage', 'SettingsPreferences', 'SettingsGit', 'SettingsUsage', 'UsageInsightsPage', 'SettingsAbout', 'SettingsArchive', 'SettingsMagicPrompts', 'SettingsCollection', 'SettingsBasics'];
     const component = production('settings.tsx', 'SettingsPage', {
       signal: reactive.signal, SETTINGS_ENTRIES: [{ page: 'commands', title: 'commands-title' }], t: (key: string) => key,
       createSettingsHeader: () => ({ register: () => () => {}, render: () => null }),
@@ -262,7 +271,14 @@ describe('application stable display and replaceable operation owners (no engine
       '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata },
       './model': model, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
       './i18n': { t: (key: string) => key }, './projects-delete': { createProjectsDeletes }, './projects-attention': { projectsAttention: createProjectsAttention() },
-      './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry } };
+      './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry }, './settings-protocol': { createSettingsTransaction: () => ({ replaceLane: () => {} }) } };
+    const kitMods: Record<string, unknown> = {};
+    const kitReq = (id: string) => id in kitMods ? kitMods[id] : ports[id.startsWith('../') ? `./${id.slice(3)}` : id] ?? {};
+    for (const name of ['scope', 'store', 'primitives', 'query', 'form', 'index']) {
+      const out = {}; vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, `kit/${name}.ts`), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: out, require: kitReq, setTimeout, clearTimeout });
+      kitMods[`./${name}`] = out;
+    }
+    ports['./kit'] = kitMods['./index'];
     const source = ts.transpileModule(readFileSync(path.join(root, 'projects.tsx'), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
     const exports: Record<string, unknown> = {};
     vm.runInNewContext(source, { exports, require: (name: string) => ports[name] ?? {}, setTimeout, clearTimeout });
@@ -302,13 +318,70 @@ describe('application stable display and replaceable operation owners (no engine
   it('audio replaces its controller after confirmed foreground; a retained controller cannot start speech', async () => {
     const h = setup(), operations = h.createPageOperations(), calls: Array<{ name: string; body: Record<string, unknown> }> = [];
     const native = async (name: string, body: Record<string, unknown>) => { calls.push({ name, body }); if (name === 'speech.prepare') return { visible: true, provider: 'browser', mode: 'raw' }; return {}; };
-    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, sameRuntimeScope, native, owners: 0, knownSettings: undefined, host: { on: () => () => {} } });
-    const audio = make({ current: operations.displayCurrent, operation: operations.operation }); await flush();
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, native, owners: 0, host: { on: () => () => {} } });
+    const audio = make({ current: operations.displayCurrent, operation: operations.operation, settings: () => undefined }); await flush();
     const old = audio.capture(); expect(old).toBeDefined();
+    expect(calls).toHaveLength(0);
+    expect(await old.play('first', 'Read this.')).toBe('completed');
     h.background(); expect(audio.capture()).toBeUndefined(); h.foreground(); expect(audio.capture()).toBeUndefined();
     h.confirm(); await flush(); const fresh = audio.capture(); expect(fresh).not.toBe(old);
     const count = calls.length; expect(await old.play('old', 'Do not dispatch')).toBe('cancelled'); expect(calls).toHaveLength(count);
+    expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(1);
+    expect(await fresh.play('current', 'Read this.')).toBe('completed');
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(2);
+  });
+
+  it('shares one settings read, keeps the confirmed voice options after a failed refresh, and fences the old Host', async () => {
+    vi.useFakeTimers();
+    const h = setup(), snapshot = h.signal(undefined), revision = h.signal(0);
+    const read = createReadSWR(() => h.app.runtimeScope()?.lease);
+    const ports = { ...h, snapshot, revision, read, sameRuntimeScope, record: model.record, retrySpeechSettingsRead, speechSettings };
+    const observe = production('voice-settings.ts', 'observeNativeVoiceSettings', ports);
+    const invalidate = production('voice-settings.ts', 'invalidateNativeVoiceSettings', ports);
+    h.respond(() => ({ dictationEnabled: true, sttProvider: 'local', showMessageTTSButtons: true, voiceProvider: 'browser', ttsInputMode: 'raw' }));
+    const first = observe(h.app.runtimeScope), second = observe(h.app.runtimeScope);
+    await flush();
+    expect(h.accepted).toHaveLength(1);
+    expect(first()).toMatchObject({ dictation: 'local', playback: { visible: true, provider: 'browser', mode: 'raw' } });
+    expect(second()).toBe(first());
+
+    const retained = first();
+    h.respond(() => { throw new Error('settings unavailable'); });
+    invalidate();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(first()).toBe(retained);
+    expect(h.accepted).toHaveLength(3);
+
+    const late = deferred<unknown>();
+    h.respond(() => late.promise);
+    invalidate();
+    h.respond(() => ({ dictationEnabled: false, sttProvider: 'local', showMessageTTSButtons: false, voiceProvider: 'browser', ttsInputMode: 'final' }));
+    h.switchHost('B');
+    expect(first()).toBeUndefined();
+    late.resolve({ dictationEnabled: true, sttProvider: 'volcengine' });
+    await flush();
+    expect(first()).toMatchObject({ dictation: null, playback: { visible: false, mode: 'final' }, scope: { hostID: 'B' } });
+    expect(h.accepted.map(call => call.lease)).toEqual(['lease-a', 'lease-a', 'lease-a', 'lease-a', 'lease-b']);
+  });
+
+  it.each([
+    ['manual', 'speech_unavailable', 'failed', [['chat.messageBody.tts.failed']]],
+    ['auto-read', 'speech_unavailable', 'failed', []],
+    ['manual', 'cancelled', 'cancelled', []],
+  ])('handles a %s request when on-demand prepare rejects with %s', async (source, code, result, notices) => {
+    const h = setup(), operations = h.createPageOperations(), onError = vi.fn();
+    const native = vi.fn(async (name: string) => {
+      if (name === 'speech.prepare') throw new Error(code);
+      return {};
+    });
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, native, owners: 0, host: { on: () => () => {} } });
+    const settings = { visible: true, provider: 'browser', mode: 'raw' };
+    const audio = make({ current: operations.displayCurrent, operation: operations.operation, settings: () => settings, onError });
+    await flush();
+    expect(audio.state()).toMatchObject({ status: 'unloaded', settings });
+    expect(native).not.toHaveBeenCalled();
+    expect(await audio.play('reply', 'Read this.', false, source)).toBe(result);
+    expect(onError.mock.calls).toEqual(notices);
   });
 
   it.each(['session', 'assistant'] as const)('actual %s Chat assembly retains Chat/window/List ref and UI choices while retiring an attachment and dictation continuation', async kind => {
@@ -329,7 +402,7 @@ describe('application stable display and replaceable operation owners (no engine
       busy: () => false, sending: () => false, streamingMessageIDs: () => new Set(), historyGeneration, referenceScope: { host: 'A', draft: 'draft', directory: '/neutral' },
       draftStatus: () => 'ready', draftRevision: () => 0, historySeedShown: () => false, historyDisplayable: () => false, initialHistoryPending: () => false, messageReadError: () => '', streamState: () => 'live', retry: () => null,
       load: vi.fn(async () => {}), loadOlder: vi.fn(async () => {}), setDraftText: draft.set, error: h.signal(''), captureAttachment, forms: () => [], permissions: () => [],
-      executionError: () => '', queueEdit: () => null, pendingSend: () => null, references: () => [], editAttachmentCitations: () => null,
+      executionError: () => '', queueEdit: () => null, pendingSend: () => null, pendingInboxAdmission: () => null, references: () => [], editAttachmentCitations: () => null,
       goal: { controller: { setArmed: () => {} }, observe: () => () => {}, state: () => ({ armed: false }) } };
     const pick = deferred<unknown>(), recognition = deferred<void>(), adapterStart = vi.fn(() => { throw new Error('stale dictation started'); });
     const nativeCalls: Array<{ name: string; body: Record<string, unknown> }> = [];
@@ -356,16 +429,7 @@ describe('application stable display and replaceable operation owners (no engine
     const initialFacts = { authority: 'successful-history', scope: { hostID: 'A', generation: 1, owner: 1, historyGeneration: 0, targetKind: kind, targetID: route.target.id, directory: '/neutral' }, more: true, historyError: '', boundaryMissing: false, repairPending: false, hasGap: false, readError: '', resolved: true };
     const createChat = vi.fn((_target, options) => { beforeFlush = options.beforeHistoryPresentationFlush; beforeFlush!(initialFacts); return chat; });
     const nav = { routes: h.signal([route]), push: vi.fn(), setRoutes: vi.fn(), pop: vi.fn() };
-    const voiceSettingsRevision = h.signal(0);
-    let dictationSnapshot: unknown = { scope: h.app.runtimeScope(), provider: 'local' };
     let voiceOwnerSerial = 0;
-    const voiceSettingsBridge = {
-      revision: voiceSettingsRevision,
-      read: createReadSWR(() => 'test-voice'),
-      getDictationSnapshot: () => dictationSnapshot,
-      setDictationSnapshot: (next: unknown) => { dictationSnapshot = next; },
-      nextOwnerID: () => ++voiceOwnerSerial,
-    };
     const loadModule = (file: string, modules: Record<string, unknown>, extra = '') => {
       const code = readFileSync(path.join(root, file), 'utf8') + extra;
       const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
@@ -433,7 +497,7 @@ describe('application stable display and replaceable operation owners (no engine
     const voiceModule = loadModule('chat-voice-controller.ts', {
       nsh: nshMock,
       'nsh/mobile': { Haptics: { impact: () => {} } },
-      './app-navigation': { nav, retainedChatRoute: () => route, voiceSettingsBridge },
+      './app-navigation': { nav, displayedRoute: (next: unknown) => next, retainedChatRoute: () => route },
       './attachment-pick': { createAttachmentPick },
       './chat-hold-to-talk': {
         createChatHoldToTalk: (options: { start: typeof holdStart }) => {
@@ -448,7 +512,7 @@ describe('application stable display and replaceable operation owners (no engine
       './runtime-scope': { sameRuntimeScope },
       './settings-voice-recognition': { createSettingsVoiceRecognitionAdapter: async () => ({ start: adapterStart, dispose: async () => {} }) },
       './speech': { createNativeSpeech: speechFactory, createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, visible: () => false, onScroll: () => {}, onTouchStart: () => {}, onTouchEnd: () => {} }) },
-      './speech-core': { retrySpeechSettingsRead },
+      './voice-settings': { observeNativeVoiceSettings: (scope: () => unknown) => () => scope() ? { dictation: 'local' } : undefined, nextVoiceRecognitionOwner: () => ++voiceOwnerSerial },
       './state': { ...h, reportOwnedError: vi.fn(), run: async (work: () => Promise<unknown>) => work() },
     });
     const make = production('chat-page.tsx', 'Chat', {
@@ -459,10 +523,10 @@ describe('application stable display and replaceable operation owners (no engine
       ...scrollModule,
       ...dispatchModule,
       ...voiceModule,
-      createChat, createSessionOwnershipIndex, getWorkspacePaths,
+      createChat, createComposerOutsideTap, createSessionOwnershipIndex, getWorkspacePaths,
       createContactCardBranches: () => ({}),
       EMPTY_COMPOSER_QUOTES: [],
-      createSessionReplyMotion: () => ({ active: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
+      createSessionReplyMotion: () => ({ active: () => false, bindable: () => false, holding: () => false, distance: () => 0, claim: () => {}, hold: () => () => {}, scrolled: () => {}, dragStart: () => {}, dragEnd: () => {}, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeRetainedState: () => (_key: string, create: () => unknown) => create(),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),
@@ -478,7 +542,12 @@ describe('application stable display and replaceable operation owners (no engine
       attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), report: vi.fn(), reportOwnedError: vi.fn(),
       record: model.record, text: model.text, t: (key: string) => key,
       createSessionSwitcherSheet: () => ({ modal: () => false, tracking: () => false, close: () => {}, transcript: {} }),
-      Haptics: { impact: () => {} },
+      Haptics: { impact: () => {} }, NavPage: 'NavPage', hasFixedNavigationBack: () => false,
+      peekNewSessionProviders: () => [], rememberNewSessionProviders: () => {},
+      stableCatalogScope: (connection: { id?: string; authorizationID?: string } | null | undefined) => connection?.id ? JSON.stringify(['host', connection.id, connection.authorizationID ?? null]) : undefined,
+      shouldShowChatSyncHint: () => false,
+      createChatSyncHintSmoother: () => ({ setRaw: () => {}, cancel: () => {} }),
+      createChatHeaderDisplay: () => ({ metadata: () => null, opened: () => {} }),
     }, 'chat, operations, current, scroll, bodyRows, dispatch, activityChoices, headerSelection, voice, previewAttachment');
     const mounted = make({ route, target: route.target });
     const contact = { kind: 'contact', hostID: 'A', assistantID: route.target.id, name: 'note.txt', type: 'file', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 4, mime: 'text/plain', filename: 'note.txt' };

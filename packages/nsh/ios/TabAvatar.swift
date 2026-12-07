@@ -20,6 +20,7 @@ import NativeShell
     private var index = -1
     private var title = ""
     private var image: UIImage?
+    private var deselected = false
     private var scheduled = false
     private weak var appliedItem: UITabBarItem?
     private var original: UIImage?
@@ -39,6 +40,7 @@ import NativeShell
             image = (value as? String).flatMap { encoded in
                 Data(base64Encoded: encoded).flatMap { UIImage(data: $0, scale: 3) }
             }?.withRenderingMode(.alwaysOriginal)
+        case "deselected": deselected = value as? Bool == true
         default: return
         }
         schedule()
@@ -55,13 +57,16 @@ import NativeShell
     }
 
     private func apply(retries: Int) {
+        let bar = anchor.superview?.superview?.subviews.lazy.compactMap { view in
+            (view as? UITabBar) ?? view.subviews.compactMap { $0 as? UITabBar }.first
+        }.first
+        if deselected, let bar, bar.selectedItem != nil {
+            bar.selectedItem = nil
+        }
         guard anchor.window != nil, let image, index >= 0 else {
             restore()
             return
         }
-        let bar = anchor.superview?.superview?.subviews.lazy.compactMap { view in
-            (view as? UITabBar) ?? view.subviews.compactMap { $0 as? UITabBar }.first
-        }.first
         let items = bar?.items ?? []
         guard items.indices.contains(index), items[index].title == title else {
             // NSH briefly clears UIKit's items on the first layout and on width changes.

@@ -1,6 +1,27 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { nshVersion } from './nsh-toolchain.mjs';
+
+const sdkBuilder = fileURLToPath(new URL('./build-ota-sdk.mjs', import.meta.url));
+
+/** The marker build-ota-sdk.mjs writes: the NSH version and the hash of the current patch recipe. */
+export function otaSdkMarker(platform) {
+  const sourceHash = execFileSync(process.execPath, [sdkBuilder, '--source-hash', platform], { encoding: 'utf8' }).trim();
+  return `${nshVersion}\n${sourceHash}\n`;
+}
+
+/** Rejects a stock or stale NSH distribution: production shells must embed the current patched SDK. */
+export async function assertOtaSdk(dist, platform) {
+  const marker = await readFile(path.join(dist, `yuri-ota-sdk-${platform}`), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  if (marker !== otaSdkMarker(platform)) {
+    throw new Error(`Build the OTA-enabled NSH SDK for ${platform} first (node packages/nsh/scripts/build-ota-sdk.mjs ${platform}) and set NSH_DIST to its output`);
+  }
+}
 
 export async function readOtaConfig(env = process.env) {
   const app = JSON.parse(await readFile(new URL('../nsh.json', import.meta.url), 'utf8'));
@@ -26,13 +47,7 @@ export async function readOtaConfig(env = process.env) {
 
 export async function writeShellOtaConfig(config, dist, platform, resources, feedOnly = process.env.YURI_NSH_OTA_FEED_ONLY === '1') {
   if (!config.updater) return;
-  const marker = await readFile(path.join(dist, `yuri-ota-sdk-${platform}`), 'utf8').catch(error => {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  });
-  if (marker.trim() !== nshVersion) {
-    throw new Error(`Build the OTA-enabled NSH SDK for ${platform} first`);
-  }
+  await assertOtaSdk(dist, platform);
   const assets = path.join(resources, 'nsh/assets');
   await mkdir(assets, { recursive: true });
   const { packages, ...feed } = config.updater;

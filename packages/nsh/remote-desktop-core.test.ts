@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopState } from './remote-desktop-core';
+import { createRemoteDesktopFrameBuffer, createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
 import { remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea } from './remote-desktop-geometry';
 
 function fixture(callImpl: RemoteDesktopCall = async () => true) {
@@ -200,5 +200,55 @@ describe('page-local manual orientation', () => {
     expect(remoteDesktopSafeArea(safe, 90)).toEqual({ top: 0, right: 34, bottom: 0, left: 47 });
     expect(remoteDesktopSafeArea(safe, -90)).toEqual({ top: 0, right: 47, bottom: 0, left: 34 });
     expect(remoteDesktopSafeArea(safe, 0)).toBe(safe);
+  });
+});
+
+describe('double-buffered native desktop frame slots', () => {
+  const sample = (id: number, source = `data:image/jpeg;base64,/9j/${id}==`): RemoteDesktopFrame => ({
+    owner: 'desktop-1', id, source, width: 1440, height: 810,
+  });
+
+  test('keeps the previous decoded frame visible while the next frame decodes in the alternate slot and frees the hidden slot after swap', () => {
+    const buffer = createRemoteDesktopFrameBuffer();
+    const first = sample(1, 'data:image/jpeg;base64,/9j/AAA=');
+    const second = sample(2, 'data:image/jpeg;base64,/9j/BBB=');
+    const repeatFirst = sample(3, 'data:image/jpeg;base64,/9j/AAA=');
+
+    expect(buffer.push(first)).toEqual({ slots: [first, undefined], visible: undefined, loading: 0 });
+    expect(buffer.loaded(1)).toBeUndefined();
+    expect(buffer.loaded(0)).toBe(first);
+    expect(buffer.state).toEqual({ slots: [first, undefined], visible: 0 });
+    // Phase transition to live re-publishes the same frame object without re-decoding it.
+    expect(buffer.push(first)).toBe(buffer.state);
+
+    expect(buffer.push(second)).toEqual({ slots: [first, second], visible: 0, loading: 1 });
+    expect(buffer.loaded(0)).toBeUndefined();
+    expect(buffer.loaded(1)).toBe(second);
+    // Clearing slot 0 ensures a subsequent A->B->A identical JPEG changes src from undefined and still fires onLoad.
+    expect(buffer.state).toEqual({ slots: [undefined, second], visible: 1 });
+
+    expect(buffer.push(repeatFirst)).toEqual({ slots: [repeatFirst, second], visible: 1, loading: 0 });
+    expect(buffer.loaded(0)).toBe(repeatFirst);
+    expect(buffer.state).toEqual({ slots: [repeatFirst, undefined], visible: 0 });
+  });
+
+  test('clearing frame or failing decode drops both slots and ignores non-loading slot errors', () => {
+    const buffer = createRemoteDesktopFrameBuffer();
+    const first = sample(1);
+    const second = sample(2);
+
+    buffer.push(first);
+    buffer.loaded(0);
+    buffer.push(second);
+    expect(buffer.failed(0)).toBeUndefined();
+    expect(buffer.state).toEqual({ slots: [first, second], visible: 0, loading: 1 });
+
+    expect(buffer.failed(1)).toBe(second);
+    expect(buffer.state).toEqual({ slots: [undefined, undefined] });
+
+    buffer.push(first);
+    buffer.loaded(0);
+    expect(buffer.push(undefined)).toEqual({ slots: [undefined, undefined] });
+    expect(buffer.loaded(0)).toBeUndefined();
   });
 });

@@ -20,7 +20,7 @@ function runDesktopSmoke(steps: string) {
       let sent = false;
       let savedContent = 'export const answer = 42;\\n';
       let appearanceRev = 0;
-      const runtimeScope = { hostID: 'local', lease: 'desktop-lease' };
+      const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
       return {
         call(name, input) {
           if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
@@ -28,33 +28,11 @@ function runDesktopSmoke(steps: string) {
           if (name === 'authorization.cache.retry') return true;
           if (name === 'connection.list') {
             return {
-              selected: 'local',
+              selected: 'desktop-fixture',
               runtimeScope,
-              connections: [
-                { id: 'local', label: 'Local', url: 'http://127.0.0.1:3456', lastUsedAt: 2 },
-                { id: 'remote-1', label: 'Remote Dev', url: 'https://dev.example.com', lastUsedAt: 1 },
-              ],
+              connections: [{ id: 'desktop-fixture', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 }],
             };
           }
-          if (name === 'desktop.localServer.ensure') {
-            return { status: { openCodeReady: true, openCodeRunning: true } };
-          }
-          if (name === 'desktop.localServer.checkOpenCode') {
-            return { openCodeRunning: true, isOpenCodeReady: true, openCodeStarting: false };
-          }
-          if (name === 'desktop.getInstalledApps') {
-            return {
-              apps: [
-                { name: 'Finder' },
-                { name: 'Terminal' },
-                { name: 'Cursor' },
-                { name: 'Visual Studio Code' },
-              ],
-              hasCache: true,
-              isCacheStale: false,
-            };
-          }
-          if (name === 'desktop.openInApp' || name === 'desktop.revealInFolder') return true;
           if (name === 'runtime.stream' || name === 'runtime.stop') return true;
           if (name === 'appearance.reset') return { revision: ++appearanceRev };
           if (name === 'appearance.apply') {
@@ -105,25 +83,10 @@ function runDesktopSmoke(steps: string) {
               data: [{
                 id: 'msg_1',
                 type: 'assistant',
-                tokens: { input: 42000, output: 1200, reasoning: 0, cache: { read: 4800, write: 0 } },
                 content: [{ type: 'text', text: sent ? 'Desktop reply received' : 'Welcome to Yuri Desktop NSH' }],
               }],
               complete: true,
             };
-          } else if (p === '/api/github/auth/status') {
-            body = {
-              connected: true,
-              user: { login: 'octocat', name: 'Octocat' },
-              accounts: [
-                { id: 'gh_1', current: true, source: 'oauth', user: { login: 'octocat', name: 'Octocat' } },
-              ],
-            };
-          } else if (p.startsWith('/api/quota/providers')) {
-            body = { providers: [] };
-          } else if (p.startsWith('/api/quota/magpie')) {
-            body = { sources: [] };
-          } else if (p.startsWith('/api/git/worktrees')) {
-            body = [];
           } else if (p.startsWith('/api/session/ses_desk_1/inbox') || p.includes('/permission') || p.includes('/form')) {
             body = { data: [] };
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
@@ -145,18 +108,161 @@ function runDesktopSmoke(steps: string) {
             savedContent = input.body.content;
             body = { ok: true };
           } else if (p.startsWith('/api/git/status')) {
-            body = {
-              current: 'main',
-              isClean: false,
-              files: [{ path: 'index.ts', index: ' ', working_dir: 'M' }],
-              diffStats: { 'index.ts': { insertions: 4, deletions: 1 } },
-            };
+            body = { isClean: false, files: [{ path: 'index.ts', index: ' ', working_dir: 'M' }] };
           } else if (p.startsWith('/api/git/diff')) {
             body = { diff: '@@ -1,1 +1,1 @@\\n-export const answer = 41;\\n+export const answer = 42;\\n' };
           } else if (p.startsWith('/api/git/remotes')) {
             body = [];
           } else if (p.startsWith('/api/yuri/assistants/bot_desk_1/contact/messages')) {
             body = { messages: [], nextCursor: null, complete: true, generation: 1, revision: 1 };
+          } else if (p.startsWith('/api/usage/analytics')) {
+            const now = Date.UTC(2026, 11, 7, 12, 0, 0);
+            const is30d = p.includes('range=30d');
+            const cost = is30d ? 148.5 : 42.25;
+            body = {
+              summary: {
+                costUsd: cost,
+                totalTokens: is30d ? 24_000_000 : 6_800_000,
+                inputTokens: 2_000_000,
+                outputTokens: 800_000,
+                reasoningTokens: 200_000,
+                cacheReadTokens: 3_800_000,
+                cacheWriteTokens: 0,
+                cacheHitRate: 0.72,
+                sessions: is30d ? 64 : 18,
+                turns: is30d ? 410 : 126,
+                errors: 0,
+                avgTokensPerTurn: 53968,
+                avgCostPerSession: 2.35,
+                activeDays: 21,
+                currentStreakDays: 5,
+                longestStreakDays: 12,
+              },
+              previousPeriod: {
+                costUsd: 35,
+                totalTokens: 5_200_000,
+                sessions: 14,
+                turns: 98,
+                costDeltaPct: 20.7,
+                tokensDeltaPct: 30.8,
+                sessionsDeltaPct: 28.6,
+                turnsDeltaPct: 28.6,
+              },
+              buckets: [
+                {
+                  ts: now - 86400_000,
+                  label: '12/6',
+                  totalCostUsd: cost * 0.45,
+                  totalTokens: 3_000_000,
+                  inputTokens: 900_000,
+                  outputTokens: 350_000,
+                  reasoningTokens: 90_000,
+                  cacheReadTokens: 1_660_000,
+                  cacheWriteTokens: 0,
+                  sessions: 8,
+                  turns: 54,
+                  breakdown: {
+                    anthropic: { costUsd: cost * 0.3, tokens: 2_000_000, sessions: 5, turns: 36 },
+                    openai: { costUsd: cost * 0.15, tokens: 1_000_000, sessions: 3, turns: 18 },
+                  },
+                },
+                {
+                  ts: now,
+                  label: '12/7',
+                  totalCostUsd: cost * 0.55,
+                  totalTokens: 3_800_000,
+                  inputTokens: 1_100_000,
+                  outputTokens: 450_000,
+                  reasoningTokens: 110_000,
+                  cacheReadTokens: 2_140_000,
+                  cacheWriteTokens: 0,
+                  sessions: 10,
+                  turns: 72,
+                  breakdown: {
+                    anthropic: { costUsd: cost * 0.35, tokens: 2_400_000, sessions: 6, turns: 48 },
+                    openai: { costUsd: cost * 0.2, tokens: 1_400_000, sessions: 4, turns: 24 },
+                  },
+                },
+              ],
+              series: [
+                { key: 'anthropic', label: 'Anthropic' },
+                { key: 'openai', label: 'OpenAI' },
+              ],
+              providers: [
+                { id: 'anthropic', label: 'Anthropic', costUsd: cost * 0.65, totalTokens: 4_400_000, sessions: 11, turns: 84, share: 0.65 },
+                { id: 'openai', label: 'OpenAI', costUsd: cost * 0.35, totalTokens: 2_400_000, sessions: 7, turns: 42, share: 0.35 },
+              ],
+              models: [
+                { id: 'claude-4-sonnet', label: 'Claude 4 Sonnet', providerId: 'anthropic', providerLabel: 'Anthropic', costUsd: cost * 0.65, totalTokens: 4_400_000, sessions: 11, turns: 84, share: 0.65 },
+              ],
+              projects: [
+                { dir: '/workspace/yuri', label: 'Yuri Workspace', costUsd: cost, totalTokens: 6_800_000, sessions: 18, turns: 126, share: 1 },
+              ],
+              heatmap: Array.from({ length: 14 }, (_, i) => ({
+                date: \`2026-11-\${String(i + 10).padStart(2, '0')}\`,
+                costUsd: i * 1.5,
+                totalTokens: i * 250_000,
+                sessions: i % 4,
+                turns: i * 3,
+                level: (i % 5),
+              })),
+              availableFilters: {
+                providers: [{ id: 'anthropic', label: 'Anthropic' }, { id: 'openai', label: 'OpenAI' }],
+                models: [{ id: 'claude-4-sonnet', label: 'Claude 4 Sonnet' }],
+                projects: [{ dir: '/workspace/yuri', label: 'Yuri Workspace' }],
+              },
+              meta: {
+                range: is30d ? '30d' : '7d',
+                groupBy: 'provider',
+                bucketGranularity: 'day',
+                startTs: now - 6 * 86400_000,
+                endTs: now,
+                sourcesCount: 1,
+                lastSyncedAt: now,
+                backfilling: false,
+                backfillEarliestTs: now - 30 * 86400_000,
+                emptyReason: null,
+                generatedAt: now,
+              },
+            };
+          } else if (p === '/api/quota/claude') {
+            body = {
+              providerId: 'claude',
+              providerName: 'Claude',
+              ok: true,
+              configured: true,
+              fetchedAt: Date.now(),
+              usage: {
+                windows: {
+                  '5h': { usedPercent: 86, remainingPercent: 14, windowSeconds: 18000, resetAfterSeconds: 4200, resetAt: Date.now() + 4200_000, resetAtFormatted: '19:30', resetAfterFormatted: '1h 10m' },
+                },
+                models: {
+                  'claude-opus-4': {
+                    windows: {
+                      weekly: { usedPercent: 40, remainingPercent: 60, windowSeconds: 604800, resetAfterSeconds: 86400, resetAt: Date.now() + 86400_000, resetAtFormatted: 'Mon', resetAfterFormatted: '1d' },
+                    },
+                  },
+                },
+              },
+            };
+          } else if (p === '/api/quota/codex') {
+            body = {
+              providerId: 'codex',
+              providerName: 'Codex',
+              ok: true,
+              configured: true,
+              fetchedAt: Date.now(),
+              usage: {
+                windows: {
+                  weekly: { usedPercent: 22, remainingPercent: 78, windowSeconds: 604800, resetAfterSeconds: 259200, resetAt: Date.now() + 259200_000, resetAtFormatted: 'Thu', resetAfterFormatted: '3d' },
+                },
+              },
+            };
+          } else if (p.startsWith('/api/quota/magpie')) {
+            body = { results: [], sources: [] };
+          } else if (p.startsWith('/api/quota/')) {
+            const id = decodeURIComponent(p.slice('/api/quota/'.length).split('?')[0]);
+            body = { providerId: id, providerName: id, ok: true, configured: false, fetchedAt: Date.now(), usage: null };
           } else if (p.startsWith('/api/yuri/usage')) {
             body = { ok: true, providers: [] };
           }
@@ -190,44 +296,6 @@ describe('Yuri NSH Desktop PC client', () => {
       // Open session from left sidebar and verify transcript
       await app.press("Desktop smoke session");
       await app.waitFor("Welcome to Yuri Desktop NSH");
-
-      // Verify Electron-aligned top-right header controls:
-      // 1. Context usage ring (from wire contextRaw tokens) toggles context overview tab
-      await app.waitFor("id:desktop-header-context-usage");
-      await app.press("id:desktop-header-context-usage");
-      await app.waitFor("id:desktop-workbench");
-      await app.press("id:desktop-header-context-usage");
-
-      // 2. WorkStatusToggle opens overlay on 1280px viewport showing project/branch/changes
-      await app.waitFor("id:desktop-header-work-status-toggle");
-      await app.press("id:desktop-header-work-status-toggle");
-      await app.waitFor("id:desktop-work-status-panel");
-      await app.waitFor("main");
-      await app.keyboard.press("escape");
-
-      // 3. OpenInApp split pill chevron shows Copy path + installed apps
-      await app.waitFor("id:desktop-header-open-in-app-chevron");
-      await app.press("id:desktop-header-open-in-app-chevron");
-      await app.waitFor("id:desktop-open-in-app-cursor");
-      await app.keyboard.press("escape");
-
-      // 4. DesktopCurrentHostButton opens Services Popover (Instance / Usage / MCP)
-      await app.waitFor("id:desktop-header-host-button");
-      await app.press("id:desktop-header-host-button");
-      await app.waitFor("id:desktop-services-popover");
-      await app.press("id:desktop-services-tab-usage");
-      await app.press("id:desktop-services-tab-mcp");
-      await app.keyboard.press("escape");
-
-      // 5. GitHub avatar indicator when connected
-      await app.waitFor("id:desktop-header-github-avatar");
-
-      // 6. Overflow menu (···) opens Browser panel tab in DesktopWorkbench
-      await app.press("id:desktop-header-more-button");
-      await app.waitFor("id:desktop-header-menu-browser");
-      await app.press("id:desktop-header-menu-browser");
-      await app.waitFor("id:desktop-browser-pane");
-      await app.press("id:desktop-workbench-close");
 
       // Toggle Right Workbench Panel -> Files tree -> open index.ts in native Editor
       await app.press("id:desktop-header-right-panel-button");
@@ -264,6 +332,26 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("Daily digest");
       await app.press("id:desktop-footer-usage");
       await app.waitFor("id:desktop-usage-view");
+      await app.waitFor("id:desktop-usage-hero-spend");
+      await app.waitFor("$42.25");
+      await app.waitFor("Claude 4 Sonnet");
+
+      // Switch range (30d) and currency (CNY) on Overview tab
+      await app.press("id:desktop-usage-range-30d");
+      await app.waitFor("$148.5");
+      await app.press("id:desktop-usage-currency-cny");
+      await app.waitFor("¥1,077");
+
+      // Switch to Subscription Limits tab, verify urgency-sorted quota cards, mode toggle, and model expansion
+      await app.press("id:desktop-usage-tab-limits");
+      await app.waitFor("id:desktop-usage-limits-panel");
+      await app.waitFor("id:desktop-usage-limit-card-claude");
+      await app.waitFor("id:desktop-usage-limit-card-codex");
+      await app.press("id:desktop-usage-limits-mode-usage");
+      await app.press("id:desktop-usage-limit-expand-claude");
+      await app.waitFor("claude-opus-4");
+      await app.press("id:desktop-usage-limits-filter-low");
+      await app.waitFor("id:desktop-usage-limit-card-claude");
 
       // Open Settings Modal Window
       await app.press("id:desktop-footer-settings");

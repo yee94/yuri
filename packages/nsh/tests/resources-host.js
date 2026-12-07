@@ -13,7 +13,11 @@ export function createHost() { let reads = 0; return { async call(name, input) {
       if (Object.keys(input).sort().join(',') !== 'expectedHost,requestId,source' || source.kind !== 'contact' || source.assistantID !== 'fixture-bot' || Object.keys(source).sort().join(',') !== 'assistantID,descriptor,kind' || JSON.stringify(descriptor) !== JSON.stringify({ type: 'file', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 26, mime: 'text/markdown', filename: 'note.md' })) throw new Error('Unexpected contact descriptor');
       return { kind: 'text', lease: 'contact-fixture-lease', size: 26, text: '# Contact resource fixture' };
     }
-    return { kind: 'text', lease: 'fixture-lease', size: 26, text: input.path.endsWith('lines.ts') ? 'first line\nsecond line\ntarget line\nlast line' : input.path.endsWith('.md') ? '# Neutral resource fixture' : 'const neutralFixture = 1;' };
+    if (input.path.endsWith('lines.tsx')) {
+      const text = '// Source preview fixture\n'.repeat(640) + 'export const target = <Chip label="target line" count={42} />;\n' + '// Following source line\n'.repeat(30);
+      return { kind: 'text', lease: 'fixture-lease', size: text.length, text };
+    }
+    return { kind: 'text', lease: 'fixture-lease', size: 26, text: input.path.endsWith('.md') ? '# Neutral resource fixture' : 'const neutralFixture = 1;' };
   }
   if (['resources.release', 'resources.close', 'resources.cancel'].includes(name)) return true;
   if (name === 'resources.present') return { completed: false };

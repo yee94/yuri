@@ -22,7 +22,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.longbridge.nsh.NshComponent;
@@ -216,7 +215,10 @@ public final class GuiPluginPreviewBridge {
     static Map<String, Object> readCatalog(Map<String, Object> args, Intent intent) throws ResourceFailure {
         List<Object> apps = ResourceJson.array(args.get("apps"));
         Long count = ResourceJson.integer(args.get("enabledPluginCount"), 0, 9_007_199_254_740_991L);
-        if (intent.kind != Intent.Kind.CATALOG || !args.keySet().equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount"))
+        Set<String> keySet = args.keySet();
+        boolean validKeys = keySet.equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount"))
+                || keySet.equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount", "fileExtensions"));
+        if (intent.kind != Intent.Kind.CATALOG || !validKeys
                 || !"catalog".equals(args.get("name")) || !intent.expectedHost.equals(ResourceBridge.scope(args.get("expectedHost")))
                 || apps == null || count == null || intent.inventoryOnly && !apps.isEmpty()) throw ResourceFailure.invalid();
         Set<String> keys = new HashSet<>(), plugins = new HashSet<>();
@@ -233,7 +235,26 @@ public final class GuiPluginPreviewBridge {
             plugins.add(plugin);
         }
         if (plugins.size() > count) throw ResourceFailure.invalid();
-        return Map.of("apps", apps, "enabledPluginCount", count);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("apps", apps);
+        result.put("enabledPluginCount", count);
+        if (args.containsKey("fileExtensions")) {
+            List<Object> rawExtensions = ResourceJson.array(args.get("fileExtensions"));
+            if (rawExtensions == null || rawExtensions.size() > 512
+                    || intent.inventoryOnly && !rawExtensions.isEmpty()
+                    || !rawExtensions.isEmpty() && count == 0) throw ResourceFailure.invalid();
+            Set<String> seenExt = new HashSet<>();
+            List<String> extensions = new ArrayList<>(rawExtensions.size());
+            for (Object item : rawExtensions) {
+                String ext = ResourceJson.text(item);
+                if (ext == null || ext.length() > 128
+                        || !ext.matches("^[a-z0-9][a-z0-9_+-]{0,63}(\\.[a-z0-9][a-z0-9_+-]{0,63})*$")
+                        || !seenExt.add(ext)) throw ResourceFailure.invalid();
+                extensions.add(ext);
+            }
+            result.put("fileExtensions", extensions);
+        }
+        return result;
     }
 
     static final class Labels {
@@ -581,6 +602,125 @@ public final class GuiPluginPreviewBridge {
         }
     }
 
+    /**
+     * Stale-while-revalidate answers for the two GUI bootstrap reads (same contract as iOS
+     * `GuiPluginResponseCache`). The inventory projection (only id/features.gui/state.status)
+     * persists per Host; full `/api/plugin/gui` responses carry plugin options and stay in memory
+     * for this process only. Every served hit is revalidated with the Host in the background.
+     */
+    static final class ResponseCache {
+        private static final long REVALIDATE_AFTER_MS = 30_000L;
+        private static final int MAX_INVENTORY_BYTES = 1024 * 1024;
+        private final File directory;
+        private final Map<String, Response> responses = new HashMap<>();
+        private final Map<String, Long> validatedAt = new HashMap<>();
+
+        ResponseCache(File directory) throws Exception {
+            if (directory == null || !directory.isAbsolute()) throw ResourceFailure.invalid();
+            if (!directory.isDirectory() && !directory.mkdirs()) throw ResourceFailure.response();
+            this.directory = directory;
+        }
+
+        static String key(Request request) {
+            if (request == null || !"GET".equals(request.method) || (request.body != null && request.body.length > 0)
+                    || request.headers.containsKey("x-opencode-workspace")) return null;
+            String scope = request.headers.getOrDefault("x-opencode-directory", "");
+            if ("/api/plugin".equals(request.route)) return "inventory\0" + scope;
+            String pluginID = BundleCodeCache.pluginID(request);
+            return pluginID == null ? null : "gui\0" + scope + "\0" + pluginID;
+        }
+
+        private File fileFor(String key) throws Exception {
+            return new File(directory, BundleCodeCache.sha256Hex(key) + ".json");
+        }
+
+        synchronized Response cached(String key) {
+            Response hit = responses.get(key);
+            if (hit != null || !key.startsWith("inventory\0")) return hit;
+            try {
+                File file = fileFor(key);
+                if (!file.isFile()) return null;
+                byte[] data = readAll(file, MAX_INVENTORY_BYTES);
+                byte[] projected = inventoryProjection(data);
+                if (projected == null || !Arrays.equals(projected, data)) return null;
+                Response response = inventoryResponse(projected);
+                responses.put(key, response);
+                return response;
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
+        /** Revalidates a served hit at most once per window so repeated opens never fan out to the Relay. */
+        synchronized boolean shouldRevalidate(String key) {
+            Long last = validatedAt.get(key);
+            return last == null || System.currentTimeMillis() - last > REVALIDATE_AFTER_MS;
+        }
+
+        /** Stores the authoritative response and reports whether a served value changed. */
+        synchronized boolean store(String key, Response response) {
+            Response previous = responses.get(key);
+            validatedAt.put(key, System.currentTimeMillis());
+            boolean inventory = key.startsWith("inventory\0");
+            byte[] projected = response.status == 200 && inventory ? inventoryProjection(response.data) : null;
+            if (response.status != 200 || (inventory && (projected == null || projected.length > MAX_INVENTORY_BYTES))) {
+                responses.remove(key);
+                if (inventory) try { //noinspection ResultOfMethodCallIgnored
+                    fileFor(key).delete(); } catch (Exception ignored) { }
+                return previous != null;
+            }
+            Response next = response;
+            if (inventory) {
+                next = inventoryResponse(projected);
+                try {
+                    File target = fileFor(key);
+                    File temporary = new File(directory, target.getName() + ".tmp");
+                    try (FileOutputStream output = new FileOutputStream(temporary)) {
+                        output.write(projected);
+                        output.getFD().sync();
+                    }
+                    if (!temporary.renameTo(target)) { //noinspection ResultOfMethodCallIgnored
+                        temporary.delete(); }
+                } catch (Exception ignored) {
+                    // Disk persistence is best-effort; the memory entry still serves this process.
+                }
+            }
+            responses.put(key, next);
+            if (previous == null) return false;
+            return !Arrays.equals(previous.data, next.data) || !previous.headers.equals(next.headers);
+        }
+
+        private static Response inventoryResponse(byte[] data) {
+            return new Response(200, "application/json; charset=utf-8", data, new LinkedHashMap<>());
+        }
+
+        /** Keeps exactly the fields `readGuiPluginInventory` consumes; anything else never reaches disk. */
+        static byte[] inventoryProjection(byte[] data) {
+            Object parsed = ResourceJson.parse(new String(data, StandardCharsets.UTF_8));
+            List<Object> list = ResourceJson.array(parsed);
+            if (list == null) {
+                Map<String, Object> envelope = ResourceJson.object(parsed);
+                if (envelope != null) list = ResourceJson.array(envelope.get("data"));
+            }
+            if (list == null) return null;
+            List<Object> items = new ArrayList<>();
+            for (Object entry : list) {
+                Map<String, Object> item = ResourceJson.object(entry);
+                Map<String, Object> features = item == null ? null : ResourceJson.object(item.get("features"));
+                Map<String, Object> state = item == null ? null : ResourceJson.object(item.get("state"));
+                String id = item == null ? null : ResourceJson.text(item.get("id"));
+                String status = state == null ? null : ResourceJson.text(state.get("status"));
+                if (id == null || id.isEmpty() || features == null || status == null) return null;
+                Map<String, Object> projected = new LinkedHashMap<>();
+                projected.put("features", Map.of("gui", Boolean.TRUE.equals(features.get("gui"))));
+                projected.put("id", id);
+                projected.put("state", Map.of("status", status));
+                items.add(projected);
+            }
+            return ResourceJson.stringify(items, true).getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
     /** Host-lease scoped inventory cache to avoid spinning up a WebView when 0 GUI plugins are enabled. */
     static final class HostHintCache {
         private static final long TTL_MS = 30_000L;
@@ -785,7 +925,9 @@ public final class GuiPluginPreviewBridge {
         Bootstrap bootstrap;
         Storage storage;
         BundleCodeCache bundleCache;
+        ResponseCache responseCache;
         GuiReader readGui;
+        GuiNetworkLeases.Acquirer acquireNetwork;
         String partition;
         Predicate<String> isHostResourceURL;
         Runnable retire = () -> {};
@@ -806,10 +948,12 @@ public final class GuiPluginPreviewBridge {
             if (storage == null || !storage.matches(context.runtimeKey, context.preferenceKey)) throw ResourceFailure.unavailable();
             Capture next = new Capture(expectedHost, isCurrent, resource, readAsset);
             next.readGui = readGui;
+            next.acquireNetwork = acquireNetwork;
             next.isHostResourceURL = isHostResourceURL;
             next.retire = retire;
             next.storage = storage;
             next.bundleCache = bundleCache;
+            next.responseCache = responseCache;
             next.labels = context.labels;
             next.bootstrap = context.bootstrap();
             return next;
@@ -824,6 +968,7 @@ public final class GuiPluginPreviewBridge {
         private String selectedHost;
         private Storage selectedStorage;
         private BundleCodeCache selectedBundleCache;
+        private final Map<String, ResponseCache> responseCaches = new HashMap<>();
 
         Resources(File stagedDirectory, File storageDirectory) throws Exception {
             if (!storageDirectory.isAbsolute()) throw ResourceFailure.invalid();
@@ -860,6 +1005,15 @@ public final class GuiPluginPreviewBridge {
                     });
             capture.storage = storage;
             capture.bundleCache = bundleCache;
+            ResponseCache responseCache = responseCaches.get(identity);
+            if (responseCache == null) {
+                File root = new File(storageDirectory, "response-cache");
+                if (partition != null) root = new File(root, partition);
+                responseCache = new ResponseCache(new File(root, BundleCodeCache.sha256Hex(Context.runtimeKey(expectedHost.hostID))));
+                if (responseCaches.size() >= 8) responseCaches.clear();
+                responseCaches.put(identity, responseCache);
+            }
+            capture.responseCache = responseCache;
             capture.readGui = readGui;
             return capture;
         }
@@ -1010,6 +1164,7 @@ public final class GuiPluginPreviewBridge {
     private NshHostReply completion;
     private Sheet sheet;
     private Surface surface;
+    private SheetContent content;
     private Runnable deadline;
 
     private static final class Sheet {
@@ -1121,27 +1276,59 @@ public final class GuiPluginPreviewBridge {
         deadline = () -> terminate(ticket, null, ResourceFailure.response());
         main.postDelayed(deadline, ticket.intent.kind == Intent.Kind.FILE ? 120_000L : 30_000L);
         executor.execute(() -> {
+            GuiNetworkLeases.Lease acquired = null;
             try {
                 Response entry = ticket.captured.readAsset.read(ENTRY, GuiPluginPreviewScope.LIMIT);
                 ResourceWebPreviewScope.validate(new ResourceWebPreviewScope.ResourceWebPreviewResponse(entry.status, entry.mime, entry.data), true);
-                main.post(() -> prepare(ticket, entry));
+                GuiPluginPreviewScope.NetworkMode mode = GuiPluginPreviewScope.NetworkMode.NONE;
+                if (!ticket.intent.inventoryOnly) {
+                    if (ticket.captured.acquireNetwork == null) {
+                        mode = GuiPluginPreviewScope.NetworkMode.DIRECT;
+                    } else {
+                        try {
+                            acquired = ticket.captured.acquireNetwork.acquire();
+                            mode = GuiPluginPreviewScope.NetworkMode.PROXIED;
+                        } catch (GuiNetworkLeases.UnsupportedException unsupported) {
+                            mode = GuiPluginPreviewScope.NetworkMode.DIRECT;
+                        } catch (ResourceFailure failure) {
+                            if (RuntimeHostScopeFailure.STALE.equals(failure.code)) throw failure;
+                            if (ticket.intent.kind == Intent.Kind.CATALOG) throw ResourceFailure.unavailable();
+                            mode = GuiPluginPreviewScope.NetworkMode.NONE;
+                        } catch (Exception failure) {
+                            if (ticket.intent.kind == Intent.Kind.CATALOG) throw ResourceFailure.unavailable();
+                            mode = GuiPluginPreviewScope.NetworkMode.NONE;
+                        }
+                    }
+                }
+                final GuiNetworkLeases.Lease readyLease = acquired;
+                final GuiPluginPreviewScope.NetworkMode readyMode = mode;
+                main.post(() -> prepare(ticket, entry, readyLease, readyMode));
             } catch (Exception failure) {
+                if (acquired != null) acquired.release();
                 main.post(() -> terminate(ticket, null, failure));
             }
         });
+        // A chosen app page opens its sheet at once; SheetContent shows the loading banner until the surface exists.
+        if (ticket.intent.kind == Intent.Kind.PAGE) show(ticket);
     }
 
-    private void prepare(Ownership.Ticket ticket, Response entry) {
-        if (!ownership.matches(ticket)) return;
+    private void prepare(Ownership.Ticket ticket, Response entry, GuiNetworkLeases.Lease networkLease,
+            GuiPluginPreviewScope.NetworkMode networkMode) {
+        if (!ownership.matches(ticket)) {
+            if (networkLease != null) networkLease.release();
+            return;
+        }
         Capture captured = ticket.captured;
         Current current = expected -> ownership.matches(ticket) && captured.isCurrent.isCurrent(expected)
                 && captured.resource.isCurrent();
         try {
             if (!current.isCurrent(ticket.intent.expectedHost)) throw ResourceFailure.stale();
             if (captured.readGui == null) throw ResourceFailure.unsupported();
-            surface = new Surface(ticket, entry, current);
+            surface = new Surface(ticket, entry, current, networkLease, networkMode);
             surface.load();
+            if (content != null) content.attachContent();
         } catch (Exception failure) {
+            if (surface == null && networkLease != null) networkLease.release();
             terminate(ticket, null, failure);
         }
     }
@@ -1162,6 +1349,7 @@ public final class GuiPluginPreviewBridge {
 
     private final class SheetContent extends FrameLayout implements NshComponent {
         private String id;
+        private View placeholder;
 
         SheetContent() { super(activity); }
 
@@ -1182,12 +1370,106 @@ public final class GuiPluginPreviewBridge {
             Sheet requested = sheet;
             Surface mounted = surface;
             if (requested == null || !requested.id.equals(id) || !isAttachedToWindow()
-                    || !ownership.matches(requested.ticket) || mounted == null || mounted.getParent() != null) return;
+                    || !ownership.matches(requested.ticket)) return;
+            content = this;
+            if (mounted == null) {
+                if (placeholder == null && requested.ticket.intent.kind == Intent.Kind.PAGE) {
+                    Capture captured = requested.ticket.captured;
+                    boolean dark = captured.bootstrap != null && "dark".equals(captured.bootstrap.mode);
+                    placeholder = loadingBanner(getContext(), captured.labels == null ? "" : captured.labels.loading, dark);
+                    LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+                    params.gravity = Gravity.CENTER;
+                    addView(placeholder, params);
+                    clearDeadline();
+                }
+                return;
+            }
+            if (mounted.getParent() != null) return;
+            if (placeholder != null) {
+                removeView(placeholder);
+                placeholder = null;
+            }
             addView(mounted, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             clearDeadline();
         }
 
-        @Override public void destroy() { removeAllViews(); }
+        @Override public void destroy() {
+            if (content == this) content = null;
+            placeholder = null;
+            removeAllViews();
+        }
+    }
+
+    /** Large app-grid artwork plus one caption, matching the JS `gui-apps-loading` banner. */
+    static LinearLayout loadingBanner(android.content.Context context, String caption, boolean dark) {
+        float density = context.getResources().getDisplayMetrics().density;
+        int muted = dark ? 0xFF8E8E93 : 0xFF8A8A8E;
+        LinearLayout banner = new LinearLayout(context);
+        banner.setOrientation(LinearLayout.VERTICAL);
+        banner.setGravity(Gravity.CENTER);
+        banner.setContentDescription(caption);
+        View artwork = new View(context);
+        artwork.setBackground(new AppsArtwork(muted));
+        int size = Math.round(96 * density);
+        banner.addView(artwork, new LinearLayout.LayoutParams(size, size));
+        TextView label = new TextView(context);
+        label.setText(caption);
+        label.setTextColor(muted);
+        label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+        label.setGravity(Gravity.CENTER);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelParams.topMargin = Math.round(16 * density);
+        banner.addView(label, labelParams);
+        // The system animator scale disables the pulse when the user turns animations off.
+        android.animation.ObjectAnimator pulse = android.animation.ObjectAnimator.ofFloat(artwork, View.ALPHA, 1f, .45f);
+        pulse.setDuration(900);
+        pulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        pulse.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+        artwork.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) { pulse.start(); }
+            @Override public void onViewDetachedFromWindow(View view) { pulse.cancel(); view.setAlpha(1f); }
+        });
+        return banner;
+    }
+
+    private static final class AppsArtwork extends android.graphics.drawable.Drawable {
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final int muted;
+
+        AppsArtwork(int muted) { this.muted = muted; }
+
+        private static int alpha(int color, float alpha) {
+            return (Math.round(((color >>> 24) & 0xff) * alpha) << 24) | (color & 0x00ffffff);
+        }
+
+        @Override public void draw(android.graphics.Canvas canvas) {
+            android.graphics.Rect bounds = getBounds();
+            float scale = bounds.width() / 96f;
+            float[][] origins = {{14, 14}, {52, 14}, {14, 52}, {52, 52}};
+            for (int index = 0; index < origins.length; index++) {
+                float left = bounds.left + origins[index][0] * scale, top = bounds.top + origins[index][1] * scale;
+                android.graphics.RectF tile = new android.graphics.RectF(left, top, left + 30 * scale, top + 30 * scale);
+                if (index == 3) {
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    paint.setColor(alpha(muted, .35f));
+                    canvas.drawRoundRect(tile, 9 * scale, 9 * scale, paint);
+                    continue;
+                }
+                tile.inset(.75f * scale, .75f * scale);
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setColor(alpha(muted, .12f));
+                canvas.drawRoundRect(tile, 8.25f * scale, 8.25f * scale, paint);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(1.5f * scale);
+                paint.setColor(alpha(muted, .7f));
+                canvas.drawRoundRect(tile, 8.25f * scale, 8.25f * scale, paint);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) {}
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
     private static Object closedResult(Ownership.Ticket ticket) {
@@ -1255,7 +1537,7 @@ public final class GuiPluginPreviewBridge {
         private final Response initial;
         private final Current current;
         private final Intent intent;
-        private final ProgressBar spinner;
+        private final LinearLayout loading;
         private final TextView failureLabel;
         private final Button retry;
         private final LinearLayout status;
@@ -1264,11 +1546,18 @@ public final class GuiPluginPreviewBridge {
         private String entryURL;
         private GuiPluginResourceResolver resolver;
         private GuiPluginDeviceBridge device;
+        private volatile GuiNetworkLeases.Lease networkLease;
+        private volatile GuiPluginPreviewScope.NetworkMode networkMode;
+        private boolean retryingNetwork;
+        private volatile boolean stopped;
         private int bytes = 0;
         private int requests = 0;
         private final Map<String, CompletableFuture<Response>> reads = new HashMap<>();
+        private final List<CompletableFuture<Response>> revalidations = new ArrayList<>();
+        private final Set<String> revalidating = new HashSet<>();
 
-        Surface(Ownership.Ticket ticket, Response initial, Current current) throws ResourceFailure {
+        Surface(Ownership.Ticket ticket, Response initial, Current current,
+                GuiNetworkLeases.Lease networkLease, GuiPluginPreviewScope.NetworkMode networkMode) throws ResourceFailure {
             super(activity);
             this.ticket = ticket;
             intent = ticket.intent;
@@ -1279,26 +1568,102 @@ public final class GuiPluginPreviewBridge {
             lease = new Lease(captured.resource, intent.expectedHost, captured.isCurrent, captured.readGui);
             this.initial = initial;
             this.current = current;
+            this.networkMode = networkMode;
+            attachNetworkLease(networkLease);
             ContextThemeWrapper statusTheme = new ContextThemeWrapper(activity, "dark".equals(captured.bootstrap.mode)
                     ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light);
             status = new LinearLayout(statusTheme);
             status.setOrientation(LinearLayout.VERTICAL);
             status.setGravity(Gravity.CENTER);
-            spinner = new ProgressBar(statusTheme);
+            loading = loadingBanner(statusTheme, labels.loading, "dark".equals(captured.bootstrap.mode));
             failureLabel = new TextView(statusTheme);
             failureLabel.setText(labels.failed);
             retry = new Button(statusTheme);
             retry.setText(labels.retry);
-            status.addView(spinner);
+            status.addView(loading);
             status.addView(failureLabel);
             status.addView(retry);
             LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             params.gravity = Gravity.CENTER;
             addView(status, params);
-            retry.setOnClickListener(ignored -> load());
+            retry.setOnClickListener(ignored -> retryLoad());
         }
 
-        private boolean directNetwork() { return !intent.inventoryOnly; }
+        private void attachNetworkLease(GuiNetworkLeases.Lease lease) {
+            networkLease = lease;
+            if (lease != null) {
+                lease.onLost(() -> main.post(() -> {
+                    if (stopped || networkLease != lease) return;
+                    networkLease = null;
+                    networkMode = GuiPluginPreviewScope.NetworkMode.NONE;
+                    if (current.isCurrent(intent.expectedHost)
+                            && (intent.kind == Intent.Kind.PAGE || intent.kind == Intent.Kind.CATALOG)) {
+                        failed();
+                    }
+                }));
+            }
+        }
+
+        private GuiPluginPreviewScope.NetworkMode activeNetworkMode() {
+            if (intent.inventoryOnly) return GuiPluginPreviewScope.NetworkMode.NONE;
+            GuiPluginPreviewScope.NetworkMode mode = networkMode;
+            if (mode == GuiPluginPreviewScope.NetworkMode.PROXIED) {
+                GuiNetworkLeases.Lease active = networkLease;
+                return active != null && active.isActive()
+                        ? GuiPluginPreviewScope.NetworkMode.PROXIED : GuiPluginPreviewScope.NetworkMode.NONE;
+            }
+            return mode;
+        }
+
+        private boolean proxiedNetwork() { return activeNetworkMode() == GuiPluginPreviewScope.NetworkMode.PROXIED; }
+
+        private boolean directNetwork() { return activeNetworkMode() == GuiPluginPreviewScope.NetworkMode.DIRECT; }
+
+        private void retryLoad() {
+            if (!current.isCurrent(intent.expectedHost)) {
+                terminate(ticket, null, ResourceFailure.stale());
+                return;
+            }
+            if (intent.inventoryOnly || captured.acquireNetwork == null || proxiedNetwork() || directNetwork()) {
+                load();
+                return;
+            }
+            if (retryingNetwork) return;
+            retryingNetwork = true;
+            retry.setEnabled(false);
+            status.setVisibility(View.VISIBLE);
+            loading.setVisibility(View.VISIBLE);
+            failureLabel.setVisibility(View.GONE);
+            retry.setVisibility(View.GONE);
+            executor.execute(() -> {
+                GuiNetworkLeases.Lease nextLease = null;
+                GuiPluginPreviewScope.NetworkMode nextMode;
+                try {
+                    nextLease = captured.acquireNetwork.acquire();
+                    nextMode = GuiPluginPreviewScope.NetworkMode.PROXIED;
+                } catch (GuiNetworkLeases.UnsupportedException unsupported) {
+                    nextMode = GuiPluginPreviewScope.NetworkMode.DIRECT;
+                } catch (Exception failure) {
+                    nextMode = GuiPluginPreviewScope.NetworkMode.NONE;
+                }
+                final GuiNetworkLeases.Lease readyLease = nextLease;
+                final GuiPluginPreviewScope.NetworkMode readyMode = nextMode;
+                main.post(() -> {
+                    retryingNetwork = false;
+                    retry.setEnabled(true);
+                    if (stopped || !current.isCurrent(intent.expectedHost)) {
+                        if (readyLease != null) readyLease.release();
+                        return;
+                    }
+                    GuiNetworkLeases.Lease previous = networkLease;
+                    networkLease = null;
+                    if (previous != null) previous.release();
+                    networkMode = readyMode;
+                    attachNetworkLease(readyLease);
+                    load();
+                });
+            });
+        }
 
         void load() {
             if (!current.isCurrent(intent.expectedHost)) {
@@ -1312,19 +1677,11 @@ public final class GuiPluginPreviewBridge {
             String handshake = UUID.randomUUID().toString();
             entryURL = origin + ENTRY;
             status.setVisibility(android.view.View.VISIBLE);
-            spinner.setVisibility(android.view.View.VISIBLE);
+            loading.setVisibility(android.view.View.VISIBLE);
             failureLabel.setVisibility(android.view.View.GONE);
             retry.setVisibility(android.view.View.GONE);
-            WebView created = new WebView(getContext()) {
-                @Override public boolean dispatchTouchEvent(MotionEvent event) {
-                    // WebView can scroll an inner document even when its native scroll offset stays zero.
-                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                    return super.dispatchTouchEvent(event);
-                }
-            };
-            created.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            float headerHeightDp = intent.kind == Intent.Kind.FILE ? 56f : 0f;
+            WebView created = new SheetWebView(getContext(), headerHeightDp);
             WebSettings settings = created.getSettings();
             settings.setJavaScriptEnabled(true);
             settings.setAllowFileAccess(false);
@@ -1335,7 +1692,8 @@ public final class GuiPluginPreviewBridge {
             settings.setSupportMultipleWindows(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(true);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            settings.setMixedContentMode(proxiedNetwork()
+                    ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             created.setWebChromeClient(new WebChromeClient() {
                 @Override public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
                     result.confirm(prompt(view, url, message, defaultValue));
@@ -1389,6 +1747,7 @@ public final class GuiPluginPreviewBridge {
             if (!current.isCurrent(intent.expectedHost) || intent.inventoryOnly) return false;
             if (url.equals("about:blank") || url.equals("about:srcdoc") || url.startsWith("blob:")) return true;
             if (url.startsWith(origin + "/")) return scopedResource(url.substring(origin.length()));
+            if (proxiedNetwork()) return GuiPluginPreviewScope.proxiedHttpOrHttps(url);
             return directNetwork() && GuiPluginPreviewScope.externalHttps(url);
         }
 
@@ -1400,7 +1759,9 @@ public final class GuiPluginPreviewBridge {
             if (target != web || !current.isCurrent(intent.expectedHost)) return refused("invalid");
             String url = request.getUrl().toString();
             if (!url.startsWith(origin + "/")) {
-                return directNetwork() && !request.isForMainFrame() && GuiPluginPreviewScope.externalHttps(url) ? null : refused("invalid");
+                if (request.isForMainFrame()) return refused("invalid");
+                if (proxiedNetwork() && GuiPluginPreviewScope.proxiedHttpOrHttps(url)) return null;
+                return directNetwork() && GuiPluginPreviewScope.externalHttps(url) ? null : refused("invalid");
             }
             if (!"GET".equals(request.getMethod())) return refused("invalid");
             synchronized (this) {
@@ -1438,7 +1799,7 @@ public final class GuiPluginPreviewBridge {
                     if (target != web || response.data.length > GuiPluginPreviewScope.TOTAL_LIMIT - bytes) return refused("limit");
                     bytes += response.data.length;
                 }
-                Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document, directNetwork(), origin);
+                Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document, activeNetworkMode(), origin);
                 if (!document && route.startsWith("/assets/")) {
                     headers.put("Cache-Control", "private, max-age=31536000, immutable");
                 }
@@ -1523,9 +1884,11 @@ public final class GuiPluginPreviewBridge {
 
         private void handleProgress(Map<String, Object> event) {
             WebView target = web;
-            if (target == null || !current.isCurrent(intent.expectedHost)) return;
-            target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.device.progress',"
-                    + "{detail:" + ResourceJson.stringify(event, false) + "}))", null);
+            onMain(() -> {
+                if (target == null || target != web || !current.isCurrent(intent.expectedHost)) return;
+                target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.device.progress',"
+                        + "{detail:" + ResourceJson.stringify(event, false) + "}))", null);
+            });
         }
 
         /** One main-frame message: same names, payloads and bounds as the iOS channel. */
@@ -1596,7 +1959,10 @@ public final class GuiPluginPreviewBridge {
             value.put("intent", intent.json());
             value.put("labels", Map.of("loading", labels.loading, "failed", labels.failed, "retry", labels.retry,
                     "source", labels.source, "preview", labels.preview, "close", labels.close));
-            if (directNetwork()) value.put("network", Map.of("ready", true, "mode", "direct"));
+            GuiPluginPreviewScope.NetworkMode mode = activeNetworkMode();
+            if (mode == GuiPluginPreviewScope.NetworkMode.PROXIED) value.put("network", Map.of("ready", true));
+            else if (mode == GuiPluginPreviewScope.NetworkMode.DIRECT) value.put("network", Map.of("ready", true, "mode", "direct"));
+            else value.put("network", Map.of("ready", false));
             return value;
         }
 
@@ -1604,6 +1970,10 @@ public final class GuiPluginPreviewBridge {
             switch (phase) {
                 case "mounted":
                     if (intent.kind == Intent.Kind.CATALOG) break;
+                    if (intent.kind == Intent.Kind.PAGE && activeNetworkMode() == GuiPluginPreviewScope.NetworkMode.NONE) {
+                        failed();
+                        break;
+                    }
                     status.setVisibility(View.GONE);
                     show(ticket);
                     break;
@@ -1635,11 +2005,13 @@ public final class GuiPluginPreviewBridge {
             executor.execute(() -> {
                 try {
                     lease.check();
-                    reply(sender, id, true, bridge.request(method, payload));
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(true, bridge.request(method, payload), null));
                 } catch (ResourceFailure failure) {
-                    reply(sender, id, false, failure.code);
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(false, null, failure.code));
+                } catch (YuriViewExportRenderer.Failure failure) {
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(false, null, failure.code));
                 } catch (Exception failure) {
-                    reply(sender, id, false, "GUI_PLUGIN_FAILED");
+                    reply(sender, id, true, GuiPluginDeviceBridge.reply(false, null, null));
                 }
             });
         }
@@ -1680,6 +2052,45 @@ public final class GuiPluginPreviewBridge {
         }
 
         private CompletableFuture<Response> executeRead(Request request) throws ResourceFailure {
+            ResponseCache cache = captured.responseCache;
+            String key = cache == null ? null : ResponseCache.key(request);
+            if (key == null) return fetchCacheable(request);
+            Response hit = cache.cached(key);
+            if (hit != null) {
+                recordInventoryCountIfApplicable(request, hit);
+                if (cache.shouldRevalidate(key)) revalidate(request, key);
+                return CompletableFuture.completedFuture(hit);
+            }
+            return fetchCacheable(request).thenApply(fresh -> {
+                cache.store(key, fresh);
+                Response stored = cache.cached(key);
+                return stored != null ? stored : fresh;
+            });
+        }
+
+        /** Background check after a cache hit; a changed answer refreshes the live document in place. */
+        private void revalidate(Request request, String key) {
+            if (!revalidating.add(key)) return;
+            CompletableFuture<Response> read;
+            try {
+                read = fetchCacheable(request);
+            } catch (ResourceFailure failure) {
+                revalidating.remove(key);
+                return;
+            }
+            revalidations.add(read);
+            read.whenComplete((fresh, error) -> main.post(() -> {
+                revalidations.remove(read);
+                revalidating.remove(key);
+                WebView target = web;
+                ResponseCache cache = captured.responseCache;
+                if (error != null || fresh == null || target == null || cache == null || !current.isCurrent(intent.expectedHost)) return;
+                if (cache.store(key, fresh)) target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", null);
+            }));
+        }
+
+        /** Authoritative inventory or bundle read; bundles reuse persisted code via X-Yuri-Gui-Revision. */
+        private CompletableFuture<Response> fetchCacheable(Request request) throws ResourceFailure {
             BundleCodeCache cache = captured.bundleCache;
             String pluginID = cache == null ? null : BundleCodeCache.pluginID(request);
             if (pluginID == null) {
@@ -1743,7 +2154,7 @@ public final class GuiPluginPreviewBridge {
                 return;
             }
             status.setVisibility(View.VISIBLE);
-            spinner.setVisibility(android.view.View.GONE);
+            loading.setVisibility(android.view.View.GONE);
             failureLabel.setVisibility(android.view.View.VISIBLE);
             retry.setVisibility(android.view.View.VISIBLE);
         }
@@ -1755,6 +2166,9 @@ public final class GuiPluginPreviewBridge {
             port = null;
             for (CompletableFuture<Response> read : reads.values()) read.cancel(true);
             reads.clear();
+            for (CompletableFuture<Response> read : new ArrayList<>(revalidations)) read.cancel(true);
+            revalidations.clear();
+            revalidating.clear();
             synchronized (this) {
                 if (resolver != null) {
                     resolver.stop();
@@ -1775,8 +2189,13 @@ public final class GuiPluginPreviewBridge {
         }
 
         void stop() {
+            stopped = true;
             lease.close();
             stopDocument();
+            GuiNetworkLeases.Lease active = networkLease;
+            networkLease = null;
+            networkMode = GuiPluginPreviewScope.NetworkMode.NONE;
+            if (active != null) active.release();
         }
     }
 

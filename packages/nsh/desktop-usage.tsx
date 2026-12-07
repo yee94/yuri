@@ -3,8 +3,8 @@ import {
   colorScheme,
   computed,
   effect,
+  Image,
   keymap,
-  lifecycle,
   locale,
   platform,
   reduceMotion,
@@ -19,6 +19,7 @@ import {
 } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
+import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
 import type {
   UsageAnalyticsBucket,
   UsageAnalyticsCurrency,
@@ -67,16 +68,152 @@ import {
   formatInsightsCurrency,
   formatInsightsDelta,
   formatInsightsShare,
-  rankQuotaProviders,
-  type NshRankedProviderCard,
-  type NshRankedWindow,
   type UsageInsightsSegment,
   type UsageInsightsState,
   type UsageLimitsFilter,
 } from './usage-insights-core';
 
+type DesktopQuotaAccount = NonNullable<NonNullable<ProviderResult['usage']>['accounts']>[number];
+
+interface DesktopRankedWindow {
+  key: string;
+  label: string;
+  window: UsageWindow;
+  remainingPercent: number | null;
+  usedPercent: number | null;
+}
+
+interface DesktopRankedProviderCard {
+  result: ProviderResult;
+  primaryWindows: DesktopRankedWindow[];
+  accounts: DesktopQuotaAccount[];
+  modelCount: number;
+  minRemainingPercent: number | null;
+  hasLowQuota: boolean;
+  isMagpie: boolean;
+}
+
+function collectDesktopProviderWindows(result: ProviderResult): DesktopRankedWindow[] {
+  const raw = result.usage?.windows ?? {};
+  const entries = Object.entries(raw);
+  const accounts = result.usage?.accounts ?? [];
+  if (entries.length > 0) {
+    const mapped: DesktopRankedWindow[] = entries.map(([key, win]) => ({
+      key,
+      label: win.label || key,
+      window: win,
+      remainingPercent: clampUsagePercent(win.remainingPercent),
+      usedPercent: clampUsagePercent(win.usedPercent),
+    }));
+    if (accounts.length > 1) {
+      const byLabel = new Map<string, DesktopRankedWindow>();
+      for (const item of mapped) {
+        const prev = byLabel.get(item.label);
+        if (
+          !prev ||
+          (item.remainingPercent !== null &&
+            (prev.remainingPercent === null || item.remainingPercent < prev.remainingPercent))
+        ) {
+          byLabel.set(item.label, item);
+        }
+      }
+      return [...byLabel.values()];
+    }
+    return mapped;
+  }
+
+  if (accounts.length === 1) {
+    return Object.entries(accounts[0].windows ?? {}).map(([key, win]) => ({
+      key,
+      label: win.label || key,
+      window: win,
+      remainingPercent: clampUsagePercent(win.remainingPercent),
+      usedPercent: clampUsagePercent(win.usedPercent),
+    }));
+  }
+
+  if (accounts.length > 1) {
+    const tightest = new Map<string, DesktopRankedWindow>();
+    for (const acc of accounts) {
+      for (const [key, win] of Object.entries(acc.windows ?? {})) {
+        const rem = clampUsagePercent(win.remainingPercent);
+        const label = win.label || key;
+        const prev = tightest.get(label);
+        if (!prev || (rem !== null && (prev.remainingPercent === null || rem < prev.remainingPercent))) {
+          tightest.set(label, {
+            key,
+            label,
+            window: win,
+            remainingPercent: rem,
+            usedPercent: clampUsagePercent(win.usedPercent),
+          });
+        }
+      }
+    }
+    return [...tightest.values()];
+  }
+
+  return [];
+}
+
+/** Rank configured quota providers by least remaining % first (urgency-first). */
+export function rankDesktopQuotaProviders(results: readonly ProviderResult[]): DesktopRankedProviderCard[] {
+  const cards: DesktopRankedProviderCard[] = [];
+  for (const result of results) {
+    if (!result.configured) continue;
+    const primaryWindows = collectDesktopProviderWindows(result);
+    const accounts = result.usage?.accounts ?? [];
+    const unlimitedOnly =
+      primaryWindows.length > 0 &&
+      primaryWindows.every(
+        w => w.window.valueLabel === '∞' && w.remainingPercent === null && w.usedPercent === null,
+      ) &&
+      accounts.length === 0;
+    if (result.ok && unlimitedOnly) continue;
+
+    let minRem: number | null = null;
+    for (const w of primaryWindows) {
+      if (w.remainingPercent !== null) {
+        minRem = minRem === null ? w.remainingPercent : Math.min(minRem, w.remainingPercent);
+      }
+    }
+    for (const acc of accounts) {
+      for (const win of Object.values(acc.windows ?? {})) {
+        const rem = clampUsagePercent(win.remainingPercent);
+        if (rem !== null) {
+          minRem = minRem === null ? rem : Math.min(minRem, rem);
+        }
+      }
+    }
+
+    cards.push({
+      result,
+      primaryWindows,
+      accounts,
+      modelCount: Object.keys(result.usage?.models ?? {}).length,
+      minRemainingPercent: minRem,
+      hasLowQuota: minRem !== null && minRem <= 20,
+      isMagpie: result.source === 'magpie' || result.providerId.startsWith('magpie:'),
+    });
+  }
+
+  cards.sort((a, b) => {
+    if (a.minRemainingPercent !== null && b.minRemainingPercent !== null) {
+      if (a.minRemainingPercent !== b.minRemainingPercent) {
+        return a.minRemainingPercent - b.minRemainingPercent;
+      }
+    } else if (a.minRemainingPercent !== null) {
+      return -1;
+    } else if (b.minRemainingPercent !== null) {
+      return 1;
+    }
+    return a.result.providerName.localeCompare(b.result.providerName);
+  });
+
+  return cards;
+}
+
 const TICK_COUNT = 32;
-const TICK_INDICES: readonly number[] = Array.from({ length: TICK_COUNT }, (_, i) => i);
 const rememberedDesktopUsageTab = signal<UsageInsightsSegment>('overview');
 
 const intlLocale = () => (language() === 'system' ? locale() : language());
@@ -856,7 +993,7 @@ function GlassStackedBarChart(props: {
 }
 
 function LiquidTickMeter(props: {
-  windowEntry: NshRankedWindow;
+  windowEntry: DesktopRankedWindow;
   mode: () => 'remaining' | 'usage';
   now: () => number;
   palette: () => UsagePalette;
@@ -940,10 +1077,32 @@ function LiquidTickMeter(props: {
 
   const label = () => quotaHelpers.formatWindowLabel(props.windowEntry.label);
 
-  const filledTicksFloat = computed(() => {
+  const tickMeterSvg = computed(() => {
     const pct = shownPercent();
-    if (pct === null) return 0;
-    return (Math.max(0, Math.min(100, pct)) / 100) * TICK_COUNT * props.reveal();
+    if (pct === null) return '';
+    const fillFloat = (Math.max(0, Math.min(100, pct)) / 100) * TICK_COUNT * props.reveal();
+    const fillColor = barColor();
+    const emptyColor = p().dark ? 'rgba(255,255,255,0.085)' : 'rgba(15,23,42,0.08)';
+    const w = 320;
+    const h = 11;
+    const gap = 2.6;
+    const cellW = (w - gap * (TICK_COUNT - 1)) / TICK_COUNT;
+    let rects = '';
+    for (let i = 0; i < TICK_COUNT; i++) {
+      const x = (i * (cellW + gap)).toFixed(2);
+      const cw = cellW.toFixed(2);
+      const rem = fillFloat - i;
+      if (rem <= 0) {
+        rects += `<rect x="${x}" y="0" width="${cw}" height="${h}" rx="2.6" fill="${emptyColor}"/>`;
+      } else {
+        const op = rem >= 1 ? 1 : Number((0.35 + rem * 0.65).toFixed(2));
+        rects += `<rect x="${x}" y="0" width="${cw}" height="${h}" rx="2.6" fill="${fillColor}" fill-opacity="${op}"/>`;
+        rects += `<rect x="${x}" y="0" width="${cw}" height="5" rx="2.2" fill="#ffffff" fill-opacity="${(op * 0.22).toFixed(2)}"/>`;
+      }
+    }
+    return 'data:image/svg+xml,' + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${rects}</svg>`,
+    );
   });
 
   const elapsedPct = computed(() => {
@@ -1004,56 +1163,19 @@ function LiquidTickMeter(props: {
         </Text>
       </View>
 
-      {/* Track 1: Apple-native segmented Liquid Glass tick meter */}
+      {/* Track 1: Single-SVG Apple-native segmented Liquid Glass tick meter */}
       <If when={shownPercent() !== null}>
         <View
           role="progressbar"
           accessibilityLabel={label()}
           accessibilityValue={{ min: 0, max: 100, now: shownPercent() ?? 0 }}
-          style={{
-            height: 11,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 2.5,
-          }}
+          style={{ width: '100%', height: 11 }}
         >
-          <Each of={TICK_INDICES} key={i => i}>
-            {idx => {
-              const tickFill = computed(() => {
-                const remaining = filledTicksFloat() - idx();
-                if (remaining >= 1) return 1;
-                if (remaining <= 0) return 0;
-                return remaining;
-              });
-              return (
-                <View
-                  style={{
-                    flex: 1,
-                    height: 11,
-                    borderRadius: 3,
-                    overflow: 'hidden',
-                    backgroundColor: p().dark
-                      ? 'rgba(255, 255, 255, 0.08)'
-                      : 'rgba(15, 23, 42, 0.075)',
-                  }}
-                >
-                  <If when={tickFill() > 0}>
-                    <View
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        borderRadius: 3,
-                        backgroundColor: barColor(),
-                        opacity: 0.35 + tickFill() * 0.65,
-                        backgroundImage:
-                          'linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 55%)',
-                      }}
-                    />
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
+          <Image
+            src={tickMeterSvg()}
+            fadeDuration={0}
+            style={{ width: '100%', height: 11, objectFit: 'fill' }}
+          />
         </View>
       </If>
 
@@ -1132,6 +1254,7 @@ function GlassActivityHeatmap(props: {
 }) {
   const p = () => desktopPalette();
   const hovered = signal<UsageAnalyticsHeatmapCell | null>(null);
+  const gridWidth = signal(800);
 
   const weeks = computed(() => {
     const all = props.cells();
@@ -1141,6 +1264,60 @@ function GlassActivityHeatmap(props: {
     }
     return cols;
   });
+
+  const gridMetrics = computed(() => {
+    const numCols = Math.max(1, weeks().length);
+    const w = Math.max(240, gridWidth());
+    const gap = 3;
+    const cell = Math.max(6, Math.min(15, (w - gap * (numCols - 1)) / numCols));
+    const totalW = numCols * cell + (numCols - 1) * gap;
+    const totalH = 7 * cell + 6 * gap;
+    return { numCols, gap, cell, totalW, totalH };
+  });
+
+  const heatmapSvg = computed(() => {
+    const cols = weeks();
+    const { gap, cell, totalW, totalH } = gridMetrics();
+    const activeDate = hovered()?.date ?? null;
+    const ringColor = alphaHex(p().foreground, 0.85);
+    const cStr = cell.toFixed(2);
+    const rx = Math.min(3, cell * 0.26).toFixed(2);
+    let rects = '';
+    for (let colIdx = 0; colIdx < cols.length; colIdx++) {
+      const col = cols[colIdx];
+      const x = (colIdx * (cell + gap)).toFixed(2);
+      for (let rowIdx = 0; rowIdx < col.length; rowIdx++) {
+        const item = col[rowIdx];
+        const y = (rowIdx * (cell + gap)).toFixed(2);
+        const fill = heatmapCellColor(item.level);
+        if (activeDate === item.date) {
+          rects += `<rect x="${x}" y="${y}" width="${cStr}" height="${cStr}" rx="${rx}" fill="${fill}" stroke="${ringColor}" stroke-width="1.2"/>`;
+        } else {
+          rects += `<rect x="${x}" y="${y}" width="${cStr}" height="${cStr}" rx="${rx}" fill="${fill}"/>`;
+        }
+      }
+    }
+    return 'data:image/svg+xml,' + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW.toFixed(1)}" height="${totalH.toFixed(1)}" viewBox="0 0 ${totalW.toFixed(1)} ${totalH.toFixed(1)}">${rects}</svg>`,
+    );
+  });
+
+  function handlePointerMove(x: number, y: number) {
+    const cols = weeks();
+    if (cols.length === 0) return;
+    const { gap, cell } = gridMetrics();
+    const step = cell + gap;
+    const colIdx = Math.floor(x / step);
+    const rowIdx = Math.floor(y / step);
+    if (colIdx < 0 || colIdx >= cols.length || rowIdx < 0 || rowIdx >= 7) {
+      if (hovered() !== null) hovered.set(null);
+      return;
+    }
+    const target = cols[colIdx]?.[rowIdx] ?? null;
+    if (hovered()?.date !== target?.date) {
+      hovered.set(target);
+    }
+  }
 
   const legendLevels: readonly (0 | 1 | 2 | 3 | 4)[] = [0, 1, 2, 3, 4];
 
@@ -1220,44 +1397,29 @@ function GlassActivityHeatmap(props: {
         </View>
       </View>
 
-      {/* 53-week grid */}
+      {/* Single-SVG 53-week grid (424× fewer native views, retina-sharp, interactive pointer hover) */}
       <View
-        style={{
-          flexDirection: 'row',
-          gap: 3,
-          width: '100%',
+        style={{ width: '100%', height: Math.ceil(gridMetrics().totalH), justifyContent: 'center' }}
+        onLayout={e => {
+          const nextW = e.bounds?.size?.width;
+          if (typeof nextW === 'number' && nextW > 100 && Math.abs(nextW - gridWidth()) > 4) {
+            gridWidth.set(nextW);
+          }
         }}
+        onMouseMove={e => handlePointerMove(e.position.x, e.position.y)}
         onMouseLeave={() => hovered.set(null)}
       >
-        <Each of={weeks()} key={week => week[0]?.date ?? 'w'}>
-          {week => (
-            <View style={{ flex: 1, gap: 3 }}>
-              <Each of={week()} key={cell => cell.date}>
-                {cell => {
-                  const isActive = computed(() => hovered()?.date === cell().date);
-                  return (
-                    <View
-                      accessibilityLabel={`${cell().date}: ${formatInsightsCompact(cell().totalTokens)} tokens`}
-                      onMouseEnter={() => hovered.set(cell())}
-                      style={{
-                        width: '100%',
-                        aspectRatio: 1,
-                        minHeight: 8,
-                        borderRadius: 3,
-                        backgroundColor: heatmapCellColor(cell().level),
-                        transform: isActive() ? [{ scale: 1.22 }] : [{ scale: 1 }],
-                        outlineWidth: isActive() ? 1 : 0,
-                        outlineColor: alphaHex(p().foreground, 0.55),
-                        transitionProperty: 'transform',
-                        transitionDuration: '120ms',
-                      }}
-                    />
-                  );
-                }}
-              </Each>
-            </View>
-          )}
-        </Each>
+        <If when={weeks().length > 0}>
+          <Image
+            src={heatmapSvg()}
+            fadeDuration={0}
+            style={{
+              width: gridMetrics().totalW,
+              height: gridMetrics().totalH,
+              objectFit: 'contain',
+            }}
+          />
+        </If>
       </View>
 
       {/* Hover readout + intensity legend */}
@@ -1322,7 +1484,7 @@ function GlassActivityHeatmap(props: {
  */
 export function DesktopUsageView() {
   const p = () => desktopPalette();
-  const lifetime = settingsPageLifetime(() => lifecycle() !== 'background');
+  const lifetime = settingsPageLifetime(() => true);
   const initialOp = lifetime.operation();
   const initialDirectory = desktopCurrentDirectory(app.projects()) || undefined;
 
@@ -1366,7 +1528,7 @@ export function DesktopUsageView() {
   lifetime.observeOperation(operation => owner.replaceLane(operation));
 
   effect(() => {
-    const visible = lifecycle() !== 'background' && lifetime.current();
+    const visible = lifetime.current();
     untracked(() => owner.setActive(visible));
     if (visible) triggerReveal();
   });
@@ -1385,6 +1547,7 @@ export function DesktopUsageView() {
   function switchSegment(next: UsageInsightsSegment) {
     rememberedDesktopUsageTab.set(next);
     owner.setSegment(next);
+    scroll?.scrollTo?.({ y: 0, animated: false });
     triggerReveal();
   }
 
@@ -1424,11 +1587,11 @@ export function DesktopUsageView() {
   });
 
   const palette = computed(() => usageSemanticPalette(nativeAppearance.current(), colorScheme()));
-  const rankedCards = computed(() => rankQuotaProviders(state().usage.results));
+  const rankedCards = computed(() => rankDesktopQuotaProviders(state().usage.results));
   const lowQuotaCount = computed(() => rankedCards().filter(card => card.hasLowQuota).length);
   const magpieCount = computed(() => rankedCards().filter(card => card.isMagpie).length);
 
-  const visibleQuotaCards = computed<NshRankedProviderCard[]>(() => {
+  const visibleQuotaCards = computed<DesktopRankedProviderCard[]>(() => {
     const f = state().limitsFilter;
     if (f === 'low') return rankedCards().filter(c => c.hasLowQuota);
     if (f === 'magpie') return rankedCards().filter(c => c.isMagpie);
@@ -1448,7 +1611,7 @@ export function DesktopUsageView() {
   const quotaCardRows = computed(() => {
     const list = visibleQuotaCards();
     if (!isTwoColLimits()) return list.map(card => [card]);
-    const rows: NshRankedProviderCard[][] = [];
+    const rows: DesktopRankedProviderCard[][] = [];
     for (let i = 0; i < list.length; i += 2) {
       rows.push(list.slice(i, i + 2));
     }

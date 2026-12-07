@@ -934,13 +934,14 @@ function isWindowFocused(): boolean {
   return typeof document !== "undefined" && document.hasFocus()
 }
 
+function isViewedInPrimarySession(directory: string, sessionId: string): boolean {
+  return directory === _activeDirectory && sessionId === _activeSession
+    && !useSessionNavigationStore.getState().remoteSession && isWindowFocused()
+}
+
 function isViewedInCurrentSession(directory: string, sessionId?: string): boolean {
   if (!sessionId) return false
-  if (
-    !useSessionNavigationStore.getState().remoteSession && _activeDirectory && _activeSession
-    && directory === _activeDirectory && sessionId === _activeSession
-    && isWindowFocused()
-  ) return true
+  if (isViewedInPrimarySession(directory, sessionId)) return true
   pruneExternallyViewedSessions()
   return externallyViewedSessions.has(viewedSessionKey(directory, sessionId))
 }
@@ -2369,6 +2370,10 @@ function applySessionAttentionEvent(
       if (!duplicateSuccess) {
         if (isSuccessCompletion && resolvedDirectory && resolvedDirectory !== "global") {
           sessionEvents.requestGitRefresh({ directory: resolvedDirectory })
+        }
+        if (payload.type === "session.execution.succeeded" && payload.id
+          && isViewedInPrimarySession(resolvedDirectory, sessionID)) {
+          sessionEvents.notifyViewedTurnSuccess(payload.id)
         }
         appendNotification({
           directory: resolvedDirectory,

@@ -1587,24 +1587,6 @@ export function DesktopSidebar(props: {
         </View>
 
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-          <Button
-            accessibilityLabel={t('sessions.sidebar.header.actions.searchSessions')}
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            onPress={() => {
-              desktopConfigureDisclosureLayout(180);
-              desktopState.sidebarSearchOpen.set(!desktopState.sidebarSearchOpen());
-            }}
-          >
-            <Icon name="search" size={14} color={p().mutedForeground} />
-          </Button>
           <If when={desktopState.sidebarView() === 'projects'}>
             <Button
               accessibilityLabel={t('sessions.sidebar.header.actions.sessionDisplayMode')}

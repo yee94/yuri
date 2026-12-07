@@ -34,7 +34,12 @@ for (const [kind, prepare] of [['github', prepareGitHubFixture], ['about', prepa
       let script = '';
       const visit = (node: ts.Node) => {
         if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'input' && ts.isCallExpression(node.initializer) && ts.isPropertyAccessExpression(node.initializer.expression) && ts.isArrayLiteralExpression(node.initializer.expression.expression)) {
-          script = node.initializer.expression.expression.elements.map(item => { if (!ts.isStringLiteral(item)) throw new Error('Unexpected engine script step'); return item.text; }).join('\n');
+          // Template steps interpolate host-side layout numbers; a numeric placeholder keeps the syntax check exact.
+          script = node.initializer.expression.expression.elements.map(item => {
+            if (ts.isStringLiteral(item) || ts.isNoSubstitutionTemplateLiteral(item)) return item.text;
+            if (ts.isTemplateExpression(item)) return item.head.text + item.templateSpans.map(span => '0' + span.literal.text).join('');
+            throw new Error('Unexpected engine script step');
+          }).join('\n');
         }
         ts.forEachChild(node, visit);
       };

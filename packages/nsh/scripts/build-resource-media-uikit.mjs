@@ -120,7 +120,7 @@ for (const file of ['silent.wav', 'neutral.mp4', ...(process.env.NSH_MEDIA_FIXTU
   assets[file] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 const frameworks = ['UIKit', 'Foundation', 'Security', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
-const swiftSources = ['ios/RuntimeHostScope.swift', 'ios/ResourceBridge.swift', 'ios/ResourceHTMLComponents.swift', 'ios/ResourceWebPreviewBridge.swift',
+const swiftSources = ['ios/RuntimeHostScope.swift', 'ios/ResourceImageCache.swift', 'ios/ResourceBridge.swift', 'ios/ResourceHTMLComponents.swift', 'ios/ResourceWebPreviewBridge.swift',
   'ios/ResourceWebPreviewView.swift', 'ios/SheetPresentation.swift', 'tests/resource-media/uikit-main.swift'];
 run('xcrun', ['--sdk', 'iphonesimulator', 'swiftc', '-swift-version', '5', '-parse-as-library', '-O', '-sdk', sdk, '-target', 'arm64-apple-ios15.0-simulator', '-F', framework,
   '-framework', 'NativeShell', ...frameworks.flatMap(value => ['-framework', value]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC',

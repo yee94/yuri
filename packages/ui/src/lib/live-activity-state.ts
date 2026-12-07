@@ -1,3 +1,5 @@
+import { isVisibleGlobalSession } from './session-retention-policy';
+
 export const NATIVE_LIVE_ACTIVITY_BUSY_START_MS = 5_000;
 export const NATIVE_LIVE_ACTIVITY_COMPLETE_DISMISSAL_SECONDS = 900;
 export const NATIVE_LIVE_ACTIVITY_ERROR_DISMISSAL_SECONDS = 3600;
@@ -107,7 +109,7 @@ export type NativeLiveActivityObservation = {
   catalog?: NativeLiveActivityCatalogItem[];
   sessionTitles?: Readonly<Record<string, string>>;
   sessionErrors?: Readonly<Record<string, true>>;
-  /** Top-level session ids from the sidebar catalog. Child/sub-agent rows are dropped. */
+  /** Visible top-level session ids from the sidebar catalog. */
   rootSessionIds?: ReadonlySet<string>;
 };
 
@@ -203,19 +205,15 @@ const truncateLiveActivityTitle = (title: string): string => {
   return `${trimmed.slice(0, NATIVE_LIVE_ACTIVITY_TITLE_MAX - 1)}…`;
 };
 
-const parentIdOf = (session: { parentID?: string | null }): string | null => (
-  typeof session.parentID === 'string' && session.parentID.length > 0 ? session.parentID : null
-);
-
 export const buildNativeLiveActivityCatalog = (input: {
   runningIds: ReadonlySet<string>;
   statuses: Readonly<Record<string, { type?: string } | undefined>>;
-  sessions: ReadonlyArray<{ id: string; title?: string | null; parentID?: string | null }>;
+  sessions: ReadonlyArray<Parameters<typeof isVisibleGlobalSession>[0] & { id: string }>;
 }): NativeLiveActivityCatalogItem[] => {
   if (input.runningIds.size === 0) return [];
   const items: NativeLiveActivityCatalogItem[] = [];
   for (const session of input.sessions) {
-    if (!input.runningIds.has(session.id) || parentIdOf(session)) continue;
+    if (!input.runningIds.has(session.id) || !isVisibleGlobalSession(session)) continue;
     items.push({
       sessionId: session.id,
       title: truncateLiveActivityTitle(session.title ?? ''),

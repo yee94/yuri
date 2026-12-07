@@ -50,8 +50,23 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
       throw new Error('Only the legacy external-review failure can be recovered without rebuilding iOS.');
     }
   }
+  const nshAndroid = jobs.filter(job => job.name === 'nsh-native-beta / android');
+  if (nshAndroid.length > 1) throw new Error('Ambiguous NSH Android build evidence.');
+  if (nshAndroid.length === 1) {
+    const upload = jobs.filter(job => job.name === 'nsh-native-beta / upload');
+    const distribute = jobs.filter(job => job.name === 'nsh-native-beta / distribute');
+    const skipped = upload[0]?.conclusion === 'skipped' && distribute[0]?.conclusion === 'skipped';
+    const distributed = upload[0]?.conclusion === 'success' && distribute[0]?.conclusion === 'success';
+    if (upload.length !== 1 || distribute.length !== 1 || (!skipped && !distributed)) {
+      throw new Error('Recovery requires completed or intentionally skipped NSH TestFlight distribution.');
+    }
+  }
   if (!Number.isSafeInteger(run.run_number) || run.run_number <= 0) throw new Error('Invalid original build number.');
-  return { source_sha: run.head_sha, build_number: String(run.run_number), release_id: String(release.id) };
+  return {
+    source_sha: run.head_sha, build_number: String(run.run_number), release_id: String(release.id),
+    nsh_android_required: String(nshAndroid.length === 1),
+    nsh_android_pending: String(nshAndroid.length === 1 && nshAndroid[0].conclusion !== 'success'),
+  };
 }
 
 function main() {

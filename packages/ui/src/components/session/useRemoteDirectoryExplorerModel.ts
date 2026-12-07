@@ -5,6 +5,7 @@ import { useRemoteHost } from '@/contexts/HostRuntimeProvider';
 import type { HostRuntimeEntry, HostRuntimeRegistry } from '@/lib/remote-projects/registry';
 import type { RemoteProject } from '@/lib/remote-projects/types';
 import { assertRemoteDirectoryScope, remoteDirectoryHomeOptions, remoteDirectoryListOptions } from '@/queries/remoteDirectoryQueries';
+import { remoteRecentRepositoriesOptions } from '@/queries/recentRepositoryQueries';
 import { createRemoteProject, createRemoteWorkspace, readRemoteResponse, remoteProjectMetadata } from '@/queries/remoteProjectQueries';
 import { normalizeDirectoryKey } from '@/lib/pathNormalization';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -17,22 +18,33 @@ interface Options {
   hostId: string;
   onOpenChange(open: boolean): void;
   onRegistered?(project: RemoteProject): Promise<void>;
+  addedProjects?: readonly RemoteProject[];
   /** Edits this remote workspace's member directories instead of adding a project. */
   editProject?: RemoteProject;
 }
 
 /** Owns directory IO and registration; views only render state and dispatch intent. */
-export function useRemoteDirectoryExplorerModel({ open, registry, hostId, onOpenChange, onRegistered, editProject }: Options) {
+export function useRemoteDirectoryExplorerModel({ open, registry, hostId, onOpenChange, onRegistered, addedProjects, editProject }: Options) {
   const host = useRemoteHost(registry, hostId);
   const entry = registry.resolve({ hubId: registry.hubId, hostId, directory: '/' });
   const [path, setPath] = useState('');
+  const [selectedDirectory, selectDirectory] = useState('');
+  const [showFolders, setShowFolders] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState(Boolean(editProject));
   const isMounted = useMountedState();
   const client = useQueryClient();
   const home = useQuery({ ...remoteDirectoryHomeOptions(registry, entry), enabled: open });
-  const input = path || home.data || '';
-  const browse = resolveRemoteBrowse(input, Boolean(path));
+  const recentQuery = useQuery({ ...remoteRecentRepositoriesOptions(registry, entry), enabled: open && !workspaceMode });
+  const useProjectPicker = !workspaceMode && recentQuery.data !== undefined;
+  const addedPaths = new Set((addedProjects ?? [])
+    .filter((project) => project.hostId === hostId).flatMap((project) => project.paths ?? [project.path]).map(normalizeDirectoryKey));
+  const repositories = useProjectPicker ? recentQuery.data?.filter((repo) => !addedPaths.has(normalizeDirectoryKey(repo.path))).slice(0, 5) ?? [] : [];
+  const showDirectories = repositories.length === 0 || showFolders;
+  const defaultPath = path || home.data || '';
+  const input = (useProjectPicker && selectedDirectory) || path || (useProjectPicker ? '' : defaultPath);
+  const browse = resolveRemoteBrowse(defaultPath, Boolean(path));
   const directory = trimDirectoryPath(input);
-  const listing = useQuery({ ...remoteDirectoryListOptions(registry, entry, browse.directory), enabled: open && Boolean(browse.directory) });
+  const listing = useQuery({ ...remoteDirectoryListOptions(registry, entry, browse.directory), enabled: open && showDirectories && Boolean(browse.directory) });
   const assertSelected = useEvent((owner: HostRuntimeEntry) => {
     assertRemoteDirectoryScope(registry, owner);
     if (!isMounted() || !open || entry !== owner) throw new Error('Remote directory selection changed during request');
@@ -66,7 +78,6 @@ export function useRemoteDirectoryExplorerModel({ open, registry, hostId, onOpen
   });
 
   // Multi-project workspace: every staged directory is browsed on, and registered by, this one Host.
-  const [workspaceMode, setWorkspaceMode] = useState(Boolean(editProject));
   const [stagedPaths, setStagedPaths] = useState<string[]>(() => editProject?.paths ?? []);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceNameError, setWorkspaceNameError] = useState(false);
@@ -119,8 +130,10 @@ export function useRemoteDirectoryExplorerModel({ open, registry, hostId, onOpen
     if (value.trim()) setWorkspaceNameError(false);
   });
 
-  return { input, browse, setPath, home, listing, submit,
+  return { input, browse, home, listing, submit, selectedDirectory, selectDirectory, repositories, useProjectPicker, showDirectories,
+    toggleFolders: () => setShowFolders(!showFolders),
+    setPath: (next: string) => { selectDirectory(''); setShowFolders(true); setPath(next); },
     pending: registration.isPending || workspace.isPending, error: registration.error ?? workspace.error,
-    workspaceMode, setWorkspaceMode, stagedPaths, toggleStagedPath, makePrimary, saveWorkspace,
+    workspaceMode, setWorkspaceMode: (value: boolean) => { selectDirectory(''); setWorkspaceMode(value); }, stagedPaths, toggleStagedPath, makePrimary, saveWorkspace,
     workspaceName, changeWorkspaceName, workspaceNameError };
 }

@@ -51,7 +51,7 @@ afterEach(async () => {
 });
 
 /** Real durable source, installed destination, Chat recovery/send, and admission owner. */
-async function fixture(text = 'Admit the captured first message') {
+async function fixture(text = 'Admit the captured first message', continueAfterNavigation = false) {
   const api = await import('./new-session'), state = await import('./state');
   const page = api.createNativeNewSessionOwnership({ project, active: () => true }); pages.push(page);
   await page.owner.ready; page.owner.setDraftText(text);
@@ -61,7 +61,7 @@ async function fixture(text = 'Admit the captured first message') {
   const states: NewSessionAdmissionState[] = [], send = vi.fn(api.sendNewSessionHandoff), onPromptDispatch = vi.fn(), onPromptPreview = vi.fn();
   const complete = vi.spyOn(handoff.owner, 'complete'), close = vi.spyOn(handoff.owner, 'close');
   const { createNewSessionAdmission } = await import('./new-session-admission');
-  const admission = createNewSessionAdmission({ chat, handoff, send, onPromptPreview, onPromptDispatch, current: () => state.isCurrentHostScope(receipt.generation, receipt.hostID) && chat.active(), changed: value => states.push(value) });
+  const admission = createNewSessionAdmission({ chat, handoff, send, onPromptPreview, onPromptDispatch, continueAfterNavigation, current: () => state.isCurrentHostScope(receipt.generation, receipt.hostID) && chat.active(), changed: value => states.push(value) });
   return { page, receipt, handoff, chat, admission, states, send, complete, close, onPromptPreview, onPromptDispatch };
 }
 
@@ -238,6 +238,51 @@ describe('navigation-owned new-session admission', () => {
     await f.admission.run(); expect(f.send).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { text: 'First message', endpoint: '/prompt', pauseAt: '/inbox?' },
+    { text: '/fixture-command topic', endpoint: '/command', pauseAt: '/command?' },
+    { text: '/fixture-command topic', endpoint: '/command', pauseAt: '/command?ack' },
+    { text: '/goal Verify the first send', endpoint: '/command', pauseAt: '/command?ack' },
+  ])('retains $endpoint admission when Chat is popped at $pauseAt', async ({ text, endpoint, pauseAt }) => {
+    const f = await fixture(text, true), gate = deferred<void>(), reached = deferred<void>(), original = dispatch;
+    dispatch = async input => {
+      const result = original(input);
+      const isAck = pauseAt.endsWith('?ack');
+      if (input.path.includes(isAck ? '/command?' : pauseAt) && input.method === (isAck ? 'POST' : 'GET')) {
+        reached.resolve(); await gate.promise;
+      }
+      return result;
+    };
+    const first = f.admission.run();
+    await reached.promise;
+    const closing = f.admission.close();
+    f.chat.dispose();
+    const other = (await import('./state')).createChat({ kind: 'session', id: 'other', title: 'Other', directory: project.path });
+    gate.resolve();
+    await Promise.all([first, closing]);
+    expect(other.active()).toBe(true);
+    expect(posts('/session')).toHaveLength(1);
+    expect(posts(endpoint)).toHaveLength(1);
+    expect(f.page.owner.phase()).toBe('draft');
+    expect(f.states).toEqual(['sending']);
+  });
+
+  it('retains a definitively rejected first command for explicit retry on the same session', async () => {
+    const f = await fixture('/fixture-command topic', true), original = dispatch;
+    let reject = true;
+    dispatch = input => reject && input.method === 'POST' && input.path.includes('/command?')
+      ? { status: 422, body: { error: 'Input rejected' } } : original(input);
+    await f.admission.run();
+    expect(f.chat.pendingSend()).toMatchObject({ id: f.receipt.inputID, uncertain: false });
+    expect(f.page.owner.phase()).toBe('installed');
+    expect(f.states).toEqual(['sending', 'error']);
+    reject = false;
+    await f.admission.run();
+    expect(posts('/session')).toHaveLength(1);
+    expect(posts('/command')).toHaveLength(2);
+    expect(f.states.at(-1)).toBe('complete');
+  });
+
   it('closing an unconfirmed admission retains the installed source for a later owner, without creating again', async () => {
     const f = await fixture(), original = dispatch;
     dispatch = input => { if (input.path.includes('/prompt?')) throw new Error('Unknown send'); return original(input); };
@@ -256,8 +301,8 @@ describe('navigation-owned new-session admission', () => {
     await f.admission.close(); expect(f.handoff.released()).toBe(true); expect(f.close).toHaveBeenCalledTimes(1);
   });
 
-  it('Host switch during first send never clears the old source or sends it into the new Host', async () => {
-    const f = await fixture(), gate = deferred<unknown>(), original = dispatch;
+  it.each([false, true])('Host switch during first send keeps the old source with navigation retention %s', async continueAfterNavigation => {
+    const f = await fixture(undefined, continueAfterNavigation), gate = deferred<unknown>(), original = dispatch;
     dispatch = input => input.path.includes('/prompt?') ? gate.promise : original(input);
     const first = f.admission.run(); await flush(); selected = 'two'; await (await import('./state')).loadConnections();
     gate.resolve(original(posts('/prompt')[0]!)); await first; await f.admission.run();

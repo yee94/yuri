@@ -11,6 +11,7 @@ import * as model from './model';
 import { createDeviceChatPreferences } from './settings-preferences-device-core';
 import * as scopeCore from './runtime-scope';
 import * as attachments from './attachments';
+import * as composerAttachments from './composer-attachments';
 import * as references from './composer-references';
 import * as previewVisibility from './settings-preferences-preview-visibility';
 import * as deviceAppearanceCore from './device-appearance-core';
@@ -81,7 +82,7 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
       if (options.writeWait) await options.writeWait;
       return {};
     }
-    if (options.realAppearance && _path === '/api/config/themes') return { themes: [] };
+    if (_path === '/api/config/themes') return { themes: [] };
     if (options.readFailure?.()) throw new Error('read failed');
     return options.formatSettings ? options.formatSettings(host) : host;
   });
@@ -109,8 +110,8 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   let previewTimerID = 0;
   const navigationScroll = vi.fn();
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
-    'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
+    nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, platform: { os: 'ios', version: '26' }, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
+    'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './confirm-dialog': { showNativeConfirm: alert }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
     './model': model, './settings-protocol': protocol, './settings-preferences-core': core,
     './settings-preferences-device': { deviceChatPreferences: preference, deviceChatPreferenceStore: store },
     './settings-preferences-device-core': await import('./settings-preferences-device-core'),
@@ -124,7 +125,8 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
     './Icon': { Icon: 'Icon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
-    './attachments': attachments, './composer-references': references,
+    './error-notice': { NativeToast: 'NativeToast' },
+    './attachments': attachments, './composer-attachments': composerAttachments, './composer-references': references,
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll: navigationScroll, reveal() {} }) },
     './settings-preferences-preview-visibility': previewVisibility,
     '../ui/src/lib/fontOptions': fonts, '../ui/src/lib/theme/themes': { themes }, '../ui/src/contexts/theme-validation': { isValidTheme: () => false },
@@ -166,8 +168,22 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   Object.defineProperty(context, 'generation', { get: generation });
   vm.runInContext(ts.transpileModule(declaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, context);
   modules['./state'] = { app: { connection, runtimeScope: scope }, epoch: generation, captureHostOperation: operationExports.captureHostOperation, captureHostRequest: () => runtime.bindRequest(scope()), clearHistoryCache: defaultClear };
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   const controls = evaluate<typeof import('./settings-controls')>('settings-controls.tsx');
   modules['./settings-controls'] = { ...controls, settingsPageLifetime: (...args: Parameters<typeof controls.settingsPageLifetime>) => { state = controls.settingsPageLifetime(...args); return state; }, ...Object.fromEntries(['SettingsActionHeader', 'SettingsFeedback', 'SettingsGroup', 'SettingsRow', 'SettingsSelect', 'SettingsTextInput', 'SettingsToggleRow'].map(name => [name, name])) };
+  modules['./draft-storage'] = evaluate('draft-storage.ts');
   modules['./drafts'] = evaluate('drafts.ts');
   modules['./settings-preferences-receipt'] = options.receiptModule ?? evaluate('settings-preferences-receipt.ts');
   modules['./settings-preferences-fields'] = evaluate('settings-preferences-fields.tsx');
@@ -195,7 +211,18 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
     const children = node.children.flatMap(child => typeof child === 'function' && Array.isArray(node.props.of) ? node.props.of.map((item, index) => (child as (accessor: () => unknown, index: () => number) => unknown)(() => item, () => index)) : [child]);
     return [node, ...children.flatMap(nodes)];
   };
-  return { nodes: () => nodes(tree), nativeCalls, appearanceTimers, cancelledAppearanceTimers, compatibilityDisk, compatibilityRead, compatibilityWrite, realAppearance, appearanceApplies: () => appearanceApplies, previewTimers, cancelledPreviewTimers, previewStarts: () => previewTimerID, navigationScroll, request, refresh, alert, onBack, onCollectionNavigation, state, preference, defaultClear, injectedClear, raw: () => raw, receiptStorage, receiptModule: modules['./settings-preferences-receipt'], deviceAppearance, loadDevice, saveDevice, saveEditor, saveKeymap, deviceRead, deviceWrite, deviceRaw: () => deviceRaw, host: () => ({ ...host }), setHost: (next: Record<string, unknown>) => { host = { ...host, ...next }; },
+  const feedback = () => nodes(tree).find(node => node.type === 'NativeToast')?.props.message as import('./error-notice').ToastMessage | null;
+  const retryFeedback = () => {
+    const action = feedback()?.action;
+    if (!action) throw new Error('No retry action in settings feedback');
+    action.onPress();
+  };
+  const saveLabel = () => nodes(tree).find(node => node.props.testID === 'settings-preferences-save')?.props.accessibilityLabel;
+  const pullToRefresh = () => {
+    const onScrollDragEnd = nodes(tree).find(node => node.type === 'Scroll')!.props.onScrollDragEnd as (event: { offset: { y: number } }) => void;
+    onScrollDragEnd({ offset: { y: -60 } });
+  };
+  return { nodes: () => nodes(tree), feedback, retryFeedback, saveLabel, pullToRefresh, nativeCalls, appearanceTimers, cancelledAppearanceTimers, compatibilityDisk, compatibilityRead, compatibilityWrite, realAppearance, appearanceApplies: () => appearanceApplies, previewTimers, cancelledPreviewTimers, previewStarts: () => previewTimerID, navigationScroll, request, refresh, alert, onBack, onCollectionNavigation, state, preference, defaultClear, injectedClear, raw: () => raw, receiptStorage, receiptModule: modules['./settings-preferences-receipt'], deviceAppearance, loadDevice, saveDevice, saveEditor, saveKeymap, deviceRead, deviceWrite, deviceRaw: () => deviceRaw, host: () => ({ ...host }), setHost: (next: Record<string, unknown>) => { host = { ...host, ...next }; },
     target: (id?: string) => target.set(id),
     dispose() { mounted = false; for (const work of cleanups) work(); },
     async hide() { active.set(false); await flush(); },
@@ -251,8 +278,63 @@ test('theme catalog keeps variant identity, sorts by catalog name and only strip
   fixture.dispose();
 });
 
-test('hiding collapsible thinking keeps its persisted value and exact search target', async () => {
-  const fixture = await preferencesFixture({ host: { showReasoningTraces: true, collapsibleThinkingBlocks: false } });
+test.each([
+  ['dark', 'vesper-dark', 'jetbrains-dark'],
+  ['dark', 'vitesse-dark-dark', 'vesper-dark'],
+  ['light', 'vitesse-light-light', 'jetbrains-light'],
+] as const)('selecting the %s theme %s applies the Host readback without reload feedback', async (variant, selected, previous) => {
+  const key = variant === 'dark' ? 'darkThemeId' : 'lightThemeId';
+  const otherKey = variant === 'dark' ? 'lightThemeId' : 'darkThemeId';
+  const other = variant === 'dark' ? 'jetbrains-light' : 'vesper-dark';
+  const fixture = await preferencesFixture({ page: 'appearance', realAppearance: true, host: {
+    themeId: previous, themeVariant: variant, useSystemTheme: true, [key]: previous, [otherKey]: other,
+  } });
+  const picker = () => fixture.nodes().find(node => node.props.testID === `settings-theme-${variant}`)!.props;
+  try {
+    expect(picker().value).toBe(previous);
+    (picker().onChange as (value: string) => void)(selected);
+    await flush();
+
+    expect(fixture.request.mock.calls.filter(([, method]) => method === 'PUT')).toEqual([['/api/config/settings', 'PUT', { [key]: selected }]]);
+    expect(fixture.host()[key]).toBe(selected);
+    expect(fixture.feedback()).toBeNull();
+    expect(picker().value).toBe(selected);
+    expect(fixture.realAppearance!.nativeAppearance.current()?.themeIDs[variant]).toBe(selected);
+    expect(fixture.saveLabel()).toBe('filesView.editor.saved');
+  } finally { fixture.dispose(); }
+});
+
+test('an in-flight theme save only changes the header icon and shows a temporary green check after confirmation', async () => {
+  vi.useFakeTimers();
+  const write = deferred<void>();
+  const fixture = await preferencesFixture({ page: 'appearance', realAppearance: true, writeWait: write.promise });
+  const saveButton = () => fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!;
+  const icon = () => fixture.nodes().find(node => node.type === 'Icon' && ['loader-4', 'check'].includes(String(node.props.name)))!;
+  try {
+    const dark = fixture.nodes().find(node => node.props.testID === 'settings-theme-mode-dark')!;
+    (dark.props.onChange as () => void)();
+    await flush();
+    expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
+    expect(saveButton().props.disabled).toBe(true);
+    expect(icon().props.name).toBe('loader-4');
+    expect(fixture.feedback()).toBeNull();
+    expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(false);
+    write.resolve(); await flush();
+    expect(fixture.saveLabel()).toBe('filesView.editor.saved');
+    expect(icon().props.color).toBe('success');
+    expect(fixture.feedback()).toBeNull();
+    vi.advanceTimersByTime(1200);
+    expect(fixture.saveLabel()).toBe('settings.plugins.page.action.save');
+    expect(icon().props.color).toBeUndefined();
+  } finally {
+    fixture.dispose(); vi.useRealTimers();
+  }
+});
+
+test('saving the reasoning toggle updates Chat and keeps the persisted folding preference and search target', async () => {
+  const fixture = await preferencesFixture({ realAppearance: true, host: { showReasoningTraces: true, collapsibleThinkingBlocks: false } });
+  const reasoning = fixture.realAppearance!.nativeAppearance.showReasoningTraces;
+  expect(reasoning()).toBe(true);
   const find = (id: string) => fixture.nodes().find(node => node.props.testID === id)!;
   expect(find('settings-preference-collapsibleThinkingBlocks').props.checked).toBe(false);
   (find('settings-preference-showReasoningTraces').props.onChange as (value: boolean) => void)(false);
@@ -262,6 +344,8 @@ test('hiding collapsible thinking keeps its persisted value and exact search tar
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ showReasoningTraces: false }]);
   expect(fixture.host().collapsibleThinkingBlocks).toBe(false);
+  expect(reasoning()).toBe(false);
+  expect(fixture.appearanceApplies()).toBe(1);
   fixture.dispose();
 });
 
@@ -299,14 +383,13 @@ test.each(['read', 'invalid'] as const)('production iOS %s failure remains unkno
   const fixture = await preferencesFixture({ page: 'appearance', compatibility: { disk, readFailure: () => failure === 'read' && fail } });
   fixture.target('appearance.ios-native-ui');
   const find = (id: string) => fixture.nodes().find(node => node.props.testID === id)!;
-  expect(find('settings-ios-native-ui-unknown')).toBeDefined();
   expect(find('settings-preference-iosNativeUiEnabled')).toBeUndefined();
-  expect(find('settings-ios-native-ui-retry')).toBeDefined();
+  expect(fixture.feedback()?.kind).toBe('error');
   expect(fixture.compatibilityWrite).not.toHaveBeenCalled();
   fail = false; disk.set(compatibilityCore.iosNativeUiPreferenceKey, '{"iosNativeUiEnabled":true}');
-  (find('settings-ios-native-ui-retry').props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(find('settings-preference-iosNativeUiEnabled').props.checked).toBe(true);
-  expect(find('settings-ios-native-ui-unknown')).toBeUndefined(); fixture.dispose();
+  fixture.dispose();
 });
 
 test('iOS write failure preserves prior and other local successes; retry saves only remaining flag before an unknown Host write', async () => {
@@ -326,12 +409,13 @@ test('iOS write failure preserves prior and other local successes; retry saves o
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   fail = false; (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(fixture.deviceWrite).toHaveBeenCalledOnce(); expect(fixture.compatibilityWrite).toHaveBeenCalledTimes(2);
-  expect(find('settings-ios-native-ui-saved')).toBeDefined(); expect(fixture.state.error()).toBe('settings.github.native.unknown');
+  expect(JSON.parse(disk.get(compatibilityCore.iosNativeUiPreferenceKey)!)).toEqual({ iosNativeUiEnabled: true });
+  expect(fixture.state.error()).toBe('settings.github.native.unknown');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 125 }]);
   (find('settings-preference-iosNativeUiEnabled').props.onChange as (value: boolean) => void)(false);
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(JSON.parse(disk.get(compatibilityCore.iosNativeUiPreferenceKey)!)).toEqual({ iosNativeUiEnabled: false });
-  expect(find('settings-preferences-unknown')).toBeDefined(); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1); fixture.dispose();
+  expect(fixture.feedback()?.title).toBe('settings.github.native.unknown'); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1); fixture.dispose();
 });
 
 test('iOS handle retires across hide and lease renewal; delayed old write never dispatches its mixed Host patch or clears dirty', async () => {
@@ -347,7 +431,7 @@ test('iOS handle retires across hide and lease renewal; delayed old write never 
   await fixture.show(); await fixture.replaceLane(); write.resolve(); await flush();
   expect(find('settings-preference-iosNativeUiEnabled').props.checked).toBe(true);
   expect(find('settings-preferences-save').props.disabled).toBe(false);
-  expect(find('settings-ios-native-ui-saved')).toBeUndefined();
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(fixture.compatibilityWrite).toHaveBeenCalledOnce();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); fixture.dispose();
 });
@@ -395,7 +479,7 @@ test('failed Host load cannot publish default controls or accept edits and expli
   const fixture = await preferencesFixture({ page: 'appearance', readFailure: () => fail });
   expect(fixture.state.ready()).toBe(false); expect(fixture.nodes().some(node => node.props.testID === 'settings-preference-reportUsage')).toBe(false);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
-  fail = false; (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fail = false; fixture.retryFeedback(); await flush();
   expect(fixture.state.ready()).toBe(true); expect(fixture.state.error()).toBe('');
   expect(fixture.nodes().find(node => node.props.testID === 'settings-preference-reportUsage')!.props.checked).toBe(false); fixture.dispose();
 });
@@ -412,7 +496,7 @@ test('production brand uses only captured transport identity, preserves blank/UT
     const expected = value.slice(0, 64);
     expect(JSON.parse(disk.get('sidebar-brand-transport-v1.opaque-route-A')!)).toEqual({ sidebarBrandName: expected });
     expect(find('settings-basics-sidebarBrandName').props.value).toBe(expected);
-    expect(find('settings-sidebar-brand-saved')).toBeDefined();
+    expect(fixture.saveLabel()).toBe('filesView.editor.saved');
     expect(find('settings-preferences-save').props.disabled).toBe(true);
   }
   expect(disk.get('sidebar-brand-transport-v1.other-route')).toBe('{"sidebarBrandName":"Other"}');
@@ -427,7 +511,7 @@ test('missing transport identity never falls back to record/authorization/Host U
   const fixture = await preferencesFixture({ page: 'appearance', host: { sidebarBrandName: 'Host' }, compatibility: { disk: new Map([['sidebarBrandName', 'Global']]) } });
   fixture.target('appearance.ios-native-ui');
   const find = (id: string) => fixture.nodes().find(node => node.props.testID === id)!;
-  expect(find('settings-basics-sidebarBrandName')).toBeUndefined(); expect(find('settings-sidebar-brand-scope-required')).toBeDefined();
+  expect(find('settings-basics-sidebarBrandName')).toBeUndefined();
   expect(fixture.compatibilityRead.mock.calls.every(([key]) => key === compatibilityCore.iosNativeUiPreferenceKey)).toBe(true);
   (find('settings-preference-iosNativeUiEnabled').props.onChange as (value: boolean) => void)(true);
   (find('settings-basics-terminalFontSize').props.onChange as (value: string) => void)('16');
@@ -442,9 +526,9 @@ test.each(['read', 'invalid'] as const)('brand %s failure stays unknown until ex
   const disk = new Map([[key, failure === 'invalid' ? '{"sidebarBrandName":false}' : '{"sidebarBrandName":"Known"}']]);
   const fixture = await preferencesFixture({ page: 'appearance', compatibility: { disk, transportID: 'opaque-route-A', readFailure: key => failure === 'read' && key.startsWith('sidebar-') && fail } });
   const find = (id: string) => fixture.nodes().find(node => node.props.testID === id)!;
-  expect(find('settings-sidebar-brand-unknown')).toBeDefined(); expect(find('settings-basics-sidebarBrandName')).toBeUndefined();
+  expect(find('settings-basics-sidebarBrandName')).toBeUndefined(); expect(fixture.feedback()?.kind).toBe('error');
   expect(fixture.compatibilityWrite).not.toHaveBeenCalled(); fail = false; disk.set(key, '{"sidebarBrandName":"Known"}');
-  (find('settings-sidebar-brand-retry').props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(find('settings-basics-sidebarBrandName').props.value).toBe('Known'); fixture.dispose();
 });
 
@@ -461,9 +545,10 @@ test('brand write failure preserves prior and draft while iOS/fonts remain saved
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(fixture.compatibilityDisk.get(key)).toBe('{"sidebarBrandName":"Prior"}'); expect(find('settings-basics-sidebarBrandName').props.value).toBe('Next');
   expect(fixture.state.error()).toBe('settings.voice.volcengine.saveFailed'); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
-  expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'vim' }); expect(find('settings-ios-native-ui-saved')).toBeDefined();
+  expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'vim' });
+  expect(fixture.compatibilityDisk.get(compatibilityCore.iosNativeUiPreferenceKey)).toBe('{"iosNativeUiEnabled":true}');
   failBrand = false; (find('settings-preferences-save').props.onPress as () => void)(); await flush();
-  expect(fixture.state.error()).toBe('settings.github.native.unknown'); expect(find('settings-sidebar-brand-saved')).toBeDefined();
+  expect(fixture.state.error()).toBe('settings.github.native.unknown'); expect(fixture.compatibilityDisk.get(key)).toBe('{"sidebarBrandName":"Next"}');
   const writes = fixture.compatibilityWrite.mock.calls.length; expect(fixture.deviceWrite).toHaveBeenCalledTimes(3);
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(fixture.compatibilityWrite).toHaveBeenCalledTimes(writes); expect(fixture.deviceWrite).toHaveBeenCalledTimes(3);
@@ -479,8 +564,8 @@ test('transport switch during brand disk write retires old owner, keeps its draf
   (find('settings-basics-fontSize').props.onChange as (value: string) => void)('125');
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   await fixture.replaceTransport('opaque-route-B'); write.resolve(); await flush();
-  expect(find('settings-basics-sidebarBrandName')).toBeUndefined(); expect(find('settings-sidebar-brand-scope-required')).toBeDefined();
-  expect(find('settings-sidebar-brand-saved')).toBeUndefined();
+  expect(find('settings-basics-sidebarBrandName')).toBeUndefined();
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(disk.has('sidebar-brand-transport-v1.opaque-route-B')).toBe(false);
   expect(JSON.parse(disk.get('sidebar-brand-transport-v1.opaque-route-A')!)).toEqual({ sidebarBrandName: 'A draft' });
   (old.props.onChange as (value: string) => void)('Must not cross bucket');
@@ -501,7 +586,7 @@ test('same transport lease renewal rereads the physical brand write without lett
   expect(find('settings-preferences-save').props.disabled).toBe(true);
   // Returning to the confirmed local value removes an ordinary unsent edit;
   // the retired old write never claims Saved or a new Host mutation.
-  expect(find('settings-sidebar-brand-saved')).toBeUndefined();
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); fixture.dispose();
 });
 
@@ -535,8 +620,7 @@ test('cold Host and device read failure cannot write defaults; explicit local re
   expect(find('settings-reset-codeFontSize').props.disabled).toBe(true);
   expect(find('settings-preference-fileEditorKeymap-vim').props.checked).toBe(false);
   (find('settings-preferences-save').props.onPress as () => void)(); await flush(); expect(fixture.deviceWrite).not.toHaveBeenCalled();
-  deviceFail = false; expect(find('settings-code-font-size-retry').props.disabled).toBe(false);
-  (find('settings-code-font-size-retry').props.onPress as () => void)(); await flush();
+  deviceFail = false; fixture.pullToRefresh(); await flush();
   expect(find('settings-basics-codeFontSize').props.value).toBe('175'); expect(find('settings-basics-editorFontSize').props.value).toBe('20'); expect(find('settings-preference-fileEditorKeymap-vim').props.checked).toBe(true);
   for (const key of ['codeFontSize', 'editorFontSize']) (find(`settings-reset-${key}`).props.onPress as () => void)();
   (find('settings-preference-fileEditorKeymap-default').props.onChange as () => void)();
@@ -577,9 +661,9 @@ test('Host-unready local write failure preserves confirmed prior and Host error;
   (find('settings-basics-codeFontSize').props.onChange as (value: string) => void)('175');
   (find('settings-preferences-save').props.onPress as () => void)(); await flush();
   expect(fixture.deviceAppearance.deviceAppearance()?.codeFontSize).toBe(125); expect(find('settings-basics-codeFontSize').props.value).toBe('175');
-  expect(fixture.state.error()).toBe(hostError); expect(find('settings-device-save-error')).toBeDefined(); expect(fixture.state.ready()).toBe(false);
-  failWrite = false; (find('settings-device-save-retry').props.onPress as () => void)(); await flush();
-  expect(fixture.deviceAppearance.deviceAppearance()?.codeFontSize).toBe(175); expect(find('settings-device-save-error')).toBeUndefined();
+  expect(fixture.state.error()).toBe(hostError); expect(fixture.feedback()?.kind).toBe('error'); expect(fixture.state.ready()).toBe(false);
+  failWrite = false; (find('settings-preferences-save').props.onPress as () => void)(); await flush();
+  expect(fixture.deviceAppearance.deviceAppearance()?.codeFontSize).toBe(175); expect(fixture.feedback()).toBeNull();
   expect(fixture.state.error()).toBe(hostError); expect(fixture.request).toHaveBeenCalledTimes(reads); expect(fixture.state.ready()).toBe(false); fixture.dispose();
 });
 
@@ -654,7 +738,7 @@ test('ACKed immediate write with failed read admits only explicit GET recovery; 
   expect(patches()).toEqual([{ chatRenderMode: 'live' }]);
   expect(find('settings-preference-messageStreamTransport-ws').props.disabled).toBe(true);
   failRead = false;
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(patches()).toEqual([{ chatRenderMode: 'live' }]);
   expect(fixture.state.error()).toBe('');
   expect(find('settings-preference-chatRenderMode-live').props.selected).toBe(true);
@@ -671,7 +755,7 @@ test('unknown immediate write remains unknown even after equal GET and cannot di
   (find('settings-preference-chatRenderMode-live').props.onPress as () => void)();
   (find('settings-preference-messageStreamTransport-ws').props.onPress as () => void)(); await flush();
   fixture.setHost({ chatRenderMode: 'live' });
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe('settings.github.native.unknown');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ chatRenderMode: 'live' }]);
   fixture.dispose();
@@ -702,10 +786,9 @@ test.each(['read', 'apply'] as const)('follow-up confirmed PUT survives %s failu
   expect(fixture.state.error()).not.toBe(''); expect(fixture.state.notice()).toBe('');
   expect(choice().props.value).toBe('steer'); expect(save().props.disabled).toBe(false);
   (choice().props.onChange as (value: string) => void)('queue');
-  const feedback = fixture.nodes().find(node => node.props.state === fixture.state)!;
-  expect(feedback.props.retry).toBeTypeOf('function');
+  expect(fixture.feedback()?.action?.onPress).toBeTypeOf('function');
   fail = false;
-  (feedback.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
   expect(choice().props.value).toBe('queue'); expect(save().props.disabled).toBe(false);
   expect(fixture.state.error()).toBe(''); expect(fixture.state.notice()).toBe('filesView.editor.saved');
@@ -778,8 +861,7 @@ test('confirmed PUT with failed application hands off on close and reopens for G
   guard = next.onCollectionNavigation.mock.calls.at(-1)![0];
   expect(guard.blocked).toBe(true);
   fail = false;
-  const feedback = next.nodes().find(node => node.props.state === next.state)!;
-  (feedback.props.retry as () => void)(); await flush();
+  next.retryFeedback(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
   expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   guard = next.onCollectionNavigation.mock.calls.at(-1)![0];
@@ -798,8 +880,7 @@ test('acknowledged recovery uses edit revisions so a newer same-value ABA edit s
   (choice().props.onChange as (value: string) => void)('queue');
   (choice().props.onChange as (value: string) => void)('steer');
   fail = false;
-  const feedback = fixture.nodes().find(node => node.props.state === fixture.state)!;
-  (feedback.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
   expect(fixture.state.error()).toBe(''); expect(choice().props.value).toBe('steer');
   expect(save().props.disabled).toBe(false);
@@ -835,7 +916,7 @@ test('cache clear uses the existing default singleton port only after explicit c
   fixture.alert.mockResolvedValue({ action: 'clear' });
   (clear()!.props.onPress as () => void)(); await flush();
   expect(fixture.defaultClear).toHaveBeenCalledTimes(1);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-cleared')).toBe(true);
+  expect(fixture.saveLabel()).toBe('filesView.editor.saved');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
 });
 
@@ -856,8 +937,8 @@ test('device-local clear keeps its one flight and navigation guard across Host l
   expect(guard.blocked).toBe(true); guard.back(); await flush(); expect(fixture.onBack).not.toHaveBeenCalled();
   (clear().props.onPress as () => void)(); await flush(); expect(fixture.injectedClear).toHaveBeenCalledTimes(1);
   clearing.resolve(); await flush();
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-cleared')).toBe(true);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-error')).toBe(false);
+  expect(fixture.saveLabel()).toBe('filesView.editor.saved');
+  expect(fixture.feedback()).toBeNull();
   expect(fixture.onCollectionNavigation.mock.calls.at(-1)![0].blocked).toBe(false);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
 });
@@ -871,14 +952,13 @@ test('cache failure preserves draft and requires explicit retry; unmounted pages
   (font().props.onChange as (value: string) => void)('125');
   const clear = fixture.nodes().find(node => node.props.testID === 'settings-transcript-cache-clear');
   expect(clear).toBeDefined(); (clear!.props.onPress as () => void)(); await flush();
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-error')).toBe(true);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-cleared')).toBe(false);
+  expect(fixture.feedback()?.title).toBe('settings.yuri.visual.transcriptCache.toast.failed');
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   await fixture.replaceLane(); expect(fixture.injectedClear).toHaveBeenCalledTimes(1); expect(font().props.value).toBe('125');
-  const retry = fixture.nodes().find(node => node.props.testID === 'settings-transcript-cache-retry')!;
-  fail = false; (retry.props.onPress as () => void)(); await flush();
+  fail = false; (clear!.props.onPress as () => void)(); await flush();
   expect(fixture.injectedClear).toHaveBeenCalledTimes(2); expect(font().props.value).toBe('125');
   fixture.dispose(); done.resolve(); await flush();
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-cleared')).toBe(false);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
 });
 
@@ -904,9 +984,9 @@ test('successful device cleanup cannot clear an unrelated unknown Host mutation 
   const clear = fixture.nodes().find(node => node.props.testID === 'settings-transcript-cache-clear')!;
   (clear.props.onPress as () => void)(); await flush();
   expect(fixture.defaultClear).toHaveBeenCalledTimes(1);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-transcript-cache-cleared')).toBe(true);
+  expect(fixture.saveLabel()).toBe('filesView.editor.saved');
   expect(fixture.state.error()).toBe('settings.github.native.unknown');
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true);
+  expect(fixture.state.error()).toBe('settings.github.native.unknown');
   const guard = fixture.onCollectionNavigation.mock.calls.at(-1)![0];
   expect(guard.blocked).toBe(true); guard.back(); await flush(); expect(fixture.onBack).toHaveBeenCalledTimes(1);
   expect(fixture.receiptStorage.size).toBeGreaterThan(0);
@@ -924,14 +1004,14 @@ test('unknown handoff permits close and other settings pages; reopen restores th
   expect(first.receiptStorage.size).toBeGreaterThan(0);
   first.dispose(); await flush();
   const next = await preferencesFixture({ page: 'appearance', receiptStorage: first.receiptStorage, receiptModule: first.receiptModule });
-  expect(next.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true);
+  expect(next.state.error()).toBe('settings.github.native.unknown');
   (next.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   next.onCollectionNavigation.mock.calls.at(-1)![0].back(); await flush();
   expect(next.onBack).toHaveBeenCalledTimes(1); expect(next.alert).not.toHaveBeenCalled();
   expect(next.receiptStorage.size).toBeGreaterThan(0); next.dispose();
   const restart = await preferencesFixture({ receiptStorage: first.receiptStorage });
-  expect(restart.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true);
+  expect(restart.state.error()).toBe('settings.github.native.unknown');
   (restart.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(restart.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); restart.dispose();
 });
@@ -965,7 +1045,7 @@ test('late old PUT completion cannot clear the next page owner receipt', async (
   const next = await preferencesFixture({ receiptStorage: first.receiptStorage, receiptModule: first.receiptModule });
   const before = [...next.receiptStorage.entries()];
   write.resolve(); await flush();
-  expect(next.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true);
+  expect(next.state.error()).toBe('settings.github.native.unknown');
   expect([...next.receiptStorage.entries()]).toEqual(before);
   (next.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); next.dispose();
@@ -982,7 +1062,7 @@ test('retained covered page reacquires the durable owner on activation without l
   expect(second.onBack).toHaveBeenCalledTimes(1); second.dispose(); await flush();
   await first.show();
   expect(choice().props.value).toBe('queue');
-  expect(first.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true);
+  expect(first.state.error()).toBe('settings.github.native.unknown');
   first.alert.mockResolvedValue({ action: 'discard' });
   first.onCollectionNavigation.mock.calls.at(-1)![0].back(); await flush();
   expect(first.onBack).toHaveBeenCalledTimes(1); expect(first.alert).toHaveBeenCalledTimes(1);
@@ -1013,8 +1093,7 @@ test('prepare write failure recovers by safe local cleanup, then a separate expl
   (save().props.onPress as () => void)(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   storageFailure = false;
-  const feedback = fixture.nodes().find(node => node.props.state === fixture.state)!;
-  (feedback.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe(''); expect(choice().props.value).toBe('steer'); expect(save().props.disabled).toBe(false);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(false);
@@ -1032,7 +1111,7 @@ test('prepare completes after its lane retires: same owner cleans the definitely
   (save().props.onPress as () => void)(); await flush();
   expect(fixture.receiptStorage.size).toBe(1); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   await fixture.replaceLane(); prepared.resolve(); await flush();
-  (fixture.nodes().find(node => node.props.state === fixture.state)?.props.retry as (() => void) | undefined)?.(); await flush();
+  fixture.feedback()?.action?.onPress(); await flush();
   expect(fixture.state.error()).toBe(''); expect(choice().props.value).toBe('steer'); expect(save().props.disabled).toBe(false);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   (save().props.onPress as () => void)(); await flush();
@@ -1056,7 +1135,7 @@ test('definitely-unsent cleanup failure preserves receipt and newer ABA edits, b
   expect(envelope.handoffs).toBe(0); expect(envelope.receipt.acknowledged).toBe(false);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   storageFailure = false;
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe(''); expect(choice().props.value).toBe('steer'); expect(save().props.disabled).toBe(false);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   (save().props.onPress as () => void)(); await flush();
@@ -1091,9 +1170,9 @@ test('only a successful empty device read supplies 100; failed reads stay unknow
   const fixture = await preferencesFixture({ page: 'appearance', deviceRaw: '{"codeFontSize":155}', deviceReadFailure: () => fail });
   const field = () => fixture.nodes().find(node => node.props.testID === 'settings-basics-codeFontSize');
   expect(field()).toBeDefined(); expect(field()!.props.value).toBe(''); expect(field()!.props.disabled).toBe(true);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-code-font-size-error')).toBe(true);
+  expect(fixture.feedback()?.kind).toBe('error');
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-code-font-size-retry')!.props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(field()!.props.value).toBe('155'); expect(fixture.deviceWrite).not.toHaveBeenCalled(); fixture.dispose();
   const empty = await preferencesFixture({ page: 'appearance', deviceRaw: null });
   expect(empty.nodes().find(node => node.props.testID === 'settings-basics-codeFontSize')!.props.value).toBe('100');
@@ -1108,9 +1187,9 @@ test('device save failure retains prior and staged value; explicit retry commits
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(field()!.props.value).toBe('160'); expect(fixture.deviceAppearance.deviceAppearance()).toEqual({ codeFontSize: 125, editorFontSize: 13, fileEditorKeymap: 'default' });
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 125 });
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-code-font-size-error')).toBe(true);
+  expect(fixture.feedback()?.kind).toBe('error');
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-code-font-size-retry')!.props.onPress as () => void)(); await flush();
+  (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(fixture.deviceAppearance.deviceAppearance()).toEqual({ codeFontSize: 160, editorFontSize: 13, fileEditorKeymap: 'default' });
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); fixture.dispose();
 });
@@ -1154,13 +1233,13 @@ test('mixed device failure does not start Host write; later local success is rep
   failDevice = false; (save().props.onPress as () => void)(); await flush();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
   expect(fixture.state.error()).toBe('settings.github.native.unknown'); expect(fixture.state.notice()).toBe('');
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-code-font-size-saved')).toBe(true);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   const original = [...fixture.receiptStorage.entries()];
   (code()!.props.onChange as (value: string) => void)('175'); (save().props.onPress as () => void)(); await flush();
   expect(fixture.deviceAppearance.deviceAppearance()).toEqual({ codeFontSize: 175, editorFontSize: 13, fileEditorKeymap: 'default' });
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
   expect([...fixture.receiptStorage.entries()]).toEqual(original);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true); fixture.dispose();
+  expect(fixture.state.error()).toBe('settings.github.native.unknown'); fixture.dispose();
 });
 
 test('local edits while a confirmed Host apply is pending cannot replay its PUT or erase the receipt', async () => {
@@ -1176,7 +1255,7 @@ test('local edits while a confirmed Host apply is pending cannot replay its PUT 
   expect(fixture.saveDevice.mock.calls).toEqual([[150], [175]]);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1);
   expect(fixture.onCollectionNavigation.mock.calls.at(-1)![0].blocked).toBe(true);
-  applyFail = false; (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  applyFail = false; fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe(''); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1); fixture.dispose();
 });
 
@@ -1187,11 +1266,11 @@ test('failed device refresh preserves the prior and newer staged edit; read retr
   (field().props.onChange as (value: string) => void)('165');
   fail = true; await expect(fixture.deviceAppearance.loadDeviceAppearance()).rejects.toThrow(); await flush();
   expect(fixture.deviceAppearance.deviceAppearance()).toEqual({ codeFontSize: 130, editorFontSize: 13, fileEditorKeymap: 'default' }); expect(field().props.value).toBe('165');
-  (fixture.nodes().find(node => node.props.testID === 'settings-code-font-size-retry')!.props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(field().props.value).toBe('165'); expect(fixture.deviceWrite).not.toHaveBeenCalled();
   fail = false;
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
-  expect(fixture.saveDevice.mock.calls).toEqual([[165]]); expect(fixture.nodes().some(node => node.props.testID === 'settings-code-font-size-error')).toBe(false);
+  expect(fixture.saveDevice.mock.calls).toEqual([[165]]); expect(fixture.feedback()).toBeNull();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); fixture.dispose();
 });
 
@@ -1243,7 +1322,7 @@ test('editor remains unknown and disables stale edit/reset callbacks until succe
   (field().props.onChange as (value: string) => void)('13'); (reset.props.onPress as () => void)();
   expect(field().props.value).toBe(''); expect(fixture.deviceWrite).not.toHaveBeenCalled();
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-editor-font-size-retry')!.props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(field().props.value).toBe('22'); expect(fixture.deviceWrite).not.toHaveBeenCalled();
   const change = field().props.onChange as (value: string) => void;
   const save = fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void;
@@ -1282,7 +1361,7 @@ test('failed known editor refresh retains the prior and dirty draft; explicit re
   fail = true; await expect(fixture.deviceAppearance.loadDeviceAppearance()).rejects.toThrow(); await flush();
   expect(fixture.deviceAppearance.deviceAppearance()).toEqual({ codeFontSize: 175, editorFontSize: 19, fileEditorKeymap: 'default' }); expect(field().props.value).toBe('23');
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-editor-font-size-retry')!.props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(field().props.value).toBe('23'); expect(fixture.deviceWrite).not.toHaveBeenCalled();
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 23, fileEditorKeymap: 'default' });
@@ -1300,9 +1379,9 @@ test('partial local save preserves successful code size and editor draft; retry 
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 150, editorFontSize: 19, fileEditorKeymap: 'default' });
   expect(field('editorFontSize').props.value).toBe('22'); expect(field('fontSize').props.value).toBe('135');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-code-font-size-saved')).toBe(true);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-editor-font-size-retry')!.props.onPress as () => void)(); await flush();
+  (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(fixture.saveDevice.mock.calls).toEqual([[150]]); expect(fixture.saveEditor.mock.calls).toEqual([[22], [22]]);
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 150, editorFontSize: 22, fileEditorKeymap: 'default' });
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 135 }]); fixture.dispose();
@@ -1322,7 +1401,7 @@ test('editor write across lease renewal keeps each newer ABA dirty revision and 
   write.resolve(); await flush();
   expect(fixture.saveEditor.mock.calls).toEqual([[22]]); expect(fixture.saveDevice).not.toHaveBeenCalled();
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-editor-font-size-saved')).toBe(false);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.disabled).toBe(false);
   save(); await flush();
   expect(fixture.saveEditor.mock.calls).toEqual([[22], [22]]); expect(fixture.saveDevice.mock.calls).toEqual([[175]]);
@@ -1344,8 +1423,8 @@ test('editor and code saves remain outside an unknown Host receipt and never cle
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'default' });
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 135 }]);
   expect([...fixture.receiptStorage.entries()]).toEqual(receipt);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-editor-font-size-saved')).toBe(true);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true); fixture.dispose();
+  expect(fixture.saveLabel()).toBe('settings.voice.volcengine.retry');
+  expect(fixture.state.error()).toBe('settings.github.native.unknown'); fixture.dispose();
 });
 
 test('mobile keymap real radio stages Vim, saves only locally, reopens and explicitly resets while preserving both font keys', async () => {
@@ -1375,7 +1454,7 @@ test('cold keymap read has no selected default, disables retained radio callback
   for (const radio of radios()) (radio.props.onChange as () => void)();
   expect(fixture.deviceWrite).not.toHaveBeenCalled();
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-file-editor-keymap-retry')!.props.onPress as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(radios().map(node => node.props.checked)).toEqual([false, true]); expect(fixture.deviceWrite).not.toHaveBeenCalled();
   const previous = radios(); const save = fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void;
   await fixture.hide(); for (const radio of previous) (radio.props.onChange as () => void)(); save(); await flush();
@@ -1392,9 +1471,9 @@ test('partial three-key save keeps both successful fonts, failed keymap draft an
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'default' });
   expect(radio().props.checked).toBe(true); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-editor-font-size-saved')).toBe(true);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   fail = false;
-  (fixture.nodes().find(node => node.props.testID === 'settings-file-editor-keymap-retry')!.props.onPress as () => void)(); await flush();
+  (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(fixture.saveDevice.mock.calls).toEqual([[175]]); expect(fixture.saveEditor.mock.calls).toEqual([[24]]); expect(fixture.saveKeymap.mock.calls).toEqual([['vim'], ['vim']]);
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'vim' });
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 135 }]); fixture.dispose();
@@ -1411,7 +1490,7 @@ test('keymap ABA across lease renewal stays dirty and cannot dispatch the old mi
   (radio('default').props.onChange as () => void)(); (radio('vim').props.onChange as () => void)();
   write.resolve(); await flush();
   expect(fixture.saveKeymap.mock.calls).toEqual([['vim']]); expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
-  expect(fixture.nodes().some(node => node.props.testID === 'settings-file-editor-keymap-saved')).toBe(false);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.disabled).toBe(false);
   save(); await flush(); expect(fixture.saveKeymap.mock.calls).toEqual([['vim'], ['vim']]);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 135 }]); fixture.dispose();
@@ -1429,7 +1508,7 @@ test('keymap local success is isolated from unknown Host receipt and does not re
   expect(fixture.saveKeymap.mock.calls).toEqual([['vim'], ['default']]);
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'default' });
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 135 }]);
-  expect([...fixture.receiptStorage.entries()]).toEqual(receipt); expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(true); fixture.dispose();
+  expect([...fixture.receiptStorage.entries()]).toEqual(receipt); expect(fixture.state.error()).toBe('settings.github.native.unknown'); fixture.dispose();
 });
 
 test.each(['filtered', 'different'] as const)('ACK %s field keeps submitted draft and acknowledged receipt; explicit retries only GET until the Host actually applies it', async mode => {
@@ -1443,11 +1522,11 @@ test.each(['filtered', 'different'] as const)('ACK %s field keeps submitted draf
   expect(fixture.nodes().some(node => node.props.testID === 'settings-preferences-unknown')).toBe(false);
   expect(fixture.onCollectionNavigation.mock.calls.at(-1)![0].blocked).toBe(true);
   const receipt = [...fixture.receiptStorage.entries()]; expect(receipt.length).toBeGreaterThan(0);
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe('settings.preferences.native.notApplied'); expect([...fixture.receiptStorage.entries()]).toEqual(receipt);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: expected }]);
   fixture.setHost({ fontSize: expected });
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe(''); expect(fixture.state.notice()).toBe('filesView.editor.saved'); expect(save().props.disabled).toBe(true);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1); fixture.dispose();
 });
@@ -1463,10 +1542,10 @@ test('ACK not-applied handoff/reopen restores its submitted dirty value and neve
   const next = await preferencesFixture({ host: first.host(), receiptStorage: first.receiptStorage, receiptModule: first.receiptModule });
   const reopened = () => next.nodes().find(node => node.type === 'SettingsSelect' && node.props.label === 'settings.yuri.visual.field.followUpBehavior')!;
   expect(next.state.error()).toBe('settings.preferences.native.notApplied'); expect(reopened().props.value).toBe('steer');
-  (next.nodes().find(node => node.props.state === next.state)!.props.retry as () => void)(); await flush();
+  next.retryFeedback(); await flush();
   expect(next.state.notice()).toBe(''); expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   next.setHost({ followUpBehavior: 'steer' });
-  (next.nodes().find(node => node.props.state === next.state)!.props.retry as () => void)(); await flush();
+  next.retryFeedback(); await flush();
   expect(next.state.notice()).toBe('filesView.editor.saved'); expect(next.onCollectionNavigation.mock.calls.at(-1)![0].blocked).toBe(false);
   expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); next.dispose();
 });
@@ -1487,7 +1566,7 @@ test('unknown PUT with equal GET remains unknown, retains submitted draft and ca
   (choice().props.onChange as (value: string) => void)('steer');
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   const receipt = [...fixture.receiptStorage.entries()];
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.error()).toBe('settings.github.native.unknown'); expect(fixture.state.notice()).toBe('');
   expect(choice().props.value).toBe('steer'); expect([...fixture.receiptStorage.entries()]).toEqual(receipt);
   expect(fixture.onCollectionNavigation.mock.calls.at(-1)![0].blocked).toBe(true);
@@ -1501,10 +1580,10 @@ test('three local partial successes stay confirmed while ACK Host field is not a
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(fixture.state.error()).toBe('settings.preferences.native.notApplied'); expect(fixture.state.notice()).toBe('');
   expect(JSON.parse(fixture.deviceRaw()!)).toEqual({ codeFontSize: 175, editorFontSize: 24, fileEditorKeymap: 'vim' });
-  for (const id of ['code-font-size', 'editor-font-size', 'file-editor-keymap']) expect(fixture.nodes().some(node => node.props.testID === `settings-${id}-saved`)).toBe(true);
+  expect(fixture.saveLabel()).not.toBe('filesView.editor.saved');
   expect(fixture.nodes().find(node => node.props.testID === 'settings-basics-fontSize')!.props.value).toBe('135');
   fixture.setHost({ fontSize: 135 });
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.state.notice()).toBe('filesView.editor.saved'); expect(fixture.deviceWrite).toHaveBeenCalledTimes(3);
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT').map(call => call[2])).toEqual([{ fontSize: 135 }]); fixture.dispose();
 });
@@ -1524,7 +1603,7 @@ test('late old ACK application cannot clear a reopened owner not-applied receipt
   expect(next.nodes().find(node => node.type === 'SettingsSelect' && node.props.label === 'settings.yuri.visual.field.followUpBehavior')!.props.value).toBe('steer');
   expect(next.state.notice()).toBe(''); expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0);
   next.setHost({ followUpBehavior: 'steer' });
-  (next.nodes().find(node => node.props.state === next.state)!.props.retry as () => void)(); await flush();
+  next.retryFeedback(); await flush();
   expect(next.state.notice()).toBe('filesView.editor.saved'); expect(next.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(0); next.dispose();
 });
 
@@ -1602,7 +1681,7 @@ test('real post-ACK appearance read failure retains submitted dirty and receipt,
   expect(fixture.nodes().find(node => node.props.testID === 'settings-basics-fontSize')!.props.value).toBe('125');
   expect(fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.disabled).toBe(false);
   expect(fixture.receiptStorage.size).toBeGreaterThan(0);
-  (fixture.nodes().find(node => node.props.state === fixture.state)!.props.retry as () => void)(); await flush();
+  fixture.retryFeedback(); await flush();
   expect(fixture.realAppearance!.nativeAppearance.current()?.fontSize).toBe(125);
   expect(fixture.state.error()).toBe(''); expect(fixture.state.notice()).toBe('filesView.editor.saved');
   expect(fixture.request.mock.calls.filter(call => call[1] === 'PUT')).toHaveLength(1); fixture.dispose();

@@ -45,7 +45,9 @@ function fixture() {
   const loadOlder = vi.fn(() => load()), writes: string[] = [], confirmations = vi.fn(async () => ({ action: 'revert' })), messageOptionsRead = vi.fn();
   const modules: Record<string, unknown> = {
     nsh: { signal, computed, effect, untracked, cleanup() {}, locale: () => 'en', safeArea: () => ({ bottom: 34 }), keyboardFrame: () => ({ height: 0 }), keymap: { bind: () => () => {} }, List: 'List', View: 'View', Text: 'Text' },
-    'nsh/base': { Button: 'Button', AlertDialog: { show: confirmations } },
+    'nsh/base': { Button: 'Button' },
+    './confirm-dialog': { showNativeConfirm: confirmations },
+    './error-notice': { NativeToast: 'NativeToast' },
     './native-sheet': { NativeSheet: 'NativeSheet' }, './sheet-search': { NativeSheetSearch: 'Search' }, './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key, language: () => 'en' },
     './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => ({ select: { content: { padding: 16 }, header: {} }, forms: { quiet: {}, action: {}, session: {} } }) },

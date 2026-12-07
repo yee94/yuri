@@ -11,14 +11,9 @@ export function NativeDeviceChatPreferences() {
   async function load() {
     if (!alive || loading()) return;
     loading.set(true);
-    try {
-      await deviceChatPreferenceStore.load();
-      if (alive) failed.set(false);
-    } catch {
-      if (alive) failed.set(true);
-    } finally {
-      if (alive) loading.set(false);
-    }
+    try { await deviceChatPreferenceStore.load(); if (alive) failed.set(false); }
+    catch { if (alive) failed.set(true); }
+    finally { if (alive) loading.set(false); }
   }
   void load();
   return <If when={failed()}><View testID="device-chat-preferences-error" class="pt-[env(safe-area-inset-top)] px-4 py-2 bg-card flex-row items-center gap-3">

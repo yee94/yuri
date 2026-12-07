@@ -1,0 +1,1946 @@
+import { signal, computed, component } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  Check,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Info,
+  Download,
+  Undo2,
+  RotateCcw,
+  X,
+  Sun,
+  Moon,
+  Sparkles,
+  Layers,
+  Smartphone,
+  LayoutGrid,
+  MessageSquare,
+  SlidersHorizontal,
+  Pin,
+  PinOff,
+  ChevronLeft,
+  Send,
+  RefreshCw,
+  ArrowUpRight,
+  WifiOff,
+  Bell,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Appearance = 'light' | 'dark';
+type StyleId = 'liquid-pill' | 'apple-banner' | 'minimal-hud' | 'current';
+type BackdropMode = 'chat' | 'settings';
+type ViewMode = 'phone' | 'matrix';
+type ScenarioId =
+  | 'success'
+  | 'error'
+  | 'warning'
+  | 'info'
+  | 'undo'
+  | 'update'
+  | 'root-error';
+
+type ScenarioDef = {
+  id: ScenarioId;
+  label: string;
+  badge: string;
+  source: string;
+  kind: 'success' | 'error' | 'warning' | 'info' | 'undo' | 'update' | 'root-error';
+  title: string;
+  description?: string;
+  persistent?: boolean;
+  primaryAction?: string;
+  secondaryAction?: string;
+};
+
+const SCENARIOS: readonly ScenarioDef[] = [
+  {
+    id: 'success',
+    label: '成功（短反馈）',
+    badge: '3.5s',
+    source: 'NativeToast · kind="success"',
+    kind: 'success',
+    title: '已保存设置',
+  },
+  {
+    id: 'error',
+    label: '失败（带原因）',
+    badge: '3.5s',
+    source: 'NativeToast · kind="error"',
+    kind: 'error',
+    title: '保存失败',
+    description: '无法确认 Host 写入结果，本地草稿已保留。',
+  },
+  {
+    id: 'info',
+    label: '信息提示',
+    badge: '3.5s',
+    source: 'NativeToast · kind="info"',
+    kind: 'info',
+    title: '已复制到剪贴板',
+  },
+  {
+    id: 'undo',
+    label: '归档撤销（5s 倒计时）',
+    badge: '5s',
+    source: 'ActionableToast · ProjectsArchiveToast',
+    kind: 'undo',
+    title: '已归档会话',
+    secondaryAction: '查看归档',
+    primaryAction: '撤销',
+  },
+  {
+    id: 'update',
+    label: '常驻更新通知',
+    badge: '常驻',
+    source: 'NativeToast · stacked action+dismiss',
+    kind: 'update',
+    title: '发现新版本',
+    description: 'v1.19.0 热更新包已就绪，更新后自动生效。',
+    persistent: true,
+    secondaryAction: '忽略',
+    primaryAction: '更新',
+  },
+  {
+    id: 'warning',
+    label: '警告反馈',
+    badge: '常驻',
+    source: 'NativeErrorNotice · severity="warning"',
+    kind: 'warning',
+    title: '外观 · 自定义字体不受支持',
+    description: '已自动回退到系统字体，不影响对话阅读。',
+    persistent: true,
+    secondaryAction: '关闭',
+    primaryAction: '重试',
+  },
+  {
+    id: 'root-error',
+    label: '系统错误横幅',
+    badge: '常驻',
+    source: 'NativeErrorNotice · severity="error"',
+    kind: 'root-error',
+    title: '无法连接到当前 Host',
+    description: '请检查网络或切换其他在线实例后重试。',
+    persistent: true,
+    secondaryAction: '关闭',
+    primaryAction: '重试',
+  },
+];
+
+const STYLES: readonly {
+  id: StyleId;
+  name: string;
+  tag: string;
+  summary: string;
+  pros: string;
+}[] = [
+  {
+    id: 'liquid-pill',
+    name: '方案 A · Liquid Glass 浮岛',
+    tag: '推荐 · iOS 26',
+    summary: '短反馈收缩为自适应宽度的液态玻璃胶囊（紧贴灵动岛视觉节奏），长通知平滑延展为 24pt 连续圆角玻璃横幅；统一 NativeErrorNotice。',
+    pros: '最有 iOS 26 质感，不遮挡聊天标题栏，短反馈轻盈、长错误稳重。',
+  },
+  {
+    id: 'apple-banner',
+    name: '方案 B · Apple 标准横幅',
+    tag: 'iOS 系统推送风',
+    summary: '统一安全边距通栏浮卡（22pt 连续圆角）+ 左侧 32pt 语义色图标块（与设置首页 Squircle 家族同源）+ 高可读磨砂底。',
+    pros: '在浅色/复杂聊天背景下对比度最稳，与设置首页视觉语言零割裂。',
+  },
+  {
+    id: 'minimal-hud',
+    name: '方案 C · 极简反色 HUD',
+    tag: '克制高对比',
+    summary: '浅色模式用深炭雾面、深色模式用高光霜面形成强前景分离，低饱和语义色点，按钮统一中性胶囊，视觉干扰最低。',
+    pros: '零视觉噪音，无论底图是代码块还是白卡片，一扫即读。',
+  },
+  {
+    id: 'current',
+    name: '现状 · error-notice.tsx',
+    tag: '当前实现对照',
+    summary: 'NativeToast（14pt 方角 + 0.48 透明白 + 荧光绿 #12c905 + info 固定下载图标）与 NativeErrorNotice（实底白卡 + 红字 + 12pt 灰钮）两套割裂样式。',
+    pros: '用于直观对照改造前后的清晰度、圆角与统一性差异。',
+  },
+];
+
+// --- Reactive Studio State ---
+const appearance = signal<Appearance>('light');
+const activeStyle = signal<StyleId>('liquid-pill');
+const backdrop = signal<BackdropMode>('chat');
+const viewMode = signal<ViewMode>('phone');
+const activeScenario = signal<ScenarioId>('success');
+const pinned = signal<boolean>(true);
+const toastVisible = signal<boolean>(true);
+const toastSeq = signal<number>(1);
+const undoRemaining = signal<number>(5);
+const undoProgress = signal<number>(1);
+const retrying = signal<boolean>(false);
+
+let dismissTimer: any = null;
+let countdownTimer: any = null;
+
+function clearTimers() {
+  if (dismissTimer) {
+    clearTimeout(dismissTimer);
+    dismissTimer = null;
+  }
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
+
+function triggerScenario(id: ScenarioId) {
+  clearTimers();
+  activeScenario.value = id;
+  retrying.value = false;
+  toastVisible.value = false;
+  toastSeq.value += 1;
+
+  const sc = SCENARIOS.find((s) => s.id === id)!;
+
+  setTimeout(() => {
+    toastVisible.value = true;
+    if (id === 'undo') {
+      const start = Date.now();
+      const total = 5000;
+      undoRemaining.value = 5;
+      undoProgress.value = 1;
+      countdownTimer = setInterval(() => {
+        const elapsed = Date.now() - start;
+        const left = Math.max(0, total - elapsed);
+        undoProgress.value = left / total;
+        undoRemaining.value = Math.max(0, Math.ceil(left / 1000));
+        if (left <= 0) {
+          clearTimers();
+          if (!pinned.value) toastVisible.value = false;
+        }
+      }, 60);
+    } else if (!sc.persistent && !pinned.value) {
+      dismissTimer = setTimeout(() => {
+        toastVisible.value = false;
+      }, 3500);
+    }
+  }, 35);
+}
+
+function simulateRetry() {
+  if (retrying.value) return;
+  retrying.value = true;
+  setTimeout(() => {
+    retrying.value = false;
+    triggerScenario('success');
+  }, 900);
+}
+
+function getSemantic(kind: ScenarioDef['kind'], dark: boolean, styleId: StyleId) {
+  if (styleId === 'current') {
+    if (kind === 'success') return { fg: '#12c905', bg: 'transparent', Icon: CheckCircle2 };
+    if (kind === 'error' || kind === 'root-error') return { fg: '#fc533a', bg: 'transparent', Icon: XCircle };
+    if (kind === 'warning') return { fg: dark ? '#F5F5F7' : '#1C1C1E', bg: 'transparent', Icon: AlertTriangle };
+    if (kind === 'info' || kind === 'update') return { fg: dark ? '#F5F5F7' : '#1C1C1E', bg: 'transparent', Icon: Download };
+    return { fg: dark ? '#F5F5F7' : '#1C1C1E', bg: 'transparent', Icon: Undo2 };
+  }
+
+  // Calibrated Apple iOS 26 semantic tones
+  switch (kind) {
+    case 'success':
+      return {
+        fg: dark ? '#30D158' : '#248A3D',
+        solid: '#34C759',
+        grad: ['#34C759', '#1FA849'] as [string, string],
+        tint: dark ? 'rgba(48, 209, 88, 0.18)' : 'rgba(52, 199, 89, 0.14)',
+        glow: dark ? 'rgba(48, 209, 88, 0.14)' : 'rgba(52, 199, 89, 0.12)',
+        Icon: Check,
+      };
+    case 'error':
+    case 'root-error':
+      return {
+        fg: dark ? '#FF453A' : '#D93025',
+        solid: '#FF3B30',
+        grad: ['#FF5E57', '#FF3B30'] as [string, string],
+        tint: dark ? 'rgba(255, 69, 58, 0.20)' : 'rgba(255, 59, 48, 0.13)',
+        glow: dark ? 'rgba(255, 69, 58, 0.16)' : 'rgba(255, 59, 48, 0.11)',
+        Icon: kind === 'root-error' ? WifiOff : X,
+      };
+    case 'warning':
+      return {
+        fg: dark ? '#FF9F0A' : '#C26700',
+        solid: '#FF9500',
+        grad: ['#FFB340', '#FF9500'] as [string, string],
+        tint: dark ? 'rgba(255, 159, 10, 0.20)' : 'rgba(255, 149, 0, 0.15)',
+        glow: dark ? 'rgba(255, 159, 10, 0.15)' : 'rgba(255, 149, 0, 0.11)',
+        Icon: AlertTriangle,
+      };
+    case 'update':
+      return {
+        fg: dark ? '#0A84FF' : '#007AFF',
+        solid: '#007AFF',
+        grad: ['#3498FF', '#007AFF'] as [string, string],
+        tint: dark ? 'rgba(10, 132, 255, 0.20)' : 'rgba(0, 122, 255, 0.12)',
+        glow: dark ? 'rgba(10, 132, 255, 0.16)' : 'rgba(0, 122, 255, 0.11)',
+        Icon: Download,
+      };
+    case 'undo':
+      return {
+        fg: dark ? '#F5F5F7' : '#1C1C1E',
+        solid: dark ? '#0A84FF' : '#007AFF',
+        grad: ['#64748B', '#475569'] as [string, string],
+        tint: dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.06)',
+        glow: 'transparent',
+        Icon: Undo2,
+      };
+    default:
+      return {
+        fg: dark ? '#0A84FF' : '#007AFF',
+        solid: '#007AFF',
+        grad: ['#38BDF8', '#0284C7'] as [string, string],
+        tint: dark ? 'rgba(10, 132, 255, 0.18)' : 'rgba(0, 122, 255, 0.12)',
+        glow: dark ? 'rgba(10, 132, 255, 0.13)' : 'rgba(0, 122, 255, 0.09)',
+        Icon: Info,
+      };
+  }
+}
+
+// --- Smooth SVG Countdown Ring ---
+const CountdownRing = (props: { progress: number; seconds: number; stroke: string; track: string; textColor: string; size?: number }) => {
+  const size = props.size ?? 18;
+  const r = (size - 3) / 2;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - Math.max(0, Math.min(1, props.progress)));
+  return (
+    <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size, flexShrink: 0 }}>
+      <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={props.track} strokeWidth={1.7} />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={props.stroke}
+          strokeWidth={1.7}
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          strokeLinecap="round"
+        />
+      </svg>
+      <span
+        style={{
+          position: 'absolute',
+          fontSize: size <= 16 ? 8.5 : 9.5,
+          fontWeight: 700,
+          color: props.textColor,
+          fontVariantNumeric: 'tabular-nums',
+          lineHeight: 1,
+        }}
+      >
+        {props.seconds}
+      </span>
+    </span>
+  );
+};
+
+// --- Universal Notification Renderer across all 4 styles ---
+const NotificationPreview = component((props: {
+  styleId: StyleId;
+  scenario: ScenarioDef;
+  dark: boolean;
+  progress: number;
+  seconds: number;
+  isRetrying?: boolean;
+  onDismiss?: () => void;
+  onPrimary?: () => void;
+}) => {
+  const { styleId, scenario, dark, progress, seconds, isRetrying, onDismiss, onPrimary } = props;
+  const sem = getSemantic(scenario.kind, dark, styleId);
+  const IconComp = sem.Icon;
+  const isCompact = !scenario.description && !scenario.primaryAction && !scenario.secondaryAction;
+  const isUndo = scenario.kind === 'undo';
+  const hasActions = !!(scenario.primaryAction || scenario.secondaryAction) && !isUndo;
+
+  // =========================================================================
+  // 0. CURRENT IMPLEMENTATION (exact visual fidelity of error-notice.tsx)
+  // =========================================================================
+  if (styleId === 'current') {
+    // NativeErrorNotice is a completely separate opaque card in current code
+    if (scenario.kind === 'root-error' || scenario.kind === 'warning') {
+      return (
+        <div
+          style={{
+            width: '100%',
+            borderRadius: 16,
+            padding: '12px 16px',
+            backgroundColor: dark ? '#1C1C1E' : '#FFFFFF',
+            border: dark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(0,0,0,0.06)',
+            boxShadow: '0 4px 16px rgba(0,0,0,0.10)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div
+            style={{
+              fontSize: 15,
+              lineHeight: 1.4,
+              color: scenario.kind === 'warning' ? (dark ? '#F5F5F7' : '#1C1C1E') : '#fc533a',
+            }}
+          >
+            {scenario.title}
+            {scenario.description ? `：${scenario.description}` : ''}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                minHeight: 40,
+                padding: '6px 12px',
+                borderRadius: 12,
+                border: 'none',
+                backgroundColor: dark ? '#2C2C2E' : '#EFEFF4',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+                fontSize: 13.5,
+                cursor: 'pointer',
+              }}
+            >
+              {scenario.secondaryAction}
+            </button>
+            <button
+              type="button"
+              onClick={onPrimary}
+              style={{
+                minHeight: 40,
+                padding: '6px 12px',
+                borderRadius: 12,
+                border: 'none',
+                backgroundColor: dark ? '#2C2C2E' : '#EFEFF4',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+                fontSize: 13.5,
+                cursor: 'pointer',
+              }}
+            >
+              {isRetrying ? '重试中…' : scenario.primaryAction}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    // Current NativeToast
+    const stacked = hasActions;
+    return (
+      <div
+        style={{
+          width: '100%',
+          maxWidth: 320,
+          margin: '0 auto',
+          borderRadius: stacked ? 20 : 14,
+          padding: stacked ? '14px 16px' : '10px 12px',
+          backgroundColor: dark ? 'rgba(38, 38, 44, 0.46)' : 'rgba(255, 255, 255, 0.48)',
+          backdropFilter: 'blur(20px)',
+          boxShadow: dark
+            ? 'inset 0 1px 0 rgba(255,255,255,0.14), 0 1px 3px -1px rgba(18,18,18,0.40), 0 6px 14px -8px rgba(18,18,18,0.60)'
+            : 'inset 0 1px 0 rgba(255,255,255,0.60), 0 1px 3px -1px rgba(33,33,33,0.12), 0 6px 14px -8px rgba(33,33,33,0.20)',
+          display: 'flex',
+          flexDirection: stacked ? 'column' : 'row',
+          alignItems: stacked ? 'stretch' : 'center',
+          gap: stacked ? 12 : 10,
+          minHeight: isUndo ? 48 : undefined,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+          {!isUndo && <IconComp size={20} color={sem.fg} style={{ flexShrink: 0 }} />}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 500, color: dark ? '#F5F5F7' : '#1C1C1E' }}>{scenario.title}</div>
+            {scenario.description && (
+              <div style={{ fontSize: 12, color: dark ? '#A1A1AA' : '#6E6E73', marginTop: 2 }}>
+                {scenario.description}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {isUndo && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: 'none',
+                backgroundColor: 'transparent',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              {scenario.secondaryAction}
+            </button>
+            <button
+              type="button"
+              onClick={onPrimary}
+              style={{
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: 'none',
+                backgroundColor: 'transparent',
+                color: dark ? '#F5F5F7' : '#1C1C1E',
+                fontSize: 12,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                cursor: 'pointer',
+              }}
+            >
+              <span>{scenario.primaryAction}</span>
+              <CountdownRing
+                progress={progress}
+                seconds={seconds}
+                size={15}
+                stroke={dark ? '#F5F5F7' : '#1C1C1E'}
+                track={dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.15)'}
+                textColor={dark ? '#F5F5F7' : '#1C1C1E'}
+              />
+            </button>
+          </div>
+        )}
+
+        {stacked && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                height: 32,
+                padding: '0 16px',
+                borderRadius: 999,
+                border: 'none',
+                backgroundColor: 'transparent',
+                color: dark ? '#A1A1AA' : '#6E6E73',
+                fontSize: 13.5,
+                cursor: 'pointer',
+              }}
+            >
+              {scenario.secondaryAction}
+            </button>
+            <button
+              type="button"
+              onClick={onPrimary}
+              style={{
+                height: 32,
+                padding: '0 16px',
+                borderRadius: 999,
+                border: 'none',
+                backgroundColor: dark ? '#F5F5F7' : '#1C1C1E',
+                color: dark ? '#111113' : '#FFFFFF',
+                fontSize: 13.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              {scenario.primaryAction}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 1. SCHEME A · LIQUID GLASS PILL (Recommended iOS 26)
+  // =========================================================================
+  if (styleId === 'liquid-pill') {
+    const glassBg = dark ? 'rgba(34, 34, 38, 0.78)' : 'rgba(255, 255, 255, 0.82)';
+    const glassBorder = dark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.92)';
+    const outerShadow = dark
+      ? `inset 0 1px 0 rgba(255,255,255,0.16), 0 12px 32px rgba(0,0,0,0.48), 0 2px 8px rgba(0,0,0,0.32)`
+      : `inset 0 1px 0 rgba(255,255,255,0.95), 0 10px 28px -4px rgba(0,0,0,0.12), 0 2px 6px rgba(0,0,0,0.06)`;
+    const labelColor = dark ? '#F5F5F7' : '#1C1C1E';
+    const subColor = dark ? '#A1A1AA' : '#6E6E73';
+
+    // Compact single-line toast hugs content as an iOS 26 floating liquid pill
+    if (isCompact) {
+      return (
+        <div style={{ display: 'flex', justifyContent: 'center', width: '100%' }}>
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 9,
+              padding: '8px 16px 8px 9px',
+              borderRadius: 999,
+              backgroundColor: glassBg,
+              backgroundImage: `radial-gradient(circle at 18px 50%, ${sem.glow} 0%, transparent 72%)`,
+              backdropFilter: 'blur(26px) saturate(190%)',
+              border: `0.5px solid ${glassBorder}`,
+              boxShadow: outerShadow,
+              maxWidth: '100%',
+            }}
+          >
+            <span
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 12,
+                backgroundColor: sem.tint,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <IconComp size={13.5} color={sem.fg} strokeWidth={2.6} />
+            </span>
+            <span style={{ fontSize: 13.5, fontWeight: 600, color: labelColor, letterSpacing: -0.15 }}>
+              {scenario.title}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    // Undo pill: single compact capsule with separated pill actions
+    if (isUndo) {
+      return (
+        <div
+          style={{
+            width: '100%',
+            borderRadius: 999,
+            padding: '7px 8px 7px 14px',
+            backgroundColor: glassBg,
+            backdropFilter: 'blur(26px) saturate(190%)',
+            border: `0.5px solid ${glassBorder}`,
+            boxShadow: outerShadow,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <span
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 12,
+              backgroundColor: dark ? 'rgba(48,209,88,0.18)' : 'rgba(52,199,89,0.14)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <Check size={13} color={dark ? '#30D158' : '#248A3D'} strokeWidth={2.7} />
+          </span>
+          <span
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 13.5,
+              fontWeight: 600,
+              color: labelColor,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {scenario.title}
+          </span>
+          <button
+            type="button"
+            onClick={onDismiss}
+            style={{
+              height: 30,
+              padding: '0 10px',
+              borderRadius: 999,
+              border: 'none',
+              backgroundColor: 'transparent',
+              color: subColor,
+              fontSize: 12.5,
+              fontWeight: 500,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            {scenario.secondaryAction}
+          </button>
+          <button
+            type="button"
+            onClick={onPrimary}
+            style={{
+              height: 30,
+              padding: '0 10px 0 11px',
+              borderRadius: 999,
+              border: 'none',
+              backgroundColor: dark ? '#F5F5F7' : '#1C1C1E',
+              color: dark ? '#111113' : '#FFFFFF',
+              fontSize: 12.5,
+              fontWeight: 600,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <span>{scenario.primaryAction}</span>
+            <CountdownRing
+              progress={progress}
+              seconds={seconds}
+              size={17}
+              stroke={dark ? '#111113' : '#FFFFFF'}
+              track={dark ? 'rgba(17,17,19,0.22)' : 'rgba(255,255,255,0.28)'}
+              textColor={dark ? '#111113' : '#FFFFFF'}
+            />
+          </button>
+        </div>
+      );
+    }
+
+    // Multi-line or Actionable Banner (unified for error toast, update notice & NativeErrorNotice!)
+    return (
+      <div
+        style={{
+          width: '100%',
+          borderRadius: 24,
+          padding: hasActions ? '13px 14px 12px' : '12px 14px',
+          backgroundColor: glassBg,
+          backgroundImage: `radial-gradient(ellipse 140px 80px at 26px 22px, ${sem.glow} 0%, transparent 100%)`,
+          backdropFilter: 'blur(28px) saturate(190%)',
+          border: `0.5px solid ${glassBorder}`,
+          boxShadow: outerShadow,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 11,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 11 }}>
+          <span
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 15,
+              backgroundColor: sem.tint,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              marginTop: 1,
+            }}
+          >
+            <IconComp size={15.5} color={sem.fg} strokeWidth={2.4} />
+          </span>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: labelColor, letterSpacing: -0.15, lineHeight: 1.3 }}>
+              {scenario.title}
+            </div>
+            {scenario.description && (
+              <div style={{ fontSize: 12.5, color: subColor, marginTop: 3, lineHeight: 1.4 }}>
+                {scenario.description}
+              </div>
+            )}
+          </div>
+          {!hasActions && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 12,
+                border: 'none',
+                backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)',
+                color: subColor,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
+        {hasActions && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                height: 32,
+                padding: '0 14px',
+                borderRadius: 999,
+                border: 'none',
+                backgroundColor: dark ? 'rgba(255,255,255,0.09)' : 'rgba(120,120,128,0.12)',
+                color: labelColor,
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              {scenario.secondaryAction}
+            </button>
+            <button
+              type="button"
+              onClick={onPrimary}
+              style={{
+                height: 32,
+                padding: '0 16px',
+                borderRadius: 999,
+                border: 'none',
+                backgroundColor: dark ? '#F5F5F7' : '#1C1C1E',
+                color: dark ? '#111113' : '#FFFFFF',
+                fontSize: 13,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                cursor: 'pointer',
+              }}
+            >
+              {isRetrying && <RefreshCw size={12.5} style={{ animation: 'spin 0.9s linear infinite' }} />}
+              <span>{isRetrying ? '重试中…' : scenario.primaryAction}</span>
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 2. SCHEME B · APPLE NOTIFICATION BANNER (Squircle Icon + Frosted Sheet)
+  // =========================================================================
+  if (styleId === 'apple-banner') {
+    const bg = dark ? 'rgba(30, 30, 34, 0.90)' : 'rgba(255, 255, 255, 0.92)';
+    const border = dark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.06)';
+    const shadow = dark
+      ? '0 14px 36px rgba(0,0,0,0.52), inset 0 0.5px 0 rgba(255,255,255,0.12)'
+      : '0 12px 30px -4px rgba(0,0,0,0.13), 0 2px 6px rgba(0,0,0,0.05)';
+    const labelColor = dark ? '#F5F5F7' : '#1C1C1E';
+    const subColor = dark ? '#98989D' : '#6E6E73';
+    const grad = sem.grad ?? (['#3498FF', '#007AFF'] as [string, string]);
+
+    return (
+      <div
+        style={{
+          width: '100%',
+          borderRadius: 22,
+          padding: '11px 13px',
+          backgroundColor: bg,
+          backdropFilter: 'blur(24px) saturate(180%)',
+          border: `0.5px solid ${border}`,
+          boxShadow: shadow,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: hasActions ? 10 : 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+          {/* 32pt Gradient Squircle matching Settings Home */}
+          <div
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 9.5,
+              background: `linear-gradient(180deg, ${grad[0]} 0%, ${grad[1]} 100%)`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              boxShadow: 'inset 0 0.5px 0 rgba(255,255,255,0.38), 0 1px 3px rgba(0,0,0,0.14)',
+            }}
+          >
+            <IconComp size={16} color="#FFFFFF" strokeWidth={2.4} />
+          </div>
+
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: labelColor, letterSpacing: -0.15 }}>
+                {scenario.title}
+              </span>
+              {!isUndo && !hasActions && (
+                <span style={{ fontSize: 11, color: subColor, flexShrink: 0 }}>刚刚</span>
+              )}
+            </div>
+            {scenario.description && (
+              <div style={{ fontSize: 12.5, color: subColor, marginTop: 2, lineHeight: 1.38 }}>
+                {scenario.description}
+              </div>
+            )}
+          </div>
+
+          {isUndo && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={onDismiss}
+                style={{
+                  height: 30,
+                  padding: '0 9px',
+                  borderRadius: 999,
+                  border: 'none',
+                  backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(120,120,128,0.11)',
+                  color: labelColor,
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                {scenario.secondaryAction}
+              </button>
+              <button
+                type="button"
+                onClick={onPrimary}
+                style={{
+                  height: 30,
+                  padding: '0 10px',
+                  borderRadius: 999,
+                  border: 'none',
+                  backgroundColor: dark ? '#0A84FF' : '#007AFF',
+                  color: '#FFFFFF',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>{scenario.primaryAction}</span>
+                <CountdownRing
+                  progress={progress}
+                  seconds={seconds}
+                  size={16}
+                  stroke="#FFFFFF"
+                  track="rgba(255,255,255,0.3)"
+                  textColor="#FFFFFF"
+                />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {hasActions && (
+          <>
+            <div style={{ height: 0.5, backgroundColor: dark ? 'rgba(255,255,255,0.09)' : 'rgba(60,60,67,0.10)', marginLeft: 43 }} />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                onClick={onDismiss}
+                style={{
+                  height: 32,
+                  padding: '0 14px',
+                  borderRadius: 999,
+                  border: 'none',
+                  backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(120,120,128,0.11)',
+                  color: labelColor,
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                {scenario.secondaryAction}
+              </button>
+              <button
+                type="button"
+                onClick={onPrimary}
+                style={{
+                  height: 32,
+                  padding: '0 15px',
+                  borderRadius: 999,
+                  border: 'none',
+                  backgroundColor: dark ? '#F5F5F7' : '#1C1C1E',
+                  color: dark ? '#111113' : '#FFFFFF',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  cursor: 'pointer',
+                }}
+              >
+                {isRetrying && <RefreshCw size={12.5} style={{ animation: 'spin 0.9s linear infinite' }} />}
+                <span>{isRetrying ? '重试中…' : scenario.primaryAction}</span>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 3. SCHEME C · MINIMAL MONOCHROME HUD (High-Contrast Inverted Surface)
+  // =========================================================================
+  const invBg = dark ? 'rgba(245, 245, 247, 0.94)' : 'rgba(24, 24, 27, 0.90)';
+  const invFg = dark ? '#111113' : '#F8FAFC';
+  const invSub = dark ? '#52525B' : '#A1A1AA';
+  const invBorder = dark ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.10)';
+  const dotColor =
+    scenario.kind === 'success'
+      ? '#30D158'
+      : scenario.kind === 'error' || scenario.kind === 'root-error'
+        ? '#FF453A'
+        : scenario.kind === 'warning'
+          ? '#FF9F0A'
+          : '#0A84FF';
+
+  if (isCompact) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', width: '100%' }}>
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '9px 16px',
+            borderRadius: 999,
+            backgroundColor: invBg,
+            backdropFilter: 'blur(20px)',
+            border: `0.5px solid ${invBorder}`,
+            boxShadow: '0 12px 30px rgba(0,0,0,0.24)',
+          }}
+        >
+          <span style={{ width: 7.5, height: 7.5, borderRadius: 4, backgroundColor: dotColor, flexShrink: 0 }} />
+          <span style={{ fontSize: 13.5, fontWeight: 500, color: invFg, letterSpacing: -0.1 }}>{scenario.title}</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        borderRadius: isUndo ? 999 : 20,
+        padding: isUndo ? '8px 9px 8px 15px' : '12px 14px',
+        backgroundColor: invBg,
+        backdropFilter: 'blur(22px)',
+        border: `0.5px solid ${invBorder}`,
+        boxShadow: '0 14px 34px rgba(0,0,0,0.28)',
+        display: 'flex',
+        flexDirection: hasActions ? 'column' : 'row',
+        alignItems: hasActions ? 'stretch' : 'center',
+        gap: hasActions ? 10 : 10,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: 1, minWidth: 0 }}>
+        <span
+          style={{
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            backgroundColor: dotColor,
+            marginTop: isUndo ? 5 : 6,
+            flexShrink: 0,
+          }}
+        />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: invFg, lineHeight: 1.35 }}>{scenario.title}</div>
+          {scenario.description && (
+            <div style={{ fontSize: 12, color: invSub, marginTop: 2, lineHeight: 1.4 }}>{scenario.description}</div>
+          )}
+        </div>
+      </div>
+
+      {isUndo && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={onDismiss}
+            style={{
+              height: 28,
+              padding: '0 8px',
+              borderRadius: 999,
+              border: 'none',
+              backgroundColor: 'transparent',
+              color: invSub,
+              fontSize: 12,
+              cursor: 'pointer',
+            }}
+          >
+            {scenario.secondaryAction}
+          </button>
+          <button
+            type="button"
+            onClick={onPrimary}
+            style={{
+              height: 28,
+              padding: '0 10px',
+              borderRadius: 999,
+              border: 'none',
+              backgroundColor: dark ? '#18181B' : '#FFFFFF',
+              color: dark ? '#FFFFFF' : '#18181B',
+              fontSize: 12,
+              fontWeight: 600,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              cursor: 'pointer',
+            }}
+          >
+            <span>{scenario.primaryAction}</span>
+            <CountdownRing
+              progress={progress}
+              seconds={seconds}
+              size={15}
+              stroke={dark ? '#FFFFFF' : '#18181B'}
+              track={dark ? 'rgba(255,255,255,0.28)' : 'rgba(24,24,27,0.22)'}
+              textColor={dark ? '#FFFFFF' : '#18181B'}
+            />
+          </button>
+        </div>
+      )}
+
+      {hasActions && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button
+            type="button"
+            onClick={onDismiss}
+            style={{
+              height: 31,
+              padding: '0 13px',
+              borderRadius: 999,
+              border: 'none',
+              backgroundColor: dark ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.11)',
+              color: invFg,
+              fontSize: 12.5,
+              fontWeight: 500,
+              cursor: 'pointer',
+            }}
+          >
+            {scenario.secondaryAction}
+          </button>
+          <button
+            type="button"
+            onClick={onPrimary}
+            style={{
+              height: 31,
+              padding: '0 14px',
+              borderRadius: 999,
+              border: 'none',
+              backgroundColor: dark ? '#18181B' : '#FFFFFF',
+              color: dark ? '#FFFFFF' : '#18181B',
+              fontSize: 12.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {isRetrying ? '重试中…' : scenario.primaryAction}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+// --- Realistic Yuri NSH App Backdrop (so glass translucency is honestly evaluated) ---
+const PhoneBackdrop = component((props: { dark: boolean; mode: BackdropMode }) => {
+  const { dark, mode } = props;
+  const bg = mode === 'settings' ? (dark ? '#000000' : '#F2F2F7') : dark ? '#0D0E12' : '#FFFFFF';
+  const card = dark ? '#1C1C1E' : '#FFFFFF';
+  const fg = dark ? '#F5F5F7' : '#1C1C1E';
+  const sub = dark ? '#8E8E93' : '#6E6E73';
+  const divider = dark ? 'rgba(255,255,255,0.09)' : 'rgba(60,60,67,0.10)';
+
+  if (mode === 'settings') {
+    return (
+      <div style={{ height: '100%', backgroundColor: bg, color: fg, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '54px 16px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 17,
+              backgroundColor: dark ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.85)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <ChevronLeft size={18} color={fg} />
+          </div>
+          <span style={{ fontSize: 16, fontWeight: 600 }}>聊天</span>
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 17,
+              backgroundColor: dark ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.85)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Check size={16} color={sub} />
+          </div>
+        </div>
+        <div style={{ padding: '8px 16px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ paddingLeft: 14, fontSize: 12, fontWeight: 600, color: sub }}>渲染模式</div>
+            <div style={{ borderRadius: 24, backgroundColor: card, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 14, fontWeight: 500 }}>文档流式</span>
+                <span style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: '#007AFF', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Check size={12} color="#FFF" strokeWidth={3} />
+                </span>
+              </div>
+              <div style={{ borderRadius: 14, padding: 12, backgroundColor: dark ? 'rgba(118,118,128,0.20)' : 'rgba(120,120,128,0.08)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ height: 7, width: '78%', borderRadius: 4, backgroundColor: 'rgba(0,122,255,0.42)' }} />
+                <div style={{ height: 7, width: '56%', borderRadius: 4, backgroundColor: 'rgba(0,122,255,0.26)' }} />
+                <div style={{ height: 7, width: '68%', borderRadius: 4, backgroundColor: 'rgba(0,122,255,0.18)' }} />
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ paddingLeft: 14, fontSize: 12, fontWeight: 600, color: sub }}>传输与 Diff</div>
+            <div style={{ borderRadius: 24, backgroundColor: card, overflow: 'hidden' }}>
+              {['消息流传输 · Auto', 'Diff 布局 · Unified', '启用会话目标'].map((item, idx) => (
+                <div key={item}>
+                  {idx > 0 && <div style={{ height: 0.5, backgroundColor: divider, marginLeft: 16 }} />}
+                  <div style={{ padding: '14px 16px', fontSize: 13.5, color: fg }}>{item}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Chat backdrop
+  return (
+    <div style={{ height: '100%', backgroundColor: bg, color: fg, display: 'flex', flexDirection: 'column' }}>
+      <div
+        style={{
+          padding: '54px 16px 12px',
+          borderBottom: `0.5px solid ${divider}`,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <ChevronLeft size={20} color={fg} />
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ fontSize: 14.5, fontWeight: 600 }}>yuri-nsh · UI Polish</div>
+          <div style={{ fontSize: 11, color: sub }}>Claude Opus · MacBook Pro</div>
+        </div>
+        <div style={{ width: 20 }} />
+      </div>
+
+      <div style={{ flex: 1, padding: '16px 14px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {/* User bubble */}
+        <div style={{ alignSelf: 'flex-end', maxWidth: '80%', borderRadius: 18, padding: '10px 13px', backgroundColor: dark ? '#26272F' : '#F2F2F7', fontSize: 13, lineHeight: 1.45 }}>
+          把 NSH 里的成功/失败 Toast 和错误通知也按 iOS 26 风格重新评估一下。
+        </div>
+
+        {/* Assistant response */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          <div style={{ fontSize: 13.5, lineHeight: 1.55, color: fg }}>
+            已梳理完 <code style={{ fontSize: 12, padding: '1px 5px', borderRadius: 5, backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }}>error-notice.tsx</code> 里的四类通知形态，重点解决浅色底对比度偏弱、圆角不统一以及系统错误卡割裂的问题。
+          </div>
+          {/* Code block snippet for testing glass blur over contrasty content */}
+          <div
+            style={{
+              borderRadius: 14,
+              padding: '10px 12px',
+              backgroundColor: dark ? '#16181F' : '#F7F8FA',
+              border: `0.5px solid ${divider}`,
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: 11.5,
+              lineHeight: 1.55,
+              color: dark ? '#A5B4FC' : '#334155',
+            }}
+          >
+            <div>export type ToastMessage = &#123;</div>
+            <div>&nbsp;&nbsp;title: string;</div>
+            <div>&nbsp;&nbsp;kind: 'success' | 'error' | 'warning' | 'info';</div>
+            <div>&nbsp;&nbsp;description?: string;</div>
+            <div>&#125;;</div>
+          </div>
+          <div style={{ fontSize: 13, lineHeight: 1.5, color: sub }}>
+            在顶部点不同触发按钮，可以实时感受毛玻璃浮层叠在文字与代码块上的通透度和对比度。
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Composer Mock */}
+      <div style={{ padding: '8px 14px 28px' }}>
+        <div
+          style={{
+            height: 44,
+            borderRadius: 22,
+            padding: '0 8px 0 16px',
+            backgroundColor: dark ? '#1C1C1E' : '#F2F2F7',
+            border: `0.5px solid ${divider}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <span style={{ fontSize: 13, color: sub }}>继续对话…</span>
+          <span style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: fg, color: bg, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Send size={13} />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const App = component(() => {
+  const dark = appearance.value === 'dark';
+  const currentStyleMeta = STYLES.find((s) => s.id === activeStyle.value)!;
+  const currentScenario = SCENARIOS.find((s) => s.id === activeScenario.value)!;
+
+  return (
+    <div
+      className="min-h-screen bg-[#0B0C10] text-zinc-100"
+      style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif' }}
+    >
+      <style>{`
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        @keyframes toastDrop {
+          0% { opacity: 0; transform: translateY(-14px) scale(0.95); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+      `}</style>
+
+      {/* Studio Header */}
+      <div
+        style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 50,
+          backgroundColor: 'rgba(13, 15, 20, 0.90)',
+          backdropFilter: 'blur(18px)',
+          borderBottom: '1px solid rgba(255,255,255,0.08)',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 1360,
+            margin: '0 auto',
+            padding: '13px 20px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 11,
+                background: 'linear-gradient(135deg, #34C759 0%, #007AFF 55%, #FF3B30 100%)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                boxShadow: 'inset 0 0.5px 0 rgba(255,255,255,0.45)',
+              }}
+            >
+              <Sparkles size={18} color="#FFFFFF" />
+            </div>
+            <div>
+              <div style={{ fontSize: 15.5, fontWeight: 650, letterSpacing: -0.2 }}>
+                NSH 应用内 Notification / Toast 风格评估台
+              </div>
+              <div style={{ fontSize: 12, color: '#9CA3AF' }}>
+                对应组件：packages/nsh/error-notice.tsx（NativeToast · ActionableToast · NativeErrorNotice）
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            {/* View Mode */}
+            <div style={{ display: 'inline-flex', padding: 3, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.07)', gap: 2 }}>
+              {(
+                [
+                  { id: 'phone', label: '真机实景', icon: Smartphone },
+                  { id: 'matrix', label: '4 方案矩阵对比', icon: LayoutGrid },
+                ] as const
+              ).map((v) => {
+                const VIcon = v.icon;
+                const active = viewMode.value === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      viewMode.value = v.id;
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '5px 11px',
+                      borderRadius: 7,
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      backgroundColor: active ? 'rgba(10,132,255,0.28)' : 'transparent',
+                      color: active ? '#FFFFFF' : '#9CA3AF',
+                    }}
+                  >
+                    <VIcon size={13} />
+                    {v.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Light/Dark */}
+            <div style={{ display: 'inline-flex', padding: 3, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.07)', gap: 2 }}>
+              {(
+                [
+                  { id: 'light', label: '浅色', icon: Sun },
+                  { id: 'dark', label: '深色', icon: Moon },
+                ] as const
+              ).map((m) => {
+                const MIcon = m.icon;
+                const active = appearance.value === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      appearance.value = m.id;
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '5px 10px',
+                      borderRadius: 7,
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      backgroundColor: active ? 'rgba(255,255,255,0.16)' : 'transparent',
+                      color: active ? '#FFFFFF' : '#9CA3AF',
+                    }}
+                  >
+                    <MIcon size={13} />
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {viewMode.value === 'phone' && (
+              <>
+                {/* Backdrop switcher */}
+                <div style={{ display: 'inline-flex', padding: 3, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.07)', gap: 2 }}>
+                  {(
+                    [
+                      { id: 'chat', label: '聊天底图', icon: MessageSquare },
+                      { id: 'settings', label: '设置底图', icon: SlidersHorizontal },
+                    ] as const
+                  ).map((b) => {
+                    const BIcon = b.icon;
+                    const active = backdrop.value === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          backdrop.value = b.id;
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '5px 10px',
+                          borderRadius: 7,
+                          border: 'none',
+                          cursor: 'pointer',
+                          fontSize: 12,
+                          fontWeight: 500,
+                          backgroundColor: active ? 'rgba(255,255,255,0.16)' : 'transparent',
+                          color: active ? '#FFFFFF' : '#9CA3AF',
+                        }}
+                      >
+                        <BIcon size={13} />
+                        {b.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Pin toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    pinned.value = !pinned.value;
+                    if (pinned.value) toastVisible.value = true;
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '6px 11px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    backgroundColor: pinned.value ? 'rgba(52,199,89,0.18)' : 'rgba(255,255,255,0.05)',
+                    color: pinned.value ? '#86EFAC' : '#D1D5DB',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {pinned.value ? <Pin size={13} /> : <PinOff size={13} />}
+                  {pinned.value ? '常驻细看：开' : '自动 3.5s 收起'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* VIEW 1: LIVE INTERACTIVE PHONE STUDIO */}
+      {viewMode.value === 'phone' ? (
+        <div
+          style={{
+            maxWidth: 1360,
+            margin: '0 auto',
+            padding: '24px 20px 48px',
+            display: 'grid',
+            gridTemplateColumns: '320px minmax(0, 1fr) 330px',
+            gap: 24,
+            alignItems: 'start',
+          }}
+        >
+          {/* Left column: 4 Style Selector */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#9CA3AF', paddingLeft: 4 }}>
+              1. 选择评估风格（点击切换）
+            </div>
+            {STYLES.map((st) => {
+              const selected = activeStyle.value === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => {
+                    activeStyle.value = st.id;
+                    triggerScenario(activeScenario.value);
+                  }}
+                  style={{
+                    textAlign: 'left',
+                    padding: '13px 14px',
+                    borderRadius: 16,
+                    border: selected ? '1px solid rgba(10,132,255,0.75)' : '1px solid rgba(255,255,255,0.08)',
+                    backgroundColor: selected ? 'rgba(10,132,255,0.14)' : '#14161D',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    transition: 'all 140ms ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 650, color: '#F5F5F7' }}>{st.name}</span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        backgroundColor:
+                          st.id === 'liquid-pill'
+                            ? 'rgba(10,132,255,0.24)'
+                            : st.id === 'current'
+                              ? 'rgba(255,69,58,0.18)'
+                              : 'rgba(255,255,255,0.08)',
+                        color:
+                          st.id === 'liquid-pill'
+                            ? '#93C5FD'
+                            : st.id === 'current'
+                              ? '#FCA5A5'
+                              : '#D1D5DB',
+                      }}
+                    >
+                      {st.tag}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: '#A1A1AA', lineHeight: 1.48 }}>{st.summary}</div>
+                </button>
+              );
+            })}
+
+            {/* Current problems callout */}
+            <div
+              style={{
+                marginTop: 6,
+                padding: '13px 14px',
+                borderRadius: 16,
+                backgroundColor: '#14161D',
+                border: '1px solid rgba(255,255,255,0.08)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 650, color: '#F3F4F6' }}>现状 `error-notice.tsx` 的 4 个硬伤</div>
+              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 11.5, color: '#9CA3AF', lineHeight: 1.6 }}>
+                <li>
+                  <strong style={{ color: '#E5E7EB' }}>语义图标错配：</strong>所有 <code style={{ color: '#93C5FD' }}>kind="info"</code> 都硬编码成 <code style={{ color: '#93C5FD' }}>download</code> 图标；成功绿用荧光 <code style={{ color: '#86EFAC' }}>#12c905</code>。
+                </li>
+                <li>
+                  <strong style={{ color: '#E5E7EB' }}>浅色可读性偏弱：</strong>底色 <code style={{ color: '#93C5FD' }}>0.48</code> 透明白叠在白页上既没轮廓又显脏，阴影发灰。
+                </li>
+                <li>
+                  <strong style={{ color: '#E5E7EB' }}>两套通知割裂：</strong><code style={{ color: '#93C5FD' }}>NativeErrorNotice</code> 用实底卡片 + 红字 + 灰方按钮，与玻璃 Toast 完全不像同一个 App。
+                </li>
+                <li>
+                  <strong style={{ color: '#E5E7EB' }}>按钮圆角陈旧：</strong>归档撤销按钮还是 <code style={{ color: '#93C5FD' }}>h-[26px] rounded-md</code>，未跟进 iOS 26 胶囊体系。
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Center column: Live iPhone 17 Pro Simulator */}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 600, color: '#F5F5F7' }}>{currentStyleMeta.name}</span>
+              <span style={{ fontSize: 12, color: '#9CA3AF' }}>·</span>
+              <span style={{ fontSize: 12.5, color: '#93C5FD' }}>{currentScenario.label}</span>
+            </div>
+
+            <div
+              style={{
+                width: 394,
+                height: 790,
+                borderRadius: 54,
+                padding: 10,
+                backgroundColor: dark ? '#111114' : '#1C1C1E',
+                border: '1.5px solid rgba(255,255,255,0.14)',
+                boxShadow: '0 30px 75px rgba(0,0,0,0.55), 0 4px 18px rgba(0,0,0,0.3)',
+                position: 'relative',
+                overflow: 'hidden',
+              }}
+            >
+              {/* Dynamic Island */}
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 20,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  width: 114,
+                  height: 31,
+                  borderRadius: 16,
+                  backgroundColor: '#000000',
+                  zIndex: 40,
+                  pointerEvents: 'none',
+                }}
+              />
+              {/* Status Bar Time */}
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 24,
+                  left: 34,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: dark ? '#F5F5F7' : '#1C1C1E',
+                  zIndex: 35,
+                  pointerEvents: 'none',
+                }}
+              >
+                9:41
+              </div>
+
+              {/* Screen */}
+              <div style={{ width: '100%', height: '100%', borderRadius: 44, overflow: 'hidden', position: 'relative' }}>
+                <PhoneBackdrop dark={dark} mode={backdrop.value} />
+
+                {/* Floating Notification Overlay positioned right below Dynamic Island + safe area */}
+                {toastVisible.value && (
+                  <div
+                    key={`${activeStyle.value}-${activeScenario.value}-${toastSeq.value}`}
+                    style={{
+                      position: 'absolute',
+                      top: 62,
+                      left: 16,
+                      right: 16,
+                      zIndex: 30,
+                      animation: 'toastDrop 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    }}
+                  >
+                    <NotificationPreview
+                      styleId={activeStyle.value}
+                      scenario={currentScenario}
+                      dark={dark}
+                      progress={undoProgress.value}
+                      seconds={undoRemaining.value}
+                      isRetrying={retrying.value}
+                      onDismiss={() => {
+                        toastVisible.value = false;
+                      }}
+                      onPrimary={() => {
+                        if (currentScenario.id === 'root-error' || currentScenario.id === 'warning') {
+                          simulateRetry();
+                        } else if (currentScenario.id === 'undo') {
+                          triggerScenario('info');
+                        } else {
+                          triggerScenario('success');
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+
+                {!toastVisible.value && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 70,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      zIndex: 20,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => triggerScenario(activeScenario.value)}
+                      style={{
+                        padding: '6px 14px',
+                        borderRadius: 999,
+                        border: 'none',
+                        backgroundColor: 'rgba(10,132,255,0.9)',
+                        color: '#FFFFFF',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        boxShadow: '0 6px 18px rgba(10,132,255,0.35)',
+                      }}
+                    >
+                      重新弹出当前通知
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Home Indicator */}
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 18,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  width: 128,
+                  height: 4.5,
+                  borderRadius: 3,
+                  backgroundColor: dark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.28)',
+                  zIndex: 40,
+                  pointerEvents: 'none',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Right column: Scenario Triggers + Technical落地契约 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#9CA3AF', paddingLeft: 4 }}>
+              2. 触发真实业务通知场景
+            </div>
+            <div
+              style={{
+                borderRadius: 18,
+                backgroundColor: '#14161D',
+                border: '1px solid rgba(255,255,255,0.08)',
+                padding: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              {SCENARIOS.map((sc) => {
+                const selected = activeScenario.value === sc.id;
+                const dotColor =
+                  sc.kind === 'success'
+                    ? '#30D158'
+                    : sc.kind === 'error' || sc.kind === 'root-error'
+                      ? '#FF453A'
+                      : sc.kind === 'warning'
+                        ? '#FF9F0A'
+                        : sc.kind === 'undo'
+                          ? '#A78BFA'
+                          : '#38BDF8';
+                return (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    onClick={() => triggerScenario(sc.id)}
+                    style={{
+                      textAlign: 'left',
+                      padding: '10px 11px',
+                      borderRadius: 12,
+                      border: selected ? '1px solid rgba(10,132,255,0.65)' : '1px solid transparent',
+                      backgroundColor: selected ? 'rgba(10,132,255,0.15)' : 'rgba(255,255,255,0.025)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                      <span style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: dotColor, flexShrink: 0 }} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: '#F3F4F6' }}>{sc.label}</div>
+                        <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 1 }}>{sc.source}</div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(255,255,255,0.07)',
+                        color: '#D1D5DB',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {sc.badge}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Technical implementation mapping */}
+            <div
+              style={{
+                borderRadius: 18,
+                backgroundColor: '#14161D',
+                border: '1px solid rgba(255,255,255,0.08)',
+                padding: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 650, color: '#F3F4F6' }}>落地到 NSH 的零破坏改造边界</div>
+              <div style={{ fontSize: 11.5, color: '#9CA3AF', lineHeight: 1.6 }}>
+                <div style={{ marginBottom: 6 }}>
+                  • <strong style={{ color: '#E5E7EB' }}>API 全兼容：</strong>仅改 <code style={{ color: '#93C5FD' }}>error-notice.tsx</code> 与 <code style={{ color: '#93C5FD' }}>theme.json</code>，调用方 30+ 处 <code style={{ color: '#93C5FD' }}>NativeToast</code> / <code style={{ color: '#93C5FD' }}>NativeErrorNotice</code> 与全部 <code style={{ color: '#93C5FD' }}>testID</code> 无需修改。
+                </div>
+                <div style={{ marginBottom: 6 }}>
+                  • <strong style={{ color: '#E5E7EB' }}>可选扩展：</strong>给 <code style={{ color: '#93C5FD' }}>ToastMessage</code> 增补 <code style={{ color: '#93C5FD' }}>kind: 'warning'</code> 与可选 <code style={{ color: '#93C5FD' }}>icon</code>（更新通知保留下载图标，普通 info 改为信息图标）。
+                </div>
+                <div>
+                  • <strong style={{ color: '#E5E7EB' }}>双平台性能：</strong>iOS 26 走 <code style={{ color: '#93C5FD' }}>glassEffect: 'regular'</code> + <code style={{ color: '#93C5FD' }}>borderCurve: 'continuous'</code>；Android 走既有 <code style={{ color: '#93C5FD' }}>androidMenuSurface()</code> 实底零模糊降级，不拖累滚动帧率。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* VIEW 2: FULL 4-STYLE × 6-SCENARIO COMPARISON MATRIX */
+        <div style={{ maxWidth: 1360, margin: '0 auto', padding: '24px 20px 56px' }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(280px, 1fr))',
+              gap: 18,
+              alignItems: 'start',
+            }}
+          >
+            {STYLES.map((st) => (
+              <div
+                key={st.id}
+                style={{
+                  borderRadius: 22,
+                  backgroundColor: dark ? '#111217' : '#E8E9F0',
+                  border:
+                    st.id === 'liquid-pill'
+                      ? '1.5px solid rgba(10,132,255,0.65)'
+                      : '1px solid rgba(255,255,255,0.08)',
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                {/* Column Header */}
+                <div
+                  style={{
+                    padding: '14px 16px',
+                    backgroundColor: '#14161D',
+                    borderBottom: '1px solid rgba(255,255,255,0.08)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 650, color: '#F5F5F7' }}>{st.name}</span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        backgroundColor:
+                          st.id === 'liquid-pill' ? 'rgba(10,132,255,0.24)' : 'rgba(255,255,255,0.08)',
+                        color: st.id === 'liquid-pill' ? '#93C5FD' : '#D1D5DB',
+                      }}
+                    >
+                      {st.tag}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#9CA3AF', marginTop: 6, lineHeight: 1.45 }}>{st.pros}</div>
+                </div>
+
+                {/* Scenarios Stack on Realistic Theme Canvas */}
+                <div
+                  style={{
+                    padding: 14,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 14,
+                    backgroundImage: dark
+                      ? 'radial-gradient(circle at 20% 10%, rgba(56,189,248,0.10), transparent 45%), radial-gradient(circle at 80% 70%, rgba(168,85,247,0.10), transparent 45%)'
+                      : 'radial-gradient(circle at 20% 10%, rgba(56,189,248,0.14), transparent 45%), radial-gradient(circle at 80% 70%, rgba(251,146,60,0.10), transparent 45%)',
+                  }}
+                >
+                  {SCENARIOS.map((sc) => (
+                    <div key={sc.id} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          color: dark ? '#9CA3AF' : '#52525B',
+                          paddingLeft: 4,
+                        }}
+                      >
+                        {sc.label}
+                      </span>
+                      <NotificationPreview
+                        styleId={st.id}
+                        scenario={sc}
+                        dark={dark}
+                        progress={0.72}
+                        seconds={4}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+export default App;

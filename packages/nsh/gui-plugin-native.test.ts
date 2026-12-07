@@ -96,15 +96,22 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
   }
   let result = try GuiPluginAppCatalog(catalog([app], 2), intent:full)
   precondition(result.json["enabledPluginCount"] as? Int == 2 && Set(result.json.keys) == ["apps", "enabledPluginCount"])
+  let withExts = try GuiPluginAppCatalog(catalog([app], 2).merging(["fileExtensions":["eficy", "report.json"]]) { _,b in b }, intent:full)
+  precondition((withExts.json["fileExtensions"] as? [String]) == ["eficy", "report.json"] && Set(withExts.json.keys) == ["apps", "enabledPluginCount", "fileExtensions"])
   _ = try GuiPluginAppCatalog(catalog([], 9007199254740991 as Int64), intent:inventory)
   let malformedCatalogs = [catalog([app, app], 2), catalog([app], 0), catalog([], true), catalog([], 0.5),
    catalog([], -1), catalog([], 9007199254740992 as Int64), catalog([app.merging(["extra":true]) { a,_ in a }], 1),
    catalog([app.merging(["icon":NSNull()]) { _,b in b }], 1), catalog([app.merging(["pluginId":"@scope/app/e\\u{301}"]) { _,b in b }], 1),
    catalog([app.filter { $0.key != "title" }], 1), catalog([], 0).merging(["extra":true]) { a,_ in a },
+   catalog([], 0).merging(["fileExtensions":["eficy"]]) { _,b in b },
+   catalog([], 1).merging(["fileExtensions":["eficy", "eficy"]]) { _,b in b },
+   catalog([], 1).merging(["fileExtensions":[".eficy"]]) { _,b in b },
+   catalog([], 1).merging(["fileExtensions":["../eficy"]]) { _,b in b },
    catalog([], 0).merging(["expectedHost":RuntimeHostScope(hostID:scope.hostID, lease:UUID()).publicValue]) { _,b in b }]
   for invalid in malformedCatalogs {
    do { _ = try GuiPluginAppCatalog(invalid, intent:full); fatalError("accepted invalid catalog") } catch GuiPluginPreviewFailure.invalid {}
   }
+  do { _ = try GuiPluginAppCatalog(catalog([], 1).merging(["fileExtensions":["eficy"]]) { _,b in b }, intent:inventory); fatalError("inventory returned fileExtensions") } catch GuiPluginPreviewFailure.invalid {}
   do { _ = try GuiPluginAppCatalog(catalog([app], 1), intent:inventory); fatalError("inventory returned apps") } catch GuiPluginPreviewFailure.invalid {}
   do { _ = try GuiPluginAppCatalog(catalog([], 0), intent:page); fatalError("page accepted catalog") } catch GuiPluginPreviewFailure.invalid {}
   for input in [["sessionId":"s", "directory":"/work", "path":"https://outside.invalid"], ["sessionId":"", "directory":"/work", "path":"a.report"]] {
@@ -231,7 +238,7 @@ it.skipIf(process.platform !== 'darwin')('typechecks isolated WKWebView and regi
   try {
     const sdk = run(['--sdk', 'iphonesimulator', '--show-sdk-path']);
     const stub = path.join(temporary, 'NativeShell.swift');
-    writeFileSync(stub, '@MainActor public final class NshAppView { public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {} }');
+    writeFileSync(stub, '@MainActor public final class NshAppView { public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {}; public func send(_ name: String, _ data: Any? = nil) {} }');
     const flags = ['-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios26.0-simulator'];
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temporary, 'NativeShell.swiftmodule')]);
     run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);

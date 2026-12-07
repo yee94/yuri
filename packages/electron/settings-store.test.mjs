@@ -21,6 +21,17 @@ afterEach(async () => {
 });
 
 describe('createSettingsStore', () => {
+  test('a strict read distinguishes a missing settings file from malformed settings', async () => {
+    const tempDir = await makeTempDir();
+    const filePath = path.join(tempDir, 'settings.json');
+    const store = createSettingsStore({ filePath });
+    expect(store.readRoot({ strict: true })).toEqual({});
+    await fsp.writeFile(filePath, '[]');
+    expect(() => store.readRoot({ strict: true })).toThrow('Invalid desktop settings object');
+    await fsp.writeFile(filePath, '{');
+    expect(() => store.readRoot({ strict: true })).toThrow(SyntaxError);
+  });
+
   test('serializes concurrent mutate calls so sibling fields are not lost', async () => {
     const tempDir = await makeTempDir();
     const settingsFilePath = path.join(tempDir, 'settings.json');

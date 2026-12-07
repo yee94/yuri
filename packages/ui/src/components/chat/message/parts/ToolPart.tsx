@@ -1567,13 +1567,13 @@ const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
                 ) : null}
 
                 {showFooter ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5">
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 empty:hidden">
                             {showNonZeroExit ? <ShellExitBadge code={parsed.exitCode} /> : null}
                             {showInlineSummary ? (
                                 <span
                                     data-shell-peek-summary
-                                    className="inline-flex max-w-[18rem] items-center gap-1 truncate rounded-md bg-[color-mix(in_srgb,var(--surface-foreground)_6%,transparent)] px-1.5 py-px font-mono text-[11px] leading-4 text-foreground/85"
+                                    className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-[color-mix(in_srgb,var(--surface-foreground)_6%,transparent)] px-1.5 py-px font-mono typography-code leading-4 text-foreground/85 sm:max-w-72"
                                 >
                                     {parsed.isJson ? (
                                         <Icon
@@ -1585,28 +1585,30 @@ const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
                                     <span className="truncate">{parsed.summaryHint}</span>
                                 </span>
                             ) : null}
+                        </div>
+                        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
                             {footerCountLabel ? (
-                                <span className="min-w-0 truncate typography-micro text-muted-foreground">
+                                <span className="min-w-0 text-end typography-code leading-4 tabular-nums text-muted-foreground">
                                     {footerCountLabel}
                                 </span>
                             ) : null}
+                            <Button
+                                variant="default"
+                                size="xs"
+                                data-shell-open-inspector
+                                onClick={handleOpenInspector}
+                                aria-haspopup="dialog"
+                                aria-expanded={inspectorOpen}
+                                className="shrink-0"
+                            >
+                                <Icon name="expand-diagonal" className="size-3" />
+                                <span>
+                                    {parsed.isJson
+                                        ? t('chat.toolPart.shell.viewFullJson')
+                                        : t('chat.toolPart.shell.viewFullOutput')}
+                                </span>
+                            </Button>
                         </div>
-                        <Button
-                            variant="default"
-                            size="xs"
-                            data-shell-open-inspector
-                            onClick={handleOpenInspector}
-                            aria-haspopup="dialog"
-                            aria-expanded={inspectorOpen}
-                            className="shrink-0"
-                        >
-                            <Icon name="expand-diagonal" className="size-3" />
-                            <span>
-                                {parsed.isJson
-                                    ? t('chat.toolPart.shell.viewFullJson')
-                                    : t('chat.toolPart.shell.viewFullOutput')}
-                            </span>
-                        </Button>
                     </div>
                 ) : null}
             </div>

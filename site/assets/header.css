@@ -3,6 +3,7 @@
   --yuri-content-width: 1440px;
   --yuri-content-padding: clamp(24px, 5.55vw, 88px);
   --yuri-header-height: 72px;
+  --yuri-live-indicator: #4ade80;
 }
 
 .yuri-site-header {
@@ -35,6 +36,22 @@
 .yuri-site-menu a { padding-block: 12px; }
 .yuri-site-menu a:hover { color: #d8e6de; }
 .yuri-site-menu [aria-current] { color: #eeede8; }
+.yuri-site-stats { display: inline-flex; align-items: center; gap: 6px; }
+.yuri-site-stats::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--yuri-live-indicator);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .yuri-site-stats::before { animation: yuri-live-breathe 2.8s ease-in-out infinite; }
+}
+@keyframes yuri-live-breathe {
+  0%, 100% { opacity: 0.6; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
 .yuri-site-language { font-size: 12px; }
 .yuri-site-github { gap: 8px; }
 .yuri-site-github svg { width: 20px; height: 20px; flex: none; fill: currentColor; }

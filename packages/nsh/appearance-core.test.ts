@@ -30,9 +30,9 @@ describe('Host-authoritative native appearance mapping', () => {
     expect(value.toolTokens.dark).toEqual(nativeToolThemeTokens(getThemeById('jetbrains-dark')!));
     expect(Object.keys(value.cssVars.dark)).toHaveLength(21);
   });
-  it('maps Host transcript display preferences and the same absent-setting defaults', async () => {
-    expect(await appearanceFromSettings(settings, custom)).toMatchObject({ chatRenderMode: 'sorted', activityRenderMode: 'collapsed', showReasoningTraces: true });
-    expect(await appearanceFromSettings({ ...settings, chatRenderMode: 'live', activityRenderMode: 'summary', showReasoningTraces: false }, custom)).toMatchObject({ chatRenderMode: 'live', activityRenderMode: 'summary', showReasoningTraces: false });
+  it('maps Host transcript layout preferences and the same absent-setting defaults', async () => {
+    expect(await appearanceFromSettings(settings, custom)).toMatchObject({ chatRenderMode: 'sorted', activityRenderMode: 'collapsed' });
+    expect(await appearanceFromSettings({ ...settings, chatRenderMode: 'live', activityRenderMode: 'summary' }, custom)).toMatchObject({ chatRenderMode: 'live', activityRenderMode: 'summary' });
   });
   it.each(['sessionGoalEnabled', 'showAssistantTps', 'collapsibleThinkingBlocks'] as const)('maps %s once from Host, with the Web default only for an absent field', async key => {
     expect((await appearanceFromSettings({}, custom))[key]).toBe(true);
@@ -56,13 +56,10 @@ describe('Host-authoritative native appearance mapping', () => {
       expect((await appearanceFromSettings({ followUpBehavior, queueModeEnabled }, custom)).followUpBehavior).toBe(queueModeEnabled ? 'queue' : 'steer');
     }
   });
-  it('maps the shared built-in catalog and explicitly reports its two malformed Vitesse focus-ring sources', () => {
-    const failed: string[] = [];
-    for (const theme of themes) {
-      try { expect(Object.keys(nativeThemeTokens(theme))).toHaveLength(21); }
-      catch (error) { expect(String(error)).toContain('hexadecimal'); failed.push(theme.metadata.id); }
-    }
-    expect(failed.sort()).toEqual(['vitesse-dark-dark', 'vitesse-light-light']);
+  it.each(themes.map(({ metadata: { id, variant } }) => ({ id, variant })))('maps the built-in $id theme from Host settings', async ({ id, variant }) => {
+    const appearance = await appearanceFromSettings({ themeId: id, themeVariant: variant }, custom);
+    expect(appearance.themeIDs[variant]).toBe(id);
+    expect(Object.keys(appearance.cssVars[variant])).toHaveLength(21);
   });
   it('maps the real selected palette and chat colors without theme-specific constants', async () => {
     const appearance = await appearanceFromSettings(settings, custom);
@@ -158,9 +155,10 @@ describe('one root appearance synchronization lane', () => {
     const readSettings = vi.fn(async (): Promise<unknown> => settings);
     const reset = vi.fn(async () => 7);
     const apply = vi.fn(async (_scope: unknown, _revision: number, _appearance: NativeAppearance) => fonts);
+    const reasoningChanged = vi.fn<(enabled: boolean) => void>();
     const sync = createNativeAppearanceSync({ readSettings, readThemes: custom, reset, apply,
-      changed: value => { current = value; }, failed: message => { error = message; } });
-    return { sync, readSettings, reset, apply, current: () => current, error: () => error };
+      changed: value => { current = value; }, reasoningChanged, failed: message => { error = message; } });
+    return { sync, readSettings, reset, apply, reasoningChanged, current: () => current, error: () => error };
   }
   const one = { hostID: 'one', url: 'https://one.example', generation: 1 };
   it('keeps confirmed diff layout on refresh failure and rejects an old Host layout after switching', async () => {
@@ -212,6 +210,27 @@ describe('one root appearance synchronization lane', () => {
     h.readSettings.mockRejectedValueOnce(new Error('offline'));
     await h.sync.refresh(); expect(h.current()).toBe(previous); expect(h.error()).toBe('offline');
     await h.sync.refresh(); expect(h.error()).toBe(''); expect(h.current()).toBe(previous);
+  });
+  it('uses confirmed reasoning independently of palette updates, failed reads and retired Host results', async () => {
+    const h = harness(); h.sync.setScope(one);
+    expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
+    await h.sync.refresh();
+    expect(h.reasoningChanged).toHaveBeenLastCalledWith(true);
+    h.readSettings.mockResolvedValueOnce({ ...settings, showReasoningTraces: false });
+    await h.sync.refresh();
+    expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
+    expect(h.apply).toHaveBeenCalledOnce();
+
+    h.readSettings.mockResolvedValueOnce({ ok: false });
+    const published = h.reasoningChanged.mock.calls.length;
+    await h.sync.refresh();
+    expect(h.reasoningChanged).toHaveBeenCalledTimes(published);
+    const old = deferred<unknown>(); h.readSettings.mockReturnValueOnce(old.promise);
+    const pending = h.sync.refresh(); await flush();
+    h.sync.setScope({ ...one, hostID: 'two', generation: 2 });
+    old.resolve({ showReasoningTraces: true }); await pending;
+    expect(h.reasoningChanged).toHaveBeenCalledTimes(published + 1);
+    expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
   });
   it('rebind replaces both same-Host readers, preserves canonical prior, retires the old barrier and keeps hold/resume reader ownership', async () => {
     const h = harness(); h.sync.setScope(one); await h.sync.refresh();
@@ -301,7 +320,8 @@ describe('one root appearance synchronization lane', () => {
   it('surfaces reset/native commit failure without treating it as successful default appearance', async () => {
     const h = harness(); h.reset.mockRejectedValueOnce(new Error('reset failed'));
     h.sync.setScope(one); await h.sync.refresh();
-    expect(h.error()).toBe('reset failed'); expect(h.current()).toBeNull(); expect(h.readSettings).not.toHaveBeenCalled();
+    expect(h.error()).toBe('reset failed'); expect(h.current()).toBeNull();
+    expect(h.readSettings).toHaveBeenCalledOnce(); expect(h.reasoningChanged).toHaveBeenLastCalledWith(true);
     h.apply.mockRejectedValueOnce(new Error('native rejected')); await h.sync.refresh();
     expect(h.error()).toBe('native rejected'); expect(h.current()).toBeNull();
     await h.sync.refresh(); expect(h.current()).not.toBeNull(); expect(h.error()).toBe('');

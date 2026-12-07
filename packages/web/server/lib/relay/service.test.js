@@ -465,12 +465,20 @@ describe('relay host runtime gate', () => {
         hostLock,
         hasRelayDemand: async () => true,
       });
+      const app = express();
+      service.registerRoutes(app);
 
       await service.reconcile();
+      await expect(service.getServerId()).resolves.toBeNull();
       await expect(service.ensureEnabledForPairing()).rejects.toMatchObject({ statusCode: 403 });
+      await request(app).post('/api/yuri/relay/enable').send({}).expect(403);
+      await request(app).get('/api/yuri/relay/status').expect(200).expect(({ body }) => {
+        expect(body).toMatchObject({ state: 'unavailable', serverId: null });
+      });
       expect(hostLock.tryClaim).not.toHaveBeenCalled();
       expect(hostLock.forceClaim).not.toHaveBeenCalled();
       expect(relayMocks.starts).toEqual([]);
+      expect(relayMocks.identityReads).toBe(0);
       expect(settings.current()).toEqual(relaySettings);
     } finally {
       vi.unstubAllEnvs();

@@ -263,29 +263,20 @@ export function desktopGlassCardStyle(radius = 22): ViewStyle {
         borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.07)',
         backgroundColor: dark ? '#202024' : '#FFFFFF',
       }
-    : platform.os === 'macos'
-      ? {
-          borderRadius: radius,
-          borderCurve: 'continuous',
-          borderWidth: 0,
-          backgroundColor: 'transparent',
-          glassEffect: 'clear',
-          glassTintColor: dark ? 'rgba(22, 24, 30, 0.44)' : 'rgba(255, 255, 255, 0.54)',
-          backdropFilter: 'blur(28px) saturate(1.55)',
-          boxShadow: dark
-            ? '0 14px 36px rgba(0, 0, 0, 0.32)'
-            : '0 10px 28px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04)',
-        }
-      : {
-          borderRadius: radius,
-          borderWidth: 0.5,
-          borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(28, 28, 32, 0.82)' : 'rgba(255, 255, 255, 0.86)',
-          backdropFilter: 'blur(24px) saturate(1.4)',
-          boxShadow: dark
-            ? '0 12px 32px rgba(0, 0, 0, 0.36)'
-            : '0 8px 24px rgba(15, 23, 42, 0.07)',
-        };
+    : {
+        borderRadius: radius,
+        ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
+        borderWidth: 0.5,
+        borderColor: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.07)',
+        backgroundColor: dark ? 'rgba(30, 32, 38, 0.64)' : 'rgba(255, 255, 255, 0.72)',
+        backgroundImage: dark
+          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 42%, rgba(0, 0, 0, 0.06) 100%)'
+          : 'linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.54) 50%, rgba(255, 255, 255, 0.68) 100%)',
+        backdropFilter: 'blur(28px) saturate(1.6)',
+        boxShadow: dark
+          ? '0 14px 36px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.14)'
+          : '0 10px 28px rgba(15, 23, 42, 0.065), 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 0.5px 0 rgba(255, 255, 255, 0.92)',
+      };
 }
 
 /**

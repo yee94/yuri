@@ -68,7 +68,7 @@ test.each([
     while (!existsSync(path.join(ancestor, 'nsh.json')) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
     expect(ancestor).toBe(directory);
     const source = readFileSync(first.testFile, 'utf8');
-    expect(source).toContain('platform: "macos", storage: {}, network: {}');
+    expect(source).toContain(JSON.stringify({ platform: 'macos', storage: {}, network: {} }));
     expect(source).toContain('await app.wait(1200)'); expect(source).toContain('finally { app.dispose(); }');
     for (const step of steps) expect(source).toContain(step);
     const bundle = first.bundleHost(); expect(bundle).toBe(first.hostFile);
