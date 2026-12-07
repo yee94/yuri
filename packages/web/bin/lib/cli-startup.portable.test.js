@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { enableStartupService } from './cli-startup.js';
 
 vi.mock('child_process', () => ({ spawnSync: vi.fn(() => ({ status: 0, stdout: 'active\n' })) }));
-vi.mock('../../server/lib/portable-installation.js', () => ({
+vi.mock('../../dist-gateway/cli-support.mjs', async (original) => ({
+  ...await original(),
   readPortableInstallation: () => ({ root: '/install/versions/1.2.3', launcher: '/install/current/yuri' }),
 }));
 

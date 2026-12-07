@@ -7,12 +7,14 @@ export default defineConfig({
     // Vitest 4: projects replace the removed workspace file.
     projects: [
       'packages/ui',
+      'packages/gateway',
       'packages/web',
       'packages/vscode',
       'packages/electron',
       'packages/mobile',
       'packages/nsh',
       'packages/relay-server',
+      'packages/relay-native',
       'deploy/update-service',
     ],
   },

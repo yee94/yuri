@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "yuri-relay-worker",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-10-01",
+  // Zero Node.js polyfills: Rust WASM core handles P-256 verification and Layer 1 state.
+  "rules": [
+    {
+      "type": "CompiledWasm",
+      "globs": ["**/*.wasm"],
+      "fallthrough": true
+    }
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Matches packages/relay-server/wrangler.jsonc binding and migration for in-place upgrades.
+  "durable_objects": {
+    "bindings": [{ "name": "YURI_RELAY", "class_name": "YuriRelay" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["YuriRelay"] }],
+  "observability": { "enabled": false },
+  "vars": {
+    "YURI_RELAY_PATH": "/ws",
+    // Set to "true" to enable Durable Object WebSocket Hibernation (acceptWebSocket + alarm).
+    "YURI_RELAY_HIBERNATION": "false"
+  }
+}

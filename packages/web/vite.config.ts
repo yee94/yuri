@@ -45,15 +45,18 @@ function normalizeModuleId(id: string): string {
 
 function isNonClientSource(id: string): boolean {
   const normalized = normalizeModuleId(id);
-  if (normalized === 'server/lib/notifications/admission-event.js'
-    || normalized.endsWith('/packages/web/server/lib/notifications/admission-event.js')) return false;
+  if (normalized === 'shared/notification-admission-event.js'
+    || normalized.endsWith('/packages/web/shared/notification-admission-event.js')) return false;
   if (CLIENT_TEST_FILE_RE.test(normalized)) return true;
-  // Node backend lives under the Vite root; it must not enter the browser graph.
-  return normalized.includes('/packages/web/server/') || normalized.startsWith('server/');
+  // Gateway server bundle lives under the Vite root; it must not enter the browser graph.
+  return normalized.includes('/packages/web/server/')
+    || normalized.startsWith('server/')
+    || normalized.includes('/packages/web/dist-gateway/')
+    || normalized.startsWith('dist-gateway/');
 }
 
-const NON_CLIENT_SOURCE_FILTER = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^bun:test$)|(?:^server\/)|(?:\/packages\/web\/server\/)/;
-const NON_CLIENT_LOAD_FILTER = /(?:\0virtual:(?:bun-test|non-client-source))|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^server\/)|(?:\/packages\/web\/server\/)/;
+const NON_CLIENT_SOURCE_FILTER = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^bun:test$)|(?:^(?:server|dist-gateway)\/)|(?:\/packages\/web\/(?:server|dist-gateway)\/)/;
+const NON_CLIENT_LOAD_FILTER = /(?:\0virtual:(?:bun-test|non-client-source))|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^(?:server|dist-gateway)\/)|(?:\/packages\/web\/(?:server|dist-gateway)\/)/;
 
 // bundledDev shares the client graph with production entries, but Rolldown will
 // still parse watched/aliased test and server files and then fail named imports

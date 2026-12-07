@@ -12,11 +12,13 @@ import {
 } from './cli-network.js';
 import { discoverRunningInstances } from './cli-lifecycle.js';
 import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
-import { createRemoteClientAuthRuntime } from '../../server/lib/client-auth/remote-clients.js';
-import { createClientPairingRuntime } from '../../server/lib/client-auth/pairing.js';
-import { createRelayIdentityRuntime } from '../../server/lib/relay/identity.js';
-import { resolveEffectiveRelayUrl } from '../../server/lib/relay/service.js';
-import { bytesToBase64Url } from '../../server/lib/relay/e2ee.js';
+import {
+  createRemoteClientAuthRuntime,
+  createClientPairingRuntime,
+  createRelayIdentityRuntime,
+  resolveEffectiveRelayUrl,
+  bytesToBase64Url,
+} from '../../dist-gateway/cli-support.mjs';
 import {
   intro as clackIntro,
   outro as clackOutro,

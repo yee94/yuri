@@ -1,0 +1,289 @@
+name: Relay Native Docker
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Image version tag; must match packages/relay-native/package.json and Cargo.toml'
+        required: true
+        type: string
+      source_ref:
+        description: 'Optional source commit or ref to check out'
+        required: false
+        type: string
+      push:
+        description: 'Push the built multi-arch image to Docker Hub'
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      DOCKERHUB_TOKEN:
+        description: 'Docker Hub personal access token with Read and Write permissions'
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Image version tag; must match packages/relay-native/package.json and Cargo.toml'
+        required: true
+        type: string
+      push:
+        description: 'Push the built multi-arch image to Docker Hub'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Relay Native image inputs
+    runs-on: ubuntu-latest
+    outputs:
+      image_name: ${{ steps.validate_inputs.outputs.image_name }}
+      is_prerelease: ${{ steps.validate_inputs.outputs.is_prerelease }}
+    steps:
+      - name: Require verified Yuri publishing identities
+        shell: bash
+        env:
+          YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
+        run: |
+          if [ "$YURI_RELEASE_IDENTITIES_VERIFIED" != "true" ]; then
+            echo "Release blocked: complete docs/RELEASING.md ownership checks first." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - name: Validate release version and Docker Hub configuration
+        id: validate_inputs
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          SHOULD_PUSH: ${{ inputs.push }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERSION" || "$VERSION" == *'/'* || "$VERSION" == v* ]]; then
+            echo "Invalid Relay Native version: '$VERSION'" >&2
+            exit 1
+          fi
+          if [[ "$SHOULD_PUSH" == "true" ]]; then
+            if [[ -z "$DOCKERHUB_USERNAME" ]]; then
+              echo "Missing repository variable DOCKERHUB_USERNAME." >&2
+              exit 1
+            fi
+            if [[ -z "$DOCKERHUB_TOKEN" ]]; then
+              echo "Missing repository secret DOCKERHUB_TOKEN." >&2
+              exit 1
+            fi
+          fi
+
+          node - <<'NODE'
+          const fs = require('fs');
+          const expected = process.env.VERSION;
+
+          const pkgPath = 'packages/relay-native/package.json';
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+          if (pkg.name !== '@yuriai/relay-native') {
+            throw new Error(`Expected package name @yuriai/relay-native in ${pkgPath}, got ${pkg.name}`);
+          }
+          if (pkg.version !== expected) {
+            throw new Error(`Relay Native version ${expected} does not match ${pkgPath}: ${pkg.version}`);
+          }
+
+          const cargoPath = 'packages/relay-native/Cargo.toml';
+          const cargoToml = fs.readFileSync(cargoPath, 'utf8');
+          const sectionMatch = cargoToml.match(/\[workspace\.package\]([\s\S]*?)(?:\n\[|$)/);
+          if (!sectionMatch) {
+            throw new Error(`Missing [workspace.package] section in ${cargoPath}`);
+          }
+          const versionMatch = sectionMatch[1].match(/^\s*version\s*=\s*"([^"]+)"/m);
+          if (!versionMatch) {
+            throw new Error(`Missing workspace.package.version in ${cargoPath}`);
+          }
+          if (versionMatch[1] !== expected) {
+            throw new Error(`Relay Native version ${expected} does not match ${cargoPath}: ${versionMatch[1]}`);
+          }
+          NODE
+
+          if [[ -n "$DOCKERHUB_USERNAME" ]]; then
+            echo "image_name=${DOCKERHUB_USERNAME}/yuri-relay-native" >> "$GITHUB_OUTPUT"
+          else
+            echo "image_name=local/yuri-relay-native" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ "$VERSION" == *-* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build Relay Native (${{ matrix.platform }})
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            platform_pair: linux-amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            platform_pair: linux-arm64
+    steps:
+      - name: Require verified Yuri publishing identities
+        shell: bash
+        env:
+          YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
+        run: |
+          if [ "$YURI_RELEASE_IDENTITIES_VERIFIED" != "true" ]; then
+            echo "Release blocked: complete docs/RELEASING.md ownership checks first." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Log in to Docker Hub
+        if: inputs.push
+        uses: docker/login-action@371161bbe7024a29a25c5e19bfcbc0804fe9ad2c # v4.5.2
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Prepare image labels
+        id: relay_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ needs.validate.outputs.image_name }}
+          labels: |
+            org.opencontainers.image.title=Yuri Native Relay Server
+            org.opencontainers.image.description=Rust native self-hosted Layer 1 and APNs Push relay server for Yuri
+            org.opencontainers.image.version=${{ inputs.version }}
+
+      - name: Build platform image (no push)
+        if: ${{ !inputs.push }}
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: packages/relay-native
+          file: packages/relay-native/Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.relay_meta.outputs.labels }}
+          push: false
+          cache-from: type=gha,scope=yuri-relay-native-${{ matrix.platform_pair }}
+          cache-to: type=gha,mode=max,scope=yuri-relay-native-${{ matrix.platform_pair }}
+
+      - name: Build and push by digest
+        id: build
+        if: inputs.push
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: packages/relay-native
+          file: packages/relay-native/Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.relay_meta.outputs.labels }}
+          outputs: type=image,name=${{ needs.validate.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=yuri-relay-native-${{ matrix.platform_pair }}
+          cache-to: type=gha,mode=max,scope=yuri-relay-native-${{ matrix.platform_pair }}
+
+      - name: Export digest
+        if: inputs.push
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DIGEST}" ]]; then
+            echo "Build step did not produce an image digest." >&2
+            exit 1
+          fi
+          mkdir -p "${{ runner.temp }}/digests"
+          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: inputs.push
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: relay-native-digest-${{ matrix.platform_pair }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Merge multi-arch Relay Native manifest
+    needs: [validate, build]
+    if: inputs.push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require verified Yuri publishing identities
+        shell: bash
+        env:
+          YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
+        run: |
+          if [ "$YURI_RELEASE_IDENTITIES_VERIFIED" != "true" ]; then
+            echo "Release blocked: complete docs/RELEASING.md ownership checks first." >&2
+            exit 1
+          fi
+
+      - name: Download digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: relay-native-digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      # Full Hub login (no repository-scoped credentials). imagetools create must
+      # pull untagged digests and push the multi-arch manifest list; scoped
+      # @push-only auth returns 401 on the pull leg.
+      - name: Log in to Docker Hub
+        uses: docker/login-action@371161bbe7024a29a25c5e19bfcbc0804fe9ad2c # v4.5.2
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create multi-arch manifest and push
+        env:
+          RELAY_IMAGE: ${{ needs.validate.outputs.image_name }}
+          VERSION: ${{ inputs.version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+        working-directory: ${{ runner.temp }}/digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          digests=(*)
+          if [[ ${#digests[@]} -eq 0 ]]; then
+            echo "No platform digests were uploaded." >&2
+            exit 1
+          fi
+
+          # Prereleases never overwrite the stable :latest tag.
+          tag_args=(-t "${RELAY_IMAGE}:${VERSION}")
+          if [[ "${IS_PRERELEASE}" != "true" ]]; then
+            tag_args+=(-t "${RELAY_IMAGE}:latest")
+          fi
+
+          refs=()
+          for digest_file in "${digests[@]}"; do
+            digest_hash="$(basename "$digest_file")"
+            refs+=("${RELAY_IMAGE}@sha256:${digest_hash}")
+          done
+
+          echo "Creating multi-arch manifest (${tag_args[*]}) from: ${refs[*]}"
+          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${RELAY_IMAGE}:${VERSION}"

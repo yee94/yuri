@@ -34,12 +34,14 @@ export function registerDesktopBackend({ directory, builtinEntry }) {
 }
 
 export async function loadDesktopBackend(directory) {
-  const builtinEntry = import.meta.resolve('@yuriai/web/server/index.js');
-  const entry = directory ? pathToFileURL(path.join(directory, 'server/index.js')).href : builtinEntry;
+  const builtinEntry = import.meta.resolve('@yuriai/web/dist-gateway/index.mjs');
+  const entry = directory
+    ? pathToFileURL(path.join(directory, 'dist-gateway/index.mjs')).href
+    : builtinEntry;
   if (directory) registerDesktopBackend({ directory, builtinEntry });
-  const [server, files] = await Promise.all([
-    import(entry),
-    import(pathToFileURL(path.join(path.dirname(fileURLToPath(entry)), 'lib/fs/routes.js')).href),
-  ]);
-  return { startWebUiServer: server.startWebUiServer, mintOutsideFileGrant: files.mintOutsideFileGrant };
+  const server = await import(entry);
+  return {
+    startWebUiServer: server.startWebUiServer,
+    mintOutsideFileGrant: server.mintOutsideFileGrant,
+  };
 }

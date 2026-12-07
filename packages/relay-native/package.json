@@ -1,0 +1,59 @@
+{
+  "name": "@yuriai/relay-native",
+  "version": "0.4.0-beta.26",
+  "description": "High-performance Rust native Relay & Push server (Docker, standalone binaries, npm platform packages, and Cloudflare Workers WASM)",
+  "private": false,
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "yuri-relay": "./bin/yuri-relay.js",
+    "yuri-push-relay": "./bin/yuri-push-relay.js"
+  },
+  "files": [
+    "bin",
+    "worker/src",
+    "worker/wasm",
+    "worker/tsconfig.json",
+    "wrangler.jsonc",
+    "README.md",
+    "DOCUMENTATION.md",
+    "BENCHMARK.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yee94/yuri.git"
+  },
+  "homepage": "https://github.com/yee94/yuri#readme",
+  "bugs": {
+    "url": "https://github.com/yee94/yuri/issues"
+  },
+  "optionalDependencies": {
+    "@yuriai/relay-native-linux-x64": "0.4.0-beta.26",
+    "@yuriai/relay-native-linux-arm64": "0.4.0-beta.26",
+    "@yuriai/relay-native-darwin-arm64": "0.4.0-beta.26",
+    "@yuriai/relay-native-darwin-x64": "0.4.0-beta.26",
+    "@yuriai/relay-native-win32-x64": "0.4.0-beta.26"
+  },
+  "scripts": {
+    "build:native": "cargo build --release --manifest-path Cargo.toml -p yuri-relay-server",
+    "build:wasm": "cargo build --release --manifest-path Cargo.toml -p yuri-relay-wasm --target wasm32-unknown-unknown && mkdir -p worker/wasm && cp target/wasm32-unknown-unknown/release/yuri_relay_wasm.wasm worker/wasm/yuri_relay_wasm.wasm",
+    "build": "bun run build:native && bun run build:wasm",
+    "stage:npm": "node scripts/stage-npm-packages.mjs",
+    "test:rust": "cargo test --manifest-path Cargo.toml --workspace",
+    "test:vitest": "vitest run",
+    "test": "bun run test:rust && bun run build && bun run test:vitest",
+    "type-check": "cargo check --manifest-path Cargo.toml --workspace && cargo check --manifest-path Cargo.toml -p yuri-relay-wasm --target wasm32-unknown-unknown && tsc --noEmit -p worker/tsconfig.json",
+    "lint": "bun run type-check",
+    "worker:dev": "npx --yes wrangler@4.156.1 dev --config wrangler.jsonc --local",
+    "worker:build": "bun run build:wasm && npx --yes wrangler@4.156.1 deploy --config wrangler.jsonc --dry-run --outdir dist/worker",
+    "worker:deploy": "bun run build:wasm && npx --yes wrangler@4.156.1 deploy --config wrangler.jsonc",
+    "bench": "node bench/benchmark.mjs",
+    "clean": "cargo clean --manifest-path Cargo.toml && rm -rf dist npm worker/wasm"
+  },
+  "devDependencies": {
+    "ws": "^8.18.3"
+  }
+}

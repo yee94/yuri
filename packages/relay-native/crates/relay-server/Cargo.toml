@@ -1,0 +1,32 @@
+[package]
+name = "yuri-relay-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yuri-relay"
+path = "src/bin/yuri-relay.rs"
+
+[[bin]]
+name = "yuri-push-relay"
+path = "src/bin/yuri-push-relay.rs"
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.3"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "tokio"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "pkcs8", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "rustls-tls-webpki-roots"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+yuri-relay-core = { workspace = true }

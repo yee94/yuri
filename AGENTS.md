@@ -20,7 +20,9 @@ If these sources materially conflict, stop and resolve the conflict instead of s
 ## Runtime Boundaries
 
 - `packages/ui`: shared React UI, state, sync, and runtime contracts.
-- `packages/web`: web surfaces, Yuri server, managed/external OpenCode lifecycle, and CLI.
+- `packages/gateway`: vNext Effect v4 + Bun TypeScript backend gateway (built-in OpenCode 2, multi-runtime tenant orchestration, full capability parity including WeCom/WeChat/Lark/DingTalk assistant channels, Yuri/OpenCode plugin host); replaces the legacy Node.js Express server. See `docs/adr/0002-effect-v4-rust-gateway.md` and `docs/specs/yuri-backend-gateway.md`.
+- `packages/gateway-native`: Rust high-ROI native engine (byte-compatible Relay E2EE & tunnel codec, fast filesystem/content scanner & fingerprinting, fast Git status/diff/worktree snapshot) exposed via C-ABI FFI (`bun:ffi`) and standalone binary.
+- `packages/web`: web surfaces, CLI, and legacy server transition boundary (legacy Node.js `.js` server is deprecated and targeted for full replacement by `packages/gateway` on this branch).
 - `packages/electron`: native desktop shell and privileged Electron boundary.
 - `packages/vscode`: extension host, webview, and runtime bridge.
 - `packages/mobile`: Capacitor iOS/Android shell; bundles the mobile web surface and connects to an existing Yuri server.

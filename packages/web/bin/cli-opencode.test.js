@@ -176,11 +176,11 @@ describe('checkOpenCodeCLI v2 gate', () => {
     });
   });
 
-  it('names opencode2 when PATH lookup finds nothing', async () => {
+  it('falls back to built-in in-process OpenCode when PATH lookup finds no external binary', async () => {
     await withIsolatedOpenCodeEnv(async () => {
       delete process.env.OPENCODE_BINARY;
       process.env.PATH = createTempDir('yuri-cli-missing-');
-      await expect(checkOpenCodeCLI()).rejects.toThrow(/opencode/);
+      await expect(checkOpenCodeCLI()).resolves.toBe('');
     });
   });
 

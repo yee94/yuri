@@ -1,0 +1,697 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Effect, Fiber, Layer, ManagedRuntime, Stream } from 'effect';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildGatewayConfig, GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
+import { GatewayTargetRejectedError } from '../../core/errors.ts';
+import { CanonicalEventBus, CanonicalEventBusLive } from '../../core/event-bus.ts';
+import { GatewayRouter } from '../../core/router.ts';
+import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
+import type { CanonicalEvent, ChannelAdapter, YuriChannelInboundMessage, YuriChannelOutboundMessage } from '../../core/types.ts';
+import {
+  AssistantChannelAdapters,
+  assertOutboundLimits,
+  assistantsAndAutomationServices,
+  AssistantsAndAutomationLive,
+  AssistantsPorts,
+  AutomationPorts,
+  computeNextRunAt,
+  createDefaultChannelAdapters,
+  createDingtalkAdapter,
+  createWecomAdapter,
+  makePersonalWeixinService,
+  makePermissionAutoAccept,
+  makeQuestionAutoDelegate,
+  makeScheduledTasksService,
+  OUTBOUND_MAX_IMAGE_BYTES,
+  PersonalWeixinApi,
+  QUESTION_AUTO_DELEGATE_ANSWER,
+  registerAssistantsAndAutomationRoutes,
+  resolveExecutionTarget,
+  type AssistantsAndAutomationServices,
+  type AutomationPortsData,
+  type EnterpriseProvider,
+  type UpstreamResult,
+  type WeixinApi,
+} from './index.ts';
+import { createProcessLease } from './support.ts';
+
+let dir: string;
+const cleanups: Array<() => Promise<unknown>> = [];
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-assistants-'));
+  vi.stubEnv('YURI_CHANNELS_ENABLED', '');
+  vi.stubEnv('YURI_WEIXIN_ENABLED', '');
+});
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.unstubAllEnvs();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const fakeAdapters = () => {
+  const inbound = new Map<string, (message: YuriChannelInboundMessage) => Promise<void>>();
+  const sent: YuriChannelOutboundMessage[] = [];
+  const make = (provider: EnterpriseProvider): ChannelAdapter => ({
+    provider,
+    connect: (_config, onMessage) =>
+      Effect.sync(() => {
+        inbound.set(provider, onMessage);
+        return { disconnect: () => Effect.void, status: () => 'connected' };
+      }),
+    send: (_config, message) =>
+      Effect.sync(() => {
+        sent.push(message);
+        return { externalMessageId: `external-${sent.length}` };
+      }),
+  });
+  return { adapters: { wecom: make('wecom'), lark: make('lark'), dingtalk: make('dingtalk') }, inbound, sent };
+};
+
+const fakeWeixin = () => {
+  const calls: string[] = [];
+  const api: WeixinApi = {
+    getQRCode: async () => {
+      calls.push('qr');
+      return { qrcode: 'code', qrcode_img_content: 'image-content' };
+    },
+    getQRStatus: async () => {
+      calls.push('status');
+      return { status: 'confirmed', bot_token: 'token', ilink_bot_id: 'bot', ilink_user_id: 'owner' };
+    },
+    getUpdates: async () => ({ msgs: [] }),
+    sendText: async () => ({}),
+    sendImage: async () => ({}),
+  };
+  return { api, calls };
+};
+
+async function boot(options: { devMode?: boolean; automation?: AutomationPortsData } = {}) {
+  const replies: string[] = [];
+  const channel = fakeAdapters();
+  const weixin = fakeWeixin();
+  const config = buildGatewayConfig({ dataDir: dir, devMode: options.devMode ?? false, runtime: 'test' });
+  const core = CanonicalEventBusLive.pipe(
+    Layer.provideMerge(SqliteManagerLive),
+    Layer.provideMerge(Layer.succeed(GatewayConfig, config)),
+  );
+  const ports = Layer.mergeAll(
+    Layer.succeed(AssistantsPorts, {
+      executor: {
+        reply: async (input) => {
+          replies.push(input.turnId);
+          return { bubbles: ['done'] };
+        },
+      },
+    }),
+    Layer.succeed(AutomationPorts, options.automation ?? {}),
+    Layer.succeed(AssistantChannelAdapters, channel.adapters),
+    Layer.succeed(PersonalWeixinApi, weixin.api),
+  );
+  const runtime = ManagedRuntime.make(
+    AssistantsAndAutomationLive.pipe(Layer.provide(ports), Layer.provideMerge(core)),
+  );
+  cleanups.push(() => runtime.dispose());
+  const services: AssistantsAndAutomationServices = await runtime.runPromise(assistantsAndAutomationServices);
+  const bus = await runtime.runPromise(
+    Effect.gen(function* () {
+      return yield* CanonicalEventBus;
+    }),
+  );
+  const router = registerAssistantsAndAutomationRoutes(new GatewayRouter(), services);
+  const call = async (method: string, url: string, body?: unknown, headers?: Record<string, string>) => {
+    const response = await runtime.runPromise(
+      router.handle(
+        new Request(`http://gateway.test${url}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+      ),
+    );
+    const textBody = await response.text();
+    return { status: response.status, body: textBody ? JSON.parse(textBody) : null, headers: response.headers };
+  };
+  const createAssistant = async () =>
+    (await call('POST', '/api/yuri/assistants', { name: 'Helper', providerID: 'provider', modelID: 'model' })).body
+      .id as string;
+  return { config, runtime, services, bus, call, createAssistant, replies, channel, weixin };
+}
+
+describe('assistant routes', () => {
+  it('creates, lists, updates with revision checks and deletes assistants', async () => {
+    const { call, createAssistant } = await boot();
+    const id = await createAssistant();
+    const listed = await call('GET', '/api/yuri/assistants');
+    expect(listed.body.assistants).toHaveLength(1);
+    const revision = listed.body.assistants[0].revision;
+
+    const stale = await call('PATCH', `/api/yuri/assistants/${id}`, { name: 'No', expectedRevision: revision + 1 });
+    expect(stale.status).toBe(409);
+    const renamed = await call('PATCH', `/api/yuri/assistants/${id}`, { name: 'Renamed', expectedRevision: revision });
+    expect(renamed.body.name).toBe('Renamed');
+
+    const removed = await call('DELETE', `/api/yuri/assistants/${id}`, { expectedRevision: renamed.body.revision });
+    expect(removed.status).toBe(200);
+    expect((await call('GET', '/api/yuri/assistants/snapshot')).body.assistants).toEqual([]);
+  });
+
+  it('admits a message with 202, emits yuri:assistant-message and stores the reply', async () => {
+    const { call, createAssistant, bus, services, runtime } = await boot();
+    const id = await createAssistant();
+    const events: CanonicalEvent[] = [];
+    const fiber = runtime.runFork(
+      bus.subscribe().pipe(Stream.runForEach((event) => Effect.sync(() => void events.push(event)))),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const response = await call('POST', `/api/yuri/assistants/${id}/messages`, { messageID: 'm1', text: 'secret-body' });
+    expect(response.status).toBe(202);
+    await services.assistants.whenSettled(id);
+    await vi.waitFor(() =>
+      expect(events.filter((event) => event.type === 'yuri:assistant-message').length).toBeGreaterThanOrEqual(2),
+    );
+    expect(JSON.stringify(events)).not.toContain('secret-body');
+    const page = await call('GET', `/api/yuri/assistants/${id}/contact/messages`);
+    expect(page.body.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant']);
+    await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
+  it('answers deprecated topic routes with 410', async () => {
+    const { call } = await boot();
+    expect((await call('GET', '/api/yuri/assistants/topics')).status).toBe(410);
+    expect((await call('POST', '/api/yuri/assistants/any/topics')).status).toBe(410);
+  });
+
+  it('rejects missing or malformed remote targets without any local execution', async () => {
+    expect(resolveExecutionTarget({ text: 'local' })).toBeUndefined();
+    for (const input of [
+      { target: null },
+      { target: undefined },
+      { target: { hubId: 'hub' } },
+      { remote: true },
+      { hostId: 'host' },
+    ]) {
+      expect(() => resolveExecutionTarget(input)).toThrow(GatewayTargetRejectedError);
+    }
+    const { call, createAssistant, replies } = await boot();
+    const id = await createAssistant();
+    const response = await call('POST', `/api/yuri/assistants/${id}/messages`, { text: 'run', target: null });
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('target_invalid');
+    expect(replies).toEqual([]);
+    expect((await call('GET', `/api/yuri/assistants/${id}/contact/messages`)).body.messages).toEqual([]);
+  });
+});
+
+describe('enterprise channels', () => {
+  const account = { clientID: 'client', clientSecret: 'top-secret', ownerID: 'owner' };
+  const message = (deliveryId: string, senderId: string): YuriChannelInboundMessage => ({
+    provider: 'wecom',
+    assistantId: '',
+    deliveryId,
+    senderId,
+    chatId: senderId,
+    text: 'hello',
+    receivedAt: Date.now(),
+  });
+
+  it('registers WeCom, Lark and DingTalk adapters', () => {
+    const adapters = createDefaultChannelAdapters();
+    expect(Object.keys(adapters).sort()).toEqual(['dingtalk', 'lark', 'wecom']);
+    for (const [name, adapter] of Object.entries(adapters)) expect(adapter.provider).toBe(name);
+  });
+
+  it('connects every provider over HTTP and never returns the secret', async () => {
+    const { call, createAssistant } = await boot();
+    const id = await createAssistant();
+    for (const provider of ['wecom', 'lark', 'dingtalk']) {
+      const saved = await call('PUT', `/api/yuri/assistants/${id}/channels/${provider}`, {
+        ...account,
+        clientID: `client-${provider}`,
+      });
+      expect(saved.status).toBe(200);
+      expect(saved.body.status).toBe('connected');
+      expect(saved.headers.get('cache-control')).toBe('no-store');
+      expect(JSON.stringify(saved.body)).not.toContain('top-secret');
+    }
+    const paused = await call('POST', `/api/yuri/assistants/${id}/channels/wecom/disconnect`);
+    expect(paused.body).toMatchObject({ status: 'disconnected', configured: true, hasSecret: true });
+  });
+
+  it('runs only the bound sender and deduplicates by deliveryId', async () => {
+    const { call, createAssistant, services, channel, replies } = await boot();
+    const id = await createAssistant();
+    await call('PUT', `/api/yuri/assistants/${id}/channels/wecom`, account);
+    const deliver = channel.inbound.get('wecom')!;
+    await deliver(message('d1', 'stranger'));
+    await deliver(message('d1', 'owner'));
+    await deliver(message('d1', 'owner'));
+    await services.channels.tick();
+    await services.assistants.whenSettled(id);
+    await services.channels.tick();
+    await deliver(message('d1', 'owner'));
+    await services.channels.tick();
+    expect(replies).toHaveLength(1);
+    expect(channel.sent.map((item) => [item.chatId, item.text])).toEqual([['owner', 'done']]);
+  });
+
+  it('keeps a durable receipt for manual sends so a replay does not resend', async () => {
+    const { call, createAssistant, channel } = await boot();
+    const id = await createAssistant();
+    await call('PUT', `/api/yuri/assistants/${id}/channels/dingtalk`, account);
+    const url = `/api/yuri/assistants/${id}/channels/dingtalk/send`;
+    expect((await call('POST', url, { deliveryId: 'x', text: 'hi' })).body.delivered).toBe(true);
+    expect((await call('POST', url, { deliveryId: 'x', text: 'hi' })).body.delivered).toBe(true);
+    expect(channel.sent).toHaveLength(1);
+    expect((await call('POST', url, { deliveryId: 'y', text: 'hi', chatId: 'someone-else' })).status).toBe(400);
+
+    const images = Array.from({ length: 9 }, () => ({ mimeType: 'image/png', data: 'AAAA' }));
+    expect((await call('POST', url, { deliveryId: 'z', images })).status).toBe(413);
+    expect(channel.sent).toHaveLength(1);
+  });
+
+  it('fetches one DingTalk OAuth token for concurrent and later sends', async () => {
+    const urls: string[] = [];
+    const dingtalk = createDingtalkAdapter({
+      fetchImpl: (async (url: string | URL | Request) => {
+        urls.push(String(url));
+        return Response.json(
+          String(url).endsWith('/oauth2/accessToken') ? { accessToken: 'token', expireIn: 7200 } : { processQueryKey: 'key' },
+        );
+      }) as typeof fetch,
+    });
+    const send = () =>
+      Effect.runPromise(
+        dingtalk.send({ clientID: 'a', clientSecret: 'b' }, { chatId: 'u', text: 'hi' } as YuriChannelOutboundMessage),
+      );
+    await Promise.all([send(), send()]);
+    await send();
+    expect(urls.filter((url) => url.endsWith('/oauth2/accessToken'))).toHaveLength(1);
+    expect(urls.filter((url) => url.endsWith('/oToMessages/batchSend'))).toHaveLength(3);
+  });
+
+  it('enforces the 8 image and 50 MiB batch limits', () => {
+    const image = { bytes: new Uint8Array(1) };
+    expect(() => assertOutboundLimits(Array.from({ length: 8 }, () => image))).not.toThrow();
+    expect(() => assertOutboundLimits(Array.from({ length: 9 }, () => image))).toThrow(/8 images/);
+    expect(() => assertOutboundLimits([{ bytes: new Uint8Array(OUTBOUND_MAX_IMAGE_BYTES + 1) }])).toThrow(/50 MiB/);
+  });
+
+  it('executes only private chats in the WeCom and DingTalk adapters', async () => {
+    const handlers = new Map<string, (payload: any) => void>();
+    const wecom = createWecomAdapter(() => ({
+      on: (event, handler) => handlers.set(event, handler),
+      connect: () => queueMicrotask(() => handlers.get('authenticated')!(undefined)),
+      disconnect: () => {},
+      sendMessage: async () => ({ errcode: 0 }),
+      sendMediaMessage: async () => ({ errcode: 0 }),
+      uploadMedia: async () => ({ media_id: 'media' }),
+    }));
+    const received: string[] = [];
+    const record = async (inbound: YuriChannelInboundMessage) => void received.push(inbound.deliveryId);
+    const config = { clientID: 'a', clientSecret: 'b' };
+    const handle = await Effect.runPromise(wecom.connect(config, record));
+    const frame = (msgid: string, chattype: string) => ({
+      body: { msgid, chattype, msgtype: 'text', text: { content: 'x' }, from: { userid: 'u' } },
+    });
+    handlers.get('message')!(frame('group', 'group'));
+    handlers.get('message')!(frame('single', 'single'));
+    await Effect.runPromise(handle.disconnect());
+
+    let callback: (frame: any) => unknown = () => {};
+    const acknowledged: string[] = [];
+    const dingtalk = createDingtalkAdapter({
+      clientFactory: () => ({
+        registerCallbackListener: (_topic, handler) => (callback = handler),
+        socketCallBackResponse: (messageId) => acknowledged.push(messageId),
+        connect: async () => {},
+        disconnect: () => {},
+        connected: true,
+      }),
+    });
+    const second = await Effect.runPromise(dingtalk.connect(config, record));
+    for (const [id, conversationType] of [['dg', '2'], ['dp', '1']]) {
+      await callback({
+        headers: { messageId: id },
+        data: JSON.stringify({ msgId: id, conversationType, senderStaffId: 'u', text: { content: 'x' } }),
+      });
+    }
+    await Effect.runPromise(second.disconnect());
+    expect(received).toEqual(['single', 'dp']);
+    expect(acknowledged).toEqual(['dg', 'dp']);
+  });
+});
+
+describe('personal WeChat lease recovery', () => {
+  it('recovers stranded records when the lease is acquired after construction', async () => {
+    const db = await openSqliteDb(':memory:');
+    cleanups.push(async () => db.close());
+    let now = 1_000;
+    const assistants = { getAssistant: () => ({}), hasAssistant: () => true, onTurn: () => () => {} } as never;
+    const holder = createProcessLease(db, 'lease', 'other');
+    expect(holder.acquire(now)).toBe(true);
+    const service = makePersonalWeixinService({ db, assistants, api: fakeWeixin().api, clock: () => now });
+    db.exec(`
+      INSERT INTO binding(assistant_id,epoch,account_id,peer_id,token,base_url,language,generation,ordinal,updated_at)
+        VALUES ('a','e','bot','owner','token','https://example.test','en',0,0,0);
+      INSERT INTO inbox(id,epoch,text,state) VALUES ('in','e','x','admitted');
+      INSERT INTO outbox(id,epoch,text,state) VALUES ('out','e','y','sending');
+    `);
+    const states = () => [
+      db.prepare("SELECT state FROM inbox WHERE id='in'").get<{ state: string }>()!.state,
+      db.prepare("SELECT state FROM outbox WHERE id='out'").get<{ state: string }>()!.state,
+    ];
+    expect(service.status('a').error).toBe('channel_in_use');
+    expect(states()).toEqual(['admitted', 'sending']);
+
+    now += 24 * 60 * 60 * 1000;
+    service.status('a');
+    service.status('a');
+    expect(states()).toEqual(['done', 'unknown']);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE id='in:interrupted'").get()).toMatchObject({ count: 1 });
+    await service.close();
+  });
+});
+
+describe('personal WeChat dev-mode invariant', () => {
+  it('blocks scan, rebind and disconnect in devMode without opening a database', async () => {
+    const { call, createAssistant, weixin, services } = await boot({ devMode: true });
+    const id = await createAssistant();
+    const base = `/api/yuri/assistants/${id}/weixin`;
+    expect((await call('GET', base)).body.status).toBe('disabled');
+    for (const [method, url] of [
+      ['POST', base],
+      ['POST', `${base}/login`],
+      ['POST', `${base}/verify`],
+      ['POST', `${base}/retry`],
+      ['POST', `${base}/transfer`],
+      ['DELETE', base],
+    ]) {
+      const response = await call(method!, url!, method === 'DELETE' ? undefined : {});
+      expect([url, response.status, response.body.code]).toEqual([url, 403, 'channel_disabled']);
+    }
+    await services.weixin.poll();
+    await services.weixin.flush();
+    expect(weixin.calls).toEqual([]);
+    expect(fs.existsSync(path.join(dir, 'weixin'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'channels'))).toBe(false);
+  });
+
+  it('keeps an existing binding untouched across a devMode boot', async () => {
+    const production = await boot();
+    const id = await production.createAssistant();
+    const base = `/api/yuri/assistants/${id}/weixin`;
+    expect((await production.call('POST', `${base}/login`, { language: 'zh' })).status).toBe(200);
+    await vi.waitFor(async () => expect((await production.call('GET', base)).body.status).toBe('connected'));
+    await cleanups.pop()!();
+
+    const development = await boot({ devMode: true });
+    expect((await development.call('DELETE', base)).status).toBe(403);
+    await cleanups.pop()!();
+
+    const db = await openSqliteDb(path.join(dir, 'weixin', 'channel.sqlite'));
+    expect(db.prepare('SELECT assistant_id FROM binding').all()).toEqual([{ assistant_id: id }]);
+    db.close();
+  });
+
+  it('disconnects in production', async () => {
+    const { call, createAssistant } = await boot();
+    const id = await createAssistant();
+    const base = `/api/yuri/assistants/${id}/weixin`;
+    await call('POST', base, {});
+    await vi.waitFor(async () => expect((await call('GET', base)).body.status).toBe('connected'));
+    expect((await call('DELETE', base)).body.status).toBe('disconnected');
+  });
+});
+
+const task = {
+  name: 'Daily report',
+  schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+  execution: { prompt: 'private prompt', providerID: 'provider', modelID: 'model' },
+};
+
+describe('scheduled tasks', () => {
+  const automation: AutomationPortsData = {
+    listProjects: async () => [{ id: 'p1', paths: ['/work/p1'] }],
+    executor: { start: async ({ runId }) => ({ sessionId: `ses_${runId}`, status: 'success' }) },
+  };
+
+  it('supports CRUD, pause and resume over HTTP', async () => {
+    const { call } = await boot({ automation });
+    const created = await call('POST', '/api/projects/p1/scheduled-tasks', { task });
+    expect(created.status).toBe(201);
+    const id = created.body.task.id;
+    expect(created.body.task.state.nextRunAt).toBeGreaterThan(Date.now());
+    expect((await call('GET', '/api/yuri/scheduled-tasks')).body.tasks).toHaveLength(1);
+    expect((await call('PATCH', `/api/yuri/scheduled-tasks/${id}`, { name: 'Renamed' })).body.task.name).toBe('Renamed');
+    expect((await call('POST', `/api/yuri/scheduled-tasks/${id}/pause`)).body.task.state.nextRunAt).toBeNull();
+    expect((await call('POST', `/api/yuri/scheduled-tasks/${id}/resume`)).body.task.enabled).toBe(true);
+    expect((await call('DELETE', `/api/yuri/scheduled-tasks/${id}`)).body.deleted).toBe(true);
+    expect((await call('GET', `/api/yuri/scheduled-tasks/${id}`)).status).toBe(404);
+    expect((await call('POST', '/api/projects/missing/scheduled-tasks', { task })).status).toBe(404);
+  });
+
+  it('pages run history by keyset, exposing prompts only to pending results', async () => {
+    const { call } = await boot({ automation });
+    const id = (await call('POST', '/api/yuri/scheduled-tasks', { projectId: 'p1', task })).body.task.id;
+    for (let index = 0; index < 23; index += 1) {
+      expect((await call('POST', `/api/yuri/scheduled-tasks/${id}/run`)).status).toBe(200);
+    }
+    const first = await call('GET', '/api/yuri/scheduled-task-runs');
+    expect(first.body.runs).toHaveLength(20);
+    expect(JSON.stringify(first.body)).not.toContain('private prompt');
+    const second = await call('GET', `/api/yuri/scheduled-task-runs?before=${first.body.nextCursor}`);
+    expect(second.body).toMatchObject({ complete: true, nextCursor: null });
+    expect(new Set([...first.body.runs, ...second.body.runs].map((run: { id: string }) => run.id)).size).toBe(23);
+    const pending = await call('GET', '/api/yuri/scheduled-task-runs/pending');
+    expect(pending.body.runs).toHaveLength(20);
+    expect(pending.body.runs[0].prompt).toBe('private prompt');
+  });
+
+  it('hands a linked result to the assistant and clears result_pending', async () => {
+    const { call, createAssistant, services, replies } = await boot({ automation });
+    const assistantID = await createAssistant();
+    const id = (await call('POST', '/api/yuri/scheduled-tasks', { projectId: 'p1', task: { ...task, assistantID } }))
+      .body.task.id;
+    expect((await call('GET', `/api/yuri/assistants/${assistantID}/scheduled-tasks`)).body.tasks[0].taskID).toBe(id);
+    await call('POST', `/api/yuri/scheduled-tasks/${id}/run`);
+    await services.assistants.whenSettled(assistantID);
+    expect(replies).toHaveLength(1);
+    expect((await call('GET', '/api/yuri/scheduled-task-runs/pending')).body.runs).toEqual([]);
+  });
+
+  it('fires a due slot once in production and never in devMode', async () => {
+    const run = async (devMode: boolean) => {
+      let now = Date.UTC(2026, 0, 1, 8, 0);
+      const starts: string[] = [];
+      const config: GatewayConfigData = buildGatewayConfig({ dataDir: dir, devMode });
+      const db = await openSqliteDb(':memory:');
+      const service = makeScheduledTasksService({
+        config,
+        db,
+        bus: { publish: () => Effect.succeed({}) } as never,
+        clock: () => now,
+        ports: {
+          listProjects: async () => [{ id: 'p1', paths: ['/work/p1'] }],
+          executor: {
+            start: async ({ runId }) => {
+              starts.push(runId);
+              return { sessionId: 'ses' };
+            },
+          },
+        },
+      });
+      await service.upsert('p1', task);
+      now = Date.UTC(2026, 0, 1, 9, 0, 1);
+      await Promise.all([service.tick(), service.tick()]);
+      const before = service.listRuns().runs.map((item) => item.status);
+      await service.handleEvent({ type: 'turn.completed', sessionId: 'ses', properties: {} } as never);
+      const after = service.listRuns().runs.map((item) => item.status);
+      const tasks = service.list();
+      db.close();
+      return { starts: starts.length, before, after, tasks: tasks.length, enabled: service.schedulerEnabled };
+    };
+    expect(await run(false)).toEqual({ starts: 1, before: ['running'], after: ['success'], tasks: 1, enabled: true });
+    expect(await run(true)).toEqual({ starts: 0, before: [], after: [], tasks: 1, enabled: false });
+  });
+
+  it('does not fire a slot another process advanced first', async () => {
+    let now = Date.UTC(2026, 0, 1, 8, 0);
+    const starts: string[] = [];
+    const db = await openSqliteDb(':memory:');
+    cleanups.push(async () => db.close());
+    // Simulates a second process winning between this tick's read and its compare-and-set.
+    const contended = {
+      ...db,
+      prepare: (sql: string) => {
+        const statement = db.prepare(sql);
+        if (!sql.includes('next_run_at<=?')) return statement;
+        return {
+          ...statement,
+          all: (...params: unknown[]) => {
+            const rows = statement.all(...params);
+            db.exec('UPDATE scheduled_task SET next_run_at=next_run_at+86400000');
+            return rows;
+          },
+        };
+      },
+    } as typeof db;
+    const service = makeScheduledTasksService({
+      config: buildGatewayConfig({ dataDir: dir }),
+      db: contended,
+      bus: { publish: () => Effect.succeed({}) } as never,
+      clock: () => now,
+      ports: {
+        ...automation,
+        executor: {
+          start: async ({ runId }) => {
+            starts.push(runId);
+            return { sessionId: 'ses' };
+          },
+        },
+      },
+    });
+    await service.upsert('p1', task);
+    now = Date.UTC(2026, 0, 1, 9, 0, 1);
+    await service.tick();
+    expect(starts).toEqual([]);
+    expect(service.listRuns().runs).toEqual([]);
+  });
+
+  it('computes cron, weekly and one-off occurrences', () => {
+    const after = Date.UTC(2026, 0, 1, 0, 0); // Thursday
+    expect(computeNextRunAt({ kind: 'cron', cron: '30 2 * * *', timezone: 'UTC' }, after)).toBe(Date.UTC(2026, 0, 1, 2, 30));
+    expect(computeNextRunAt({ kind: 'weekly', times: ['10:00'], weekdays: [1], timezone: 'UTC' }, after)).toBe(
+      Date.UTC(2026, 0, 5, 10, 0),
+    );
+    expect(computeNextRunAt({ kind: 'once', date: '2026-02-03', time: '04:05', timezone: 'UTC' }, after)).toBe(
+      Date.UTC(2026, 1, 3, 4, 5),
+    );
+    expect(computeNextRunAt({ kind: 'once', date: '2025-02-03', time: '04:05', timezone: 'UTC' }, after)).toBeNull();
+  });
+
+  it('fails closed on the managed tool route without a valid token', async () => {
+    const { call } = await boot({ automation: { ...automation, managedToolToken: 'expected-token' } });
+    const url = '/api/internal/managed-opencode/scheduled-task';
+    expect((await call('POST', url, { operation: 'list' })).status).toBe(403);
+    expect((await call('POST', url, { operation: 'list' }, { 'x-yuri-scheduled-task-token': 'wrong' })).status).toBe(403);
+  });
+});
+
+describe('automatic policies', () => {
+  const bus = { publish: () => Effect.succeed({}) } as never;
+  const event = (type: string, properties: Record<string, unknown>) =>
+    ({ type, properties, directory: '/work' }) as unknown as CanonicalEvent;
+
+  it('auto-accepts by default and respects the nearest explicit session value', async () => {
+    const posts: string[] = [];
+    const policy = makePermissionAutoAccept({
+      config: buildGatewayConfig({ dataDir: dir }),
+      bus,
+      retryDelaysMs: [0],
+      ports: {
+        upstream: async (url, options) => {
+          if (options?.method === 'POST') posts.push(url);
+          return { ok: true, status: 200, body: { data: [] } };
+        },
+      },
+    });
+    await policy.handleEvent(event('session.created', { info: { id: 'child', parentID: 'root' } }));
+    await policy.handleEvent(event('permission.asked', { id: 'one', sessionID: 'child' }));
+    await policy.setSessionPolicy('root', false);
+    await policy.handleEvent(event('permission.asked', { id: 'two', sessionID: 'child' }));
+    expect(posts).toEqual(['/session/child/permission/one/reply']);
+    expect((await policy.snapshot()).sessions).toEqual({ root: false });
+  });
+
+  it('approves nothing when the stored policy cannot be read', async () => {
+    const config = buildGatewayConfig({ dataDir: dir });
+    fs.writeFileSync(config.settingsPath, '{broken');
+    const upstream = vi.fn(async () => ({ ok: true, status: 200, body: null }));
+    const policy = makePermissionAutoAccept({ config, bus, retryDelaysMs: [0], ports: { upstream } });
+    await policy.handleEvent(event('permission.asked', { id: 'one', sessionID: 's' }));
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  const form = {
+    id: 'q1',
+    sessionID: 's1',
+    metadata: { kind: 'question' },
+    fields: [{ key: 'choice', type: 'string' }],
+  };
+  const questionHarness = async () => {
+    const posts: unknown[] = [];
+    const upstream = async (_url: string, options?: { method?: string; body?: unknown }): Promise<UpstreamResult> => {
+      if (options?.method === 'POST') posts.push(options.body);
+      return { ok: true, status: 200, body: { data: form } };
+    };
+    const question = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dir }),
+      bus,
+      ports: { upstream },
+    });
+    cleanups.push(async () => question.dispose());
+    await question.load();
+    return { question, posts };
+  };
+
+  it('replies automatically after 30 seconds', async () => {
+    const { question, posts } = await questionHarness();
+    vi.useFakeTimers();
+    try {
+      await question.handleEvent(event('form.created', { form }));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(posts).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(posts).toEqual([{ answer: { choice: QUESTION_AUTO_DELEGATE_ANSWER } }]);
+      expect(question.snapshot().requests[0]!.state).toBe('settled');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets only one submission claim a question', async () => {
+    const { question, posts } = await questionHarness();
+    await question.handleEvent(event('form.created', { form }));
+    const submit = () => question.submit({ requestID: 'q1', kind: 'reply', authority: 'manual', answers: [['yes']] });
+    const [first, second] = await Promise.all([submit(), submit()]);
+    expect(first.status).toBe(200);
+    expect(second).toMatchObject({ status: 409, body: { code: 'question_submission_claimed' } });
+    expect(posts).toEqual([{ answer: { choice: 'yes' } }]);
+  });
+
+  it('recovers an untracked question from the pending list before a manual reply', async () => {
+    const posts: string[] = [];
+    const question = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dir }),
+      bus,
+      ports: {
+        upstream: async (url, options) => {
+          if (options?.method === 'POST') posts.push(url);
+          return { ok: true, status: 200, body: { data: url === '/form' ? [form] : form } };
+        },
+      },
+    });
+    cleanups.push(async () => question.dispose());
+    const reply = (requestID: string) =>
+      question.submit({ requestID, kind: 'reply', authority: 'manual', answers: [['yes']] });
+    expect((await reply('unknown')).status).toBe(404);
+    expect((await reply('q1')).status).toBe(200);
+    expect(posts).toEqual(['/session/s1/form/q1/reply']);
+  });
+
+  it('serves both policies over HTTP', async () => {
+    const { call } = await boot();
+    expect((await call('PUT', '/api/permission-auto-accept/sessions/s1', { enabled: false })).body.sessions).toEqual({
+      s1: false,
+    });
+    expect((await call('GET', '/api/question-auto-delegate')).body).toMatchObject({ enabled: true, delayMs: 30_000 });
+    expect((await call('PUT', '/api/question-auto-delegate', { enabled: false })).body.enabled).toBe(false);
+    expect((await call('GET', '/api/question-auto-delegate/requests')).body.requests).toEqual([]);
+    expect((await call('POST', '/api/question/q1/reply', {})).status).toBe(400);
+  });
+});

@@ -4,9 +4,11 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { installPinnedOpenCode2Cli } from '../../server/lib/opencode/ensure-cli.js';
-import { createOpenCodeUpdateDiscovery } from '../../server/lib/opencode/update-discovery.js';
-import { isOpenCode2VersionAtLeast } from '../../server/lib/opencode/opencode2-pin.js';
+import {
+  installPinnedOpenCode2Cli,
+  createOpenCodeUpdateDiscovery,
+  isOpenCode2VersionAtLeast,
+} from '../../dist-gateway/cli-support.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '../..');

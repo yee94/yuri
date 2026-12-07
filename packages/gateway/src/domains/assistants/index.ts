@@ -1,0 +1,372 @@
+import { Effect, Layer } from 'effect';
+import type { GatewayRouter, RouteContext } from '../../core/router.ts';
+import { AutoPoliciesService, AutoPoliciesServiceLive, type AutoPoliciesShape } from '../automation/auto-policies.ts';
+import {
+  MANAGED_SCHEDULED_TASK_PATH,
+  MANAGED_SCHEDULED_TASK_TOKEN_HEADER,
+  ScheduledTasksService,
+  ScheduledTasksServiceLive,
+  type RunQuery,
+  type ScheduledTasksServiceShape,
+} from '../automation/scheduled-tasks.ts';
+import {
+  AssistantChannelsService,
+  AssistantChannelsServiceLive,
+  OUTBOUND_MAX_IMAGES,
+  type AssistantChannelsServiceShape,
+} from './channels.ts';
+import { AssistantsService, AssistantsServiceLive, ATTACHMENT_MAX_BYTES, type AssistantsServiceShape } from './service.ts';
+import { httpError, invalid, isPlainObject, json, readBytes, readObject, requireText, route } from './support.ts';
+import { PersonalWeixinService, PersonalWeixinServiceLive, type PersonalWeixinServiceShape } from './weixin.ts';
+
+export * from './service.ts';
+export * from './channels.ts';
+export * from './channel-adapters.ts';
+export * from './weixin.ts';
+export * from './weixin-api.ts';
+export * from './execution-target.ts';
+export * from './progressive-tools.ts';
+export * from './ports.ts';
+export * from '../automation/ports.ts';
+export * from '../automation/scheduled-tasks.ts';
+export * from '../automation/auto-policies.ts';
+
+/** Base64 expands the 50 MiB image batch by a third; the remainder covers text and JSON. */
+const SEND_BODY_MAX_BYTES = 72 * 1024 * 1024;
+
+/** Requires GatewayConfig, SqliteManager and CanonicalEventBus from the host. */
+export const AssistantsAndAutomationLive = Layer.mergeAll(
+  AssistantChannelsServiceLive,
+  PersonalWeixinServiceLive,
+  ScheduledTasksServiceLive,
+  AutoPoliciesServiceLive,
+).pipe(Layer.provideMerge(AssistantsServiceLive));
+
+export interface AssistantsAndAutomationServices {
+  readonly assistants: AssistantsServiceShape;
+  readonly channels: AssistantChannelsServiceShape;
+  readonly weixin: PersonalWeixinServiceShape;
+  readonly scheduledTasks: ScheduledTasksServiceShape;
+  readonly policies: AutoPoliciesShape;
+}
+
+export const assistantsAndAutomationServices = Effect.gen(function* () {
+  return {
+    assistants: yield* AssistantsService,
+    channels: yield* AssistantChannelsService,
+    weixin: yield* PersonalWeixinService,
+    scheduledTasks: yield* ScheduledTasksService,
+    policies: yield* AutoPoliciesService,
+  } satisfies AssistantsAndAutomationServices;
+});
+
+/** Channel and WeChat responses describe credentials and QR codes, so they are never cached. */
+const privateJson = (body: unknown, status = 200) => json(body, status, { 'Cache-Control': 'no-store' });
+
+const outboundImages = (value: unknown) => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw invalid('images must be an array', 'images');
+  if (value.length > OUTBOUND_MAX_IMAGES) {
+    throw httpError(413, 'too_many_images', `At most ${OUTBOUND_MAX_IMAGES} images per batch`);
+  }
+  return value.map((image) => {
+    if (!isPlainObject(image) || typeof image.data !== 'string' || !String(image.mimeType).startsWith('image/')) {
+      throw invalid('Each image requires an image mimeType and base64 data', 'images');
+    }
+    return {
+      name: typeof image.name === 'string' ? image.name.slice(0, 200) : 'image',
+      mimeType: String(image.mimeType),
+      bytes: new Uint8Array(Buffer.from(image.data, 'base64')),
+    };
+  });
+};
+
+const questionDirectory = (ctx: RouteContext, body: Record<string, unknown>) => {
+  const explicit = ctx.query.get('directory') || (typeof body.directory === 'string' ? body.directory : '');
+  if (explicit) return explicit;
+  const header = ctx.headers.get('x-opencode-directory') ?? '';
+  if (ctx.headers.get('x-opencode-directory-encoding') !== 'uri') return header;
+  try {
+    return decodeURIComponent(header);
+  } catch {
+    return header;
+  }
+};
+
+export function registerAssistantsAndAutomationRoutes(
+  router: GatewayRouter,
+  services: AssistantsAndAutomationServices,
+): GatewayRouter {
+  registerAssistantRoutes(router, services);
+  registerChannelRoutes(router, services);
+  registerScheduledTaskRoutes(router, services.scheduledTasks);
+  registerPolicyRoutes(router, services.policies);
+  return router;
+}
+
+function registerAssistantRoutes(
+  router: GatewayRouter,
+  { assistants, channels, weixin }: AssistantsAndAutomationServices,
+) {
+  const base = '/api/yuri/assistants';
+  const one = `${base}/:assistantID`;
+  const id = (ctx: RouteContext) => ctx.params.assistantID!;
+  const body = (ctx: RouteContext) => readObject(ctx.request);
+
+  const gone = route(() => json({ error: 'Assistant topics were removed', code: 'topics_removed' }, 410));
+  for (const path of [`${base}/topics`, `${base}/topics/*`, `${one}/topics`, `${one}/topics/*`]) router.all(path, gone);
+
+  const snapshot = route(async () => {
+    await assistants.ensureDefaultAssistant();
+    return json(assistants.snapshot());
+  });
+  router.get(base, snapshot);
+  router.get(`${base}/snapshot`, snapshot);
+  router.get(`${base}/capability`, route(() => json(assistants.capability())));
+  router.post(base, route(async (ctx) => json(assistants.createAssistant(await body(ctx)), 201)));
+  router.put(`${base}/settings`, route(async (ctx) => json(assistants.setSettings(await body(ctx)))));
+  router.get(
+    `${base}/share-operations/:operationID`,
+    route((ctx) => json(assistants.shareOperation(ctx.params.operationID!))),
+  );
+
+  router.patch(one, route(async (ctx) => json(assistants.updateAssistant(id(ctx), await body(ctx)))));
+  router.delete(
+    one,
+    route(async (ctx) => {
+      const input = await body(ctx);
+      const expected = input.expectedRevision ?? Number(ctx.query.get('expectedRevision') ?? Number.NaN);
+      const result = assistants.removeAssistant(id(ctx), expected);
+      await Promise.all([channels.forget(id(ctx)), weixin.forget(id(ctx))]);
+      return json(result);
+    }),
+  );
+
+  router.post(`${one}/session/ensure`, route(async (ctx) => json(await assistants.ensure(id(ctx)))));
+  router.post(`${one}/session/new`, route(async (ctx) => json(await assistants.createNew(id(ctx)))));
+  router.post(`${one}/session/compact`, route(async (ctx) => json(await assistants.compact(id(ctx), await body(ctx)))));
+  router.post(`${one}/session/abort`, route(async (ctx) => json(await assistants.abort(id(ctx), await body(ctx)))));
+
+  router.get(
+    `${one}/messages`,
+    route(async (ctx) => json(await assistants.historicalMessages(id(ctx), Object.fromEntries(ctx.query)))),
+  );
+  router.post(`${one}/messages`, route(async (ctx) => json(await assistants.send(id(ctx), await body(ctx)), 202)));
+
+  router.get(
+    `${one}/contact/messages`,
+    route((ctx) =>
+      json(assistants.contactMessages(id(ctx), { cursor: ctx.query.get('cursor'), limit: ctx.query.get('limit') })),
+    ),
+  );
+  router.post(`${one}/contact/reset`, route((ctx) => json(assistants.resetContact(id(ctx)))));
+  router.post(`${one}/contact/read`, route(async (ctx) => json(assistants.markContactRead(id(ctx), await body(ctx)))));
+  router.post(
+    `${one}/contact/cards`,
+    route(async (ctx) => json(await assistants.appendContactCard(id(ctx), await body(ctx)), 201)),
+  );
+  router.post(
+    `${one}/contact/dm`,
+    route(async (ctx) => json(await assistants.deliverPeerMessage(id(ctx), await body(ctx)), 202)),
+  );
+  router.post(`${one}/share`, route(async (ctx) => json(await assistants.share(id(ctx), await body(ctx)))));
+
+  const upload = (param: string) =>
+    route(async (ctx) => {
+      const filename = ctx.headers.get('x-attachment-filename');
+      let decoded = filename;
+      try {
+        decoded = filename === null ? null : decodeURIComponent(filename);
+      } catch {
+        // Keep the literal header value when it is not URI encoded.
+      }
+      return json(
+        await assistants.putAttachment(id(ctx), ctx.params[param]!, {
+          bytes: await readBytes(ctx.request, ATTACHMENT_MAX_BYTES),
+          mime: ctx.headers.get('content-type') || 'application/octet-stream',
+          filename: decoded,
+          sha256: ctx.headers.get('x-content-sha256'),
+          generation: ctx.query.get('generation'),
+        }),
+      );
+    });
+  router.put(`${one}/contact/attachments/uploads/:uploadID`, upload('uploadID'));
+  router.put(`${one}/contact/attachments/:attachmentID`, upload('attachmentID'));
+  router.get(
+    `${one}/contact/attachments/:attachmentID`,
+    route(async (ctx) => {
+      const file = await assistants.getAttachment(id(ctx), ctx.params.attachmentID!);
+      return new Response(new Uint8Array(file.bytes), {
+        headers: {
+          'Content-Type': file.mime,
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename ?? 'attachment')}`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    }),
+  );
+
+  router.get(`${one}/scheduled-tasks`, route((ctx) => json({ tasks: assistants.listScheduledTaskLinks(id(ctx)) })));
+}
+
+function registerChannelRoutes(router: GatewayRouter, { channels, weixin }: AssistantsAndAutomationServices) {
+  const one = '/api/yuri/assistants/:assistantID';
+  const channel = `${one}/channels/:provider`;
+  const id = (ctx: RouteContext) => ctx.params.assistantID!;
+  const provider = (ctx: RouteContext) => ctx.params.provider!;
+  const body = (ctx: RouteContext) => readObject(ctx.request);
+
+  const status = route((ctx) => privateJson(channels.status(id(ctx), provider(ctx))));
+  router.get(channel, status);
+  router.get(`${channel}/status`, status);
+  router.put(channel, route(async (ctx) => privateJson(await channels.save(id(ctx), provider(ctx), await body(ctx)))));
+  router.delete(channel, route(async (ctx) => privateJson(await channels.remove(id(ctx), provider(ctx)))));
+  router.post(`${channel}/connect`, route(async (ctx) => privateJson(await channels.connect(id(ctx), provider(ctx)))));
+  router.post(
+    `${channel}/disconnect`,
+    route(async (ctx) => privateJson(await channels.disconnect(id(ctx), provider(ctx)))),
+  );
+  router.post(`${channel}/test`, route(async (ctx) => privateJson(await channels.test(id(ctx), provider(ctx)))));
+  router.post(
+    `${channel}/transfer`,
+    route(async (ctx) => privateJson(await channels.transfer(id(ctx), provider(ctx), await body(ctx)))),
+  );
+  router.post(
+    `${channel}/discover`,
+    route(async (ctx) =>
+      privateJson(await channels.discover(id(ctx), provider(ctx), await body(ctx), ctx.request.signal)),
+    ),
+  );
+  router.post(
+    `${channel}/send`,
+    route(async (ctx) => {
+      const input = await readObject(ctx.request, SEND_BODY_MAX_BYTES);
+      return privateJson(
+        await channels.send(id(ctx), provider(ctx), {
+          deliveryId: requireText(input.deliveryId, 'deliveryId'),
+          text: typeof input.text === 'string' ? input.text : undefined,
+          chatId: typeof input.chatId === 'string' ? input.chatId : undefined,
+          images: outboundImages(input.images),
+        }),
+      );
+    }),
+  );
+
+  const wx = `${one}/weixin`;
+  const login = route(async (ctx) => privateJson(await weixin.startLogin(id(ctx), (await body(ctx)).language)));
+  router.get(wx, route((ctx) => privateJson(weixin.status(id(ctx)))));
+  router.post(wx, login);
+  router.delete(wx, route(async (ctx) => privateJson(await weixin.disconnect(id(ctx)))));
+  router.post(`${wx}/login`, login);
+  router.post(`${wx}/verify`, route(async (ctx) => privateJson(weixin.verify(id(ctx), (await body(ctx)).code))));
+  router.post(`${wx}/retry`, route((ctx) => privateJson(weixin.retry(id(ctx)))));
+  router.post(`${wx}/transfer`, route(async (ctx) => privateJson(await weixin.transfer(id(ctx), await body(ctx)))));
+}
+
+function registerScheduledTaskRoutes(router: GatewayRouter, tasks: ScheduledTasksServiceShape) {
+  const base = '/api/yuri/scheduled-tasks';
+  const one = `${base}/:taskId`;
+  const taskId = (ctx: RouteContext) => ctx.params.taskId!;
+  const projectId = (ctx: RouteContext) => ctx.query.get('projectId');
+  const body = (ctx: RouteContext) => readObject(ctx.request, 1024 * 1024);
+  const runQuery = (ctx: RouteContext): RunQuery => ({
+    before: ctx.query.get('before'),
+    limit: ctx.query.get('limit'),
+    projectId: ctx.query.get('projectId'),
+    taskId: ctx.query.get('taskId'),
+  });
+  /** The body is either the task itself or `{ projectId, task }`. */
+  const taskInput = (input: Record<string, unknown>) => {
+    if (isPlainObject(input.task)) return input.task;
+    const { projectId: _projectId, ...task } = input;
+    return task;
+  };
+
+  router.get(base, route(() => json({ tasks: tasks.list(), failedProjectIds: [] })));
+  router.post(
+    base,
+    route(async (ctx) => {
+      const input = await body(ctx);
+      const result = await tasks.upsert(requireText(input.projectId, 'projectId'), taskInput(input));
+      return json(result, result.created ? 201 : 200);
+    }),
+  );
+  router.get(`${base}/status`, route(() => json(tasks.status())));
+  router.get(one, route((ctx) => json(tasks.get(taskId(ctx), projectId(ctx)))));
+  router.patch(
+    one,
+    route(async (ctx) => {
+      const input = await body(ctx);
+      const project = projectId(ctx) ?? (typeof input.projectId === 'string' ? input.projectId : null);
+      return json(await tasks.patch(taskId(ctx), taskInput(input), project));
+    }),
+  );
+  router.delete(one, route(async (ctx) => json(await tasks.remove(taskId(ctx), projectId(ctx)))));
+  router.post(`${one}/run`, route(async (ctx) => json(await tasks.runNow(taskId(ctx), projectId(ctx)))));
+  router.post(`${one}/pause`, route(async (ctx) => json(await tasks.setEnabled(taskId(ctx), false, projectId(ctx)))));
+  router.post(`${one}/resume`, route(async (ctx) => json(await tasks.setEnabled(taskId(ctx), true, projectId(ctx)))));
+
+  router.get('/api/yuri/scheduled-task-runs', route((ctx) => json(tasks.listRuns(runQuery(ctx)))));
+  router.get('/api/yuri/scheduled-task-runs/pending', route((ctx) => json(tasks.listPendingResults(runQuery(ctx)))));
+
+  const project = '/api/projects/:projectId/scheduled-tasks';
+  router.get(project, route(async (ctx) => json({ tasks: await tasks.listForProject(ctx.params.projectId!) })));
+  router.post(
+    project,
+    route(async (ctx) => {
+      const result = await tasks.upsert(ctx.params.projectId!, taskInput(await body(ctx)));
+      return json(result, result.created ? 201 : 200);
+    }),
+  );
+
+  router.post(
+    MANAGED_SCHEDULED_TASK_PATH,
+    route(async (ctx) => {
+      const result = await tasks.managedTool(
+        ctx.headers.get(MANAGED_SCHEDULED_TASK_TOKEN_HEADER),
+        await readObject(ctx.request, 64 * 1024),
+      );
+      return json(result.body, result.status);
+    }),
+  );
+}
+
+function registerPolicyRoutes(router: GatewayRouter, { permission, question }: AutoPoliciesShape) {
+  const body = (ctx: RouteContext) => readObject(ctx.request, 1024 * 1024);
+
+  router.get('/api/permission-auto-accept', route(async () => json(await permission.snapshot())));
+  router.put(
+    '/api/permission-auto-accept/sessions/:id',
+    route(async (ctx) => {
+      const input = await body(ctx);
+      const directory = typeof input.directory === 'string' ? input.directory : undefined;
+      return json(await permission.setSessionPolicy(ctx.params.id!, input.enabled, directory));
+    }),
+  );
+
+  router.get('/api/question-auto-delegate', route(() => json(question.snapshot())));
+  router.put(
+    '/api/question-auto-delegate',
+    route(async (ctx) => json(await question.setEnabled((await body(ctx)).enabled))),
+  );
+  router.get('/api/question-auto-delegate/requests', route(() => json({ requests: question.snapshot().requests })));
+
+  for (const kind of ['reply', 'reject'] as const) {
+    router.post(
+      `/api/question/:requestID/${kind}`,
+      route(async (ctx) => {
+        const input = await body(ctx);
+        const result = await question.submit({
+          requestID: ctx.params.requestID!,
+          sessionID: typeof input.sessionID === 'string' ? input.sessionID : undefined,
+          directory: questionDirectory(ctx, input) || undefined,
+          kind,
+          authority: 'manual',
+          answers: input.answers,
+        });
+        return json(result.body, result.status);
+      }),
+    );
+  }
+}

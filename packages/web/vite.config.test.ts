@@ -25,12 +25,12 @@ describe('web development compilation budget', () => {
   it('keeps the existing import-free notification wire contract while still excluding server implementations', () => {
     const config = createConfig({ command: 'serve', mode: 'development' });
     const plugin = config.plugins?.find(p => p && !Array.isArray(p) && typeof p === 'object' && 'name' in p && p.name === 'omit-non-client-sources') as { resolveId: { handler: (id: string) => string | undefined }; load: { handler: (id: string) => string | undefined } };
-    for (const id of ['server/lib/notifications/admission-event.js', '/workspace/packages/web/server/lib/notifications/admission-event.js']) {
+    for (const id of ['shared/notification-admission-event.js', '/workspace/packages/web/shared/notification-admission-event.js']) {
       expect(plugin.resolveId.handler(id)).toBeUndefined();
       expect(plugin.load.handler(id)).toBeUndefined();
     }
-    expect(plugin.resolveId.handler('/workspace/packages/web/server/index.js')).toBe('\0virtual:non-client-source');
-    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'server/lib/notifications/admission-event.js'), 'utf8');
+    expect(plugin.resolveId.handler('/workspace/packages/web/dist-gateway/index.mjs')).toBe('\0virtual:non-client-source');
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'shared/notification-admission-event.js'), 'utf8');
     expect(source).not.toMatch(/\b(?:import|require)\s*(?:\(|['"{*])/);
     expect(source).toContain('export function notificationAdmission');
   });

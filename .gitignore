@@ -12,6 +12,8 @@ pnpm-debug.log*
 node_modules
 dist
 dist-ssr
+packages/web/dist-gateway/
+packages/gateway-native/npm/
 release
 
 # changelog-card tool: cached webfonts + generated cards

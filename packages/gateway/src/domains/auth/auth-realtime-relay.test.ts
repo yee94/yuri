@@ -1,0 +1,792 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
+import { Effect, Layer, ManagedRuntime } from 'effect';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GatewayConfig, GatewayConfigLive, type GatewayConfigData } from '../../core/config.ts';
+import { CanonicalEventBus, CanonicalEventBusLive, type PublishEventInput } from '../../core/event-bus.ts';
+import { NativeEngine, NativeEngineLive } from '../../core/native-engine.ts';
+import { GatewayRouter } from '../../core/router.ts';
+import { SqliteManagerLive } from '../../core/sqlite.ts';
+import {
+  NotificationsService,
+  NotificationsServiceLive,
+  registerNotificationRoutes,
+  type NotificationsOptions,
+} from '../notifications/service.ts';
+import { createNativeNotificationStream } from '../notifications/native-stream.ts';
+import { RealtimeService, RealtimeServiceLive, registerRealtimeRoutes, resolveRealtimeProxyTarget } from '../realtime/service.ts';
+import { encodeFrameBatch } from '../relay/batch.ts';
+import { createFrameDecryptor, createFrameEncryptor, createHostHandshake } from '../relay/e2ee.ts';
+import { RelayHostService, RelayHostServiceLive, isRelayHostRuntime, registerRelayRoutes } from '../relay/service.ts';
+import { createTunnelHost, isTunnelHttpPathAllowed, isTunnelWsPathAllowed, TunnelFrameType } from '../relay/tunnel-host.ts';
+import type { DialUpstreamSocket, UpstreamSocketEvents } from '../realtime/upstream-ws.ts';
+import {
+  AuthSecurityService,
+  AuthSecurityServiceLive,
+  assertSafeBindHost,
+  createAuthMiddleware,
+  hashPassword,
+  isRequestOriginAllowed,
+  isSafePublicHttpsUrl,
+  registerAuthRoutes,
+  sanitizeForwardHeaders,
+  verifyPasswordHash,
+  type AuthSecurityOptions,
+} from './service.ts';
+
+const ORIGIN = 'http://127.0.0.1:3456';
+const cleanups: Array<() => unknown> = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const tempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-gw-'));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+interface HarnessOptions {
+  config?: Partial<GatewayConfigData>;
+  auth?: AuthSecurityOptions;
+  notifications?: Omit<NotificationsOptions, 'auth'>;
+  proxy?: { apiBaseUrl: string; requestHeaders: Record<string, string> };
+  fetch?: typeof fetch;
+  dial?: DialUpstreamSocket;
+}
+
+async function harness(options: HarnessOptions = {}) {
+  const dataDir = options.config?.dataDir ?? tempDir();
+  const base = Layer.mergeAll(
+    GatewayConfigLive({ runtime: 'test', devMode: false, uiPassword: null, host: '127.0.0.1', ...options.config, dataDir }),
+    SqliteManagerLive,
+  );
+  const layer = Layer.mergeAll(
+    RealtimeServiceLive,
+    NotificationsServiceLive(options.notifications),
+    RelayHostServiceLive({ dial: options.dial }),
+  ).pipe(
+    Layer.provideMerge(Layer.mergeAll(AuthSecurityServiceLive(options.auth), CanonicalEventBusLive, NativeEngineLive)),
+    Layer.provideMerge(base),
+  );
+  const runtime = ManagedRuntime.make(layer);
+  const services = await runtime.runPromise(
+    Effect.gen(function* () {
+      return {
+        config: yield* GatewayConfig,
+        bus: yield* CanonicalEventBus,
+        engine: yield* NativeEngine,
+        auth: yield* AuthSecurityService,
+        realtime: yield* RealtimeService,
+        notifications: yield* NotificationsService,
+        relay: yield* RelayHostService,
+      };
+    }),
+  );
+  cleanups.push(() => runtime.dispose());
+
+  const router = new GatewayRouter();
+  router.use(createAuthMiddleware(services.auth));
+  registerAuthRoutes(router, services.auth);
+  registerRealtimeRoutes(router, services.realtime, {
+    auth: services.auth,
+    getRuntimeConfig: () => options.proxy,
+    fetch: options.fetch,
+  });
+  registerNotificationRoutes(router, services.notifications);
+  registerRelayRoutes(router, services.relay, services.auth);
+
+  const call = (url: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
+    Effect.runPromise(
+      router.handle(
+        new Request(`${ORIGIN}${url}`, {
+          method: init.method ?? 'GET',
+          headers: { ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers },
+          body: init.body ? JSON.stringify(init.body) : undefined,
+        }),
+      ),
+    );
+  const publish = (input: PublishEventInput) => Effect.runPromise(services.bus.publish(input));
+  return { ...services, router, call, publish, dataDir, dispose: () => runtime.dispose() };
+}
+
+function sseReader(response: Response) {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  cleanups.push(() => reader.cancel().catch(() => {}));
+  return async (): Promise<any> => {
+    for (;;) {
+      const end = buffer.indexOf('\n\n');
+      if (end >= 0) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split('\n').find((line) => line.startsWith('data: '));
+        if (data) return JSON.parse(data.slice(6));
+        continue;
+      }
+      const { done, value } = await reader.read();
+      if (done) return null;
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+}
+
+const upgrade = (url: string, headers: Record<string, string> = {}) =>
+  new Request(`${ORIGIN}${url}`, { headers: { upgrade: 'websocket', origin: ORIGIN, ...headers } });
+
+describe('ui auth', () => {
+  it('signs in with a password and gates /api with a HttpOnly SameSite cookie', async () => {
+    const h = await harness({ config: { uiPassword: 'correct horse' } });
+    expect((await h.call('/api/sessions/status')).status).toBe(401);
+    expect((await h.call('/health')).status).toBe(200);
+    expect((await h.call('/api/plugin/gui?id=x')).headers.get('cache-control')).toBe('private, no-store');
+    expect((await h.call('/auth/session', { method: 'POST', body: { password: 'nope' } })).status).toBe(401);
+
+    const login = await h.call('/auth/session', { method: 'POST', body: { password: 'correct horse' } });
+    expect(login.status).toBe(200);
+    const setCookie = login.headers.get('set-cookie')!;
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+    const cookie = setCookie.split(';')[0]!;
+    expect((await h.call('/api/sessions/status', { headers: { cookie } })).status).toBe(200);
+
+    expect((await h.call('/api/auth/reset', { method: 'POST', headers: { cookie } })).status).toBe(200);
+    expect((await h.call('/api/sessions/status', { headers: { cookie } })).status).toBe(401);
+  });
+
+  it('does not parse a non-JSON login body', async () => {
+    const h = await harness({ config: { uiPassword: 'pw' } });
+    const response = await h.call('/auth/session', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: { password: 'pw' },
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it('hashes passwords with a salted scrypt record', () => {
+    const [first, second] = [hashPassword('pw'), hashPassword('pw')];
+    expect(first).toMatch(/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
+    expect(first).not.toBe(second);
+    expect(verifyPasswordHash('pw', first)).toBe(true);
+    expect(verifyPasswordHash('pW', first)).toBe(false);
+    for (const bad of ['', 'scrypt$00$00', 'sha256$00$00']) expect(verifyPasswordHash('pw', bad)).toBe(false);
+  });
+
+  it('does not let a spoofed X-Forwarded-For bypass the login limit unless the proxy is trusted', async () => {
+    const attempt = async (h: Awaited<ReturnType<typeof harness>>, forwarded: string) =>
+      (await h.call('/auth/session', {
+        method: 'POST',
+        body: { password: 'nope' },
+        headers: { 'x-forwarded-for': forwarded },
+      })).status;
+
+    const direct = await harness({ config: { uiPassword: 'pw' } });
+    const statuses = [];
+    for (let i = 0; i < 4; i += 1) statuses.push(await attempt(direct, `10.0.0.${i}`));
+    expect(statuses).toEqual([401, 401, 401, 429]);
+
+    const proxied = await harness({ config: { uiPassword: 'pw' }, auth: { trustProxy: true } });
+    for (let i = 0; i < 4; i += 1) expect(await attempt(proxied, `10.0.0.${i}`)).toBe(401);
+    const appended = [];
+    for (let i = 0; i < 11; i += 1) appended.push(await attempt(proxied, `spoof-${i}, 192.0.2.1`));
+    expect(appended.at(-1)).toBe(429);
+  });
+
+  it('limits URL tokens to allowlisted upgrades, event streams and preview paths, once', async () => {
+    const h = await harness({ config: { uiPassword: 'pw' } });
+    const issue = () => h.auth.issueUrlToken('session').token;
+
+    for (const url of ['/api/sessions/status', '/api/session', '/api/fs/raw', '/api/eventful']) {
+      expect(await h.auth.authenticate(new Request(`${ORIGIN}${url}?yuri_url_token=${issue()}`))).toBeNull();
+    }
+    for (const url of ['/api/event', '/api/global/event', '/api/yuri/events', '/api/terminal/t1/stream']) {
+      expect(await h.auth.authenticate(new Request(`${ORIGIN}${url}?yuri_url_token=${issue()}`)))
+        .toMatchObject({ method: 'url-token' });
+      for (const method of ['POST', 'DELETE']) {
+        expect(await h.auth.authenticate(new Request(`${ORIGIN}${url}?yuri_url_token=${issue()}`, { method }))).toBeNull();
+      }
+    }
+    expect(await h.auth.authenticate(upgrade(`/api/unknown/ws?yuri_url_token=${issue()}`))).toBeNull();
+    expect(await h.auth.authenticate(new Request(`${ORIGIN}/api/preview/proxy/abc/?yuri_url_token=${issue()}`)))
+      .toMatchObject({ method: 'url-token' });
+
+    const url = `/api/global/event/ws?yuri_url_token=${issue()}`;
+    expect(await h.auth.authorizeUpgrade(upgrade(url, { origin: 'https://evil.example' }))).toMatchObject({ status: 403 });
+    expect(await h.auth.authorizeUpgrade(upgrade(url))).toMatchObject({ ok: true });
+    expect(await h.auth.authorizeUpgrade(upgrade(url))).toMatchObject({ status: 401 });
+  });
+});
+
+describe('client auth and pairing', () => {
+  it('redeems a pairing once, stores only hashes, tracks use and revokes', async () => {
+    const h = await harness({ config: { uiPassword: 'pw' } });
+    const { pairing } = await h.auth.pairing.create({ usesRelay: true, relayUrl: 'wss://relay.example/ws' });
+    expect(pairing.id).toMatch(/^pair_/);
+    expect(Buffer.from(pairing.secret, 'base64url')).toHaveLength(32);
+    expect(Date.parse(pairing.expiresAt) - Date.parse(pairing.createdAt)).toBeGreaterThan(9.9 * 60_000);
+
+    const redeem = () =>
+      h.call('/api/client-auth/pairing/redeem', { method: 'POST', body: { pairingId: pairing.id, secret: pairing.secret } });
+    const first = await redeem();
+    expect(first.status).toBe(200);
+    const { clientToken, client } = (await first.json()) as { clientToken: string; client: { id: string } };
+    expect((await redeem()).status).toBe(400);
+
+    const stored = fs.readFileSync(path.join(h.dataDir, 'remote-clients.json'), 'utf8');
+    expect(stored).not.toContain(clientToken);
+    const headers = { authorization: `Bearer ${clientToken}` };
+    expect((await h.call('/api/sessions/status', { headers })).status).toBe(200);
+    expect((await h.auth.clients.get(client.id))!.lastUsedAt).not.toBeNull();
+    expect(await h.auth.authorizeRelayRequest(new Request(`${ORIGIN}/api/x`, { headers }))).toBe(true);
+
+    await h.auth.clients.revoke(client.id);
+    expect((await h.call('/api/sessions/status', { headers })).status).toBe(401);
+    expect(await h.auth.authorizeRelayRequest(new Request(`${ORIGIN}/api/x`, { headers }))).toBe(false);
+  });
+
+  it('rejects an expired pairing and a direct pairing redeemed over relay', async () => {
+    const expired = await harness({ auth: { pairingTtlMs: -1 } });
+    const old = await expired.auth.pairing.create();
+    await expect(expired.auth.pairing.redeem({ pairingId: old.pairing.id, secret: old.pairing.secret })).rejects.toThrow();
+
+    const h = await harness();
+    const direct = await h.auth.pairing.create();
+    await expect(
+      h.auth.pairing.redeem({ pairingId: direct.pairing.id, secret: direct.pairing.secret, viaRelay: true }),
+    ).rejects.toThrow();
+  });
+
+  it('dedupes by dedupeKey + usesRelay + relayUrl and refuses non-pairing relay access', async () => {
+    const h = await harness();
+    const direct = await h.auth.clients.createClient({ dedupeKey: 'phone' });
+    await h.auth.clients.createClient({ dedupeKey: 'phone', usesRelay: true, relayUrl: 'wss://a.example/ws' });
+    await h.auth.clients.createClient({ dedupeKey: 'phone', usesRelay: true, relayUrl: 'wss://b.example/ws' });
+    expect(await h.auth.clients.list()).toHaveLength(3);
+    await h.auth.clients.createClient({ dedupeKey: 'phone' });
+    expect(await h.auth.clients.list()).toHaveLength(3);
+    expect(await h.auth.clients.authenticateBearerToken(direct.token)).toBeNull();
+
+    const relayBearer = await h.auth.clients.createClient({ usesRelay: true });
+    const request = new Request(`${ORIGIN}/api/x`, { headers: { authorization: `Bearer ${relayBearer.token}` } });
+    expect(await h.auth.authorizeRelayRequest(request)).toBe(false);
+  });
+});
+
+describe('security', () => {
+  it('guards unauthenticated LAN binds', () => {
+    const unsafe = { uiPassword: null, allowUnauthenticatedLan: false };
+    expect(() => assertSafeBindHost({ ...unsafe, host: '0.0.0.0' })).toThrow(/without UI authentication/);
+    expect(() => assertSafeBindHost({ ...unsafe, host: '192.168.1.2' })).toThrow();
+    for (const host of ['127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1']) {
+      expect(() => assertSafeBindHost({ ...unsafe, host })).not.toThrow();
+    }
+    expect(() => assertSafeBindHost({ ...unsafe, host: '0.0.0.0', allowUnauthenticatedLan: true })).not.toThrow();
+    expect(() => assertSafeBindHost({ ...unsafe, host: '0.0.0.0', uiPassword: 'pw' })).not.toThrow();
+  });
+
+  it('rejects CRLF header injection, private SSRF targets and foreign origins', () => {
+    expect(
+      sanitizeForwardHeaders({ 'X-Ok': 'yes', 'X-Bad': 'a\r\nSet-Cookie: x', 'X\nName': 'v', Authorization: 'Bearer s' }),
+    ).toEqual({ 'X-Ok': 'yes' });
+    expect(isSafePublicHttpsUrl('https://push.example.com/send/abc')).toBe(true);
+    for (const url of ['http://push.example.com', 'https://127.0.0.1/x', 'https://[::ffff:127.0.0.1]/', 'https://10.0.0.1', 'https://169.254.169.254', 'https://localhost']) {
+      expect(isSafePublicHttpsUrl(url)).toBe(false);
+    }
+    const from = (origin: string) => new Request(`${ORIGIN}/api/event/ws`, { headers: { origin } });
+    for (const origin of ['yuri-ui://app', 'capacitor://localhost', 'https://localhost', 'http://localhost:3456', ORIGIN]) {
+      expect(isRequestOriginAllowed(from(origin))).toBe(true);
+    }
+    expect(isRequestOriginAllowed(from('https://evil.example'))).toBe(false);
+  });
+});
+
+describe('realtime event streams', () => {
+  const part = { id: 'p1', messageID: 'm1', type: 'reasoning', text: 'secret thought' };
+
+  it('replays after Last-Event-ID, then ready, then live events', async () => {
+    const h = await harness();
+    const first = await h.publish({ type: 'session.updated', properties: { n: 1 } });
+    await h.publish({ type: 'session.updated', properties: { n: 2 } });
+    const next = sseReader(await h.call('/api/global/event', { headers: { 'last-event-id': String(first.seq) } }));
+    expect((await next()).payload.properties.n).toBe(2);
+    expect(await next()).toEqual({ type: 'ready', scope: 'global' });
+    await h.publish({ type: 'session.updated', properties: { n: 3 } });
+    expect((await next()).payload.properties.n).toBe(3);
+  });
+
+  it('keeps delivering when the client cursor is ahead of the server', async () => {
+    const h = await harness();
+    const next = sseReader(await h.call('/api/global/event', { headers: { 'last-event-id': '999999' } }));
+    expect((await next()).type).toBe('ready');
+    await h.publish({ type: 'session.updated', properties: { n: 1 } });
+    expect((await next()).payload.properties.n).toBe(1);
+  });
+
+  it('strips reasoning outbound only', async () => {
+    const h = await harness();
+    const stored = await h.publish({ type: 'message.updated', properties: { parts: [part, { id: 'p2', type: 'text' }] } });
+    await h.publish({ type: 'message.part.updated', properties: { part } });
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p1', delta: 'x' } });
+
+    const next = sseReader(await h.call('/api/global/event?includeReasoning=false&lastEventId=0'));
+    expect((await next()).payload.properties.parts).toEqual([{ id: 'p2', type: 'text' }]);
+    expect((await next()).type).toBe('ready');
+    expect(stored.properties.parts).toHaveLength(2);
+    const replay = await Effect.runPromise(h.bus.replaySince(0));
+    expect((replay[0]!.properties.parts as unknown[]).length).toBe(2);
+  });
+
+  it('ships L1 diff summaries without patch bodies', async () => {
+    const h = await harness();
+    const diffs = [{ file: 'a.ts', additions: 1, deletions: 0, patch: 'PATCH-BODY', before: 'OLD' }];
+    await h.publish({ type: 'session.diff', properties: { diff: diffs } });
+    await h.publish({ type: 'message.updated', properties: { info: { summary: { diffs } } } });
+    const next = sseReader(await h.call('/api/global/event?lastEventId=0'));
+    const events = [await next(), await next()];
+    expect(JSON.stringify(events)).not.toMatch(/PATCH-BODY|OLD/);
+    expect(events[1].payload.properties.info.summary).toMatchObject({ diffCount: 1, hasDiffs: true });
+    expect(diffs[0]!.patch).toBe('PATCH-BODY');
+  });
+
+  it('projects session work without bodies or commands and scopes by directory', async () => {
+    const h = await harness();
+    const next = sseReader(await h.call('/api/yuri/events'));
+    expect((await next()).type).toBe('ready');
+    await h.publish({
+      type: 'shell.created',
+      directory: '/repo',
+      properties: { info: { id: 'sh1', command: 'cat SECRET', metadata: { sessionID: 's1' } } },
+    });
+    const work = await next();
+    expect(work.type).toBe('yuri:session-work');
+    expect(JSON.stringify(work)).not.toContain('SECRET');
+
+    const scoped = sseReader(await h.call('/api/event?directory=/a'));
+    expect((await scoped()).type).toBe('ready');
+    await h.publish({ type: 'session.updated', directory: '/b', properties: { n: 'b' } });
+    await h.publish({ type: 'session.updated', directory: '/a', properties: { n: 'a' } });
+    expect((await scoped()).properties.n).toBe('a');
+  });
+
+  it('hides yuri:host-* events unless a target filter grants the host', async () => {
+    const h = await harness();
+    await h.publish({ type: 'yuri:host-status', properties: { hostId: 'h1' } });
+    await h.publish({ type: 'yuri:host-status', properties: { hostId: 'h2' } });
+    await h.publish({ type: 'session.updated', properties: { n: 1 } });
+    const closed = sseReader(await h.call('/api/global/event?lastEventId=0'));
+    expect((await closed()).payload.type).toBe('session.updated');
+
+    const granted: string[] = [];
+    h.realtime.attach(
+      { scope: 'global', afterSeq: 0, includeReasoning: true, targetFilter: (id) => id === 'h2' },
+      { event: (frame) => granted.push(String((frame.payload.properties as any).hostId ?? 'other')), ready: () => {} },
+    )();
+    expect(granted).toEqual(['h2', 'other']);
+  });
+
+  it('serves the event WebSocket as replay then ready and refuses unauthenticated sockets', async () => {
+    const h = await harness({ config: { uiPassword: 'pw' } });
+    await h.publish({ type: 'session.updated', properties: { n: 1 } });
+    const url = new URL(`${ORIGIN}/api/global/event/ws?lastEventId=0`);
+    const open = async (authenticated: boolean) => {
+      const frames: any[] = [];
+      const close = vi.fn();
+      const ws = { id: crypto.randomUUID(), path: url.pathname, data: {}, send: (d: any) => frames.push(JSON.parse(d)), close };
+      const handler = h.router.matchWs(url.pathname)!.handler;
+      const request = upgrade(`${url.pathname}${url.search}`);
+      await handler.open!(ws, {
+        request,
+        url,
+        params: {},
+        query: url.searchParams,
+        headers: request.headers,
+        ...(authenticated ? { auth: { authenticated: true, method: 'cookie' as const } } : {}),
+      });
+      await handler.close!(ws, 1000, '');
+      return { frames, close };
+    };
+    expect((await open(true)).frames.map((f) => f.type)).toEqual(['event', 'ready']);
+    const refused = await open(false);
+    expect(refused.frames).toEqual([]);
+    expect(refused.close).toHaveBeenCalledWith(1008, expect.any(String));
+  });
+});
+
+describe('realtime proxy', () => {
+  const config = { apiBaseUrl: 'https://runtime.example', requestHeaders: { 'X-Runtime': '1', Authorization: 'Bearer s' } };
+  const resolve = (target: string, kind: 'sse' | 'ws' = 'sse') =>
+    resolveRealtimeProxyTarget(new URL(`${ORIGIN}/api/yuri/realtime-proxy/${kind}?url=${encodeURIComponent(target)}`), config, kind);
+
+  it('allows only the runtime origin and allowlisted paths', () => {
+    expect(resolve('https://runtime.example/api/global/event')?.headers).toEqual({ 'X-Runtime': '1' });
+    expect(resolve('wss://runtime.example/api/terminal/ws', 'ws')).not.toBeNull();
+    expect(resolve('https://evil.example/api/global/event')).toBeNull();
+    expect(resolve('https://runtime.example:8443/api/global/event')).toBeNull();
+    expect(resolve('https://runtime.example/api/config')).toBeNull();
+    expect(resolve('https://runtime.example/api/event/../config')).toBeNull();
+    expect(resolve('wss://runtime.example/api/other/ws', 'ws')).toBeNull();
+    expect(resolve('https://runtime.example/api/yuri/realtime-proxy/sse')).toBeNull();
+    expect(resolve('https://runtime.example/api/event\r\nX: 1')).toBeNull();
+  });
+
+  it('requires auth and an allowed origin, and never forwards Authorization', async () => {
+    const upstream = vi.fn(async () => new Response('data: 1\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+    const h = await harness({ proxy: config, fetch: upstream as unknown as typeof fetch });
+    const url = `/api/yuri/realtime-proxy/sse?url=${encodeURIComponent('https://runtime.example/api/global/event')}`;
+    expect((await h.call(url, { headers: { origin: 'https://evil.example' } })).status).toBe(403);
+    const ok = await h.call(url, { headers: { origin: 'yuri-ui://app', authorization: 'Bearer local' } });
+    expect(await ok.text()).toBe('data: 1\n\n');
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const init = (upstream.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(init.headers).toEqual({ 'X-Runtime': '1' });
+    expect(init.redirect).toBe('manual');
+
+    const locked = await harness({ config: { uiPassword: 'pw' }, proxy: config });
+    expect((await locked.call(url, { headers: { origin: 'yuri-ui://app' } })).status).toBe(401);
+  });
+});
+
+describe('notifications', () => {
+  const sessions: Record<string, { parentID?: string; title: string; directory: string }> = {
+    root: { title: 'Root', directory: '/repo' },
+    child: { parentID: 'root', title: 'Child', directory: '/repo' },
+  };
+  const loadSession = async (id: string) => sessions[id] ?? null;
+  const settings = (dir: string) =>
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ nativeNotificationsEnabled: true }));
+
+  it('persists unread state across reopen and clears only the observed revision', async () => {
+    const dataDir = tempDir();
+    const first = await harness({ config: { dataDir }, notifications: { loadSession } });
+    await first.publish({ type: 'session.execution.succeeded', properties: { sessionID: 'root' } });
+    await vi.waitFor(() => expect(first.notifications.unread.snapshot().sessions.root?.unreadCount).toBe(1));
+    await first.dispose();
+
+    const second = await harness({ config: { dataDir }, notifications: { loadSession } });
+    const snapshot = (await (await second.call('/api/yuri/session-unread')).json()) as any;
+    expect(snapshot.sessions.root).toMatchObject({ unreadCount: 1, directory: '/repo' });
+    const mark = async (expectedRevision: number) =>
+      (await (await second.call('/api/yuri/session-unread/root', { method: 'PUT', body: { unread: false, expectedRevision } })).json()) as any;
+    expect((await mark(snapshot.sessions.root.revision - 1)).sessions.root.unreadCount).toBe(1);
+    expect((await mark(snapshot.sessions.root.revision)).sessions.root.unreadCount).toBe(0);
+  });
+
+  it('suppresses child completion and holds the root until its family is idle', async () => {
+    const dataDir = tempDir();
+    settings(dataDir);
+    const delivered: any[] = [];
+    const h = await harness({
+      config: { dataDir, onDesktopNotification: (payload) => delivered.push(payload) },
+      notifications: { loadSession, retryMs: 10 },
+    });
+    const emit = (type: string, sessionID: string) => h.publish({ type, properties: { sessionID } });
+    await emit('session.execution.started', 'root');
+    await emit('session.execution.started', 'child');
+    await emit('session.execution.succeeded', 'root');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered).toEqual([]);
+    await emit('session.execution.succeeded', 'child');
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]).toMatchObject({ sessionId: 'root', kind: 'ready' });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered).toHaveLength(1);
+    expect(h.notifications.unread.snapshot().sessions.child).toBeUndefined();
+  });
+
+  it('does not treat unknown ancestry as a root completion', async () => {
+    const dataDir = tempDir();
+    settings(dataDir);
+    const delivered: unknown[] = [];
+    const h = await harness({
+      config: { dataDir, onDesktopNotification: (payload) => delivered.push(payload) },
+      notifications: { retryMs: 5 },
+    });
+    await h.publish({ type: 'session.execution.succeeded', properties: { sessionID: 'never-observed' } });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered).toEqual([]);
+    expect(h.notifications.unread.snapshot().sessions).toEqual({});
+  });
+
+  it('signals a native-stream gap for unknown, overflowed and expired cursors', async () => {
+    let now = 0;
+    const stream = createNativeNotificationStream({ now: () => now });
+    const ready = async (lastEventId: string | null) => {
+      const next = sseReader(stream.connect({ lastEventId }));
+      let replayed = 0;
+      for (;;) {
+        const event = await next();
+        if (event.type === 'ready') return { gap: event.gap, replayed };
+        replayed += 1;
+      }
+    };
+    stream.publish({ title: 'one' });
+    const response = stream.connect({ lastEventId: null });
+    const reader = response.body!.getReader();
+    const id = new TextDecoder().decode((await reader.read()).value).match(/id: (\S+)/)![1]!;
+    await reader.cancel();
+    const epoch = id.split(':')[0];
+
+    stream.publish({ title: 'two' });
+    expect(await ready(id)).toEqual({ gap: false, replayed: 1 });
+    expect(await ready('other-epoch:1')).toEqual({ gap: true, replayed: 0 });
+    for (let i = 0; i < 200; i += 1) stream.publish({ title: `n${i}` });
+    expect(await ready(`${epoch}:1`)).toEqual({ gap: true, replayed: 128 });
+    now = 16 * 60_000;
+    expect(await ready(`${epoch}:1`)).toEqual({ gap: true, replayed: 0 });
+  });
+
+  it('stores push registrations per session and rejects private endpoints', async () => {
+    const h = await harness();
+    const keys = (await (await h.call('/api/push/vapid-public-key')).json()) as { publicKey: string };
+    expect(keys.publicKey.length).toBeGreaterThan(40);
+    const subscribe = (endpoint: string) =>
+      h.call('/api/push/subscribe', { method: 'POST', body: { endpoint, keys: { p256dh: 'p', auth: 'a' } } });
+    expect((await subscribe('https://127.0.0.1/push')).status).toBe(400);
+    const ok = await subscribe('https://push.example.com/abc');
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('set-cookie')).toContain('yuri_ui_session=');
+    expect(fs.readFileSync(path.join(h.dataDir, 'push-subscriptions.json'), 'utf8')).toContain('push.example.com');
+    expect((await h.call('/api/push/apns-token', { method: 'POST', body: { token: 'abc' } })).status).toBe(200);
+  });
+});
+
+// Independent WebCrypto Relay E2EE v1 reference client (matches @yuriai/ui handshake wire format).
+async function referenceRelayClient(hostPublicJwk: JsonWebKey) {
+  const subtle = crypto.webcrypto.subtle;
+  const pair = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const nonce = new Uint8Array(crypto.randomBytes(16));
+  const clientPubJwk = (await subtle.exportKey('jwk', pair.publicKey)) as JsonWebKey;
+  const privateJwk = (await subtle.exportKey('jwk', pair.privateKey)) as JsonWebKey;
+  const hello = JSON.stringify({
+    t: 'hello',
+    v: 1,
+    clientPubJwk,
+    nonce: Buffer.from(nonce).toString('base64url'),
+  });
+  const peerKey = await subtle.importKey('jwk', hostPublicJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = await subtle.deriveBits({ name: 'ECDH', public: peerKey }, pair.privateKey, 256);
+  const hkdf = await subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
+  const derived = new Uint8Array(
+    await subtle.deriveBits(
+      { name: 'HKDF', hash: 'SHA-256', salt: nonce, info: new TextEncoder().encode('yuri-relay-v1') },
+      hkdf,
+      512,
+    ),
+  );
+  const c2hKey = await subtle.importKey('raw', derived.subarray(0, 32), { name: 'AES-GCM' }, false, ['encrypt']);
+  const h2cKey = await subtle.importKey('raw', derived.subarray(32, 64), { name: 'AES-GCM' }, false, ['decrypt']);
+  let outCounter = 1n;
+  let lastInCounter = 0n;
+  return {
+    hello,
+    nonce,
+    privateJwk,
+    encryptor: {
+      async encrypt(plaintext: Uint8Array): Promise<Uint8Array> {
+        const iv = new Uint8Array(12);
+        new DataView(iv.buffer).setBigUint64(4, outCounter, false);
+        outCounter += 1n;
+        const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, c2hKey, plaintext));
+        const frame = new Uint8Array(1 + 12 + ct.length);
+        frame[0] = 0x01;
+        frame.set(iv, 1);
+        frame.set(ct, 13);
+        return frame;
+      },
+    },
+    decryptor: {
+      async decrypt(frame: Uint8Array): Promise<Uint8Array> {
+        if (frame[0] !== 0x01 || frame.length < 1 + 12 + 16) throw new Error('Malformed relay frame');
+        const iv = frame.subarray(1, 13);
+        const counter = new DataView(iv.buffer, iv.byteOffset + 4, 8).getBigUint64(0, false);
+        if (counter <= lastInCounter) throw new Error('Replay counter');
+        lastInCounter = counter;
+        return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv }, h2cKey, frame.subarray(13)));
+      },
+    },
+  };
+}
+
+describe('relay E2EE', () => {
+  it('interoperates byte-for-byte with the Relay v1 WebCrypto wire specification', async () => {
+    const h = await harness();
+    const host = await Effect.runPromise(h.engine.generateRelayKeyPair());
+    const client = await referenceRelayClient(host.publicJwk);
+    const action = await createHostHandshake(h.engine, host.privateJwk).handleText(client.hello);
+    if (action.type !== 'established') throw new Error(`handshake ${action.type}`);
+    expect(JSON.parse(action.replyText)).toEqual({ t: 'ready', v: 1 });
+
+    const plaintext = new TextEncoder().encode('hello from client');
+    const fromClient: Uint8Array = await client.encryptor.encrypt(plaintext);
+    expect(await action.decryptor.decrypt(fromClient)).toEqual(plaintext);
+    const fromHost = await action.encryptor.encrypt(plaintext);
+    expect(await client.decryptor.decrypt(fromHost)).toEqual(plaintext);
+
+    const raw = await Effect.runPromise(h.engine.deriveRelayKeys(client.privateJwk, host.publicJwk, client.nonce));
+    const same = await Effect.runPromise(h.engine.encryptRelayFrame(raw.clientToHost, fromClient.subarray(1, 13), plaintext));
+    expect(Buffer.from(same).equals(Buffer.from(fromClient))).toBe(true);
+
+    // Verify exact 5-byte big-endian tunnel header wire layout (bit7=moreFragments, bits0..6=type, bytes1..4=streamId)
+    const frame = Effect.runSync(h.engine.encodeTunnelFrame(8, 0x01020304, plaintext, true));
+    const expectedFrame = Buffer.concat([Buffer.from([0x80 | 8, 0x01, 0x02, 0x03, 0x04]), Buffer.from(plaintext)]);
+    expect(Buffer.from(frame)).toEqual(expectedFrame);
+    // Single frame batch uses tag 0x00 + frame; multi-frame batch uses tag 0x01 + [4B len, frame]...
+    expect(Buffer.from(encodeFrameBatch([frame]))).toEqual(Buffer.concat([Buffer.from([0x00]), expectedFrame]));
+    const multiBatch = encodeFrameBatch([frame, frame]);
+    expect(multiBatch[0]).toBe(0x01);
+    expect(Buffer.from(multiBatch).readUInt32BE(1)).toBe(frame.length);
+  });
+
+  it('fails closed on replayed counters and rekey attempts', async () => {
+    const h = await harness();
+    const key = crypto.randomBytes(32);
+    const encryptor = createFrameEncryptor(h.engine, key);
+    const decryptor = createFrameDecryptor(h.engine, key);
+    const first = await encryptor.encrypt(new Uint8Array([1]));
+    const second = await encryptor.encrypt(new Uint8Array([2]));
+    await decryptor.decrypt(first);
+    await expect(decryptor.decrypt(first)).rejects.toThrow(/regression/);
+    await expect(decryptor.decrypt(second)).rejects.toThrow(/already failed/);
+
+    const host = await Effect.runPromise(h.engine.generateRelayKeyPair());
+    const handshake = createHostHandshake(h.engine, host.privateJwk);
+    const a = await referenceRelayClient(host.publicJwk);
+    const b = await referenceRelayClient(host.publicJwk);
+    expect((await handshake.handleText(a.hello)).type).toBe('established');
+    expect((await handshake.handleText(a.hello)).type).toBe('send-text');
+    expect(await handshake.handleText(b.hello)).toMatchObject({ type: 'fail', closeCode: 1008 });
+    expect(await handshake.handleText('plain')).toMatchObject({ type: 'fail', closeCode: 1011 });
+  });
+
+  it('rejects a re-hello that keeps the key but changes the nonce', async () => {
+    const h = await harness();
+    const host = await Effect.runPromise(h.engine.generateRelayKeyPair());
+    const handshake = createHostHandshake(h.engine, host.privateJwk);
+    const client = await referenceRelayClient(host.publicJwk);
+    expect((await handshake.handleText(client.hello)).type).toBe('established');
+    const changed = { ...JSON.parse(client.hello), nonce: crypto.randomBytes(client.nonce.length).toString('base64url') };
+    expect(await handshake.handleText(JSON.stringify(changed))).toMatchObject({ type: 'fail', closeCode: 1008 });
+  });
+});
+
+describe('relay tunnel', () => {
+  it('allowlists paths', () => {
+    for (const ok of ['/api/config', '/health', '/auth/url-token', '/api/preview/proxy/abc/x']) {
+      expect(isTunnelHttpPathAllowed(ok)).toBe(true);
+    }
+    for (const bad of ['/', '/etc/passwd', '/api/../admin', '/api/%2e%2e/admin', '//evil.example/api/x', '/api/x?y=1', 'http://evil.example/api/']) {
+      expect(isTunnelHttpPathAllowed(bad)).toBe(false);
+    }
+    expect(isTunnelWsPathAllowed('/api/terminal/ws')).toBe(true);
+    expect(isTunnelWsPathAllowed('/api/preview/proxy/abc/hmr')).toBe(true);
+    expect(isTunnelWsPathAllowed('/api/yuri/realtime-proxy/ws')).toBe(false);
+    expect(isTunnelWsPathAllowed('/api/other/ws')).toBe(false);
+  });
+
+  it('forwards without injecting credentials and compresses only large JSON', async () => {
+    const h = await harness();
+    const large = JSON.stringify({ value: 'x'.repeat(4000) });
+    const upstream = vi.fn(async (url: string, _init: RequestInit) =>
+      new Response(large, { headers: { 'content-type': url.includes('event') ? 'text/event-stream' : 'application/json' } }));
+    const frames: Array<{ frameType: number; streamId: number; payload: Uint8Array }> = [];
+    let authorized = true;
+    const tunnel = createTunnelHost({
+      engine: h.engine,
+      connectionId: 'conn-1',
+      getLocalPort: () => 4321,
+      authorizeRequest: async () => authorized,
+      fetch: upstream as unknown as typeof fetch,
+      sendFrame: (frame) => void frames.push(Effect.runSync(h.engine.decodeTunnelFrame(frame))),
+    });
+    const request = async (streamId: number, requestPath: string) => {
+      const payload = new TextEncoder().encode(JSON.stringify({
+        method: 'GET', path: requestPath, query: '', headers: { 'x-forwarded-for': '1.2.3.4', host: 'evil' }, acceptEncoding: 'gzip',
+      }));
+      await tunnel.handleFrame(Effect.runSync(h.engine.encodeTunnelFrame(TunnelFrameType.HttpRequest, streamId, payload)));
+      await vi.waitFor(() =>
+        expect(frames.some((f) => f.streamId === streamId && f.frameType === TunnelFrameType.StreamEnd)).toBe(true));
+      const own = frames.filter((f) => f.streamId === streamId);
+      const head = JSON.parse(new TextDecoder().decode(own.find((f) => f.frameType === TunnelFrameType.HttpResponse)!.payload));
+      const body = Buffer.concat(own.filter((f) => f.frameType === TunnelFrameType.HttpBody).map((f) => f.payload));
+      return { head, body };
+    };
+
+    const compressed = await request(1, '/api/config');
+    expect(compressed.head).toMatchObject({ status: 200, encoding: 'gzip' });
+    expect(zlib.gunzipSync(compressed.body).toString()).toBe(large);
+    expect(upstream.mock.calls[0]![0]).toBe('http://127.0.0.1:4321/api/config');
+    expect(upstream.mock.calls[0]![1].redirect).toBe('manual');
+    expect(upstream.mock.calls[0]![1].headers).toEqual({ 'x-yuri-relay-connection': 'conn-1' });
+
+    expect((await request(3, '/api/global/event')).head.encoding).toBeUndefined();
+    expect((await request(5, '/admin')).head.status).toBe(403);
+    authorized = false;
+    expect((await request(7, '/api/config')).head.status).toBe(403);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    tunnel.close();
+  });
+
+  it('runs control sync and E2EE handshake end to end, refusing an unpaired request', async () => {
+    const sockets: Array<{ url: URL; events: UpstreamSocketEvents; sent: Array<string | Uint8Array> }> = [];
+    const dial: DialUpstreamSocket = (url, _options, events) => {
+      const socket = { url: new URL(url), events, sent: [] as Array<string | Uint8Array> };
+      sockets.push(socket);
+      return { send: (data) => void socket.sent.push(data), close: () => {}, isOpen: () => true };
+    };
+    const h = await harness({ config: { runtime: 'ssh-remote' }, dial });
+    const status = (await (await h.call('/api/yuri/relay/enable', { method: 'POST', body: { relayUrl: 'wss://relay.example/ws' } })).json()) as any;
+    expect(status).toMatchObject({ enabled: true, hostAllowed: true, relayUrl: 'wss://relay.example/ws' });
+    expect(status.serverId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(fs.existsSync(path.join(h.dataDir, 'relay-host.lock'))).toBe(true);
+
+    const control = sockets[0]!;
+    expect(control.url.searchParams.get('role')).toBe('host-control');
+    control.events.open('');
+    control.events.message(JSON.stringify({ type: 'sync', connectionIds: ['c1'] }));
+    const data = sockets[1]!;
+    expect(data.url.searchParams.get('connectionId')).toBe('c1');
+    data.events.open('');
+
+    const client = await referenceRelayClient(status.hostEncPubJwk);
+    data.events.message(client.hello);
+    await vi.waitFor(() => expect(data.sent).toHaveLength(1));
+    const request = new TextEncoder().encode(JSON.stringify({ method: 'GET', path: '/api/config', query: '', headers: {} }));
+    data.events.message(await client.encryptor.encrypt(Effect.runSync(h.engine.encodeTunnelFrame(1, 1, request))));
+    await vi.waitFor(() => expect(data.sent.length).toBeGreaterThanOrEqual(2));
+    const reply = Effect.runSync(
+      h.engine.decodeTunnelFrame(await client.decryptor.decrypt(data.sent[1] as Uint8Array)),
+    );
+    // No paired credential was presented, so the host refuses before any loopback request.
+    expect(JSON.parse(new TextDecoder().decode(reply.payload)).status).toBe(403);
+
+    const disabled = (await (await h.call('/api/yuri/relay/disable', { method: 'POST' })).json()) as any;
+    expect(disabled).toMatchObject({ enabled: false, state: 'disabled', serverId: status.serverId });
+    expect(fs.existsSync(path.join(h.dataDir, 'relay-host.lock'))).toBe(false);
+  });
+
+  it('hosts only on desktop and ssh-remote, and gates endpoint management to the owner', async () => {
+    expect(isRelayHostRuntime({ runtime: 'desktop', devMode: false })).toBe(true);
+    expect(isRelayHostRuntime({ runtime: 'ssh-remote', devMode: false })).toBe(true);
+    expect(isRelayHostRuntime({ runtime: 'desktop', devMode: true })).toBe(false);
+    expect(isRelayHostRuntime({ runtime: 'web', devMode: false })).toBe(false);
+
+    const web = await harness({ config: { runtime: 'web' } });
+    expect((await web.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
+
+    const h = await harness({ config: { runtime: 'ssh-remote' } });
+    const paired = await h.auth.clients.createClient({ clientKind: 'mobile' });
+    const response = await h.call('/api/yuri/relay/endpoints', {
+      method: 'POST',
+      body: { relayUrls: [] },
+      headers: { authorization: `Bearer ${paired.token}` },
+    });
+    expect(response.status).toBe(403);
+  });
+});

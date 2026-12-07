@@ -11,11 +11,11 @@ import { ensureLogsDir, getDataDir, getLogFilePath } from './cli-paths.js';
 import { rotateLogFile } from './cli-log-files.js';
 import { discoverYuriInstanceOnPort, isDesktopRuntimeForPort } from './cli-lifecycle.js';
 import { getPidFilePath, getInstanceFilePath, writePidFile, writeInstanceOptions, removePidFile, removeInstanceFile, isProcessRunning, terminateProcessTree } from './cli-process.js';
-import { isNetworkExposedBindHost } from '../../server/lib/security/bind-host.js';
 import {
+  isNetworkExposedBindHost,
   canonicalizeRelayUrl,
   resolveEffectiveRelayUrl,
-} from '../../server/lib/relay/service.js';
+} from '../../dist-gateway/cli-support.mjs';
 import {
   intro as clackIntro,
   outro as clackOutro,

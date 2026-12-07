@@ -1,0 +1,49 @@
+# Yuri Native APNs Push Relay systemd unit (isolated from Layer 1)
+#
+# Preparation:
+#   sudo useradd --system --home-dir /var/lib/yuri-push-relay --shell /usr/sbin/nologin yuri-push-relay
+#   sudo install -d -m 0750 -o root -g yuri-push-relay /etc/yuri-relay
+#   sudo install -m 0640 -o root -g yuri-push-relay yuri-push-relay.env /etc/yuri-relay/yuri-push-relay.env
+#   sudo install -m 0400 -o yuri-push-relay -g yuri-push-relay AuthKey.p8 /etc/yuri-relay/AuthKey.p8
+#   sudo cp yuri-push-relay.service /etc/systemd/system/yuri-push-relay.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now yuri-push-relay
+
+[Unit]
+Description=Yuri Native Push Relay (APNs)
+Documentation=https://github.com/yee94/yuri
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yuri-push-relay
+Group=yuri-push-relay
+StateDirectory=yuri-push-relay
+StateDirectoryMode=0750
+Environment=YURI_PUSH_RELAY_DATABASE_PATH=/var/lib/yuri-push-relay/push-relay.sqlite
+EnvironmentFile=/etc/yuri-relay/yuri-push-relay.env
+ExecStart=/usr/local/bin/yuri-push-relay
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+LimitNOFILE=65536
+
+# Security hardening (only /var/lib/yuri-push-relay is writable for SQLite WAL)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/yuri-push-relay
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

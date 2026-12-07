@@ -1,0 +1,473 @@
+import crypto from 'node:crypto';
+import type { GatewayConfigData } from '../../core/config.ts';
+import type { GatewayRouter, RouteContext } from '../../core/router.ts';
+import type { SqliteDb } from '../../core/sqlite.ts';
+import { body, fail, isRecord, json, required, route, text, type Body } from '../workspace/http.ts';
+
+const REQUEST_TIMEOUT_MS = 15_000;
+const OPERATION_TIMEOUT_MS = 5 * 60 * 1000;
+const MAX_CONTENT_LEASES = 8;
+const MAX_MODEL_FAVORITES = 64;
+
+/** Connection material returned by the process-local adapter. Never serialized to a client. */
+export interface PreparedHost {
+  readonly baseUrl: string;
+  readonly token?: string;
+  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+export interface RemoteHostsDeps {
+  readonly config: GatewayConfigData;
+  readonly db: SqliteDb;
+  readonly fetchImpl?: typeof fetch;
+  /** Returns the owning client id, or null to reject. Defaults to requiring an identified, authenticated client. */
+  readonly authorize?: (ctx: RouteContext) => string | null;
+  readonly version?: string;
+}
+
+export interface TaskLease {
+  readonly hostId: string;
+  readonly instanceId: string;
+  readonly request: (path: string, init?: RequestInit) => Promise<Response>;
+  readonly json: <T = unknown>(path: string, init?: RequestInit) => Promise<T>;
+  readonly release: () => void;
+}
+
+interface Connection {
+  readonly transport: PreparedHost;
+  readonly instanceId: string;
+  readonly fingerprint: string;
+  readonly scopeGeneration: string;
+}
+
+const unavailable = (code = 'host_unavailable', status = 503) => fail(status, code, code);
+
+const ALLOWED = /^\/api\/(info|fs|git|terminal|preview|session|sessions|session-folders|session-order|permission|permission-auto-accept|question|question-auto-delegate|form|command|agent|provider|config|plugin|skill|mcp|find|file|vcs|path|project|projects|experimental|location|session-activity)(\/|$)|^\/api\/yuri\/(session|session-index|session-unread|session-folders|session-order|message-queue|content-search|events)(\/|$)/;
+const READ_ONLY = /^\/api\/(magic-prompts|github\/(auth\/status|issues\/(list|get|comments)|pulls\/(list|context))|quota\/(?!credentials)[^/]+)$/;
+
+/** Client capability allowlist: machine-level configuration and recursive host APIs never cross the boundary. */
+export function isAllowedRemoteRoute(pathname: string, method: string): boolean {
+  const read = method === 'GET' || method === 'HEAD';
+  if (/[\\\r\n]|%2f|%5c|%2e%2e/i.test(pathname) || pathname.split('/').includes('..')) return false;
+  if (READ_ONLY.test(pathname)) return read;
+  if (/^\/api\/yuri\/sessions\/[^/]+\/(archive|metadata)$/.test(pathname)) return method === 'PUT';
+  if (/^\/api\/yuri\/sessions\/[^/]+\/changes$/.test(pathname)) return read;
+  if (/^\/api\/yuri\/content-search/.test(pathname)) return read;
+  if (/^\/api\/rpc\/[^/]+\/[^/]+$/.test(pathname)) return method === 'POST';
+  if (/^\/api\/config\/(settings|global|.*\/file)(\/|$)/.test(pathname)) return false;
+  if (/^\/api\/experimental(\/|$)/.test(pathname) && !/^\/api\/experimental\/worktree(\/|$)/.test(pathname)) return false;
+  if (!read && /^\/api\/(config|provider|plugin|mcp|agent|command|skill)(\/|$)/.test(pathname)) return false;
+  return ALLOWED.test(pathname);
+}
+
+export function createRemoteHostsService(deps: RemoteHostsDeps) {
+  const { config, db } = deps;
+  const adapter = config.remoteHostsAdapter;
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_project (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, path TEXT NOT NULL,
+      remote_project_id TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL, added_at INTEGER NOT NULL, paths TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS remote_project_single_path ON remote_project(host_id, path) WHERE paths IS NULL;
+    CREATE TABLE IF NOT EXISTS remote_host_authority (host_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS remote_hub_identity (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS remote_host_receipt (host_id TEXT PRIMARY KEY, connected_at INTEGER, synced_at INTEGER,
+      error_code TEXT, error_message TEXT);
+    CREATE TABLE IF NOT EXISTS remote_host_display (id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS remote_organization (host_id TEXT NOT NULL, kind TEXT NOT NULL, snapshot TEXT NOT NULL,
+      PRIMARY KEY(host_id, kind));
+  `);
+  db.prepare('INSERT INTO remote_hub_identity(id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM remote_hub_identity)').run(crypto.randomUUID());
+  const hubId = db.prepare('SELECT id FROM remote_hub_identity').get<{ id: string }>()!.id;
+
+  const connections = new Map<string, Connection>();
+  const pending = new Map<string, Promise<Connection>>();
+  const listeners = new Set<() => void>();
+  const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string }>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const pinned = (hostId: string) =>
+    db.prepare('SELECT instance_id FROM remote_host_authority WHERE host_id = ?').get<{ instance_id: string }>(hostId)?.instance_id;
+
+  /** First authenticated capabilities response pins the host; later mismatches fail before any resource access. */
+  const bindInstance = (hostId: string, instanceId: unknown): string => {
+    if (typeof instanceId !== 'string' || !instanceId || instanceId !== instanceId.trim() || instanceId.length > 512 || /[\x00-\x1f]/.test(instanceId)) {
+      throw unavailable('remote_incompatible', 409);
+    }
+    db.prepare('INSERT OR IGNORE INTO remote_host_authority(host_id, instance_id) VALUES (?, ?)').run(hostId, instanceId);
+    if (pinned(hostId) !== instanceId) throw unavailable('remote_instance_mismatch', 409);
+    return instanceId;
+  };
+
+  const savedHost = async (hostId: string) => {
+    const hosts = adapter ? await adapter.listHosts() : [];
+    const host = hosts.find((entry) => entry.id === hostId);
+    if (!adapter || !host) {
+      connections.delete(hostId);
+      throw unavailable('host_unavailable', 404);
+    }
+    db.prepare(`INSERT INTO remote_host_display VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, source=excluded.source`)
+      .run(hostId, String(host.name ?? host.label ?? hostId), String(host.source ?? 'direct'));
+    return host;
+  };
+
+  const send = (transport: PreparedHost, requestPath: string, init: RequestInit, timeoutMs: number): Promise<Response> => {
+    const headers = new Headers(init.headers);
+    if (transport.token) headers.set('Authorization', `Bearer ${transport.token}`);
+    // The deadline covers response headers only, so streaming bodies stay open.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
+    const target = `${transport.baseUrl.replace(/\/+$/, '')}${requestPath}`;
+    return (transport.fetch ?? fetchImpl)(target, { ...init, headers, signal, redirect: 'manual' }).finally(() => clearTimeout(timer));
+  };
+
+  const admit = async (hostId: string, host: Record<string, unknown>): Promise<Connection> => {
+    const fingerprint = JSON.stringify(host);
+    const current = connections.get(hostId);
+    if (current?.fingerprint === fingerprint) return current;
+    const key = `${hostId}\0${fingerprint}`;
+    let task = pending.get(key);
+    if (!task) {
+      task = (async () => {
+        try {
+          const prepared = (adapter!.prepareHost ? await adapter!.prepareHost(hostId) : host) as unknown as PreparedHost;
+          if (!text(prepared?.baseUrl)) throw unavailable();
+          const response = await send(prepared, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
+          if (response.status === 401 || response.status === 403) throw unavailable('remote_authorization_required', 401);
+          const capabilities: unknown = response.ok ? await response.json().catch(() => null) : null;
+          if (!isRecord(capabilities) || capabilities.protocol !== 1 || capabilities.remoteProjects !== true) {
+            throw unavailable('remote_incompatible', 409);
+          }
+          const connection = {
+            transport: prepared,
+            instanceId: bindInstance(hostId, capabilities.instanceId),
+            fingerprint,
+            scopeGeneration: crypto.randomUUID(),
+          };
+          connections.set(hostId, connection);
+          db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, ?, NULL, NULL, NULL)').run(hostId, Date.now());
+          notify();
+          return connection;
+        } catch (error) {
+          connections.delete(hostId);
+          const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'host_unavailable';
+          db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, NULL, NULL, ?, ?)').run(hostId, code, code);
+          notify();
+          // Transport errors may carry URLs or credentials; only the code crosses.
+          throw isRecord(error) && error._tag === 'GatewayHttpError' ? error : unavailable();
+        } finally {
+          pending.delete(key);
+        }
+      })();
+      pending.set(key, task);
+    }
+    return task;
+  };
+
+  const connect = async (hostId: string, instanceId?: string): Promise<Connection> => {
+    const host = await savedHost(hostId);
+    const expected = pinned(hostId);
+    if (instanceId && expected && instanceId !== expected) throw unavailable('remote_instance_mismatch', 409);
+    const connection = await admit(hostId, host);
+    if (instanceId && instanceId !== connection.instanceId) throw unavailable('remote_instance_mismatch', 409);
+    return connection;
+  };
+
+  /** Requests are fenced to the admitted connection; there is no local execution path. */
+  const dispatch = async (hostId: string, connection: Connection, requestPath: string, init: RequestInit, timeoutMs: number) => {
+    let response: Response;
+    try {
+      response = await send(connection.transport, requestPath, init, timeoutMs);
+    } catch {
+      connections.delete(hostId);
+      notify();
+      throw unavailable();
+    }
+    if (response.status === 401) connections.delete(hostId);
+    if (connections.has(hostId) && connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
+    return response;
+  };
+
+  const acquireTask = async (hostId: string, options: { instanceId?: string; signal?: AbortSignal } = {}): Promise<TaskLease> => {
+    const connection = await connect(hostId, options.instanceId);
+    let released = false;
+    const request = async (requestPath: string, init: RequestInit = {}) => {
+      if (released || options.signal?.aborted) throw unavailable('stale_host', 409);
+      if (!requestPath.startsWith('/api/')) throw unavailable('validation_error', 400);
+      if ((await connect(hostId, connection.instanceId)).scopeGeneration !== connection.scopeGeneration) {
+        throw unavailable('stale_host', 409);
+      }
+      const read = !init.method || init.method === 'GET' || init.method === 'HEAD';
+      const signal = init.signal && options.signal ? AbortSignal.any([init.signal, options.signal]) : (init.signal ?? options.signal);
+      return dispatch(hostId, connection, requestPath, { ...init, signal }, read ? REQUEST_TIMEOUT_MS : OPERATION_TIMEOUT_MS);
+    };
+    return Object.freeze({
+      hostId,
+      instanceId: connection.instanceId,
+      request,
+      json: async <T>(requestPath: string, init?: RequestInit) => {
+        const response = await request(requestPath, init);
+        if (!response.ok) throw unavailable('remote_request_failed', response.status === 404 ? 404 : 502);
+        return (await response.json()) as T;
+      },
+      release: () => {
+        released = true;
+      },
+    });
+  };
+
+  const projects = (hostId?: string) => {
+    const sql = `SELECT p.*, a.instance_id FROM remote_project p LEFT JOIN remote_host_authority a ON a.host_id = p.host_id
+      ${hostId ? 'WHERE p.host_id = ?' : ''} ORDER BY p.added_at, p.id`;
+    const statement = db.prepare(sql);
+    return (hostId ? statement.all(hostId) : statement.all()).map((row) => ({
+      id: String(row.id),
+      hostId: String(row.host_id),
+      path: String(row.path),
+      ...(row.paths ? { paths: JSON.parse(String(row.paths)) as string[] } : {}),
+      ...(row.instance_id ? { instanceId: String(row.instance_id) } : {}),
+      remoteProjectId: String(row.remote_project_id),
+      remoteState: String(row.state),
+      ...(JSON.parse(String(row.metadata)) as Body),
+      addedAt: Number(row.added_at),
+      lastOpenedAt: Number(row.added_at),
+    }));
+  };
+
+  const saveProject = (hostId: string, remote: Body) => {
+    const paths = Array.isArray(remote.paths) ? remote.paths.map(text).filter(Boolean) : null;
+    const remotePath = required(remote.path, 'path');
+    const remoteId = required(remote.id, 'id');
+    const prior = projects(hostId).find((entry) => (paths ? entry.remoteProjectId === remoteId : !entry.paths && entry.path === remotePath));
+    const identity = paths ? [hubId, hostId, 'workspace', remoteId] : [hubId, hostId, remotePath];
+    const id = prior?.id ?? `remote-${crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24)}`;
+    const metadata = Object.fromEntries(['label', 'icon', 'iconImage', 'iconBackground', 'color'].filter((key) => Object.hasOwn(remote, key)).map((key) => [key, remote[key]]));
+    db.prepare(`INSERT INTO remote_project (id, host_id, path, remote_project_id, metadata, state, added_at, paths)
+      VALUES (?, ?, ?, ?, ?, 'ok', ?, ?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,
+      remote_project_id=excluded.remote_project_id, metadata=excluded.metadata, state='ok', paths=excluded.paths`)
+      .run(id, hostId, remotePath, remoteId, JSON.stringify(metadata), prior?.addedAt ?? Date.now(), paths ? JSON.stringify(paths) : null);
+    notify();
+    return projects(hostId).find((entry) => entry.id === id)!;
+  };
+
+  const listHosts = async () => {
+    const saved = adapter ? await adapter.listHosts() : [];
+    return saved.map((host) => {
+      const id = String(host.id);
+      const connection = connections.get(id);
+      const live = connection?.fingerprint === JSON.stringify(host) ? connection : undefined;
+      const receipt = db.prepare('SELECT * FROM remote_host_receipt WHERE host_id = ?').get<{ error_code: string | null; connected_at: number | null }>(id);
+      return {
+        id,
+        name: String(host.name ?? host.label ?? id),
+        source: String(host.source ?? 'direct'),
+        state: live ? 'connected' : receipt?.error_code ? 'offline' : 'idle',
+        available: Boolean(live),
+        ...(pinned(id) ? { instanceId: pinned(id) } : {}),
+        ...(live ? { scopeGeneration: live.scopeGeneration } : {}),
+        ...(receipt?.error_code ? { error: receipt.error_code } : {}),
+      };
+    });
+  };
+
+  const authorize = (ctx: RouteContext): string => {
+    const owner = deps.authorize
+      ? deps.authorize(ctx)
+      : ctx.auth?.authenticated && ctx.auth.clientId && ctx.auth.method !== 'cookie' && ctx.auth.method !== 'none'
+        ? ctx.auth.clientId
+        : null;
+    if (!owner) throw unavailable('remote_authorization_required', 401);
+    return owner;
+  };
+
+  const proxy = async (ctx: RouteContext): Promise<Response> => {
+    authorize(ctx);
+    const hostId = ctx.params.hostId!;
+    const method = ctx.request.method.toUpperCase();
+    const prefix = `/api/hosts/${encodeURIComponent(hostId)}`;
+    const raw = ctx.url.pathname.startsWith(`${prefix}/`) ? ctx.url.pathname.slice(prefix.length) : ctx.url.pathname.replace(/^\/api\/hosts\/[^/]+/, '');
+    if (!isAllowedRemoteRoute(raw, method)) throw unavailable('validation_error', 403);
+    const targetInstance = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+    const connection = await connect(hostId, targetInstance);
+
+    const generation = ctx.headers.get('x-yuri-target-scope-generation');
+    const fenced = raw === '/api/fs/stat' || raw === '/api/fs/raw';
+    if (fenced && generation && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);
+
+    const headers = new Headers(ctx.headers);
+    for (const name of ['authorization', 'cookie', 'host', 'origin', 'referer', 'connection', 'content-length', 'accept-encoding', 'x-yuri-target-instance', 'x-yuri-target-scope-generation']) {
+      headers.delete(name);
+    }
+    const query = new URLSearchParams(ctx.url.search);
+    for (const key of ['yuri_url_token', 'yuri_client_token', 'oc_client_token']) query.delete(key);
+    const read = method === 'GET' || method === 'HEAD';
+    const upstream = await dispatch(
+      hostId,
+      connection,
+      `${raw}${query.size ? `?${query}` : ''}`,
+      { method, headers, signal: ctx.request.signal, ...(read ? {} : { body: await ctx.request.arrayBuffer() }) },
+      read && !/^\/api\/(fs|preview)\//.test(raw) ? REQUEST_TIMEOUT_MS : OPERATION_TIMEOUT_MS,
+    );
+    const result = new Headers(upstream.headers);
+    for (const name of ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'location']) result.delete(name);
+    if (fenced) result.set('X-Yuri-Target-Scope-Generation', connection.scopeGeneration);
+    return new Response(upstream.body, { status: upstream.status, headers: result });
+  };
+
+  const modelFavorites = (value: unknown): Body[] => {
+    if (!Array.isArray(value) || value.length > MAX_MODEL_FAVORITES) throw unavailable('validation_error', 400);
+    return value.map((entry) => {
+      const providerID = isRecord(entry) ? text(entry.providerID) : '';
+      const modelID = isRecord(entry) ? text(entry.modelID) : '';
+      if (!providerID || !modelID || providerID.length > 256 || modelID.length > 256) throw unavailable('validation_error', 400);
+      const variant = text((entry as Body).variant);
+      return { providerID, modelID, ...(variant ? { variant: variant.slice(0, 256) } : {}) };
+    });
+  };
+
+  const register = (router: GatewayRouter, tier?: Parameters<GatewayRouter['get']>[2]) => {
+    router.get('/api/hosts', route(async () => json({
+      supported: Boolean(adapter),
+      hubId,
+      hosts: await listHosts(),
+      projects: projects(),
+      ...(adapter ? {} : { reason: 'unsupported_runtime' }),
+    })), tier);
+    router.get('/api/hosts/capabilities', route((ctx) => {
+      authorize(ctx);
+      const supported = config.runtime === 'desktop' || config.runtime === 'ssh-remote';
+      return json({ remoteProjects: supported, protocol: 1, instanceId: hubId, version: deps.version ?? '0.5.0-alpha.1', opencode: null });
+    }), tier);
+    router.get('/api/hosts/status-stream', route((ctx) => {
+      authorize(ctx);
+      const encoder = new TextEncoder();
+      let cleanup = () => {};
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const emit = () => {
+            void listHosts().then((hosts) => {
+              for (const host of hosts) {
+                const payload = { type: 'yuri:host-status', properties: { hubId, hostId: host.id, host } };
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ directory: 'global', payload })}\n\n`));
+              }
+            }).catch(() => {});
+          };
+          const heartbeat = setInterval(() => controller.enqueue(encoder.encode(': heartbeat\n\n')), 1000);
+          const unsubscribeAdapter = adapter?.subscribe?.(emit);
+          listeners.add(emit);
+          cleanup = () => {
+            cleanup = () => {};
+            clearInterval(heartbeat);
+            listeners.delete(emit);
+            unsubscribeAdapter?.();
+          };
+          ctx.request.signal.addEventListener('abort', () => {
+            cleanup();
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+          }, { once: true });
+          emit();
+        },
+        cancel: () => cleanup(),
+      });
+      return new Response(stream, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' } });
+    }), tier);
+    router.get('/api/hosts/projects', route((ctx) => {
+      authorize(ctx);
+      return json({ projects: projects() });
+    }), tier);
+
+    router.post('/api/hosts/:hostId/connect', route(async (ctx) => {
+      authorize(ctx);
+      await connect(ctx.params.hostId!, ctx.headers.get('x-yuri-target-instance') ?? undefined);
+      return json({ host: (await listHosts()).find((host) => host.id === ctx.params.hostId) });
+    }), tier);
+    router.get('/api/hosts/:hostId/summaries', route((ctx) => {
+      authorize(ctx);
+      const hostId = ctx.params.hostId!;
+      const organization = Object.fromEntries(
+        db.prepare('SELECT kind, snapshot FROM remote_organization WHERE host_id = ?').all<{ kind: string; snapshot: string }>(hostId)
+          .map((row) => [row.kind, JSON.parse(row.snapshot)]),
+      );
+      return json({ hostId, projects: projects(hostId), stale: !connections.has(hostId), ...organization });
+    }), tier);
+    router.get('/api/hosts/:hostId/projects', route((ctx) => {
+      authorize(ctx);
+      return json({ projects: projects(ctx.params.hostId) });
+    }), tier);
+    router.post('/api/hosts/:hostId/projects', route(async (ctx) => {
+      authorize(ctx);
+      const input = await body(ctx);
+      if (Array.isArray(input.paths) ? !text(input.label) || !input.paths.length || input.paths.some((entry) => !text(entry)) : !text(input.path)) {
+        throw unavailable('validation_error', 400);
+      }
+      const lease = await acquireTask(ctx.params.hostId!, { instanceId: ctx.headers.get('x-yuri-target-instance') ?? undefined });
+      try {
+        const result = await lease.json<{ project?: unknown }>('/api/projects', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+        });
+        if (!isRecord(result.project)) throw unavailable('remote_request_failed', 502);
+        return json({ project: saveProject(lease.hostId, result.project) });
+      } finally {
+        lease.release();
+      }
+    }), tier);
+    router.delete('/api/hosts/:hostId/projects/:projectId', route((ctx) => {
+      authorize(ctx);
+      db.prepare('DELETE FROM remote_project WHERE id = ? AND host_id = ?').run(ctx.params.projectId, ctx.params.hostId);
+      notify();
+      return json({ success: true });
+    }), tier);
+
+    const favorites = route(async (ctx) => {
+      authorize(ctx);
+      const hostId = ctx.params.hostId!;
+      if (!projects(hostId).length) throw unavailable('project_not_found', 404);
+      const write = ctx.request.method === 'GET' ? null : modelFavorites((await body(ctx)).favoriteModels);
+      const lease = await acquireTask(hostId, { instanceId: ctx.headers.get('x-yuri-target-instance') ?? undefined });
+      try {
+        const result = await lease.json<{ favoriteModels?: unknown }>('/api/config/settings', write
+          ? { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ favoriteModels: write }) }
+          : {});
+        return json({ favoriteModels: Array.isArray(result.favoriteModels) ? result.favoriteModels : [] });
+      } finally {
+        lease.release();
+      }
+    });
+    router.get('/api/hosts/:hostId/model-favorites', favorites, tier);
+    router.put('/api/hosts/:hostId/model-favorites', favorites, tier);
+    router.post('/api/hosts/:hostId/model-favorites', favorites, tier);
+
+    router.get('/api/hosts/:hostId/subscriptions', route((ctx) => {
+      const owner = authorize(ctx);
+      return json({ subscriptions: [...subscriptions].filter(([, entry]) => entry.owner === owner && entry.hostId === ctx.params.hostId).map(([id, entry]) => ({ id, directory: entry.directory, sessionId: entry.sessionId })) });
+    }), tier);
+    router.post('/api/hosts/:hostId/subscriptions', route(async (ctx) => {
+      const owner = authorize(ctx);
+      const input = await body(ctx);
+      const entry = { owner, hostId: ctx.params.hostId!, directory: required(input.directory, 'directory'), sessionId: text(input.sessionId) || undefined };
+      await connect(entry.hostId);
+      const channel = (item: { hostId: string; directory: string; sessionId?: string }) => JSON.stringify([item.hostId, item.directory, item.sessionId]);
+      const channels = new Set([...subscriptions.values()].map(channel));
+      if (!channels.has(channel(entry)) && channels.size >= MAX_CONTENT_LEASES) throw unavailable('content_capacity', 429);
+      const id = crypto.randomUUID();
+      subscriptions.set(id, entry);
+      return json({ id });
+    }), tier);
+    router.delete('/api/hosts/:hostId/subscriptions/:id', route((ctx) => {
+      const owner = authorize(ctx);
+      if (subscriptions.get(ctx.params.id!)?.owner !== owner) throw unavailable('subscription_not_found', 404);
+      subscriptions.delete(ctx.params.id!);
+      return json({ success: true });
+    }), tier);
+
+    router.all('/api/hosts/:hostId/api/*', route(proxy), tier);
+  };
+
+  return { hubId, register, acquireTask, bindInstance, instanceFor: pinned, projects, saveProject };
+}

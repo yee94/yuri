@@ -1,0 +1,12 @@
+# Exclude local build artifacts and caches from Docker build context
+target/
+**/target/
+node_modules/
+**/node_modules/
+dist/
+npm/
+worker/wasm/
+.git/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

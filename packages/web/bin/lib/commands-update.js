@@ -1,6 +1,6 @@
 import { requestServerShutdown } from './cli-http.js';
 import { discoverRunningInstances } from './cli-lifecycle.js';
-import { readPortableInstallation, portableUpdateError } from '../../server/lib/portable-installation.js';
+import { readPortableInstallation, portableUpdateError } from '../../dist-gateway/cli-support.mjs';
 import {
   readInstanceOptions,
   removePidFile,

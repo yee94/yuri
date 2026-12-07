@@ -1,0 +1,53 @@
+services:
+  push-relay:
+    image: ${YURI_RELAY_NATIVE_IMAGE:-yuri-relay-native:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/yuri-push-relay"]
+    # Loopback publishing supports an external TLS reverse proxy routing /v1/push/* here.
+    # Keep APNs secrets isolated to this Push container; Layer 1 never receives them.
+    ports:
+      - "127.0.0.1:${YURI_PUSH_RELAY_PUBLISHED_PORT:-8788}:8788"
+    environment:
+      YURI_PUSH_RELAY_HOST: "0.0.0.0"
+      YURI_PUSH_RELAY_PORT: "8788"
+      YURI_PUSH_RELAY_TRUST_PROXY: ${YURI_PUSH_RELAY_TRUST_PROXY:-false}
+      YURI_PUSH_RELAY_DATABASE_PATH: /data/push-relay.sqlite
+      YURI_PUSH_RELAY_TIMESTAMP_SKEW_MS: ${YURI_PUSH_RELAY_TIMESTAMP_SKEW_MS:-300000}
+      YURI_PUSH_RELAY_REPLAY_MS: ${YURI_PUSH_RELAY_REPLAY_MS:-600000}
+      YURI_PUSH_RELAY_MAX_REPLAY_ENTRIES: ${YURI_PUSH_RELAY_MAX_REPLAY_ENTRIES:-10000}
+      YURI_PUSH_RELAY_REGISTER_LIMIT_PER_MINUTE: ${YURI_PUSH_RELAY_REGISTER_LIMIT_PER_MINUTE:-60}
+      YURI_PUSH_RELAY_SEND_LIMIT_PER_MINUTE: ${YURI_PUSH_RELAY_SEND_LIMIT_PER_MINUTE:-60}
+      YURI_PUSH_RELAY_SERVER_SEND_LIMIT_PER_MINUTE: ${YURI_PUSH_RELAY_SERVER_SEND_LIMIT_PER_MINUTE:-120}
+      YURI_PUSH_RELAY_MAX_TOKENS: ${YURI_PUSH_RELAY_MAX_TOKENS:-100000}
+      YURI_PUSH_RELAY_MAX_IN_FLIGHT: ${YURI_PUSH_RELAY_MAX_IN_FLIGHT:-64}
+      YURI_PUSH_RELAY_APNS_KEY_ID: ${YURI_PUSH_RELAY_APNS_KEY_ID:?Set YURI_PUSH_RELAY_APNS_KEY_ID}
+      YURI_PUSH_RELAY_APNS_TEAM_ID: ${YURI_PUSH_RELAY_APNS_TEAM_ID:?Set YURI_PUSH_RELAY_APNS_TEAM_ID}
+      YURI_PUSH_RELAY_APNS_BUNDLE_ID: ${YURI_PUSH_RELAY_APNS_BUNDLE_ID:-com.yee94.yuri}
+      YURI_PUSH_RELAY_APNS_P8: ${YURI_PUSH_RELAY_APNS_P8:-}
+      YURI_PUSH_RELAY_APNS_P8_PATH: ${YURI_PUSH_RELAY_APNS_P8_PATH:-}
+      YURI_PUSH_RELAY_APNS_APPS_JSON: ${YURI_PUSH_RELAY_APNS_APPS_JSON:-}
+    volumes:
+      # Single Push instance per SQLite database file.
+      - push_sqlite:/data
+      # Optional: mount a read-only APNs .p8 file when using YURI_PUSH_RELAY_APNS_P8_PATH=/run/secrets/apns_p8
+      # - /etc/yuri-relay/AuthKey.p8:/run/secrets/apns_p8:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/yuri-push-relay", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+
+volumes:
+  push_sqlite:
