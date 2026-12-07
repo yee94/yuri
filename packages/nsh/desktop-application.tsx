@@ -16,8 +16,10 @@ import {
   currentWindow,
   isAvailable as isDesktopAvailable,
   Menu,
+  Window,
   type MenuItem,
 } from 'nsh/desktop';
+import type { Session } from './model';
 import { NativeAppearanceSync } from './appearance';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
@@ -72,6 +74,7 @@ import { DesktopSidebar } from './desktop-sidebar';
 import {
   desktopCloseContextTab,
   desktopCurrentDirectory,
+  desktopDismissToast,
   desktopHasOpenModal,
   desktopOpenAddConnection,
   desktopOpenAddProject,
@@ -84,6 +87,7 @@ import {
   desktopOpenSettings,
   desktopOpenShortcutsHelp,
   desktopResetForHostSwitch,
+  desktopShowToast,
   desktopState,
   desktopToggleBottomTerminal,
   desktopToggleBrowserTab,
@@ -794,6 +798,114 @@ function YuriDesktopShell() {
     }
   };
 
+  const openMiniChatWindow = (session: Session) => {
+    if (!isDesktopAvailable) {
+      desktopOpenSession(session);
+      return;
+    }
+    const winId = `mini-chat:${session.id}`;
+    const existing = Window.get(winId);
+    if (existing) {
+      existing.focus();
+      return;
+    }
+    try {
+      const mac = platform.os === 'macos';
+      const target = {
+        kind: 'session' as const,
+        id: session.id,
+        title: session.title,
+        directory: session.directory,
+      };
+      Window.open(
+        () => {
+          const mp = () => desktopPalette();
+          const win = currentWindow();
+          return (
+            <View
+              testID={`desktop-mini-chat-window-${session.id}`}
+              style={{
+                flex: 1,
+                width: '100%',
+                height: '100%',
+                flexDirection: 'column',
+                backgroundColor: mp().background,
+              }}
+            >
+              <View
+                desktop={{ windowDrag: true }}
+                style={{
+                  height: 40,
+                  flexShrink: 0,
+                  paddingLeft: mac ? 78 : 12,
+                  paddingRight: 10,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  borderBottomWidth: 1,
+                  borderBottomColor: mp().divider,
+                  backgroundColor: mp().sidebar,
+                }}
+              >
+                <Text
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 13,
+                    fontWeight: '600',
+                    color: mp().foreground,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {session.title || t('sessions.switcher.draftTitle')}
+                </Text>
+                <View desktop={{ windowDrag: false }}>
+                  <Button
+                    accessibilityLabel={t('sessions.sidebar.session.menu.openMiniChatWindow')}
+                    style={{
+                      width: 26,
+                      height: 26,
+                      borderRadius: 6,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: mp().hover }}
+                    onPress={() => {
+                      desktopOpenSession(session);
+                      Window.get('main')?.focus();
+                      win.close();
+                    }}
+                  >
+                    <Icon name="external-link" size={14} color={mp().mutedForeground} />
+                  </Button>
+                </View>
+              </View>
+              <View style={{ flex: 1, minHeight: 0 }}>
+                <DesktopChat target={target} />
+              </View>
+            </View>
+          );
+        },
+        {
+          id: winId,
+          title: session.title || t('sessions.switcher.draftTitle'),
+          defaultSize: { width: 460, height: 640 },
+          minSize: { width: 340, height: 420 },
+          defaultPosition: 'parentCenter',
+          level: 'floating',
+          titleBar: { style: 'hidden', height: 40 },
+          restoreBounds: true,
+        },
+      );
+    } catch {
+      desktopOpenSession(session);
+      desktopShowToast(t('common.unavailable'), 'error');
+    }
+  };
+
   return (
     <View
       testID="desktop-app-root"
@@ -808,8 +920,11 @@ function YuriDesktopShell() {
       <NativeAppearanceSync />
       <DesktopToastHost
         testID="desktop-error-toast"
-        message={app.error() ? { title: app.error(), kind: 'error' } : null}
-        onDismiss={() => app.error.set('')}
+        message={app.error() ? { title: app.error(), kind: 'error' } : desktopState.toast()}
+        onDismiss={() => {
+          app.error.set('');
+          desktopDismissToast();
+        }}
       />
 
       {/* Booting managed local Node.js Yuri server */}
@@ -877,6 +992,7 @@ function YuriDesktopShell() {
                   desktopState.draftDirectory.set(dir);
                   desktopOpenRightSidebar('git');
                 }}
+                onOpenMiniChat={openMiniChatWindow}
               />
             </ResizablePanel>
 
@@ -1008,7 +1124,7 @@ function YuriDesktopShell() {
                             >
                               <Each
                                 of={desktopState.activeChat() ? [desktopState.activeChat()!] : []}
-                                key={target => `${target.kind}:${target.id}:${target.directory}`}
+                                key={target => `${target.kind}:${target.id}:${target.directory}:${desktopState.sessionSyncRevision()[target.id] ?? 0}`}
                               >
                                 {target => {
                                   const targetKey = `${target().kind}:${target().id}:${target().directory}`;

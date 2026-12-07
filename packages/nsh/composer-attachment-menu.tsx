@@ -5,6 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { nativeComposerSurface } from './composer-surface';
 import { androidMenuSurface } from './glass-surface';
+import { desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
 
 const choices = [{ id: 'images', testSuffix: 'photos', label: 'chat.chatInput.actions.attachPhotos', icon: 'photo.on.rectangle' }, { id: 'files', testSuffix: 'files', label: 'chat.chatInput.actions.attachFiles', icon: 'folder' }] as const;
 type AttachmentKind = typeof choices[number]['id'];
@@ -18,10 +19,13 @@ export function NativeComposerAttachmentMenu(props: { testID: string; disabled: 
   }
   const open = signal(false);
   effect(() => { if (props.disabled) open.set(false); });
-  return <Popover open={open() && !props.disabled} placement="top" align="start" offset={6} margin={8} popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'} popupStyle={androidMenuSurface()} onOpenChange={e => { if (e.open && !props.disabled) chatPressFeedback(); open.set(e.open && !props.disabled); }}
+  return <Popover open={open() && !props.disabled} placement="top" align="start" offset={6} margin={8}
+    popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : platform.desktop ? 'min-w-44 max-w-64 p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'}
+    popupStyle={platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(12) : undefined}
+    onOpenChange={e => { if (e.open && !props.disabled) chatPressFeedback(); open.set(e.open && !props.disabled); }}
     trigger={<View testID={props.testID} role="button" focusable={!props.disabled} disabled={props.disabled} accessibilityLabel={t('chat.chatInput.actions.addAttachment')} accessibilityState={{ expanded: open() && !props.disabled }} class={buttonClass()} hitSlop={props.expanded ? { left: 4 } : platform.os === 'android' && props.compact ? { top: 4, bottom: 4, left: 4 } : 6}><Icon name="attachment-2" size={props.iconSize ?? (platform.os === 'android' && (props.expanded || props.compact) ? 18 : 20)} /></View>}>
     <View testID={`${props.testID}-options`} role="menu">
-      {choices.map(c => <Button testID={`${props.testID}-${c.testSuffix}`} role="menuitem" class="min-h-11 justify-center rounded-lg px-3 active:bg-accent" onPress={() => { if (open() && !props.disabled) { open.set(false); props.onSelect(c.id); } }}><Text class="text-sm text-card-foreground">{t(c.label)}</Text></Button>)}
+      {choices.map(c => <Button testID={`${props.testID}-${c.testSuffix}`} role="menuitem" class={platform.desktop ? 'min-h-8 justify-center rounded-lg px-2.5' : 'min-h-11 justify-center rounded-lg px-3 active:bg-accent'} hoverStyle={platform.desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} onPress={() => { if (open() && !props.disabled) { open.set(false); props.onSelect(c.id); } }}><Text class={platform.desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{t(c.label)}</Text></Button>)}
     </View>
   </Popover>;
 }

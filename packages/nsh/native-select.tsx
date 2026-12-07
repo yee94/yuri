@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, keymap, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type ListRef } from 'nsh';
+import { cleanup, computed, effect, keymap, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type ListRef } from 'nsh';
 import { Button, Popover, Select, type OpenChangeReason, type SelectProps } from 'nsh/base';
 import { NativeSheetSearch } from './sheet-search';
 import { NativeSheet } from './native-sheet';
@@ -8,6 +8,13 @@ import { createSelectKeyboard } from './select-keyboard';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { androidFloatingSurface } from './glass-surface';
+import {
+  desktopGlassActiveFill,
+  desktopGlassHoverFill,
+  desktopGlassInsetFill,
+  desktopGlassPopoverStyle,
+  stripDesktopSurfaceClasses,
+} from './desktop-theme';
 
 export type NativeSelectProps = SelectProps & { searchResults?: (query: string, items: NonNullable<SelectProps['items']>) => { items: NonNullable<SelectProps['items']>; notice?: SelectProps['empty'] }; listHeader?: SelectProps['empty'] };
 const typeaheadKeys = [...'abcdefghijklmnopqrstuvwxyz0123456789'];
@@ -16,20 +23,13 @@ const typeaheadKeys = [...'abcdefghijklmnopqrstuvwxyz0123456789'];
 export function NativeSelect(props: NativeSelectProps) {
   const android = platform.os === 'android';
   const desktop = platform.desktop;
-  const dark = () => colorScheme() === 'dark';
 
   const desktopPopupStyle = () => ({
+    ...desktopGlassPopoverStyle(14),
     minWidth: 210,
     maxWidth: 340,
     maxHeight: 420,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: token('border'),
-    backgroundColor: token('popover'),
-    padding: 4,
-    boxShadow: dark()
-      ? '0 14px 36px rgba(0, 0, 0, 0.55)'
-      : '0 10px 28px rgba(0, 0, 0, 0.14)',
+    padding: 5,
     transitionProperty: 'opacity, transform' as const,
     transitionDuration: '140ms' as const,
     transitionTimingFunction: 'ease-out' as const,
@@ -44,26 +44,33 @@ export function NativeSelect(props: NativeSelectProps) {
         offset={props.offset ?? (desktop ? 4 : undefined)}
         margin={props.margin ?? (desktop ? 8 : undefined)}
         align={props.align ?? (desktop ? 'end' : undefined)}
-        popupClass={props.popupClass ?? (desktop ? 'bg-popover rounded-lg border border-border' : undefined)}
+        popupClass={desktop ? stripDesktopSurfaceClasses(props.popupClass) : props.popupClass}
         popupStyle={[
           desktop ? desktopPopupStyle() : undefined,
           ...nativeSheetSpacing(props.popupClass, nativeDensity()),
           props.popupStyle,
+          desktop ? desktopGlassPopoverStyle(14) : undefined,
         ]}
+        listClass={desktop ? stripDesktopSurfaceClasses(props.listClass) : props.listClass}
+        listStyle={[desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle]}
         popupStartingStyle={desktop ? desktopPopupTransition : props.popupStartingStyle}
         popupEndingStyle={desktop ? desktopPopupTransition : props.popupEndingStyle}
         searchClass={
           props.searchClass ??
           (desktop
-            ? 'h-8 px-2.5 mb-1 rounded-md border border-border bg-background text-sm text-foreground placeholder:text-muted-foreground'
+            ? 'h-8 px-2.5 mb-1 rounded-lg text-sm text-foreground placeholder:text-muted-foreground'
             : undefined)
         }
+        searchStyle={[
+          desktop ? { borderWidth: 0, borderRadius: 8, backgroundColor: desktopGlassInsetFill() } : undefined,
+          props.searchStyle,
+        ]}
         groupClass={props.groupClass ?? (desktop ? 'px-2 py-1 text-xs font-medium text-muted-foreground' : undefined)}
         groupStyle={[...nativeSheetSpacing(props.groupClass, nativeDensity()), props.groupStyle]}
         itemClass={
           props.itemClass ??
           (desktop
-            ? 'min-h-8 px-2.5 py-1.5 rounded-md text-sm text-foreground flex-row items-center hover:bg-accent selected:bg-accent disabled:opacity-40'
+            ? 'min-h-8 px-2.5 py-1.5 rounded-lg text-sm text-foreground flex-row items-center hover:bg-accent selected:bg-accent disabled:opacity-40'
             : undefined)
         }
         itemStyle={[...nativeSheetSpacing(props.itemClass, nativeDensity()), props.itemStyle]}
@@ -107,6 +114,7 @@ export function NativeSelect(props: NativeSelectProps) {
               overflow: 'hidden',
             },
             props.popupStyle,
+            desktopGlassPopoverStyle(14),
           ]}
           popupStartingStyle={desktopPopupTransition}
           popupEndingStyle={desktopPopupTransition}
@@ -175,20 +183,25 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
   const bottomInset = () => desktop ? 6 : Math.max(nativeDensity().select.content.padding, safeArea().bottom);
   return <View class={desktop ? 'flex-1 p-1.5 gap-1' : 'flex-1 p-4 gap-3'} style={desktop ? { padding: 6, gap: 4, paddingBottom: 0 } : { ...nativeDensity().select.content, paddingBottom: 0 }}>
     <If when={!desktop && !!props.accessibilityLabel}><Text class="text-base font-semibold text-foreground">{props.accessibilityLabel}</Text></If>
-    <If when={props.searchable}><NativeSheetSearch testID={props.searchTestID ?? undefined} value={search()} onChange={e => changeSearch(e.value)} onCompositionChange={e => composing.set(e.composing)} onClear={() => changeSearch('')} accessibilityLabel={props.searchAccessibilityLabel ?? props.accessibilityLabel ?? undefined} placeholder={props.searchPlaceholder ?? props.accessibilityLabel ?? undefined} class={props.searchClass ?? (desktop ? 'h-8 px-2.5 rounded-md border border-border bg-background text-sm text-foreground' : undefined)} style={props.searchStyle} /></If>
+    <If when={props.searchable}><NativeSheetSearch testID={props.searchTestID ?? undefined} value={search()} onChange={e => changeSearch(e.value)} onCompositionChange={e => composing.set(e.composing)} onClear={() => changeSearch('')} accessibilityLabel={props.searchAccessibilityLabel ?? props.accessibilityLabel ?? undefined} placeholder={props.searchPlaceholder ?? props.accessibilityLabel ?? undefined} class={props.searchClass ?? (desktop ? 'h-8 px-2.5 rounded-lg text-sm text-foreground' : undefined)} style={desktop ? [{ borderWidth: 0, borderRadius: 8, backgroundColor: desktopGlassInsetFill() }, props.searchStyle] : props.searchStyle} /></If>
     {props.listHeader}{results().notice}
-    <List role="listbox" ref={node => { list = node; }} class={`flex-1 ${props.listClass ?? ''}`} style={[android ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={i => i.value} keyboardDismissMode="interactive">
+    <List role="listbox" ref={node => { list = node; }} class={`flex-1 ${desktop ? stripDesktopSurfaceClasses(props.listClass) ?? '' : props.listClass ?? ''}`} style={[android || desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={i => i.value} keyboardDismissMode="interactive">
       {entry => <View>
         <If when={entry().header}><View class={props.groupClass ?? (desktop ? 'px-2 py-1' : 'px-3 py-2')} style={[...(props.groupClass ? nativeSheetSpacing(props.groupClass, nativeDensity()) : [nativeDensity().select.group]), props.groupStyle]}>{props.renderGroup ? props.renderGroup({ title: entry().group! }) : <Text class="text-xs text-muted-foreground">{entry().group}</Text>}</View></If>
         <Button role="option" selected={options.value() === entry().value} disabled={entry().disabled || !options.active()}
-          class={props.itemClass ?? (desktop ? 'min-h-8 px-2.5 rounded-md text-sm flex-row items-center hover:bg-accent selected:bg-accent disabled:opacity-40' : 'min-h-12 px-3 rounded-xl flex-row items-center selected:bg-accent disabled:opacity-40')}
+          class={props.itemClass ?? (desktop ? 'min-h-8 px-2.5 rounded-lg text-sm flex-row items-center disabled:opacity-40' : 'min-h-12 px-3 rounded-xl flex-row items-center selected:bg-accent disabled:opacity-40')}
+          hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
           style={[
             desktop
-              ? { minHeight: 32, paddingHorizontal: 10 }
+              ? {
+                  minHeight: 32,
+                  paddingHorizontal: 10,
+                  backgroundColor: options.value() === entry().value ? desktopGlassActiveFill() : 'transparent',
+                }
               : (props.itemClass ? props.itemClass.split(/\s+/).includes('min-h-11') ? nativeDensity().select.compactItem : { minHeight: nativeDensity().select.item.minHeight } : nativeDensity().select.item),
             ...(desktop ? [] : nativeSheetSpacing(props.itemClass, nativeDensity())),
             props.itemStyle,
-            highlighted() === entry().value ? { backgroundColor: token('accent') } : null,
+            highlighted() === entry().value ? { backgroundColor: desktop ? desktopGlassHoverFill() : token('accent') } : null,
           ]}
           accessibilityLabel={entry().title} onPress={() => { if (options.active()) options.select(entry().value); }}>
           {props.renderItem ? props.renderItem(entry()) : <View class={desktop ? 'flex-row items-center gap-1.5 flex-1 min-w-0' : 'flex-row items-center gap-2'} style={nativeDensity().select.label}><Text class={desktop ? 'text-sm text-foreground flex-1' : 'text-foreground flex-1'} style={desktop ? { numberOfLines: 1, textOverflow: 'ellipsis' } : undefined}>{entry().title}</Text><If when={options.value() === entry().value}><Icon name="check" size={desktop ? 14 : 18} /></If></View>}

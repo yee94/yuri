@@ -11,6 +11,7 @@ import { Icon } from './Icon';
 import { NativeToast } from './error-notice';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
+import { desktopGlassDividerColor, desktopGlassHoverFill } from './desktop-theme';
 import type { Theme } from '../ui/src/types/theme';
 
 const isDesktop = () => platform?.desktop === true;
@@ -98,8 +99,14 @@ export function SettingsEditorSheetHeader(props: { title: string; onClose: () =>
   if (isDesktop()) {
     return (
       <View
-        class="flex-row items-center justify-between border-b border-border"
-        style={{ paddingHorizontal: 18, paddingVertical: 12, gap: 10 }}
+        class="flex-row items-center justify-between"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          gap: 10,
+          borderBottomWidth: 0.5,
+          borderBottomColor: desktopGlassDividerColor(),
+        }}
       >
         <Text class="flex-1 min-w-0 text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1, textOverflow: 'ellipsis' }}>
           {props.title}
@@ -118,7 +125,7 @@ export function SettingsEditorSheetHeader(props: { title: string; onClose: () =>
               alignItems: 'center',
               justifyContent: 'center',
             }}
-            hoverStyle={{ backgroundColor: token('accent') }}
+            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
           >
             <Icon name="close" size={16} color={token('muted-foreground')} />
           </Button>

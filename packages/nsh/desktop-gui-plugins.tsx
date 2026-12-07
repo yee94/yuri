@@ -89,14 +89,29 @@ function currentLocaleTag(): string {
   }
 }
 
+function desktopGuiScrollbarCSS(mode: 'light' | 'dark'): string {
+  const thumb = mode === 'dark' ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.22)';
+  const thumbHover = mode === 'dark' ? 'rgba(255, 255, 255, 0.32)' : 'rgba(0, 0, 0, 0.38)';
+  return [
+    `:root { color-scheme: ${mode}; --yuri-scrollbar-thumb: ${thumb}; --yuri-scrollbar-thumb-hover: ${thumbHover}; }`,
+    'html::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar { width: 8px !important; height: 8px !important; background: transparent !important; -webkit-appearance: none; }',
+    'html::-webkit-scrollbar-track, body::-webkit-scrollbar-track, *::-webkit-scrollbar-track, *::-webkit-scrollbar-track-piece, *::-webkit-scrollbar-corner { background: transparent !important; border: 0 !important; box-shadow: none !important; }',
+    'html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb { background: var(--yuri-scrollbar-thumb) !important; border-radius: 999px !important; border: 2px solid transparent !important; background-clip: padding-box !important; min-height: 28px; min-width: 28px; }',
+    'html::-webkit-scrollbar-thumb:hover, body::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover { background: var(--yuri-scrollbar-thumb-hover) !important; background-clip: padding-box !important; }',
+    'html::-webkit-scrollbar-button, body::-webkit-scrollbar-button, *::-webkit-scrollbar-button { display: none !important; width: 0 !important; height: 0 !important; }',
+    '.scrollbar-none::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }',
+  ].join('\n');
+}
+
 export function buildDesktopGuiThemeCSS(mode: 'light' | 'dark'): string {
+  const scrollbarCSS = desktopGuiScrollbarCSS(mode);
   const appearance = nativeAppearance.current();
   if (appearance) {
     try {
       const css = nativeFullThemeCSS(appearance, mode, theme =>
         cssGenerator.generate(theme, { applyBaseTextFloor: false }),
       );
-      if (css.trim()) return css;
+      if (css.trim()) return `${css}\n${scrollbarCSS}`;
     } catch {
       // Fall through to default theme generator when Host appearance lacks webTheme.
     }
@@ -110,7 +125,7 @@ export function buildDesktopGuiThemeCSS(mode: 'light' | 'dark'): string {
     'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   const monoStack =
     '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-  return `:root {\n${lines}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n}\nbody { font-family: var(--font-sans); }`;
+  return `:root {\n${lines}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n}\nbody { font-family: var(--font-sans); }\n${scrollbarCSS}`;
 }
 
 function desktopGuiLabels() {

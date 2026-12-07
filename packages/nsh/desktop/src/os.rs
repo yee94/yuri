@@ -654,6 +654,71 @@ pub fn pick_local_files(images_only: bool) -> Result<Vec<PathBuf>, String> {
     }
 }
 
+pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBuf>, String> {
+    let safe_name = default_name
+        .trim()
+        .trim_matches(|c| c == '/' || c == '\\')
+        .replace(['/', '\\', '\0'], "-");
+    let file_name = if safe_name.is_empty() {
+        "session.md".to_owned()
+    } else {
+        safe_name
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = "on run argv\nset chosen to choose file name default name (item 1 of argv)\nreturn POSIX path of chosen\nend run";
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .arg("--")
+            .arg(&file_name)
+            .output()
+            .map_err(|e| format!("save_dialog_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(chosen);
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("save_write_failed: {e}"))?;
+        Ok(Some(path))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped_name = file_name.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.FileName = '{escaped_name}'; $d.Filter = 'Markdown (*.md)|*.md|All Files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}"
+        );
+        let output = Command::new("powershell")
+            .args(["-STA", "-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("save_dialog_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(chosen);
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("save_write_failed: {e}"))?;
+        Ok(Some(path))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (file_name, content);
+        Err("save_dialog_unsupported".to_owned())
+    }
+}
+
 pub fn guess_mime(path: &Path) -> &'static str {
     match path
         .extension()

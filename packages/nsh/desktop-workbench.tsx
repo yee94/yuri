@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, List, openUrl, Scroll, signal, Text, untracked, View, WebView, windowSize, type Signal } from 'nsh';
+import { cleanup, computed, effect, keymap, List, openUrl, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Signal } from 'nsh';
 import {
   Button,
   DiffView,
@@ -1524,7 +1524,9 @@ export function DesktopWorkbench() {
           backgroundColor: p().workspaceSurface,
           overflow: 'hidden',
           flexDirection: 'column',
-          boxShadow: p().dark ? undefined : '0 1px 3px rgba(0, 0, 0, 0.06)',
+          ...(platform.os === 'android'
+            ? {}
+            : { boxShadow: p().dark ? undefined : '0 1px 3px rgba(0, 0, 0, 0.06)' }),
         }}
       >
         <View

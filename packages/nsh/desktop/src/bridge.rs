@@ -15,7 +15,8 @@ use url::Url;
 use crate::local_server::LocalServerManager;
 use crate::os::{
     app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
-    pick_local_files, platform_name, random_uuid, reveal_in_file_manager, write_atomic_private,
+    pick_local_files, platform_name, random_uuid, reveal_in_file_manager, save_text_file,
+    write_atomic_private,
 };
 use crate::relay::RelayTunnel;
 use crate::store::{ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection};
@@ -2572,6 +2573,31 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
         match tokio::task::spawn_blocking(move || get_installed_apps(&apps, force)).await {
             Ok(resp) => call.resolve(serde_json::to_value(resp).unwrap_or_else(|_| json!({ "apps": [], "hasCache": false, "isCacheStale": false }))),
             Err(e) => call.reject(format!("installed_apps_join: {e}")),
+        }
+    });
+    handle_async(host, "desktop.saveFile", rt.clone(), |call| async move {
+        let data = call.data().clone();
+        let filename = data
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("session.md")
+            .to_owned();
+        let content = data
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        match tokio::task::spawn_blocking(move || save_text_file(&filename, &content)).await {
+            Ok(Ok(Some(path))) => call.resolve(json!({
+                "saved": true,
+                "path": path.to_string_lossy().to_string(),
+            })),
+            Ok(Ok(None)) => call.resolve(json!({
+                "saved": false,
+                "cancelled": true,
+            })),
+            Ok(Err(e)) => call.reject(e),
+            Err(e) => call.reject(format!("save_file_join: {e}")),
         }
     });
 }

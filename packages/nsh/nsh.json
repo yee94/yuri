@@ -8,6 +8,7 @@
   "tailwind": { "spacing": 4.24 },
   "capabilities": {
     "application": true,
+    "windows": true,
     "clipboard": true,
     "picker": true,
     "share": true,
@@ -126,6 +127,7 @@
       "desktop.revealInFolder",
       "desktop.openInApp",
       "desktop.getInstalledApps",
+      "desktop.saveFile",
       "desktop.pickFile",
       "desktop.localServer.status",
       "desktop.localServer.ensure",

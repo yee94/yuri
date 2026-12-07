@@ -7,6 +7,7 @@ import { native } from './runtime';
 import { SettingsActionButton, SettingsField, settingsAction, settingsActionCompact, settingsCanvasStyle, settingsPalette } from './settings-controls';
 import { Icon } from './Icon';
 import { NativeSheet } from './native-sheet';
+import { desktopGlassDividerColor } from './desktop-theme';
 import { NativeToast } from './error-notice';
 import { createSettingsVoiceTestController, type VoiceTestAsrAdapter, type VoiceTestConfirmation, type VoiceTestKind, type VoiceTestState } from './settings-voice-test-core';
 import { voiceTestAsrAction, voiceTestErrorLabels } from './settings-voice-test-labels';
@@ -63,8 +64,8 @@ function SettingsVoiceAsrTestDialog(props: { state: () => VoiceTestState; contro
   const asrBusy = () => ['saving', 'starting', 'processing'].includes(state().asr);
   const close = () => { void props.controller.closeAsr(revision); };
   const isDesktop = () => platform?.desktop === true;
-  const content = <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerBackVisible={false} headerClass="text-foreground" headerStyle={{ backgroundColor: settingsPalette().canvas }} onBackPress={close}
-    header={<View class={isDesktop() ? 'flex-row items-center justify-between px-4 py-3 border-b border-border' : 'flex-row items-center justify-between p-4'}><Text class={isDesktop() ? 'text-sm font-semibold text-foreground' : 'text-base text-foreground'}>{t('settings.voice.volcengine.asrTest')}</Text><Button class={settingsAction} onPress={close}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button></View>}
+  const content = <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerBackVisible={false} headerClass="text-foreground" headerStyle={isDesktop() ? undefined : { backgroundColor: settingsPalette().canvas }} onBackPress={close}
+    header={<View class={isDesktop() ? 'flex-row items-center justify-between px-4 py-3' : 'flex-row items-center justify-between p-4'} style={isDesktop() ? { borderBottomWidth: 0.5, borderBottomColor: desktopGlassDividerColor() } : undefined}><Text class={isDesktop() ? 'text-sm font-semibold text-foreground' : 'text-base text-foreground'}>{t('settings.voice.volcengine.asrTest')}</Text><Button class={settingsAction} onPress={close}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button></View>}
     headerRight={<Button testID="settings-voice-asr-close" class={isDesktop() ? 'h-7 px-2.5 rounded-md hover:bg-accent items-center justify-center' : settingsActionCompact} onPress={close} accessibilityLabel={t('settings.common.actions.cancel')}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
     <Scroll class="flex-1" contentClass="p-5 gap-5 items-center" contentStyle={nativeDensity().pages.voiceTest}>
       <Text class="text-xs text-muted-foreground">{t('settings.voice.volcengine.testHelp')}</Text>

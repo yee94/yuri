@@ -9,6 +9,7 @@ import { t } from './i18n';
 import { AndroidNavigationHeaderInsetProvider, androidNavigationInSheet } from './navigation-inset';
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
+import { desktopGlassDividerColor, desktopGlassHoverFill } from './desktop-theme';
 
 type DesktopNavPageContextValue = {
   suppressBack?: boolean;
@@ -113,8 +114,8 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
               height: 36,
               paddingLeft: 20,
               paddingRight: 44,
-              borderBottomWidth: showDesktopBack() ? 1 : 0,
-              borderBottomColor: token('border'),
+              borderBottomWidth: showDesktopBack() ? 0.5 : 0,
+              borderBottomColor: desktopGlassDividerColor(),
               gap: 12,
             }}
           >
@@ -132,7 +133,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
                     alignItems: 'center',
                     gap: 4,
                   }}
-                  hoverStyle={{ backgroundColor: token('accent') }}
+                  hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                   onPress={handleDesktopBack}
                 >
                   <Icon name="arrow-left-s" size={15} color={token('foreground')} />

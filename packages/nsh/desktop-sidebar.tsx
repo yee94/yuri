@@ -1,15 +1,18 @@
-import { batch, cleanup, computed, effect, List, platform, signal, Text, untracked, View, type Signal } from 'nsh';
+import { batch, cleanup, computed, effect, List, platform, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
+import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { nameOf, record, text, type Project, type Row, type Session } from './model';
+import { id as randomId, messagesFrom, nameOf, record, text, type Message, type Project, type Row, type Session } from './model';
+import { isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { NativeProjectIcon } from './projects-icon';
-import { query } from './runtime';
-import { app, captureHostRequest, run, sessionWork } from './state';
+import { native, query, sessionPath } from './runtime';
+import { app, captureHostRequest, invalidateSessionHistoryValidation, refresh, run, sessionWork, subscribeRuntimeEvents } from './state';
 import {
+  desktopBumpSessionSync,
   desktopOpenAddProject,
   desktopOpenMainTab,
   desktopOpenNewSession,
@@ -18,6 +21,7 @@ import {
   desktopOpenSession,
   desktopOpenSettings,
   desktopOpenShortcutsHelp,
+  desktopShowToast,
   desktopState,
   desktopToggleSessionPinned,
   schedulePersistDesktopLayout,
@@ -28,7 +32,9 @@ import {
 } from './desktop-gui-plugins';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopBusyRing,
+  DesktopModalOverlay,
   desktopConfigureDisclosureLayout,
 } from './desktop-motion';
 import {
@@ -36,10 +42,89 @@ import {
   desktopSessionSlotNumber,
   desktopVisibleSessionSlots,
 } from './desktop-shortcuts';
-import { desktopGlassKbdStyle, desktopPalette } from './desktop-theme';
+import {
+  desktopGlassDividerColor,
+  desktopGlassHoverFill,
+  desktopGlassInsetFill,
+  desktopGlassKbdStyle,
+  desktopGlassModalStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { NativeShimmerText } from './text-motion';
 import { readSessionTitleGeneration } from './text-motion-model';
+
+type MenuIconName = keyof typeof iconSpriteData;
+const menuIconCache = new Map<string, string>();
+function menuIcon(name: MenuIconName): string | undefined {
+  const cached = menuIconCache.get(name);
+  if (cached) return cached;
+  const body = iconSpriteData[name];
+  if (!body) return undefined;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  const uri = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  menuIconCache.set(name, uri);
+  return uri;
+}
+
+type DesktopSessionFolder = {
+  id: string;
+  name: string;
+  sessionIds: string[];
+  parentId?: string | null;
+  createdAt?: number;
+};
+
+type DesktopFoldersPayload = {
+  foldersMap: Record<string, DesktopSessionFolder[]>;
+  collapsedFolderIds: string[];
+  updatedAt?: number;
+};
+
+function buildDesktopExportFilename(sessionTitle?: string | null): string {
+  const base = sessionTitle?.trim() || 'session';
+  const safe = base
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  const date = new Date().toISOString().split('T')[0];
+  return `${safe || 'session'}-${date}.md`;
+}
+
+function formatDesktopMessageTimestamp(timestamp?: number): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) return '';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return '';
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${date.toLocaleDateString()} ${hours}:${minutes}`;
+}
+
+function formatDesktopSessionMarkdown(messages: readonly Message[], sessionTitle?: string | null): string {
+  const title = sessionTitle?.trim() || 'Session';
+  const date = new Date().toISOString().split('T')[0];
+  const header = `# ${title}\n\n*Exported on ${date}*\n\n---\n\n`;
+  const blocks = messages
+    .map(msg => {
+      const body = msg.text.trim();
+      if (!body) return '';
+      const role = msg.role === 'user' ? 'User' : 'Assistant';
+      const ts = formatDesktopMessageTimestamp(msg.time?.created);
+      const model =
+        msg.role !== 'user'
+          ? msg.providerID && msg.modelID
+            ? `${msg.providerID}/${msg.modelID}`
+            : msg.modelID || msg.providerID || ''
+          : '';
+      const details = ts && model ? `${ts} (${model})` : ts || model;
+      const msgHeader = details ? `**${role}**\n\n*${details}*` : `**${role}**`;
+      return `${msgHeader}\n\n${body}`;
+    })
+    .filter(Boolean);
+  return header + blocks.join('\n\n---\n\n');
+}
 
 function createSessionTitleGeneratingSignal(session: () => Session) {
   const expiredDeadline = signal(0);
@@ -189,24 +274,122 @@ function createKeyFlagSet() {
 export function DesktopSidebar(props: {
   onOpenFiles?: (directory: string) => void;
   onOpenChanges?: (directory: string) => void;
+  onOpenMiniChat?: (session: Session) => void;
 }) {
   const p = () => desktopPalette();
   const projectVisibleLimits = signal<Record<string, number>>({});
+  const foldersPayload = signal<DesktopFoldersPayload>({ foldersMap: {}, collapsedFolderIds: [] });
+  const syncingSessionIds = signal<ReadonlySet<string>>(new Set());
+  const newFolderTarget = signal<Session | null>(null);
+  const newFolderName = signal('');
+  const newFolderBusy = signal(false);
 
-  // O(1) key-indexed row flags so switching sessions, busy status, pin, rename, or collapse
+  // O(1) key-indexed row flags so switching sessions, busy status, unread, pin, rename, or collapse
   // notifies only the 1-2 affected cells instead of fanning out across every row.
   const activeSessionFlags = createKeyFlagSet();
   const busySessionFlags = createKeyFlagSet();
+  const unreadSessionFlags = createKeyFlagSet();
   const pinnedSessionFlags = createKeyFlagSet();
   const renamingSessionFlags = createKeyFlagSet();
   const collapsedProjectFlags = createKeyFlagSet();
   const activeProjectFlags = createKeyFlagSet();
+
+  const attentionScopeKey = computed(() => app.connection()?.id ?? null);
+
+  async function loadSessionFolders() {
+    const scopeKey = untracked(attentionScopeKey);
+    if (!scopeKey) {
+      foldersPayload.set({ foldersMap: {}, collapsedFolderIds: [] });
+      return;
+    }
+    try {
+      const req = captureHostRequest();
+      const raw = record(await req('/api/session-folders'));
+      if (untracked(attentionScopeKey) !== scopeKey) return;
+      const mapRaw = record(raw.foldersMap);
+      const foldersMap: Record<string, DesktopSessionFolder[]> = {};
+      for (const [scopeDir, entries] of Object.entries(mapRaw)) {
+        if (!Array.isArray(entries)) continue;
+        const parsed: DesktopSessionFolder[] = [];
+        for (const item of entries) {
+          const r = record(item);
+          const fid = text(r.id);
+          const fname = text(r.name);
+          if (!fid || !fname) continue;
+          const sessionIds = Array.isArray(r.sessionIds)
+            ? r.sessionIds.filter((v): v is string => typeof v === 'string')
+            : [];
+          parsed.push({
+            id: fid,
+            name: fname,
+            sessionIds,
+            parentId: typeof r.parentId === 'string' ? r.parentId : null,
+            createdAt: typeof r.createdAt === 'number' ? r.createdAt : undefined,
+          });
+        }
+        foldersMap[scopeDir] = parsed;
+      }
+      const collapsedFolderIds = Array.isArray(raw.collapsedFolderIds)
+        ? raw.collapsedFolderIds.filter((v): v is string => typeof v === 'string')
+        : [];
+      foldersPayload.set({
+        foldersMap,
+        collapsedFolderIds,
+        updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : undefined,
+      });
+    } catch {
+      // Folders API is optional on legacy hosts.
+    }
+  }
+
+  effect(() => {
+    const scopeKey = attentionScopeKey();
+    if (!scopeKey) {
+      unreadSessionFlags.sync([]);
+      foldersPayload.set({ foldersMap: {}, collapsedFolderIds: [] });
+      return;
+    }
+    projectsAttention.activate(scopeKey);
+    const syncUnreadFlags = () => {
+      unreadSessionFlags.sync(Object.keys(projectsAttention.snapshot(scopeKey).unseenBySession));
+    };
+    syncUnreadFlags();
+    const unobserve = projectsAttention.observe(scopeKey, syncUnreadFlags);
+    const req = captureHostRequest();
+    const isCurrent = () => app.connection()?.id === scopeKey;
+    projectsAttention.refreshUnread(scopeKey, req, isCurrent, () => {
+      desktopShowToast(t('sessions.sidebar.session.menu.markUnreadFailed'), 'error');
+    });
+    void loadSessionFolders();
+    const unsubEvents = subscribeRuntimeEvents(event => {
+      if (!isCurrent() || !isProjectsAttentionEvent(event)) return;
+      if (event.type === 'yuri:session-unread-changed' || event.type === 'yuri:event-stream-ready' || event.type === 'reconnected') {
+        projectsAttention.refreshUnread(scopeKey, req, isCurrent);
+        return;
+      }
+      const sessions = untracked(() => app.sessions());
+      const work = untracked(() => sessionWork());
+      const targetId = text(record(event.body).sessionID) || text(record(record(event.body).info).id);
+      const match =
+        sessions.find(s => s.id === targetId) ??
+        (targetId ? work.identities.get(targetId) : undefined);
+      if (match) projectsAttention.ingest(scopeKey, event, match);
+    });
+    cleanup(() => {
+      unobserve();
+      unsubEvents();
+    });
+  });
 
   effect(() => {
     const chat = desktopState.activeChat();
     const id =
       desktopState.activeMainTab() === 'chat' && chat?.kind === 'session' ? chat.id : null;
     activeSessionFlags.syncSingle(id);
+    const scopeKey = attentionScopeKey();
+    if (scopeKey) {
+      projectsAttention.setViewedSession(scopeKey, id);
+    }
   });
 
   effect(() => {
@@ -236,6 +419,7 @@ export function DesktopSidebar(props: {
   cleanup(() => {
     activeSessionFlags.clear();
     busySessionFlags.clear();
+    unreadSessionFlags.clear();
     pinnedSessionFlags.clear();
     renamingSessionFlags.clear();
     collapsedProjectFlags.clear();
@@ -487,6 +671,164 @@ export function DesktopSidebar(props: {
     return undefined;
   }
 
+  function resolveFolderScope(directory: string): { scopeKey: string; folders: DesktopSessionFolder[] } {
+    const map = foldersPayload().foldersMap;
+    if (Object.hasOwn(map, directory)) {
+      return { scopeKey: directory, folders: map[directory] ?? [] };
+    }
+    const norm = normalizePath(directory);
+    for (const [key, list] of Object.entries(map)) {
+      if (normalizePath(key) === norm) {
+        return { scopeKey: key, folders: list };
+      }
+    }
+    return { scopeKey: directory, folders: [] };
+  }
+
+  async function saveSessionFolders(mutate: (current: DesktopFoldersPayload) => DesktopFoldersPayload) {
+    const req = captureHostRequest();
+    await run(async () => {
+      const raw = record(await req('/api/session-folders'));
+      const fresh: DesktopFoldersPayload = {
+        foldersMap: (raw.foldersMap && typeof raw.foldersMap === 'object' && !Array.isArray(raw.foldersMap)
+          ? raw.foldersMap
+          : {}) as Record<string, DesktopSessionFolder[]>,
+        collapsedFolderIds: Array.isArray(raw.collapsedFolderIds)
+          ? raw.collapsedFolderIds.filter((v): v is string => typeof v === 'string')
+          : [],
+      };
+      const updated = mutate(fresh);
+      const payload: DesktopFoldersPayload = {
+        ...updated,
+        updatedAt: Date.now(),
+      };
+      await req('/api/session-folders', 'POST', payload);
+      foldersPayload.set(payload);
+    });
+  }
+
+  async function assignSessionToFolder(session: Session, folderId: string | null) {
+    await saveSessionFolders(current => {
+      const map = { ...current.foldersMap };
+      const existingKey =
+        Object.keys(map).find(k => normalizePath(k) === normalizePath(session.directory)) ??
+        session.directory;
+      const list = (map[existingKey] ?? []).map(folder => {
+        const cleaned = folder.sessionIds.filter(sid => sid !== session.id);
+        return folder.id === folderId
+          ? { ...folder, sessionIds: [...cleaned, session.id] }
+          : { ...folder, sessionIds: cleaned };
+      });
+      map[existingKey] = list;
+      return { ...current, foldersMap: map };
+    });
+  }
+
+  async function submitCreateFolder() {
+    const target = newFolderTarget();
+    const trimmed = newFolderName().trim();
+    if (!target || !trimmed || newFolderBusy()) return;
+    newFolderBusy.set(true);
+    try {
+      const createdId = `folder_${randomId()}`;
+      await saveSessionFolders(current => {
+        const map = { ...current.foldersMap };
+        const existingKey =
+          Object.keys(map).find(k => normalizePath(k) === normalizePath(target.directory)) ??
+          target.directory;
+        const cleaned = (map[existingKey] ?? []).map(folder => ({
+          ...folder,
+          sessionIds: folder.sessionIds.filter(sid => sid !== target.id),
+        }));
+        map[existingKey] = [
+          ...cleaned,
+          {
+            id: createdId,
+            name: trimmed,
+            sessionIds: [target.id],
+            parentId: null,
+            createdAt: Date.now(),
+          },
+        ];
+        return { ...current, foldersMap: map };
+      });
+      newFolderTarget.set(null);
+      newFolderName.set('');
+    } finally {
+      newFolderBusy.set(false);
+    }
+  }
+
+  async function exportSessionMarkdown(session: Session) {
+    if (!session.directory) {
+      desktopShowToast(t('sessions.sidebar.session.export.nothingToExport'), 'error');
+      return;
+    }
+    try {
+      const req = captureHostRequest();
+      const raw = await req(`${sessionPath(session.id, 'message')}?${query(session.directory)}&limit=500`);
+      const page = messagesFrom(raw, false, 500);
+      if (page.messages.length === 0) {
+        desktopShowToast(t('sessions.sidebar.session.export.nothingToExport'), 'error');
+        return;
+      }
+      const markdown = formatDesktopSessionMarkdown(page.messages, session.title);
+      const filename = buildDesktopExportFilename(session.title);
+      const res = await native<{ saved?: boolean; cancelled?: boolean; path?: string }>('desktop.saveFile', {
+        filename,
+        content: markdown,
+      });
+      if (res?.saved) {
+        desktopShowToast(t('sessions.sidebar.session.export.success'), 'success');
+      }
+    } catch {
+      desktopShowToast(t('common.unavailable'), 'error');
+    }
+  }
+
+  async function syncSessionMessages(session: Session) {
+    if (!session.directory || syncingSessionIds().has(session.id)) return;
+    const next = new Set(syncingSessionIds());
+    next.add(session.id);
+    syncingSessionIds.set(next);
+    try {
+      const req = captureHostRequest();
+      invalidateSessionHistoryValidation({
+        kind: 'session',
+        id: session.id,
+        directory: session.directory,
+        title: session.title,
+      });
+      await req(`${sessionPath(session.id, 'message')}?${query(session.directory)}&limit=20&order=desc`);
+      desktopBumpSessionSync(session.id);
+      desktopShowToast(t('sessions.sidebar.session.menu.refreshTranscriptSuccess'), 'success');
+    } catch {
+      desktopShowToast(t('sessions.sidebar.session.menu.refreshTranscriptFailed'), 'error');
+    } finally {
+      const done = new Set(syncingSessionIds());
+      done.delete(session.id);
+      syncingSessionIds.set(done);
+    }
+  }
+
+  async function archiveSession(session: Session, unarchive = false) {
+    const req = captureHostRequest();
+    await run(async () => {
+      await req(`/api/yuri/sessions/${encodeURIComponent(session.id)}/archive`, 'PUT', {
+        directory: session.directory,
+        archivedAt: unarchive ? 0 : Date.now(),
+      });
+      if (!unarchive) {
+        app.sessions.set(app.sessions().filter(s => s.id !== session.id));
+        const cur = desktopState.activeChat();
+        if (cur?.kind === 'session' && cur.id === session.id) {
+          desktopOpenNewSession();
+        }
+      }
+      void refresh();
+    });
+  }
+
   async function deleteSession(session: Session) {
     const result = await AlertDialog.show({
       title: t('sessions.sidebar.dialogs.deleteSession.titleAction'),
@@ -508,54 +850,141 @@ export function DesktopSidebar(props: {
     });
   }
 
-  function showSessionContextMenu(session: Session) {
+  function showSessionContextMenu(session: Session, at?: Point) {
     if (!isDesktopAvailable) return;
     const pinned = desktopState.pinnedSessionIds().has(session.id);
-    const items: MenuItem[] = [
+    const scopeKey = attentionScopeKey();
+    const unread = scopeKey
+      ? (projectsAttention.snapshot(scopeKey).unseenBySession[session.id] ?? 0) > 0
+      : false;
+    const busy =
+      sessionWork().executing.has(session.id) || sessionWork().running.has(session.id);
+    const syncing = syncingSessionIds().has(session.id);
+    const { folders } = resolveFolderScope(session.directory);
+    const currentFolder = folders.find(f => f.sessionIds.includes(session.id));
+
+    const folderSubmenu: (MenuItem | null | undefined | false)[] = [
+      ...(folders.length === 0
+        ? [{ label: t('sessions.sidebar.folders.none'), disabled: true }]
+        : folders.map(folder => ({
+            label: folder.name,
+            checked: currentFolder?.id === folder.id,
+            onSelect: () => {
+              void assignSessionToFolder(
+                session,
+                currentFolder?.id === folder.id ? null : folder.id,
+              );
+            },
+          }))),
+      { type: 'separator' },
+      {
+        label: t('sessions.sidebar.folders.newFolderEllipsis'),
+        icon: menuIcon('add'),
+        onSelect: () => {
+          newFolderName.set('');
+          newFolderTarget.set(session);
+        },
+      },
+      currentFolder && {
+        label: t('sessions.sidebar.folders.removeFromFolder'),
+        icon: menuIcon('close'),
+        destructive: true,
+        onSelect: () => {
+          void assignSessionToFolder(session, null);
+        },
+      },
+    ];
+
+    const items: (MenuItem | null | undefined | false)[] = [
       {
         label: pinned ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin'),
+        icon: menuIcon(pinned ? 'unpin' : 'pushpin'),
         onSelect: () => desktopToggleSessionPinned(session.id),
+      },
+      !session.parentID && {
+        label: unread
+          ? t('sessions.sidebar.session.menu.markRead')
+          : t('sessions.sidebar.session.menu.markUnread'),
+        icon: menuIcon(unread ? 'mail-open' : 'mail'),
+        onSelect: () => {
+          if (!scopeKey) return;
+          if (unread) {
+            projectsAttention.markSessionViewed(scopeKey, session.id);
+          } else {
+            projectsAttention.markSessionUnread(scopeKey, session.id);
+          }
+        },
       },
       {
         label: t('sessions.sidebar.session.menu.rename'),
+        icon: menuIcon('pencil-ai'),
         onSelect: () => {
           desktopState.renameDraft.set(session.title);
           desktopState.renamingSessionId.set(session.id);
         },
       },
-      { type: 'separator' },
       {
-        label: t('layout.rightSidebar.files'),
+        label: t('sessions.sidebar.session.menu.exportMarkdown'),
+        icon: menuIcon('download'),
+        disabled: !session.directory,
         onSelect: () => {
-          desktopOpenSession(session);
-          desktopOpenRightSidebar('files');
+          void exportSessionMarkdown(session);
         },
       },
       {
-        label: t('layout.rightSidebar.git'),
+        label: t('sessions.sidebar.session.menu.refreshTranscript'),
+        icon: menuIcon('refresh'),
+        disabled: !session.directory || busy || syncing,
         onSelect: () => {
-          desktopOpenSession(session);
-          desktopOpenRightSidebar('git');
+          void syncSessionMessages(session);
         },
       },
       { type: 'separator' },
+      !!session.directory && {
+        label: t('sessions.sidebar.folders.moveToFolder'),
+        icon: menuIcon('folder'),
+        submenu: folderSubmenu,
+      },
+      {
+        label: t('sessions.sidebar.session.menu.openMiniChatWindow'),
+        icon: menuIcon('window'),
+        disabled: !session.directory,
+        onSelect: () => {
+          if (props.onOpenMiniChat) props.onOpenMiniChat(session);
+          else desktopOpenSession(session);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: t('sessions.sidebar.bulkActions.archive'),
+        icon: menuIcon('inbox-archive'),
+        onSelect: () => {
+          void archiveSession(session, false);
+        },
+      },
       {
         label: t('sessions.sidebar.bulkActions.delete'),
-        onSelect: () => { void deleteSession(session); },
+        icon: menuIcon('delete-bin'),
+        destructive: true,
+        onSelect: () => {
+          void deleteSession(session);
+        },
       },
     ];
-    void Menu.popup(items);
+    void Menu.popup(items, at);
   }
 
-  function showProjectContextMenu(project: Project) {
+  function showProjectContextMenu(project: Project, at?: Point) {
     if (!isDesktopAvailable) return;
     const items: MenuItem[] = [
       {
         label: t('sessions.sidebar.header.actions.newSession'),
+        icon: menuIcon('add'),
         onSelect: () => desktopOpenNewSession(project, project.path),
       },
       {
         label: t('layout.rightSidebar.files'),
+        icon: menuIcon('file-text'),
         onSelect: () => {
           desktopState.activeProjectId.set(project.id);
           desktopState.draftDirectory.set(project.path);
@@ -565,6 +994,7 @@ export function DesktopSidebar(props: {
       },
       {
         label: t('layout.rightSidebar.git'),
+        icon: menuIcon('git-branch'),
         onSelect: () => {
           desktopState.activeProjectId.set(project.id);
           desktopState.draftDirectory.set(project.path);
@@ -575,10 +1005,11 @@ export function DesktopSidebar(props: {
       { type: 'separator' },
       {
         label: t('sessions.sidebar.footer.actions.settings'),
+        icon: menuIcon('settings-3'),
         onSelect: () => desktopOpenSettings({ page: 'projects', directory: project.path }),
       },
     ];
-    void Menu.popup(items);
+    void Menu.popup(items, at);
   }
 
   function toggleProjectCollapsed(projectId: string) {
@@ -678,15 +1109,15 @@ export function DesktopSidebar(props: {
           />
         </Button>
         <Button
-          accessibilityLabel={t('sessions.sidebar.bulkActions.delete')}
+          accessibilityLabel={t('sessions.sidebar.bulkActions.archive')}
           style={iconBtnStyle()}
           hoverStyle={{ backgroundColor: p().selection }}
           onPress={() => {
             actionProps.onAction?.();
-            void deleteSession(actionProps.session());
+            void archiveSession(actionProps.session(), false);
           }}
         >
-          <Icon name="delete-bin" size={12} color={p().mutedForeground} />
+          <Icon name="inbox-archive" size={12} color={p().mutedForeground} />
         </Button>
         <Button
           accessibilityLabel={t('sessions.sidebar.session.menu.label')}
@@ -713,6 +1144,7 @@ export function DesktopSidebar(props: {
     const isActive = computed(() => activeSessionFlags.read(sessionId()));
     const isRenaming = computed(() => renamingSessionFlags.read(sessionId()));
     const busy = computed(() => busySessionFlags.read(sessionId()));
+    const unread = computed(() => unreadSessionFlags.read(sessionId()));
     const pinned = computed(() => pinnedSessionFlags.read(sessionId()));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
     const slot = computed(() =>
@@ -732,9 +1164,9 @@ export function DesktopSidebar(props: {
       <View
         onMouseEnter={() => hovered.set(true)}
         onMouseLeave={() => hovered.set(false)}
-        onContextMenu={() => {
+        onContextMenu={e => {
           hovered.set(false);
-          showSessionContextMenu(rowProps.session());
+          showSessionContextMenu(rowProps.session(), e.pagePosition);
         }}
         style={{
           position: 'relative',
@@ -817,11 +1249,24 @@ export function DesktopSidebar(props: {
             <If
               when={busy()}
               else={() => (
-                <If when={!!rowProps.session().updated}>
-                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                    {formatRelativeCompact(rowProps.session().updated)}
-                  </Text>
-                </If>
+                <>
+                  <If when={unread()}>
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: p().primary,
+                        flexShrink: 0,
+                      }}
+                    />
+                  </If>
+                  <If when={!!rowProps.session().updated}>
+                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                      {formatRelativeCompact(rowProps.session().updated)}
+                    </Text>
+                  </If>
+                </>
               )}
             >
               <DesktopBusyRing
@@ -979,6 +1424,7 @@ export function DesktopSidebar(props: {
     const isActive = computed(() => activeSessionFlags.read(sessionId()));
     const isRenaming = computed(() => renamingSessionFlags.read(sessionId()));
     const busy = computed(() => busySessionFlags.read(sessionId()));
+    const unread = computed(() => unreadSessionFlags.read(sessionId()));
     const pinned = computed(() => pinnedSessionFlags.read(sessionId()));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
     const slot = computed(() =>
@@ -994,9 +1440,9 @@ export function DesktopSidebar(props: {
       <View
         onMouseEnter={() => hovered.set(true)}
         onMouseLeave={() => hovered.set(false)}
-        onContextMenu={() => {
+        onContextMenu={e => {
           hovered.set(false);
-          showSessionContextMenu(rowProps.session());
+          showSessionContextMenu(rowProps.session(), e.pagePosition);
         }}
         style={{
           position: 'relative',
@@ -1061,6 +1507,17 @@ export function DesktopSidebar(props: {
           >
             <View style={{ flex: 1, minWidth: 0, flexDirection: 'column', justifyContent: 'center', gap: 2 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <If when={!busy() && unread()}>
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 3,
+                      backgroundColor: p().primary,
+                      flexShrink: 0,
+                    }}
+                  />
+                </If>
                 <If when={!busy() && pinned()}>
                   <View style={{ flexShrink: 0 }}>
                     <Icon name="pushpin" size={12} color={p().mutedForeground} />
@@ -1182,9 +1639,9 @@ export function DesktopSidebar(props: {
       <View
         onMouseEnter={() => hovered.set(true)}
         onMouseLeave={() => hovered.set(false)}
-        onContextMenu={() => {
+        onContextMenu={e => {
           hovered.set(false);
-          showProjectContextMenu(rowProps.project());
+          showProjectContextMenu(rowProps.project(), e.pagePosition);
         }}
         style={{
           position: 'relative',
@@ -1562,7 +2019,9 @@ export function DesktopSidebar(props: {
                   alignItems: 'center',
                   gap: 4,
                   backgroundColor: active() ? p().background : 'transparent',
-                  boxShadow: active() && !p().dark ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
+                  ...(platform.os === 'android'
+                    ? {}
+                    : { boxShadow: active() && !p().dark ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined }),
                   ...DESKTOP_BTN_TRANSITION,
                 }}
                 hoverStyle={{ backgroundColor: active() ? p().background : p().hover }}
@@ -1877,6 +2336,95 @@ export function DesktopSidebar(props: {
           <Icon name="question" size={16} color={p().mutedForeground} />
         </Button>
       </View>
+
+      {/* Create Session Folder Modal (Liquid Glass) */}
+      <DesktopModalOverlay
+        testID="desktop-create-folder-dialog"
+        open={() => newFolderTarget() !== null}
+        onClose={() => {
+          if (!newFolderBusy()) {
+            newFolderTarget.set(null);
+            newFolderName.set('');
+          }
+        }}
+        zIndex={88}
+        padding={24}
+      >
+        <View
+          style={{
+            ...desktopGlassModalStyle(20),
+            width: 380,
+            maxWidth: '90%',
+            padding: 20,
+            gap: 14,
+          }}
+        >
+          <Text style={{ fontSize: 15, fontWeight: '600', color: p().foreground }}>
+            {t('sessions.sidebar.folders.newFolderEllipsis')}
+          </Text>
+          <Input
+            testID="desktop-create-folder-input"
+            autoFocus
+            value={newFolderName()}
+            onChange={e => newFolderName.set(e.value)}
+            onSubmit={() => { void submitCreateFolder(); }}
+            placeholder={t('sessions.sidebar.folders.newFolderEllipsis')}
+            style={{
+              height: 36,
+              paddingHorizontal: 10,
+              borderRadius: 10,
+              borderWidth: 0.5,
+              borderColor: desktopGlassDividerColor(),
+              backgroundColor: desktopGlassInsetFill(),
+              color: p().foreground,
+              fontSize: 13,
+            }}
+          />
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+            <Button
+              style={{
+                height: 32,
+                paddingHorizontal: 14,
+                borderRadius: 8,
+                backgroundColor: 'transparent',
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => {
+                newFolderTarget.set(null);
+                newFolderName.set('');
+              }}
+            >
+              <Text style={{ fontSize: 13, color: p().mutedForeground }}>
+                {t('sessions.sidebar.dialogs.cancel')}
+              </Text>
+            </Button>
+            <Button
+              testID="desktop-create-folder-confirm"
+              disabled={newFolderBusy() || !newFolderName().trim()}
+              style={{
+                height: 32,
+                paddingHorizontal: 14,
+                borderRadius: 8,
+                backgroundColor: p().buttonSolid,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: newFolderBusy() || !newFolderName().trim() ? 0.45 : 1,
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              onPress={() => { void submitCreateFolder(); }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
+                {t('desktopHostSwitcher.actions.add')}
+              </Text>
+            </Button>
+          </View>
+        </View>
+      </DesktopModalOverlay>
     </View>
   );
 }

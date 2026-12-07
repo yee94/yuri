@@ -3,12 +3,24 @@ import { Button, DatePicker, type DatePickerProps } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
+import { desktopGlassPopoverStyle, stripDesktopSurfaceClasses } from './desktop-theme';
 
 const Calendar = nativeComponent<{ value: string; firstDayOfWeek?: number; minimumDate?: string; maximumDate?: string; localeIdentifier: string }, { change: { value: string } }>('yuri.datePicker', { props: ['value', 'firstDayOfWeek', 'minimumDate', 'maximumDate', 'localeIdentifier'], events: ['change'] });
 
 export function NativeDatePicker(props: DatePickerProps) {
   const nativeMatcher = () => !props.disabledMatcher || typeof props.disabledMatcher === 'object' && !Array.isArray(props.disabledMatcher) && !('from' in props.disabledMatcher) && !('to' in props.disabledMatcher);
-  if (platform.os !== 'ios' || props.range || props.timePrecision || !nativeMatcher()) return <DatePicker {...props} />;
+  if (platform.os !== 'ios' || props.range || props.timePrecision || !nativeMatcher()) {
+    if (platform.desktop) {
+      return (
+        <DatePicker
+          {...props}
+          popupClass={stripDesktopSurfaceClasses(props.popupClass)}
+          popupStyle={[desktopGlassPopoverStyle(16), props.popupStyle, desktopGlassPopoverStyle(16)]}
+        />
+      );
+    }
+    return <DatePicker {...props} />;
+  }
   const limits = () => props.disabledMatcher && typeof props.disabledMatcher === 'object' && !Array.isArray(props.disabledMatcher) ? props.disabledMatcher as { before?: string | null; after?: string | null } : {};
   const open = signal(false);
   return <View><Button testID={props.testID} disabled={props.disabled} accessibilityLabel={props.accessibilityLabel} onPress={() => open.set(true)}>{props.trigger}</Button>

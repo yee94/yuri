@@ -7,6 +7,7 @@ import type { IconName } from '../ui/src/components/icon/icons';
 import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { headerFadeGradient, headerFadeMask, outerHeaderActionSize, outerHeaderHeight } from './outer-header-core';
 import { nativeControlScale } from './native-density';
+import { desktopGlassPopoverStyle } from './desktop-theme';
 
 /** One writer per page; feed `onScroll` from the page's scroll container. */
 export function createOuterHeaderCollapse() {
@@ -55,9 +56,9 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
   effect(() => { if (!props.menu.active) open.set(false); });
   const moveFocus = (index: number, dir = 1) => { const opts = props.menu.options; for (let step = 0; step < opts.length; step++) { const c = (index + dir * step + opts.length) % opts.length; if (!opts[c]?.disabled) { optionRefs.get(c)?.focus(); return; } } };
   return <Popover open={open() && props.menu.active} placement="bottom" align={props.align ?? 'start'} offset={4} margin={8} class="self-start max-w-full"
-    popupClass={platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
+    popupClass={platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : platform.desktop ? 'min-w-44 gap-1 p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
     popupStyle={{
-      ...(platform.os === 'android' ? androidMenuSurface() : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
+      ...(platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(14) : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
       transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out',
     }}
     popupStartingClass="opacity-0 scale-95" popupEndingClass="opacity-0 scale-95"

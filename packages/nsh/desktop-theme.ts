@@ -128,34 +128,53 @@ export function desktopPalette(): DesktopPalette {
 const isMacDesktop = () => platform?.os === 'macos';
 
 /**
+ * Strips Tailwind surface/border/radius/shadow utilities from caller-provided `popupClass`
+ * so opaque classes like `bg-background`, `bg-popover`, `border-border`, or `rounded-xl`
+ * never mask native macOS Liquid Glass (`glassEffect: 'regular'`).
+ */
+export function stripDesktopSurfaceClasses(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  const kept = value
+    .split(/\s+/)
+    .filter(
+      name =>
+        name &&
+        !/^(?:rounded|border|shadow)(?:-|$)/.test(name) &&
+        !/^bg-(?:background|card|popover|muted|secondary)(?:\/|$)/.test(name),
+    );
+  return kept.length > 0 ? kept.join(' ') : undefined;
+}
+
+/**
  * Native macOS 26 Liquid Glass (`NSGlassEffectView`) floating popover surface,
  * with graceful frosted vibrancy fallback on older macOS and Windows.
  * Deliberately omits opaque 1px wireframe borders so the native refracted rim shines.
  */
 export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
   const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
-    return {
-      borderRadius: radius,
-      borderWidth: 0,
-      backgroundColor: 'transparent',
-      glassEffect: 'regular',
-      backdropFilter: 'blur(28px) saturate(1.5)',
-      boxShadow: dark
-        ? '0 18px 44px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18)'
-        : '0 14px 36px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05)',
-    };
-  }
-  return {
-    borderRadius: radius,
-    borderWidth: 1,
-    borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-    backgroundColor: dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)',
-    backdropFilter: 'blur(24px) saturate(1.4)',
-    boxShadow: dark
-      ? '0 16px 40px rgba(0, 0, 0, 0.42)'
-      : '0 12px 32px rgba(0, 0, 0, 0.12)',
-  };
+  return platform.os === 'android'
+    ? { borderRadius: radius }
+    : isMacDesktop()
+      ? {
+          borderRadius: radius,
+          borderWidth: 0,
+          backgroundColor: 'transparent',
+          glassEffect: 'regular',
+          backdropFilter: 'blur(28px) saturate(1.5)',
+          boxShadow: dark
+            ? '0 18px 44px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18)'
+            : '0 14px 36px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05)',
+        }
+      : {
+          borderRadius: radius,
+          borderWidth: 1,
+          borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
+          backgroundColor: dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)',
+          backdropFilter: 'blur(24px) saturate(1.4)',
+          boxShadow: dark
+            ? '0 16px 40px rgba(0, 0, 0, 0.42)'
+            : '0 12px 32px rgba(0, 0, 0, 0.12)',
+        };
 }
 
 /**
@@ -164,28 +183,29 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
  */
 export function desktopGlassModalStyle(radius = 20): ViewStyle {
   const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
-    return {
-      borderRadius: radius,
-      borderWidth: 0,
-      backgroundColor: 'transparent',
-      glassEffect: 'regular',
-      backdropFilter: 'blur(36px) saturate(1.5)',
-      boxShadow: dark
-        ? '0 26px 68px rgba(0, 0, 0, 0.44), 0 4px 16px rgba(0, 0, 0, 0.22)'
-        : '0 22px 58px rgba(0, 0, 0, 0.16), 0 3px 10px rgba(0, 0, 0, 0.06)',
-    };
-  }
-  return {
-    borderRadius: radius,
-    borderWidth: 1,
-    borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-    backgroundColor: dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
-    backdropFilter: 'blur(32px) saturate(1.4)',
-    boxShadow: dark
-      ? '0 24px 60px rgba(0, 0, 0, 0.48)'
-      : '0 20px 52px rgba(0, 0, 0, 0.16)',
-  };
+  return platform.os === 'android'
+    ? { borderRadius: radius }
+    : isMacDesktop()
+      ? {
+          borderRadius: radius,
+          borderWidth: 0,
+          backgroundColor: 'transparent',
+          glassEffect: 'regular',
+          backdropFilter: 'blur(36px) saturate(1.5)',
+          boxShadow: dark
+            ? '0 26px 68px rgba(0, 0, 0, 0.44), 0 4px 16px rgba(0, 0, 0, 0.22)'
+            : '0 22px 58px rgba(0, 0, 0, 0.16), 0 3px 10px rgba(0, 0, 0, 0.06)',
+        }
+      : {
+          borderRadius: radius,
+          borderWidth: 1,
+          borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
+          backgroundColor: dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
+          backdropFilter: 'blur(32px) saturate(1.4)',
+          boxShadow: dark
+            ? '0 24px 60px rgba(0, 0, 0, 0.48)'
+            : '0 20px 52px rgba(0, 0, 0, 0.16)',
+        };
 }
 
 /**
@@ -193,28 +213,29 @@ export function desktopGlassModalStyle(radius = 20): ViewStyle {
  */
 export function desktopGlassPillStyle(radius = 999): ViewStyle {
   const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
-    return {
-      borderRadius: radius,
-      borderWidth: 0,
-      backgroundColor: 'transparent',
-      glassEffect: 'regular',
-      backdropFilter: 'blur(22px) saturate(1.45)',
-      boxShadow: dark
-        ? '0 10px 28px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
-        : '0 8px 24px rgba(0, 0, 0, 0.10), 0 1px 4px rgba(0, 0, 0, 0.04)',
-    };
-  }
-  return {
-    borderRadius: radius,
-    borderWidth: 1,
-    borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-    backgroundColor: dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)',
-    backdropFilter: 'blur(20px)',
-    boxShadow: dark
-      ? '0 8px 24px rgba(0, 0, 0, 0.34)'
-      : '0 6px 20px rgba(0, 0, 0, 0.10)',
-  };
+  return platform.os === 'android'
+    ? { borderRadius: radius }
+    : isMacDesktop()
+      ? {
+          borderRadius: radius,
+          borderWidth: 0,
+          backgroundColor: 'transparent',
+          glassEffect: 'regular',
+          backdropFilter: 'blur(22px) saturate(1.45)',
+          boxShadow: dark
+            ? '0 10px 28px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
+            : '0 8px 24px rgba(0, 0, 0, 0.10), 0 1px 4px rgba(0, 0, 0, 0.04)',
+        }
+      : {
+          borderRadius: radius,
+          borderWidth: 1,
+          borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
+          backgroundColor: dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+          backdropFilter: 'blur(20px)',
+          boxShadow: dark
+            ? '0 8px 24px rgba(0, 0, 0, 0.34)'
+            : '0 6px 20px rgba(0, 0, 0, 0.10)',
+        };
 }
 
 /** Whisper-thin hairline divider color for inside glass containers (never harsh 1px wireframe grey). */

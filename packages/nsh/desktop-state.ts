@@ -120,7 +120,37 @@ export const desktopState = {
   // Session actions feedback
   renamingSessionId: signal<string | null>(null),
   renameDraft: signal(''),
+  toast: signal<{ title: string; kind: 'success' | 'error' | 'info' } | null>(null),
+  sessionSyncRevision: signal<Record<string, number>>({}),
 };
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function desktopShowToast(
+  title: string,
+  kind: 'success' | 'error' | 'info' = 'info',
+) {
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  desktopState.toast.set({ title, kind });
+  toastTimer = setTimeout(() => {
+    toastTimer = undefined;
+    desktopState.toast.set(null);
+  }, 3200);
+}
+
+export function desktopDismissToast() {
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  toastTimer = undefined;
+  desktopState.toast.set(null);
+}
+
+export function desktopBumpSessionSync(sessionId: string) {
+  const prev = desktopState.sessionSyncRevision();
+  desktopState.sessionSyncRevision.set({
+    ...prev,
+    [sessionId]: (prev[sessionId] ?? 0) + 1,
+  });
+}
 
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 

@@ -2,6 +2,7 @@ import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, PanR
 import { Button } from 'nsh/base';
 import { feedbackGeometry } from './error-feedback';
 import { androidMenuSurface } from './glass-surface';
+import { desktopGlassPillStyle } from './desktop-theme';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { native } from './runtime';
@@ -28,6 +29,7 @@ export function noticeSurfaceStyle(radius: number): ViewStyle {
   return {
     borderRadius: radius,
     ...(platform.os === 'android' ? androidMenuSurface()
+      : platform.desktop ? desktopGlassPillStyle(radius)
       : ios26Glass ? { glassEffect: 'regular' as const, ...curve }
       : { backgroundColor: token('toast-fill'), borderWidth: 0.5, borderColor: dark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.92)', backdropFilter: 'blur(26px) saturate(190%)', boxShadow: theme.cssVars[dark ? 'dark' : 'light']['toast-shadow'], ...curve }),
   };

@@ -5,6 +5,7 @@ import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
 import { NativeConfirmDialogHost } from './confirm-dialog';
+import { desktopGlassModalStyle, stripDesktopSurfaceClasses } from './desktop-theme';
 import { t } from './i18n';
 
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
@@ -131,7 +132,7 @@ function DesktopDialogSheet(props: NativeSheetProps) {
       onCancel={props.onCancel}
       onOpenChange={handleOpenChange}
       backdropStyle={{
-        backgroundColor: dark() ? 'rgba(0, 0, 0, 0.68)' : 'rgba(0, 0, 0, 0.42)',
+        backgroundColor: dark() ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
       }}
       style={{
         flex: 1,
@@ -142,33 +143,36 @@ function DesktopDialogSheet(props: NativeSheetProps) {
       }}
     >
       <View
-        testID={props.testID}
-        class={`w-full overflow-hidden bg-background ${stripRoundedClasses(props.popupClass) ?? ''}`}
-        style={[
-          {
-            ...cardMotion.style,
-            width: '100%',
-            maxWidth: dialogMaxWidth(),
-            ...(isCompactDialog() ? {} : { height: dialogHeight() }),
-            maxHeight: dialogHeight(),
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: token('border'),
-            backgroundColor: token('background'),
-            boxShadow: dark()
-              ? '0 18px 48px rgba(0, 0, 0, 0.55)'
-              : '0 14px 40px rgba(0, 0, 0, 0.18)',
-          },
-          props.popupStyle,
-          {
-            borderTopLeftRadius: 12,
-            borderTopRightRadius: 12,
-            borderBottomLeftRadius: 12,
-            borderBottomRightRadius: 12,
-          },
-        ]}
+        style={{
+          ...cardMotion.style,
+          width: '100%',
+          maxWidth: dialogMaxWidth(),
+          ...(isCompactDialog() ? {} : { height: dialogHeight() }),
+          maxHeight: dialogHeight(),
+        }}
       >
-        {props.children}
+        <View
+          testID={props.testID}
+          class={`w-full overflow-hidden ${stripDesktopSurfaceClasses(props.popupClass) ?? ''}`}
+          style={[
+            {
+              width: '100%',
+              ...(isCompactDialog() ? {} : { flex: 1 }),
+              maxHeight: dialogHeight(),
+              ...desktopGlassModalStyle(20),
+            },
+            props.popupStyle,
+            {
+              ...desktopGlassModalStyle(20),
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              borderBottomLeftRadius: 20,
+              borderBottomRightRadius: 20,
+            },
+          ]}
+        >
+          {props.children}
+        </View>
       </View>
       <If when={open()}><NativeConfirmDialogHost /></If>
     </Dialog>
