@@ -67,7 +67,28 @@ export function ProjectsTaskCard(props: {
     setSt('offset', next);
   };
   const abandon = () => { if (!claimed) return; claimed = false; setSt({ dragging: false, offset: start }); if (!start) props.onReveal?.(null); };
-  effect(() => { const id = props.identity, cur = props.current; availability(); if (claimed) { suppress = true; if (id !== grabbed || !cur) untracked(abandon); return; } untracked(close); });
+  let prevIdentity = untracked(() => props.identity), prevCurrent = untracked(() => props.current), prevAvailability = untracked(availability);
+  effect(() => {
+    const id = props.identity, cur = props.current, avail = availability();
+    if (id === prevIdentity && cur === prevCurrent && avail === prevAvailability) return;
+    const oldIdentity = prevIdentity, identityOrCurrentChanged = id !== prevIdentity || cur !== prevCurrent;
+    prevIdentity = id; prevCurrent = cur; prevAvailability = avail;
+    if (claimed) {
+      if (identityOrCurrentChanged) { suppress = true; if (id !== grabbed || !cur) untracked(abandon); }
+      return;
+    }
+    if (identityOrCurrentChanged || !untracked(railWidth)) {
+      untracked(() => {
+        if (st.offset() !== 0 || st.dragging()) close();
+        if (props.revealed === oldIdentity || props.revealed === id) props.onReveal?.(null);
+      });
+      return;
+    }
+    untracked(() => {
+      const rail = railWidth();
+      if (st.offset() < 0 && st.offset() !== -rail) setSt('offset', -rail);
+    });
+  });
   effect(() => { if (props.revealed !== props.identity) { if (claimed) { suppress = true; untracked(abandon); } else untracked(close); } });
   const action = (id: TaskRailAction['id']) => { const item = actions().find(e => e.id === id); if (props.current && item && !item.disabled) { close(); props.onReveal?.(null); props.onAction?.(id); } };
   const settle = (terminated: boolean, vx: number) => {

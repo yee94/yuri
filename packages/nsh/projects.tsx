@@ -667,7 +667,8 @@ function ProjectsSessionGroup(props: { controller: Controller; scope: string; pr
 
 function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen: (target: ChatTarget) => void; subtitle?: string; branch?: string | null; drag?: ReturnType<typeof createProjectsSessionDrag>; dragScope?: string; dragActive?: () => boolean; home?: boolean; scroll?: ProjectsScroll; first?: boolean; divider?: boolean; showRowOptions?: ShowRowOptions }) {
   const offset = signal(0), swiping = signal(false), pressed = signal(false), width = signal(0), renaming = signal<(() => boolean) | null>(null), renameMounted = signal(false), title = signal('');
-  let start = 0, swiped = false, mounted = true, hapticDelivered = false, startedWithArchive = false, swipeCurrent: (() => boolean) | undefined, renameTimer: ReturnType<typeof setTimeout> | undefined;
+  let start = 0, base = 0, fingerX: number | undefined, swiped = false, mounted = true, hapticDelivered = false, startedWithArchive = false, swipeCurrent: (() => boolean) | undefined, renameTimer: ReturnType<typeof setTimeout> | undefined;
+  const swipeActivation = { activeOffsetX: 10, failOffsetY: 12 } as const, revealActivation = { activeOffsetX: 10, failOffsetY: 12, direction: 'left' } as const;
   const actionWidth = () => props.home ? 64 : 56, pinned = () => props.controller.pins().includes(props.row.id);
   const running = () => props.controller.running().includes(props.row.id) || sessionWork().running.has(props.row.id), unread = () => (props.controller.attention().unseenBySession[props.row.id] ?? 0) > 0;
   const blocking = () => readProjectsBlocking(props.controller.attention().blockingByDirectory, props.row.directory, props.row.id);
@@ -688,23 +689,28 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
   cleanup(() => { mounted = false; clearTimeout(renameTimer); props.scroll?.releaseSwipe(closeRail); });
   const pan = PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) => !props.drag?.claimed(props.row.id) && !props.controller.pending().includes(props.row.id) && Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) && (offset() < 0 || g.dx < 0),
-    onPanResponderGrant: () => {
-      props.drag?.cancel(); start = offset(); swiped = true; hapticDelivered = false; startedWithArchive = archiveAvailable(); swiping.set(true); pressed.set(false);
+    onPanResponderGrant: e => {
+      props.drag?.cancel(); start = offset(); base = start + (fingerX === undefined || e?.pageX === undefined ? 0 : e.pageX - fingerX); swiped = true; hapticDelivered = false; startedWithArchive = archiveAvailable(); swiping.set(true); pressed.set(false);
       if (props.home) { const { id, directory } = props.row, op = props.controller.captureWorktreeOperation(); swipeCurrent = () => mounted && op.current() && props.row.id === id && props.row.directory === directory; props.scroll?.revealSwipe(closeRail); }
+      const lim = startedWithArchive && canFullSwipe() ? fullTravel() : railWidth();
+      offset.set(Math.max(-lim, Math.min(0, base)));
     },
     onPanResponderMove: (_, g) => {
       if (props.drag?.claimed(props.row.id) || (props.home && !swipeCurrent?.())) return closeRail();
-      const lim = startedWithArchive && canFullSwipe() ? fullTravel() : railWidth(), next = Math.max(-lim, Math.min(0, start + g.dx));
+      const lim = startedWithArchive && canFullSwipe() ? fullTravel() : railWidth(), next = Math.max(-lim, Math.min(0, base + g.dx));
       if (startedWithArchive && canFullSwipe() && !hapticDelivered && -next >= fullDistance()) { hapticDelivered = true; Haptics.impact('medium'); }
       offset.set(next);
     },
-    onPanResponderRelease: () => {
+    onPanResponderRelease: (_, g) => {
       const admitted = !props.home || swipeCurrent?.(); swipeCurrent = undefined; swiping.set(false); pressed.set(false);
       if (!admitted || props.drag?.claimed(props.row.id)) return closeRail();
       if (startedWithArchive && canFullSwipe() && -offset() >= fullDistance()) return mutate('archive');
-      if (!(start < 0 && offset() - start > 10) && offset() < -railWidth() * .35) offset.set(-railWidth()); else closeRail();
+      const vx = g?.vx ?? 0, open = start < 0 ? !(offset() - start > 10 || vx >= 600) : (offset() < -railWidth() * .35 || (vx <= -600 && offset() <= -railWidth() * .2));
+      if (open) offset.set(-railWidth()); else closeRail();
     },
     onPanResponderTerminate: () => { const admitted = !props.home || swipeCurrent?.(); swipeCurrent = undefined; swiping.set(false); pressed.set(false); if (admitted && start < 0) offset.set(Math.max(-railWidth(), start)); else closeRail(); },
+    onPanResponderTerminationRequest: () => !swiping(),
+    onShouldBlockNativeResponder: () => swiping(),
   });
   async function menu() {
     if (!props.controller.current()) return;
@@ -731,7 +737,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       <Button class="bg-accent items-center justify-center" style={{ width: actionWidth(), gap: 3, opacity: 1 - fullProgress() }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => mutate('pin')}><Icon name={pinned() ? 'unpin' : 'pushpin'} size={18} /><Text class="font-medium text-foreground" style={{ fontSize: 10, lineHeight: 12 }}>{pinLabel()}</Text></Button>
       <If when={!props.home || archiveAvailable()}><Button class="absolute right-0 top-0 bottom-0 bg-destructive items-center justify-center" style={{ width: actionWidth() + (Math.max(railWidth(), -offset()) - actionWidth()) * fullProgress(), gap: 3, backgroundColor: props.home ? projectArchiveRailColors.background : undefined }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => { if (!props.home || archiveAvailable()) mutate('archive'); }}><Icon name="archive" size={18} color={props.home ? projectArchiveRailColors.foreground : undefined} /><Text class="font-medium text-white" style={{ fontSize: 10, lineHeight: 12 }}>{t('sessions.sidebar.bulkActions.archive')}</Text></Button></If>
     </View></If>
-    <View {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionTimingFunction: 'ease-out', transitionDuration: props.home && !swiping() && !reduceMotion() ? 150 : 0, minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight, ...(props.home && pressed() && !swiping() && !props.dragActive?.() ? homePressStyle() : {}) }}>
+    <View {...pan.panHandlers} panActivation={props.dragActive?.() || props.controller.pending().includes(props.row.id) ? undefined : offset() < 0 ? swipeActivation : revealActivation} onTouchStart={e => { fingerX = e.pageX; }} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionTimingFunction: 'ease-out', transitionDuration: props.home && !swiping() && !reduceMotion() ? 150 : 0, minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight, ...(props.home && pressed() && !swiping() && !props.dragActive?.() ? homePressStyle() : {}) }}>
       <View testID={`project-session-touch-${props.dragScope ?? 'plain'}-${props.row.id}`} class="flex-1" onTouchStartCapture={e => props.drag?.start(props.row.id, e)} onTouchMoveCapture={e => props.drag?.move(props.row.id, e)} onTouchEndCapture={e => props.drag?.finish(props.row.id, e)} onTouchCancelCapture={() => props.drag?.cancel()} onMoveShouldSetResponderCapture={() => props.drag?.claimed(props.row.id) ?? false} onResponderGrant={() => props.drag?.claimed(props.row.id) ?? false} onResponderMove={e => props.drag?.move(props.row.id, e)} onResponderRelease={e => props.drag?.finish(props.row.id, e)} onResponderTerminate={() => props.drag?.cancel()} onResponderTerminationRequest={() => !props.drag?.claimed(props.row.id)}>
         <Button testID={`project-session-${props.row.id}`} class={props.home ? 'flex-1 flex-row items-center bg-transparent' : 'flex-1 flex-row items-center gap-2 px-3 py-3 min-h-12'} style={props.home ? { minHeight: homeGeometry().rowHeight, ...homeGeometry().sessionMain } : nativeDensity().forms.session} onPressDown={() => { if (!props.drag?.claimed(props.row.id)) { swiped = false; pressed.set(true); } }} onPressUp={() => pressed.set(false)} onPress={() => { pressed.set(false); if (props.drag?.consumeClick(props.row.id) || swiped) { swiped = false; return; } if (offset()) return closeRail(); props.scroll?.dismissSwipe(); props.controller.markViewed(props.row.id); props.onOpen({ kind: 'session', ...props.row }); }}>
           <ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} />

@@ -575,7 +575,7 @@ export function Chat(props: ChatPageProps) {
                   const provisionalActions = () => item().role === 'user' && (dispatch.sendFlight.hidden(item().id) || dispatch.optimisticMessage()?.id === item().id), concealedActions = () => item().role === 'user' && dispatch.sendFlight.hidden(item().id);
                   const cardTurn = () => session && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
                   const renderActions = (footer?: () => boolean) => (
-                    /* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */
+                    /* A sent message holds its footer's footprint from the start; server actions stay disabled until the Host echo, while copy works once landed. */
                     <NativeMessageActions history={history} message={item} speech={remote ? undefined : voice.messageSpeech} tps={presentation()?.tps} duration={presentation()?.duration} startedAt={presentation()?.startedAt} backgroundCount={session && item().role !== 'user' ? backgroundWork?.countForRow(row()) : undefined} current={statusCurrent} provisional={provisionalActions()} concealed={concealedActions()} class={footer ? (footer() ? 'pt-1.5 pb-2 justify-center' : 'pt-0.5 pb-2 justify-center') : undefined} style={footer ? { minHeight: footer() ? 38 : 34 } : undefined} />
                   );
                   const searchFocused = () => overlays.searchOpen() && overlays.searchMatch()?.rowKey === row().key;

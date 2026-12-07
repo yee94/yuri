@@ -57,13 +57,18 @@ const ActionIcon = (props: { testID: string; icon: 'arrow-go-back' | 'edit' | 'g
 const CopyAction = (props: { id: string; copied: () => boolean; disabled?: boolean; onPress: () => void }) =>
   <ActionIcon testID={`history-copy-${props.id}`} icon={props.copied() ? 'check' : 'file-copy'} label={t(props.copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage')} disabled={props.disabled} onPress={props.onPress} />;
 
-/** Inert copy of a session user footer for a message whose session does not exist yet; same geometry as `NativeMessageActions`. */
-export const NativeProvisionalUserActions = (props: { message: () => Message; concealed?: boolean }) => {
-  const glyph = (name: 'arrow-go-back' | 'edit' | 'git-branch' | 'file-copy') => <View class={iconAction}><Icon name={name} size={actionIconSize()} color={token('muted-foreground')} /></View>;
-  return <View class="gap-2" accessibilityElementsHidden style={{ pointerEvents: 'none', ...(props.concealed ? { opacity: 0 } : undefined) }}><View testID={`history-actions-${props.message().id}-provisional`} class="flex-row items-center justify-end gap-2">
-    <If when={!!props.message().time?.created}><NativeUserTimestamp created={props.message().time!.created!} /></If>{glyph('arrow-go-back')}{glyph('edit')}{glyph('git-branch')}<If when={!!(props.message().text || props.message().error)}>{glyph('file-copy')}</If>
+/** Session user footer while a new session is still being created: server actions stay disabled, while local copy works once landed. */
+export function NativeProvisionalUserActions(props: { message: () => Message; concealed?: boolean }) {
+  const copied = signal(false), alive = createActive(() => true, false);
+  effect(() => { props.message().id; copied.set(false); });
+  return <View class="gap-2" accessibilityElementsHidden={props.concealed} style={props.concealed ? { pointerEvents: 'none' as const, opacity: 0 } : undefined}><View testID={`history-actions-${props.message().id}-provisional`} class="flex-row items-center justify-end gap-2">
+    <If when={!!props.message().time?.created}><NativeUserTimestamp created={props.message().time!.created!} /></If>
+    <ActionIcon testID={`history-revert-${props.message().id}`} icon="arrow-go-back" label={t('chat.messageBody.actions.revert')} disabled onPress={() => {}} />
+    <ActionIcon testID={`history-edit-${props.message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled onPress={() => {}} />
+    <ActionIcon testID={`history-fork-${props.message().id}`} icon="git-branch" label={t('chat.messageBody.actions.fork')} disabled onPress={() => {}} />
+    <If when={!!(props.message().text || props.message().error)}><CopyAction id={props.message().id} copied={copied} disabled={!!props.concealed} onPress={() => { const content = props.message().text || props.message().error; if (content) void Clipboard.writeText(content).then(() => { if (alive()) copied.set(true); }, () => {}); }} /></If>
   </View></View>;
-};
+}
 
 /** Footer of a prompt that never reached the Host: only local actions apply, with the same geometry as `NativeMessageActions`. */
 export function NativeFailedUserActions(props: { message: () => Message; editDisabled?: boolean; onEdit: () => void }) {
@@ -89,20 +94,21 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const isUser = () => message().role === 'user', isSession = () => options().target.kind === 'session';
   const isEditCommitting = () => isSession() && isUser() && props.history.committingEdit?.() === message().id;
   const isEditStaged = () => isSession() && isUser() && !isEditCommitting() && props.history.stagedEdit?.() === message().id;
-  return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'} accessibilityElementsHidden={props.provisional} style={props.provisional || props.concealed || props.style ? { ...props.style, ...(props.provisional ? { pointerEvents: 'none' as const } : undefined), ...(props.concealed ? { opacity: 0 } : undefined) } : undefined}>
+  const historyDisabled = () => disabled() || !!props.provisional;
+  return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'} accessibilityElementsHidden={props.concealed} style={props.concealed || props.style ? { ...props.style, ...(props.concealed ? { pointerEvents: 'none' as const, opacity: 0 } : undefined) } : undefined}>
     <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() ? 'flex-row items-center justify-end gap-2' : 'flex-row flex-wrap items-center gap-2'}>
       <If when={isEditCommitting()}><Text testID={`history-editing-${message().id}`} class="text-xs text-primary">{t('chat.messageBody.actions.editing')}</Text></If>
       <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
       <If when={!isEditCommitting() && !isEditStaged()}>
         <If when={isSession() && isUser() && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
-        <If when={!isUser() && !!(message().text || message().error)}><CopyAction id={message().id} copied={copied} disabled={disabled() || !hasVisibleText(message().text)} onPress={() => { const reply = message().text; if (hasVisibleText(reply)) void perform('copy', async c => { await Clipboard.writeText(reply); if (c.scope.current()) copied.set(true); }); }} /></If>
+        <If when={!isUser() && !!(message().text || message().error)}><CopyAction id={message().id} copied={copied} disabled={disabled() || !!props.concealed || !hasVisibleText(message().text)} onPress={() => { const reply = message().text; if (hasVisibleText(reply)) void perform('copy', async c => { await Clipboard.writeText(reply); if (c.scope.current()) copied.set(true); }); }} /></If>
         <If when={!isUser() && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={token('muted-foreground')} /></If>
         <If when={isSession()}>
-          <If when={isUser()}><ActionIcon testID={`history-revert-${message().id}`} icon="arrow-go-back" label={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void perform('revert', c => c.actions.revert(true)); }} /></If>
-          <If when={isUser() && !!options().onEditDraft}><ActionIcon testID={`history-edit-${message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled={disabled() || options().canEditDraft?.() === false} onPress={() => { void perform('edit', c => c.actions.edit()); }} /></If>
-          <If when={!!options().onOpenChat}><ActionIcon testID={`history-fork-${message().id}`} icon="git-branch" label={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform('fork', c => c.actions.fork()); }} /></If>
+          <If when={isUser()}><ActionIcon testID={`history-revert-${message().id}`} icon="arrow-go-back" label={t('chat.messageBody.actions.revert')} disabled={historyDisabled() || options().scope.busy()} onPress={() => { if (!props.provisional) void perform('revert', c => c.actions.revert(true)); }} /></If>
+          <If when={isUser() && !!options().onEditDraft}><ActionIcon testID={`history-edit-${message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled={historyDisabled() || options().canEditDraft?.() === false} onPress={() => { if (!props.provisional) void perform('edit', c => c.actions.edit()); }} /></If>
+          <If when={!!options().onOpenChat}><ActionIcon testID={`history-fork-${message().id}`} icon="git-branch" label={t('chat.messageBody.actions.fork')} disabled={historyDisabled()} onPress={() => { if (!props.provisional) void perform('fork', c => c.actions.fork()); }} /></If>
         </If>
-        <If when={isUser() && !!(message().text || message().error)}><CopyAction id={message().id} copied={copied} disabled={disabled()} onPress={() => { void perform('copy', async c => { await Clipboard.writeText(message().text || message().error); if (c.scope.current()) copied.set(true); }); }} /></If>
+        <If when={isUser() && !!(message().text || message().error)}><CopyAction id={message().id} copied={copied} disabled={disabled() || !!props.concealed} onPress={() => { void perform('copy', async c => { await Clipboard.writeText(message().text || message().error); if (c.scope.current()) copied.set(true); }); }} /></If>
         <If when={!isUser()}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} backgroundCount={props.backgroundCount} current={props.current} /></If>
       </If>
     </View>

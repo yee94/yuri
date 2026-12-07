@@ -97,4 +97,18 @@ describe('production group → SessionRow → touch owner → captured scope', (
     invoke(f.body, 'onResponderMove', event(96)); invoke(f.body, 'onResponderRelease', event(96, 0)); invoke(f.button, 'onPress');
     expect(f.open).not.toHaveBeenCalled(); invoke(f.button, 'onPress'); expect(f.open).toHaveBeenCalledOnce(); f.dispose();
   });
+  it('gates horizontal swipe with panActivation and refuses termination while actively swiping', () => {
+    const f = mount('/repo');
+    const swipe = f.nodes.find(node => typeof node.props.onPanResponderGrant === 'function')!;
+    expect(swipe.props.panActivation).toEqual({ activeOffsetX: 10, failOffsetY: 12, direction: 'left' });
+    expect(invoke(swipe, 'onPanResponderTerminationRequest')).toBe(true);
+    invoke(swipe, 'onPanResponderGrant', { pageX: 190 });
+    expect(invoke(swipe, 'onPanResponderTerminationRequest')).toBe(false);
+    expect(invoke(swipe, 'onShouldBlockNativeResponder')).toBe(true);
+    (swipe.props.onPanResponderMove as (event: null, g: { dx: number; dy: number }) => void)(null, { dx: -80, dy: 0 });
+    invoke(swipe, 'onPanResponderRelease', null);
+    expect(f.leaves.some(leaf => leaf() === -112)).toBe(true);
+    expect(invoke(swipe, 'onPanResponderTerminationRequest')).toBe(true);
+    f.dispose();
+  });
 });
