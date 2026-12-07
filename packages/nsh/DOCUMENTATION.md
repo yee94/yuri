@@ -458,7 +458,7 @@ Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探�
 - 大于 25 MiB 的 Host 音视频从已有 `/api/fs/raw` 路由分段读取。Swift `RuntimeBridge` 和 Android `HostLease` 注入当前授权，直连和 Relay 共用同一个请求入口。每段最多 1 MiB，校验 206、偏移、总长、实际字节数和 ETag。换 Host、关闭预览或进后台会停止相关读取和播放。
 - 聊天中可预览公开 HTTP(S) 媒体和解码后最多 4 MiB 的 Base64 内嵌音视频。公开地址由设备播放器加载，播放及导出均独立于 Yuri Host 的授权通道。远程会话里的项目内音视频经 Hub 的远程文件代理读取，按目标实例和作用域代际校验每段字节，需要支持该校验的 Hub 版本。远程会话继续限制外部链接和项目外文件 URL。
 - 媒体呈现等待播放器或系统窗口实际结束。读取仍受单次请求时限约束，预览页关闭、切换 Host 或进入后台会取消进行中的传输。
-- iOS 使用 AVKit，Android 使用 MediaPlayer 和系统播放控件。设备解码器决定支持的编码与容器。只有保存或分享大文件时才分段写入私有临时文件，写完才交给系统，取消或失败会清理未完成文件。联系人附件继续按原描述符验证大小、摘要和 generation。
+- iOS 使用 AVKit，Android 使用 MediaPlayer 和系统播放控件。设备解码器决定支持的编码与容器。两端原生音视频播放器顶栏均直接提供保存到本地（iOS 系统文件选择器 / Android `ACTION_CREATE_DOCUMENT`）与系统分享入口；操作期间按需物化大文件/远程/公开媒体并校验联系人附件，完成后保持播放器打开。只有保存或分享大文件时才分段写入私有临时文件，写完才交给系统，取消或失败会清理未完成文件（含目标文档的未完成写入）。联系人附件继续按原描述符验证大小、摘要和 generation。
 
 ### Native SWR continuity
 

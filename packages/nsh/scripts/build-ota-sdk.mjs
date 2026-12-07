@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = 'f708f2a201a271a49383f152352bddc3c6c0b7ed783c00d2d9a6c26368ddde52';
+const archiveHash = '4568f6d99af5fc91bed73046a09aee86c941d49fef8d163a0d5aee3f09bf0f93';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -223,6 +223,8 @@ if (platform === 'ios') {
   // Keep upward flings alive when anchoring expands content above the viewport; otherwise OverScroller hits minX=0 and stalls early.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `        void start(int pos, int velocity, int max, boolean bounces) {
             bounded = bounces;
+            this.max = Math.max(0, max);
+            dir = Integer.signum(velocity);
             shift = 0;
             last = 0;
             if (bounded) {
@@ -371,163 +373,8 @@ if (platform === 'ios') {
         if (horizontal) {
             shift = v.getPaddingBottom() - (barBottom + keyboardPadding + sheetPadding);`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
-    `        @Override
-        public boolean onInterceptTouchEvent(MotionEvent e) {
-            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        @Override
-        public boolean onTouchEvent(MotionEvent e) {
-            if (!enabled || jsBlocked || gateBlocked) return false;
-            boolean up = beforeTouch(e);
-            boolean handled = super.onTouchEvent(e);
-            if (up) released();
-            return handled;
-        }
-
-        @Override
-        public void fling(int velocity) {
-            if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
-            int height = getHeight() - getPaddingBottom() - getPaddingTop();`,
-    `        @Override
-        public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);
-            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        @Override
-        public boolean onTouchEvent(MotionEvent e) {
-            if (!enabled || jsBlocked || gateBlocked) return false;
-            // When the scroll view took DOWN itself, Android skips interception on MOVE.
-            // Start its drag after slop even if the sheet consumes the entire first delta.
-            if (sheet != null && owning && !sheetScrollStarted && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                sheetScrollStarted = super.onInterceptTouchEvent(e);
-            }
-            boolean up = beforeTouch(e);
-            boolean handled = super.onTouchEvent(e);
-            if (up) released();
-            return handled;
-        }
-
-        @Override
-        public void fling(int velocity) {
-            if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
-            int height = getHeight() - getPaddingBottom() - getPaddingTop();`);
-  // Forward the existing sheet handoff flag on Android only for panels with movable detents.
-  edit('crates/nsh-base/src/sheet.rs', '                .pan_scroll_handoff(draggable)',
-    '                .pan_scroll_handoff(move || if cfg!(target_os = "android") { detents.draggable() } else { draggable() })');
-  edit('crates/nsh-platform-android/src/encode.rs', '    e.int(p.key_parent.map_or(-1, |parent| parent as i32));',
-    '    e.int(p.key_parent.map_or(-1, |parent| parent as i32));\n    e.bool(p.pan_scroll_handoff);');
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '        int keyParent = b.getInt();',
-    '        int keyParent = b.getInt();\n        boolean sheetScrollHandoff = b.getInt() != 0;');
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '            box.pointerEvents = pointerEvents;',
-    '            box.pointerEvents = pointerEvents;\n            box.sheetScrollHandoff = sheetScrollHandoff;');
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', '    int panAxis;',
-    '    int panAxis;\n    boolean sheetScrollHandoff;\n\n    boolean acceptsSheetScroll() { return sheetScrollHandoff && panAxis == 2 && pannable(); }');
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `    private final class VScroll extends ScrollView {
-        /** Its flings ({@link Glide}). */`, `    private final class VScroll extends ScrollView {
-        // Keep the scroll view as the touch target. Its native pre-scroll spends only the
-        // part of the delta that belongs to the sheet, so reversing direction needs no new touch.
-        private Box sheet;
-        private float sheetStartY, sheetOffsetY, sheetDownX, sheetDownY, sheetVelocity;
-        private boolean sheetScrollStarted, sheetMoved, sheetTookTail;
-
-        private Box findSheet() {
-            for (ViewParent parent = ScrollBox.this.getParent(); parent instanceof View; parent = parent.getParent()) {
-                if (parent instanceof ScrollBox) return null;
-                if (parent instanceof Box && ((Box) parent).acceptsSheetScroll()) return (Box) parent;
-            }
-            return null;
-        }
-
-        private void startSheetTouch(MotionEvent event) {
-            sheet = enabled && !jsBlocked && !gateBlocked ? findSheet() : null;
-            sheetDownX = event.getRawX();
-            sheetDownY = event.getRawY();
-            sheetScrollStarted = sheetMoved = sheetTookTail = false;
-            sheetVelocity = 0;
-        }
-
-        private void endSheetTouch(boolean cancelled) {
-            Box panel = sheet;
-            sheet = null;
-            if (sheetMoved && panel != null && panel.isAttachedToWindow()) {
-                mounter.pan(panel.nodeId(), cancelled ? 3 : 2, 0,
-                        (sheetOffsetY - sheetStartY) / mounter.density, 0, sheetVelocity,
-                        panel, sheetDownX, sheetDownY);
-            }
-        }
-
-        @Override
-        public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] offsetInWindow) {
-            Box panel = sheet;
-            if (panel != null && offsetInWindow != null) offsetInWindow[0] = offsetInWindow[1] = 0;
-            if (panel == null || !owning || dy == 0 || consumed == null || !panel.acceptsSheetScroll()) {
-                return super.dispatchNestedPreScroll(dx, dy, consumed, offsetInWindow);
-            }
-            float before = panel.getTranslationY();
-            int upRoom = Math.max(0, Math.round(before));
-            // Up expands the sheet first. Down spends the scroll offset first, then moves the sheet.
-            int take = dy > 0 ? Math.min(dy, upRoom) : Math.min(0, dy + Math.max(0, getScrollY()));
-            sheetTookTail = take != 0 && (dy < 0 || take == dy);
-            if (take == 0) return super.dispatchNestedPreScroll(dx, dy, consumed, offsetInWindow);
-            if (!sheetMoved) sheetStartY = before;
-            sheetOffsetY = Math.max(0, Math.min(panel.getHeight(), before - take));
-            mounter.pan(panel.nodeId(), sheetMoved ? 1 : 0, 0,
-                    (sheetOffsetY - sheetStartY) / mounter.density, 0, 0, panel, sheetDownX, sheetDownY);
-            sheetMoved = true;
-            consumed[0] = 0;
-            consumed[1] = take;
-            if (offsetInWindow != null) {
-                offsetInWindow[1] = Math.round(panel.getTranslationY()) - Math.round(before);
-            }
-            return true;
-        }
-
-        @Override
-        public boolean dispatchNestedPreFling(float velocityX, float velocityY) {
-            if (sheet != null && sheetMoved && sheetTookTail) {
-                sheetVelocity = -velocityY / mounter.density;
-                return true;
-            }
-            return super.dispatchNestedPreFling(velocityX, velocityY);
-        }
-
-        /** Its flings ({@link Glide}). */`);
-  const sheetIntercept = '            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);';
-  const scrollHandoff = `            // Handed over: the platform scroll view would start its own drag on this move and ask the
-            // views around not to intercept again, so it ends its touch here.
-            MotionEvent cancel = MotionEvent.obtain(e);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            super.dispatchTouchEvent(cancel);
-            cancel.recycle();
-            return false;
-        }
-
-        @Override
-        public boolean onInterceptTouchEvent(MotionEvent e) {
-${sheetIntercept}`;
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `            if (!claim(this, e)) return super.dispatchTouchEvent(e);
-${scrollHandoff}`, `            int action = e.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) startSheetTouch(e);
-            if (!claim(this, e)) {
-                boolean handled = super.dispatchTouchEvent(e);
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    endSheetTouch(action == MotionEvent.ACTION_CANCEL);
-                }
-                return handled;
-            }
-            endSheetTouch(true);
-${scrollHandoff}`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `                if (owning) {`, `                // The sheet and this vertical scroll view split deltas inside pre-scroll.
-                boolean sharesSheet = scroller instanceof VScroll && ((VScroll) scroller).sheet != null;
-                if (owning) {`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', '                    if (along != 0 && !more && aroundTakes(mx, my)) {',
-    '                    if (!sharesSheet && along != 0 && !more && aroundTakes(mx, my)) {');
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', '                if (!scrolls(dx, dy) && aroundTakes(dx, dy)) {',
-    '                if (!(sharesSheet && Math.abs(dy) > Math.abs(dx)) && !scrolls(dx, dy) && aroundTakes(dx, dy)) {');
+    '            boolean intercept = enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);',
+    '            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);\n            boolean intercept = enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);');
   // Dismiss host keyboard on modal show, ignore dying host IME insets when no modal editor has focus,
   // and prevent host IME exit insets from lifting a newly shown modal sheet to its largest detent (98%)
   // and snapping back to 72%.
@@ -829,8 +676,7 @@ impl Detents {
             if (d != null) applyDynamic(v, d);
         });
         keyframeAnimators.put(id, a);
-        a.start();
-    }`, `        a.addUpdateListener(animation -> {
+        a.start();`, `        a.addUpdateListener(animation -> {
             if (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0) {
                 if (a.getRepeatCount() == ValueAnimator.INFINITE && !a.isPaused()) a.pause();
                 return;
@@ -841,19 +687,7 @@ impl Detents {
         });
         keyframeAnimators.put(id, a);
         a.start();
-        if (fx.iterations < 0 && (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0)) a.pause();
-    }
-
-    void syncKeyframeVisibility(int id, View v, boolean visible) {
-        ValueAnimator a = keyframeAnimators.get(id);
-        if (a == null || a.getRepeatCount() != ValueAnimator.INFINITE) return;
-        boolean active = visible && v.isShown() && v.getWidth() > 0 && v.getHeight() > 0;
-        if (active) {
-            if (a.isPaused()) a.resume();
-        } else if (!a.isPaused()) {
-            a.pause();
-        }
-    }`);
+        if (fx.iterations < 0 && (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0)) a.pause();`);
   // Mark empty-frame display:none Box subtrees (0x0 without overflow or shader) as GONE so HWUI skips
   // syncing thousands of hidden descendant RenderNodes during prepareTree.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    /** \`visibility: hidden\`. */
@@ -913,13 +747,7 @@ impl Detents {
             decor.collapsed = collapse;
             decor.applyBackface(this);
         }
-        mounter.syncKeyframeVisibility(id, this, !collapse && isShown());
-    }
-
-    @Override
-    public void onVisibilityAggregated(boolean isVisible) {
-        super.onVisibilityAggregated(isVisible);
-        mounter.syncKeyframeVisibility(id, this, isVisible);
+        mounter.keyframeVisibility(id, !collapse && isShown());
     }
 
     /** Places \`v\` at its frame right away (no layout pass). */
@@ -1164,13 +992,13 @@ impl Detents {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if (decor != null && (decor.fill != d.background || !java.util.Arrays.equals(decor.borderColors, d.borderColors))) {
             decor.fill = d.background;
             System.arraycopy(d.borderColors, 0, decor.borderColors, 0, 4);
-            v.invalidate();
+            Decor.owner(v).invalidate();
             filled(v);
         }`, `        if (decor != null && (decor.fill != d.background || !java.util.Arrays.equals(decor.borderColors, d.borderColors))) {
             decor.fill = d.background;
             System.arraycopy(d.borderColors, 0, decor.borderColors, 0, 4);
-            if (v instanceof Box) ((Box) v).syncWillNotDraw();
-            v.invalidate();
+            if (Decor.owner(v) instanceof Box) ((Box) Decor.owner(v)).syncWillNotDraw();
+            Decor.owner(v).invalidate();
             filled(v);
         }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if (f.rippleForeground) {
@@ -1197,23 +1025,23 @@ impl Detents {
     `        if ((flags & 1) == 0) { if (v instanceof Box) ((Box) v).syncWillNotDraw(); return; }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (decor != null && decor.fill != color) {
                     decor.fill = color;
-                    v.invalidate();
+                    Decor.owner(v).invalidate();
                     filled(v);
                 }`, `                if (decor != null && decor.fill != color) {
                     decor.fill = color;
-                    if (v instanceof Box) ((Box) v).syncWillNotDraw();
-                    v.invalidate();
+                    if (Decor.owner(v) instanceof Box) ((Box) Decor.owner(v)).syncWillNotDraw();
+                    Decor.owner(v).invalidate();
                     filled(v);
                 }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (decor != null && (decor.borderColors[0] != color || decor.borderColors[1] != color
                         || decor.borderColors[2] != color || decor.borderColors[3] != color)) {
                     java.util.Arrays.fill(decor.borderColors, color);
-                    v.invalidate();
+                    Decor.owner(v).invalidate();
                 }`, `                if (decor != null && (decor.borderColors[0] != color || decor.borderColors[1] != color
                         || decor.borderColors[2] != color || decor.borderColors[3] != color)) {
                     java.util.Arrays.fill(decor.borderColors, color);
-                    if (v instanceof Box) ((Box) v).syncWillNotDraw();
-                    v.invalidate();
+                    if (Decor.owner(v) instanceof Box) ((Box) Decor.owner(v)).syncWillNotDraw();
+                    Decor.owner(v).invalidate();
                 }`);
   // Support iOS 26-style interactive content-wide swipe-back on Android NavStacks:
   // right-swiping anywhere on a poppable screen follows the finger 1:1 with hardware layers,
@@ -1396,8 +1224,8 @@ import android.view.animation.DecelerateInterpolator;`);
         lower.setVisibility(VISIBLE);
         lower.setAlpha(1);
         ensureLowerSized(lower);
-        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
-        upper.setLayerType(LAYER_TYPE_HARDWARE, null);
+        slideLayer(lower);
+        slideLayer(upper);
         place(lower, upper, 0f, getWidth(), false);
         invalidate();
     }
@@ -1646,8 +1474,8 @@ import android.view.animation.DecelerateInterpolator;`);
         // Each screen is drawn into a layer once, then the slide only moves
         // the layers: drawing both pages every frame (their paths, shadows
         // and text) takes the RenderThread longer than a frame.
-        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
-        upper.setLayerType(LAYER_TYPE_HARDWARE, null);
+        slideLayer(lower);
+        slideLayer(upper);
         android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(push ? 1 : progress, push ? 0 : 1);
         a.setDuration(push ? 300 : Math.round(300 * (1 - progress)));
         a.setInterpolator(new DecelerateInterpolator(1.5f));
@@ -1667,8 +1495,8 @@ import android.view.animation.DecelerateInterpolator;`);
         // Each screen is drawn into a layer once, then the slide only moves
         // the layers: drawing both pages every frame (their paths, shadows
         // and text) takes the RenderThread longer than a frame.
-        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
-        upper.setLayerType(LAYER_TYPE_HARDWARE, null);
+        slideLayer(lower);
+        slideLayer(upper);
         android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(push ? 1 : progress, push ? 0 : 1);
         a.setDuration(Math.max(0, duration));
         a.setInterpolator(new DecelerateInterpolator(1.5f));
@@ -1684,8 +1512,8 @@ import android.view.animation.DecelerateInterpolator;`);
         lower.setVisibility(VISIBLE);
         lower.setAlpha(1);
         // As in \`animate\`: the screens follow the finger as layers.
-        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
-        top().setLayerType(LAYER_TYPE_HARDWARE, null);
+        slideLayer(lower);
+        slideLayer(top());
         place(lower, top(), 0, getWidth(), false);
     }
 
@@ -1727,8 +1555,8 @@ import android.view.animation.DecelerateInterpolator;`);
         lower.setAlpha(1);
         ensureLowerSized(lower);
         // As in \`animate\`: the screens follow the finger as layers.
-        lower.setLayerType(LAYER_TYPE_HARDWARE, null);
-        top().setLayerType(LAYER_TYPE_HARDWARE, null);
+        slideLayer(lower);
+        slideLayer(top());
         place(lower, top(), 0, getWidth(), false);
         invalidate();
     }

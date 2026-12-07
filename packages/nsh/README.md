@@ -6,10 +6,10 @@
 
 ## 工具链与构建
 
-需要 macOS 和 Xcode 26+。NSH 锁定到 **2026-12-05 nightly `2e42bb9`**，CLI 仍报告运行时版本 `0.8.0`。使用该提交的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
+需要 macOS 和 Xcode 26+。NSH 锁定到 **2026-12-07 nightly `decbf68`**，CLI 仍报告运行时版本 `0.8.0`。使用该提交的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
 
 ```sh
-# 默认先查找 .nsh/toolchain/nightly-2e42bb9/bin/nsh，再查找 PATH；也可以显式指定。
+# 默认先查找 .nsh/toolchain/nightly-decbf68/bin/nsh，再查找 PATH；也可以显式指定。
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
 export NSH_DIST="/path/to/nsh"

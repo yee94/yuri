@@ -35,6 +35,7 @@ public final class ResourcesPreviewTest {
         exportRequests();
         devicePolicy();
         windowPresentationHold();
+        mediaSavePolicy();
         System.out.println(passed + " assertions passed");
         if (!failures.isEmpty()) {
             System.out.println(failures.size() + " FAILED:");
@@ -55,6 +56,40 @@ public final class ResourcesPreviewTest {
         check("duplicate release does not undercount active sibling token", ForegroundHold.windowHeld() && !ForegroundHold.held());
         second.release();
         check("window hold clears once all tokens release", !ForegroundHold.windowHeld() && !ForegroundHold.held());
+    }
+
+    private static void mediaSavePolicy() {
+        check("document MIME keeps clean video/mp4", "video/mp4".equals(ResourceBridge.documentMimeType("video/mp4")));
+        check("document MIME strips codec parameters and lowercases",
+                "video/mp4".equals(ResourceBridge.documentMimeType(" VIDEO/MP4 ; codecs=\"avc1.42E01E\" ")));
+        check("document MIME strips audio parameters",
+                "audio/ogg".equals(ResourceBridge.documentMimeType("audio/ogg; codecs=opus")));
+        check("document MIME falls back on blank or malformed values",
+                "application/octet-stream".equals(ResourceBridge.documentMimeType(null))
+                        && "application/octet-stream".equals(ResourceBridge.documentMimeType(""))
+                        && "application/octet-stream".equals(ResourceBridge.documentMimeType("video"))
+                        && "application/octet-stream".equals(ResourceBridge.documentMimeType("video/mp4/extra"))
+                        && "application/octet-stream".equals(ResourceBridge.documentMimeType("video/mp 4")));
+        check("share MIME strips parameters and falls back to wildcard",
+                "video/quicktime".equals(ResourceBridge.shareMimeType("Video/QuickTime; charset=binary"))
+                        && "*/*".equals(ResourceBridge.shareMimeType("invalid")));
+
+        ForegroundHold.WindowToken dialogHold = new ForegroundHold.WindowToken();
+        ForegroundHold.Token pickerHold = new ForegroundHold.Token();
+        check("in-player picker holds both window and foreground tokens",
+                ForegroundHold.windowHeld() && ForegroundHold.held());
+        pickerHold.release();
+        check("releasing picker hold keeps preview dialog window hold intact",
+                ForegroundHold.windowHeld() && !ForegroundHold.held());
+        dialogHold.release();
+        check("releasing dialog hold clears all holds",
+                !ForegroundHold.windowHeld() && !ForegroundHold.held());
+
+        final boolean[] saveCalled = { false };
+        ResourceBridge.SaveRequest.pending = uri -> saveCalled[0] = (uri == null);
+        check("SaveRequest ignores unrelated request code", !ResourceBridge.SaveRequest.deliver(0x1111, null));
+        check("SaveRequest delivers once for matching code", ResourceBridge.SaveRequest.deliver(ResourceBridge.SaveRequest.REQUEST_CODE, null) && saveCalled[0]);
+        check("SaveRequest clears pending callback after delivery", ResourceBridge.SaveRequest.pending == null);
     }
 
     private static void guiAppsIntents() throws Exception {

@@ -278,6 +278,12 @@ import NativeShell
     private var generation = 0
     private var presentationID: UUID?
     private weak var sheet: UIViewController?
+    private weak var embeddedSheet: UIViewController?
+    private weak var mediaViewController: ResourceMediaViewController?
+    private var mediaSaveButton: UIBarButtonItem?
+    private var mediaShareButton: UIBarButtonItem?
+    private var mediaActionTask: Task<Void, Never>?
+    private var mediaFeedbackTask: Task<Void, Never>?
     private var player: AVPlayer?
     private var mediaLoader: ResourceMediaLoader?
     private var exports: [String: Task<Void, Error>] = [:]
@@ -772,6 +778,7 @@ import NativeShell
             let sheet: UIViewController
             if action == "save" {
                 let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
+                picker.shouldShowFileExtensions = true
                 picker.delegate = self; sheet = picker
             } else if action == "share" {
                 let share = UIActivityViewController(activityItems: [lease.url], applicationActivities: nil)
@@ -802,7 +809,15 @@ import NativeShell
                 let media = ResourceMediaViewController()
                 media.playerController.player = player
                 media.navigationItem.title = lease.url.lastPathComponent
+                let saveButton = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.down"), style: .plain, target: self, action: #selector(savePresentedMedia))
+                saveButton.accessibilityLabel = Self.isChineseLocale ? "保存" : "Save"
+                let shareButton = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.up"), style: .plain, target: self, action: #selector(sharePresentedMedia))
+                shareButton.accessibilityLabel = Self.isChineseLocale ? "分享" : "Share"
+                media.navigationItem.leftBarButtonItems = [saveButton, shareButton]
                 media.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(closeMedia))
+                self.mediaViewController = media
+                self.mediaSaveButton = saveButton
+                self.mediaShareButton = shareButton
                 let navigation = UINavigationController(rootViewController: media)
                 self.player = player
                 self.playerStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -826,6 +841,107 @@ import NativeShell
             sheet.presentationController?.delegate = self
         }
     }
+    private static var isChineseLocale: Bool {
+        Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    }
+    @objc private func savePresentedMedia() { performMediaAction("save") }
+    @objc private func sharePresentedMedia() { performMediaAction("share") }
+    private func performMediaAction(_ action: String) {
+        guard !presentationClosing, mediaActionTask == nil, embeddedSheet == nil,
+              let id = presentationID, let key = presented, let lease = leases[key], lease.current(),
+              let navigation = sheet as? UINavigationController, navigation.presentedViewController == nil else { return }
+        let scope = generation
+        let revision = lease.presentationRevision
+        mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        mediaSaveButton?.image = UIImage(systemName: "square.and.arrow.down")
+        setMediaActionsBusy(action)
+        mediaActionTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.presentationID == id {
+                    self.mediaActionTask = nil
+                    self.restoreMediaActionButtons()
+                }
+            }
+            guard let self else { return }
+            do {
+                if lease.media != nil || lease.publicURL != nil {
+                    try await self.materialize(key: key, lease: lease)
+                }
+                if let contact = lease.contact {
+                    guard let transport = lease.transport else { throw RuntimeHostScopeFailure.invalid }
+                    _ = try await contact.readVerified(limit: contact.size, current: transport.isCurrent, read: transport.read)
+                }
+                try Task.checkCancellation()
+                guard self.presentationID == id, !self.presentationClosing, self.generation == scope,
+                      self.leases[key]?.presentationRevision == revision, lease.current(),
+                      let navigation = self.sheet as? UINavigationController,
+                      navigation.presentedViewController == nil else { return }
+                guard FileManager.default.fileExists(atPath: lease.url.path) else {
+                    throw self.failure(Self.isChineseLocale ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.")
+                }
+                self.player?.pause()
+                if action == "save" {
+                    let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
+                    picker.shouldShowFileExtensions = true
+                    picker.delegate = self
+                    picker.presentationController?.delegate = self
+                    self.embeddedSheet = picker
+                    navigation.present(picker, animated: true)
+                    picker.presentationController?.delegate = self
+                } else {
+                    let share = UIActivityViewController(activityItems: [lease.url], applicationActivities: nil)
+                    share.completionWithItemsHandler = { [weak self, weak share] _, _, _, _ in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.embeddedSheet === share else { return }
+                            self.embeddedSheet = nil
+                        }
+                    }
+                    share.popoverPresentationController?.barButtonItem = self.mediaShareButton
+                    share.presentationController?.delegate = self
+                    self.embeddedSheet = share
+                    navigation.present(share, animated: true)
+                    share.presentationController?.delegate = self
+                }
+            } catch {
+                if error is CancellationError || Task.isCancelled { return }
+                guard self.presentationID == id, !self.presentationClosing,
+                      let navigation = self.sheet as? UINavigationController,
+                      navigation.presentedViewController == nil else { return }
+                let title = action == "save"
+                    ? (Self.isChineseLocale ? "保存失败" : "Save failed")
+                    : (Self.isChineseLocale ? "分享失败" : "Share failed")
+                let alert = UIAlertController(title: title, message: error.localizedDescription, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: Self.isChineseLocale ? "好" : "OK", style: .default))
+                navigation.present(alert, animated: true)
+            }
+        }
+    }
+    private func setMediaActionsBusy(_ action: String) {
+        guard let media = mediaViewController, let save = mediaSaveButton, let share = mediaShareButton else { return }
+        let indicator = UIActivityIndicatorView(style: .medium)
+        indicator.startAnimating()
+        let busyItem = UIBarButtonItem(customView: indicator)
+        save.isEnabled = false
+        share.isEnabled = false
+        media.navigationItem.leftBarButtonItems = action == "save" ? [busyItem, share] : [save, busyItem]
+    }
+    private func restoreMediaActionButtons() {
+        guard let media = mediaViewController, let save = mediaSaveButton, let share = mediaShareButton else { return }
+        save.isEnabled = true
+        share.isEnabled = true
+        media.navigationItem.leftBarButtonItems = [save, share]
+    }
+    private func showMediaSaveFeedback() {
+        guard let id = presentationID, let save = mediaSaveButton else { return }
+        mediaFeedbackTask?.cancel()
+        save.image = UIImage(systemName: "checkmark")
+        mediaFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard let self, !Task.isCancelled, self.presentationID == id else { return }
+            self.mediaSaveButton?.image = UIImage(systemName: "square.and.arrow.down")
+            self.mediaFeedbackTask = nil
+        }
+    }
     private func mediaFailed(_ id: UUID) {
         guard presentationID == id else { return }
         closePresentation(.failure(failure("媒体播放失败；原文件保留，可重试、保存或分享")))
@@ -834,6 +950,10 @@ import NativeShell
     private func closePresentation(_ result: Result<Any?, Error>) {
         guard !presentationClosing, let id = presentationID else { return }
         presentationClosing = true
+        mediaActionTask?.cancel(); mediaActionTask = nil
+        mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        if let key = presented { exports[key]?.cancel() }
+        embeddedSheet = nil
         let currentSheet = sheet
         player?.pause(); player?.replaceCurrentItem(with: nil)
         mediaLoader?.cancel(); mediaLoader = nil
@@ -843,6 +963,9 @@ import NativeShell
     }
     private func finish(_ result: Result<Any?, Error>, id: UUID? = nil) {
         if let id, presentationID != id { return }
+        mediaActionTask?.cancel(); mediaActionTask = nil
+        mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        embeddedSheet = nil; mediaViewController = nil; mediaSaveButton = nil; mediaShareButton = nil
         playerStatus?.invalidate(); playerStatus = nil
         if let playbackFailureObserver { NotificationCenter.default.removeObserver(playbackFailureObserver) }
         playbackFailureObserver = nil
@@ -854,10 +977,22 @@ import NativeShell
         continuation?.resume(with: result)
         let waiters = presentationWaiters; presentationWaiters.removeAll(); waiters.forEach { $0.resume() }
     }
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { if presentationController.presentedViewController === sheet { finish(.success(["completed": false])) } }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if presentationController.presentedViewController === sheet { finish(.success(["completed": false])) }
+        else if presentationController.presentedViewController === embeddedSheet { embeddedSheet = nil }
+    }
     func previewControllerDidDismiss(_ controller: QLPreviewController) { if controller === sheet { finish(.success(["completed": false])) } }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { if controller === sheet { closePresentation(.success(["completed": false])) } }
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { if controller === sheet { closePresentation(.success(["completed": true])) } }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if controller === sheet { closePresentation(.success(["completed": false])) }
+        else if controller === embeddedSheet { embeddedSheet = nil }
+    }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if controller === sheet { closePresentation(.success(["completed": true])) }
+        else if controller === embeddedSheet {
+            embeddedSheet = nil
+            if !urls.isEmpty { showMediaSaveFeedback() }
+        }
+    }
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { presented.flatMap { leases[$0] }?.current() == true ? 1 : 0 }
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
         guard let key = presented, let lease = leases[key], lease.current() else { return folder.appendingPathComponent("closed") as NSURL }

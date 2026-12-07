@@ -4,6 +4,11 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.32] - 2026-12-07
+
+- 🎬 Yuri Native（iOS / Android）全屏音视频播放器顶栏新增直接「保存到本地」与「系统分享」入口，按需加载大文件、远程或公开媒体，完成后保持播放器打开。
+- 🚀 升级 Yuri Native 底层 NSH 运行时至 `2026-12-07` nightly（`decbf68`），引入 Android 原生半浮层滚动联动、Material 下拉刷新指示器与 WebView 页面切换保护等上游改进。
+
 ## [0.4.0-beta.31] - 2026-12-07
 
 - 🐛 修复 Yuri Native Android 端点击消息链接或文件列表打开全屏视频/音频及 HTML 预览时闪一下即关闭的问题：为 Activity 内宿主预览 `Dialog` 新增独立的窗口焦点保持（`ForegroundHold.WindowToken`），避免弹窗接管窗口焦点触发 `NshView` 误报 `lifecycle()` 失活并立即关闭预览，同时保留真实的退后台（`onPause()`）停播与租约退役行为；并同步升级 Yuri Native Beta 原生壳代际以发布新的 Android APK 安装包。
