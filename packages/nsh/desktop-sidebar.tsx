@@ -195,6 +195,14 @@ function readSessionBranch(session: Session): string {
   return direct && direct !== 'HEAD' ? direct : '';
 }
 
+function readSessionBusyChangedAt(session: Session): number | undefined {
+  const status = record(record(record(session.metadata).yuri).sessionStatus);
+  if (status.type !== 'busy') return undefined;
+  return typeof status.changedAt === 'number' && Number.isFinite(status.changedAt) && status.changedAt > 0
+    ? status.changedAt
+    : undefined;
+}
+
 /** Matches Electron `formatRunElapsed` (`taskRunElapsed.ts`): `45s`, `2m`, `1h5m`. */
 export function formatDesktopRunElapsed(elapsedMs: number): string {
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
@@ -1372,7 +1380,14 @@ export function DesktopSidebar(props: {
     const isActive = computed(() => activeSessionFlags.read(sessionId()));
     const isRenaming = computed(() => renamingSessionFlags.read(sessionId()));
     const busy = computed(() => busySessionFlags.read(sessionId()));
-    const runStartedAt = computed(() => runStartTimes.read(sessionId()));
+    const runStartedAt = computed(() => {
+      const liveStart = runStartTimes.read(sessionId());
+      const persistedStart = readSessionBusyChangedAt(rowProps.session());
+      if (liveStart !== undefined && persistedStart !== undefined) {
+        return Math.min(liveStart, persistedStart);
+      }
+      return persistedStart ?? liveStart;
+    });
     const unread = computed(() => unreadSessionFlags.read(sessionId()));
     const pinned = computed(() => pinnedSessionFlags.read(sessionId()));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
