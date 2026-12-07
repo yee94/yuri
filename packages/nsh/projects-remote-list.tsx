@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Text, token, untracked, View, type Signal } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
@@ -8,6 +8,7 @@ import { androidFlatSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, text } from './model';
 import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface } from './projects-presentation';
+import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { createRemoteProjectCatalog, readRemoteSessionPage, type RemoteProjectDraftTarget, type RemoteProjectEntry, type RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, query, type RemoteRuntimeTarget } from './runtime';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
@@ -33,7 +34,7 @@ import { ProjectWorkspaceFields } from './settings-projects-workspace';
 import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-workspace-core';
 import { app, epoch } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
-import { createDebouncedCallback, createRuntimeEvent, createScopeLane, createStore } from './kit';
+import { createDebouncedCallback, createRuntimeEvent, createScopeLane, createStore, createTimeout } from './kit';
 
 const dimensions = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding, platform.os));
 const muted = () => String(token('muted-foreground')), dark = () => colorScheme() === 'dark';
@@ -45,9 +46,34 @@ const confirmAction = (title: string, description: string, id: string, label: st
 
 export function createRemoteProjectsList(active: () => boolean, archived = () => false) {
   const lane = createScopeLane({ active }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
-  let seq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
+  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
   const projectStates = new Map<string, ReturnType<ReturnType<typeof createRemoteProjectCatalog>['projectState']>>();
-  const catalog = createRemoteProjectCatalog(() => { projectStates.clear(); revision.set(++seq); });
+  const collapsedSignals = new Map<string, Signal<boolean | undefined>>(), optimisticCollapsed = new Map<string, { value: boolean; seq: number }>();
+  const resolvedCollapsed = (projectId: string): boolean | undefined => {
+    const pending = optimisticCollapsed.get(projectId);
+    if (pending !== undefined) return pending.value;
+    return lane.displayCurrent() ? catalog.layout()?.collapsed[projectId] : undefined;
+  };
+  const collapsedSlot = (projectId: string) => {
+    let slot = collapsedSignals.get(projectId);
+    if (!slot) { slot = signal<boolean | undefined>(untracked(() => resolvedCollapsed(projectId))); collapsedSignals.set(projectId, slot); }
+    return slot;
+  };
+  const syncCollapsedSignals = () => {
+    if (!collapsedSignals.size) return;
+    batch(() => {
+      for (const [projectId, slot] of collapsedSignals) {
+        const next = resolvedCollapsed(projectId);
+        if (!Object.is(untracked(slot), next)) slot.set(next);
+      }
+    });
+  };
+  const catalog = createRemoteProjectCatalog(kind => {
+    syncCollapsedSignals();
+    if (kind === 'collapse') return;
+    projectStates.clear();
+    revision.set(++seq);
+  });
 
   const entries = computed(() => { revision(); return lane.displayCurrent() ? catalog.entries() : []; });
   const layout = computed(() => { revision(); return lane.displayCurrent() ? catalog.layout() : null; });
@@ -62,7 +88,9 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     const op = lane.lane(), scope = op?.scope, archive = archived();
     untracked(() => {
       scheduleRefresh.cancel();
+      optimisticCollapsed.clear();
       catalog.bind(op && scope ? { cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]), archived: archive, current: op.current, readCatalog: () => op.request('/api/hosts'), readLayout: () => op.request('/api/config/settings'), readPage: (t, p) => bindRemoteRequest(scope, t)(p), readSummary: t => bindRemoteRequest(scope, t)('/summaries') } : undefined);
+      syncCollapsedSignals();
     });
   });
   const observationHub = computed(() => { revision(); return catalog.observationHub(); });
@@ -79,11 +107,34 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   function saveLayout(order: string[], collapsed: Record<string, boolean>) {
     const hubId = catalog.layoutHub(), op = lane.lane(); if (!hubId || !op?.current()) return false;
     layoutError.set(null);
+    const collapseEntries = Object.entries(collapsed);
+    const writeSeq = collapseEntries.length ? ++collapseSeq : 0;
+    if (collapseEntries.length) {
+      batch(() => {
+        for (const [projectId, value] of collapseEntries) {
+          optimisticCollapsed.set(projectId, { value, seq: writeSeq });
+          collapsedSlot(projectId).set(value);
+        }
+      });
+    }
+    const releaseOptimistic = () => {
+      let changed = false;
+      for (const [projectId] of collapseEntries) {
+        if (optimisticCollapsed.get(projectId)?.seq === writeSeq) { optimisticCollapsed.delete(projectId); changed = true; }
+      }
+      return changed;
+    };
     layoutWrites = layoutWrites.then(async () => {
-      if (!op.current() || catalog.layoutHub() !== hubId) return;
+      if (!op.current() || catalog.layoutHub() !== hubId) { if (releaseOptimistic()) syncCollapsedSignals(); return; }
       const settings = record(await op.request('/api/config/settings', 'PUT', { hubProjectLayout: { hubId, order, collapsed } }));
-      if (op.current()) catalog.acceptLayout(settings.hubProjectLayout, hubId);
-    }).catch(() => { if (op.current()) layoutError.set({ kind: 'error', title: t('common.unavailable') }); });
+      if (op.current()) {
+        releaseOptimistic();
+        catalog.acceptLayout(settings.hubProjectLayout, hubId);
+      } else if (releaseOptimistic()) syncCollapsedSignals();
+    }).catch(() => {
+      if (releaseOptimistic()) syncCollapsedSignals();
+      if (op.current()) layoutError.set({ kind: 'error', title: t('common.unavailable') });
+    });
     return true;
   }
   const state = (key: string) => { revision(); let s = projectStates.get(key); if (!s) projectStates.set(key, s = catalog.projectState(key)); return s; };
@@ -94,6 +145,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   }));
   return {
     entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current,
+    collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
     refresh: catalog.refresh, more: catalog.more, worktree: catalog.worktree, draft: catalog.draft, search: catalog.search,
@@ -132,7 +184,12 @@ export function RemoteProjectCard(props: {
     overlay: null as ProjectsSessionDragProjection | null, draggedKey: undefined as string | undefined, shifts: undefined as ReadonlyMap<string, number> | undefined,
   });
   let lastPagedDir: string | undefined, suppressToggle = false, dragTarget: RemoteRuntimeTarget | undefined;
-  const project = () => props.entry.project, expanded = () => props.list.layout()?.collapsed[project().id] !== true;
+  const toggleSeq = signal(0), editorMounted = signal(false), editorUnmountTimer = createTimeout();
+  effect(() => {
+    if (ui.editor() && props.list.current()) { editorUnmountTimer.clear(); editorMounted.set(true); }
+    else if (untracked(editorMounted)) editorUnmountTimer.schedule(() => { if (!untracked(ui.editor)) editorMounted.set(false); }, 350);
+  });
+  const project = () => props.entry.project, expanded = () => props.list.collapsed(project().id) !== true;
   const mark = () => { const iconImage = project().iconImage, remote = props.entry.target; return iconImage && remote ? { id: project().remoteProjectId, iconImage, remote } : undefined; };
   const iconBg = () => /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(project().iconBackground ?? '') ? project().iconBackground! : undefined;
   const state = computed(() => props.list.state(props.entry.key)), pinned = computed(() => new Set(state().summary?.pinnedSessionIds));
@@ -354,7 +411,7 @@ export function RemoteProjectCard(props: {
     if (!op.current() || !sameTarget(props.entry.target, draft.remote)) return;
     if (action === 'new') props.onNewRemoteSession?.(draft); else if (action === 'delete') setUi('removingWorktree', { tree, target: draft.remote });
   }
-  const toggle = () => { if (props.list.current() && !ui.selection()) props.list.setCollapsed(project().id, expanded()); };
+  const toggle = () => { if (props.list.current() && !ui.selection()) batch(() => { toggleSeq.set(toggleSeq() + 1); props.list.setCollapsed(project().id, expanded()); }); };
   const android = platform.os === 'android';
 
   return <View testID={props.taskRow ? `projects-remote-task-${project().id}-${props.taskRow.id}` : `projects-remote-card-${project().id}`} style={props.taskRow ? undefined : android ? { ...androidFlatSurface(), borderRadius: projectHomeGeometry.radius } : projectHomeSurface(token('card'), dark())}>
@@ -365,7 +422,7 @@ export function RemoteProjectCard(props: {
           accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={e => { if (e.actionName === 'activate') toggle(); }} activeStyle={rowPress()} style={{ minHeight: dimensions().headerHeight, padding: dimensions().headerInset, gap: dimensions().headerGap, borderRadius: projectHomeGeometry.radius }}>
           <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), ...(iconBg() ? { backgroundColor: iconBg() } : {}), width: dimensions().icon, height: dimensions().icon }}><NativeProjectIcon project={mark()} active={state().online && props.list.current()} size={24} fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={dimensions().glyph} color={taskProjectIconColor(project().color ?? undefined)} />} /></View>
           <View class="min-w-0 flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{label()}</Text><View class="min-w-0 flex-row items-center gap-1"><Icon name="computer" size={12} color={muted()} /><Text class="min-w-0 shrink text-muted-foreground" style={{ ...projectHomeGeometry.meta, numberOfLines: 1 }}>{footer()}</Text></View></View>
-          <View style={{ transform: [{ rotate: expanded() || ui.selection() ? '0deg' : '-90deg' }] }}><Icon name="arrow-down-s" size={projectHomeGeometry.chevron} color={muted()} /></View>
+          <View style={projectChevronStyle(expanded() || !!ui.selection(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={projectHomeGeometry.chevron} color={muted()} /></View>
         </View>
         <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={16} color={muted()} /></Button></If>
         <Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void openProjectMenu(); }}><Icon name="more-2" size={16} color={muted()} /></Button>
@@ -377,9 +434,8 @@ export function RemoteProjectCard(props: {
         <Button class="min-h-9 px-2" disabled={ui.pending() || !state().online || !selectedRows().length} onPress={() => { void bulkAction('delete'); }}><Text class="text-destructive">{t('sessions.sidebar.bulkActions.delete')}</Text></Button>
         <Button class="min-h-9 px-2" disabled={ui.pending()} onPress={() => setUi('selection', null)}><Text class="text-muted-foreground">{t('gitView.common.done')}</Text></Button>
       </View></If>
-      <If when={(expanded() || !!ui.selection()) && (treeRows().length > 0 || (state().online && (state().complete || state().hasMore)))}>
-        <View style={{ paddingHorizontal: dimensions().groupsInset, paddingTop: dimensions().groupsTop, paddingBottom: dimensions().groupsBottom }}>
-          <View style={{ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), dark()), borderRadius: dimensions().groupRadius, overflow: 'hidden' }}>
+      <ProjectsCollapsible expanded={() => (expanded() || !!ui.selection()) && (treeRows().length > 0 || (state().online && (state().complete || state().hasMore)))} animateToken={toggleSeq} radius={projectHomeGeometry.radius} style={() => ({ paddingHorizontal: dimensions().groupsInset, paddingTop: dimensions().groupsTop, paddingBottom: dimensions().groupsBottom })}>
+        {() => <View style={{ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), dark()), borderRadius: dimensions().groupRadius, overflow: 'hidden' }}>
             <Each of={treeRows()} key={n => n.key}>{(node, idx) => {
               const row = () => node().row!, title = () => row().title.trim() || t('mobile.sessions.untitled'), folder = () => node().folder!;
               const branch = computed(() => { state(); const w = props.list.worktree(props.entry.key, node().directory); return w ? formatWorktreeFooterLabel({ ...w, label: '' }) : null; });
@@ -411,9 +467,8 @@ export function RemoteProjectCard(props: {
             }}</Each>
             <ProjectsPagination showFewer={state().online && showFewer()} showMore={state().online && showMore()} fewerTestID={`projects-remote-fewer-${project().id}`} moreTestID={`projects-remote-more-${project().id}`} onFewer={() => setUi('visibleLimit', defaultVisible)} onMore={showNextPage} style={dimensions().pagination} activeStyle={rowPress()} loading={state().loading} />
             <If when={state().online && state().complete && treeRows().length === 0}><Text class="px-3 py-3 text-muted-foreground" style={projectHomeGeometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text></If>
-          </View>
-        </View>
-      </If>
+          </View>}
+      </ProjectsCollapsible>
       <If when={ui.overlay() !== null}><Overlay onCancel={() => drag?.cancel()} style={{ position: 'absolute', top: ui.overlay()?.y ?? 0, left: ui.overlay()?.x ?? 0, width: ui.overlay()?.width ?? 0, height: ui.overlay()?.height ?? 0, pointerEvents: 'none' }}><View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{draggedTitle()}</Text></View></Overlay></If>
     </>}>
       <Each of={rows().slice(0, defaultVisible)} key={r => JSON.stringify([r.directory, r.id])}>{row => {
@@ -429,9 +484,9 @@ export function RemoteProjectCard(props: {
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />
-    <NativeSheet open={!!ui.editor() && props.list.current()} detents={[.5]} closeOnSwipe={!ui.pending()} onOpenChange={e => { if (!e.open && !ui.pending()) setUi('editor', null); }} popupClass="bg-background p-5 gap-3">
+    <If when={editorMounted()}><NativeSheet open={!!ui.editor() && props.list.current()} detents={[.5]} closeOnSwipe={!ui.pending()} onOpenChange={e => { if (!e.open && !ui.pending()) setUi('editor', null); }} onClose={() => { if (!ui.editor()) { editorUnmountTimer.clear(); editorMounted.set(false); } }} popupClass="bg-background p-5 gap-3">
       <If when={!!ui.editor()}><Text class="text-lg font-semibold text-foreground">{ui.editor()?.label}</Text><Input value={ui.nextTitle()} class="min-h-11 rounded-xl bg-secondary px-3 text-foreground" onChange={e => setUi('nextTitle', e.value)} disabled={ui.pending()} accessibilityLabel={ui.editor()?.label} /><Button class="min-h-11 items-center justify-center rounded-xl bg-secondary" disabled={!ui.nextTitle().trim() || ui.pending()} onPress={() => ui.editor()?.save(ui.nextTitle().trim())}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button></If>
-    </NativeSheet>
+    </NativeSheet></If>
     <Each of={ui.worktree() ? [ui.worktree()!] : []}>{draft => <RemoteWorktreeSheet list={props.list} draft={draft()} onClose={() => setUi('worktree', null)} onCreated={path => { setUi('worktree', null); props.onNewRemoteSession?.({ ...draft(), directory: path }); }} />}</Each>
     <Each of={ui.removingWorktree() ? [ui.removingWorktree()!] : []}>{removal => <RemoteWorktreeRemovalSheet list={props.list} projectKey={props.entry.key} removal={removal()} onClose={() => setUi('removingWorktree', null)} />}</Each>
     <Each of={ui.editingProject() ? [ui.editingProject()!] : []}>{ed => <RemoteProjectEdit list={props.list} entry={props.entry} draft={ed().draft} section={ed().section} onClose={() => setUi('editingProject', null)} />}</Each>

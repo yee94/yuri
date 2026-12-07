@@ -25,7 +25,8 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `mobile-init-model.ts` / `mobile-welcome.tsx` | 冷启动超时使用移动 WebView 的网络恢复提示。已进入应用的连接在后台恢复，只有授权失效时回到连接页 |
 | `features.tsx` | Bot 与计划任务编辑、模型目录、校验与提交反馈 |
 | `projects*.ts*` | 项目/工作树与会话目录、目录注册/克隆、全局搜索及独立失败恢复 |
-| `projects-remote-catalog.ts` / `projects-remote-list.tsx` | 读取 Hub 项目目录、目标 Host 摘要和分页，投影所属会话、任务与文件夹，并承接远程项目操作 |
+| `projects-remote-catalog.ts` / `projects-remote-list.tsx` | 读取 Hub 项目目录、目标 Host 摘要和分页，投影所属会话、任务与文件夹，并承接远程项目操作；项目折叠使用按 `projectId` 隔离的细粒度 Signal 与同步乐观写入，仅 `order` 变化才触发全量目录重算，写回失败自动回滚并提示 |
+| `projects-collapsible.tsx` | 本地项目、置顶分组与远程项目卡片共用的原生展开/收起容器与箭头过渡；仅用户主动触发时通过 `animateLayout` 弹簧驱动高度与圆角裁切，收起动画落定后再卸载子树以释放视图并支持中途打断，异步持久态恢复、Host 切换和 `reduceMotion` 立即无动画切换 |
 | `projects-worktree-form.ts` | 单个打开表单的独立草稿、Host 隔离的成功源分支偏好、默认值/名称碰撞与有界字段预校验；创建仍归 Projects controller |
 | `projects-worktree-picker.tsx` / `projects-worktree-branches.ts` | 源/现有分支共用 picker，适配 Web 模糊相关度与匹配/其他分组，呈现读取状态与显式重读；不持有网络或草稿 |
 | `projects-home-sheet.tsx` / `projects-presentation.ts` | 项目首页选项的系统 Sheet 生命周期、复用编辑/目录/工作树 owner，以及 Web 手机项目卡片、工作树表单的有限几何映射 |

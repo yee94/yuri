@@ -70,6 +70,7 @@ beforeEach(() => {
      './projects-order-gesture': orderGesture,
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
+        './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
       '../ui/src/lib/time-format-core': timeCore,

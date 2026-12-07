@@ -68,7 +68,7 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
 }
 
 /** Page-owned Hub catalog and bounded directory reads. All publications and actions recheck the captured lane. */
-export function createRemoteProjectCatalog(changed: () => void) {
+export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collapse') => void) {
   let lane: CatalogLane | undefined, hubId: string | undefined, observationHub: string | undefined, lastScope: string | CatalogLane | undefined;
   let entries: RemoteProjectEntry[] = [], layout: HubProjectLayout | null = null, layoutRev = 0, sortOrder: DesktopSettings['projectSortOrder'];
   let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false;
@@ -178,7 +178,15 @@ export function createRemoteProjectCatalog(changed: () => void) {
   return {
     bind, refresh, invalidate: swr.invalidate, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
     layoutHub: () => admitted && supportsLayout && lane?.current() ? hubId : undefined, observationHub: () => lane?.current() ? observationHub : undefined,
-    acceptLayout(value: unknown, expectedHub: string) { const next = parseHubProjectLayout(value); if (next.hubId !== expectedHub || next.hubId !== hubId || !admitted || !lane?.current()) throw new Error('Remote project layout Hub mismatch'); layoutRev++; layout = next; changed(); },
+    acceptLayout(value: unknown, expectedHub: string) {
+      const next = parseHubProjectLayout(value);
+      if (next.hubId !== expectedHub || next.hubId !== hubId || !admitted || !lane?.current()) throw new Error('Remote project layout Hub mismatch');
+      const prev = layout;
+      const sameOrder = prev?.hubId === next.hubId && prev.order.length === next.order.length && prev.order.every((id, i) => id === next.order[i]);
+      layoutRev++;
+      layout = next;
+      changed(sameOrder ? 'collapse' : 'catalog');
+    },
     worktree(key: string, dir: string) {
       const r = activeEntry(key); if (!r) return;
       const member = norm(dir), members = roots(r.entry); if (members.some(p => norm(p) === member)) return;
