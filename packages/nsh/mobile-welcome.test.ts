@@ -36,6 +36,7 @@ function makeSignal<T>(initial: T) {
 function loadWelcome() {
   const component = (name: string) => (props: Record<string, unknown>) => ({ __kind: name, ...props });
   const nsh = {
+    batch: <T>(work: () => T) => work(),
     cleanup: () => {},
     createAnimatedValue: (initial: number) => Object.assign(makeSignal(initial), {
       keyframes: mocks.keyframes, timing: mocks.timing, interpolate: () => initial, stop: async () => ({ value: initial }),
@@ -98,6 +99,15 @@ function loadWelcome() {
     }, { filename: file });
     return exports;
   }
+  const kitStore = load('./kit/store.ts') as { createStore: unknown };
+  imports['./kit'] = {
+    ...kitStore,
+    createActive: (active: () => boolean = () => true, requireLifecycle = true) => {
+      let alive = true;
+      nsh.cleanup();
+      return () => alive && active() && (!requireLifecycle || nsh.lifecycle() === 'active');
+    },
+  };
   imports['./mobile-welcome-art'] = load('./mobile-welcome-art.tsx');
   imports['./native-input-metadata'] = load('./native-input-metadata.tsx');
   imports['./subview-navigation'] = load('./subview-navigation.tsx');

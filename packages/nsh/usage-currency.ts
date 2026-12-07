@@ -4,24 +4,20 @@ import { language } from './i18n';
 import { localeDefaultUsageCurrency, resolveUsageDisplayCurrency } from './usage-insights-core';
 
 const STORAGE_KEY = 'yuri.mobile.usageCurrency';
-
 const preference = signal<UsageAnalyticsCurrency | null>(null);
 let loading: Promise<void> | undefined;
 let edited = false;
 
-const activeLocale = () => language() === 'system' ? locale() : language();
+const activeLocale = () => (language() === 'system' ? locale() : language());
 
 export function loadUsageCurrencyPreference(): Promise<void> {
-  loading ??= Storage.getItem(STORAGE_KEY).then((value) => {
-    if (!edited && (value === 'USD' || value === 'CNY')) preference.set(value);
-  }).catch(() => {});
-  return loading;
+  return (loading ??= Storage.getItem(STORAGE_KEY)
+    .then((value) => { if (!edited && (value === 'USD' || value === 'CNY')) preference.set(value); })
+    .catch(() => {}));
 }
 
 /** Display currency shared by the Usage page and the Usage Tab orb. */
-export function usageDisplayCurrency(): UsageAnalyticsCurrency {
-  return resolveUsageDisplayCurrency(activeLocale(), preference());
-}
+export const usageDisplayCurrency = (): UsageAnalyticsCurrency => resolveUsageDisplayCurrency(activeLocale(), preference());
 
 /** Choosing the language default clears the override so the page follows language changes again. */
 export function setUsageDisplayCurrency(next: UsageAnalyticsCurrency) {

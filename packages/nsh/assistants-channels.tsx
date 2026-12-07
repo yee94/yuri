@@ -7,7 +7,7 @@ import { admitAssistantMutation, assistantRequest, assistantURL, type AssistantF
 import { language, t } from './i18n';
 import { Icon } from './Icon';
 import { list, record, text, type Row } from './model';
-import { createPageOperations } from './page-operations';
+import { createScopeLane, createStore, createTimeout } from './kit';
 import { assistantQRSvg } from './assistants-qr';
 import { NativeSheet } from './native-sheet';
 import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsField, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent } from './settings-controls';
@@ -21,226 +21,163 @@ const channels: Channel[] = ['weixin', 'wecom', 'feishu', 'dingtalk'];
 const marks = { weixin: wechatMark, wecom: wecomMark, feishu: feishuMark, dingtalk: dingtalkMark };
 const wireLanguage = () => language() === 'system' ? locale() : language();
 const helpURLs = { wecom: 'https://github.com/WecomTeam/aibot-node-sdk#basemessage消息体基础结构', feishu: 'https://open.feishu.cn/document/server-docs/contact-v3/user/batch_get_id', dingtalk: 'https://open.dingtalk.com/document/dingstart/robot-receive-message' };
-const titleKey = (provider: Channel): I18nKey => provider === 'weixin' ? 'assistants.weixin.title' : `assistants.channels.${provider}.title`;
-const action = settingsAction;
-function errorKey(error: string, weixin: boolean): I18nKey {
-  if (error.includes('binding_changed')) return 'assistants.weixin.error.bindingChanged';
-  if (error.includes('account_in_use') || error.includes('already_bound')) return weixin ? 'assistants.weixin.error.accountInUse' : 'assistants.channels.error.accountInUse';
-  if (error.includes('auth_expired')) return weixin ? 'assistants.weixin.error.authExpired' : 'assistants.channels.error.authExpired';
-  if (error.includes('delivery_unknown')) return weixin ? 'assistants.weixin.error.deliveryUnknown' : 'assistants.channels.error.deliveryUnknown';
-  if (weixin && error.includes('reply_unavailable')) return 'assistants.weixin.error.replyUnavailable';
-  if (error.includes('channel_in_use')) return weixin ? 'assistants.weixin.error.channelInUse' : 'assistants.channels.error.channelInUse';
-  if (error.includes('connection_replaced')) return 'assistants.channels.error.connectionReplaced';
-  if (error.includes('invalid_credentials') || error.includes('unauthorized')) return 'assistants.channels.error.invalidCredentials';
-  if (error.includes('discovery_timeout')) return 'assistants.channels.discovery.timeout';
-  return weixin ? 'assistants.weixin.error.generic' : 'assistants.channels.error.generic';
-}
+const titleKey = (p: Channel): I18nKey => p === 'weixin' ? 'assistants.weixin.title' : `assistants.channels.${p}.title`;
+const errorRules: ReadonlyArray<[RegExp, string, boolean?]> = [
+  [/binding_changed/, 'assistants.weixin.error.bindingChanged'], [/account_in_use|already_bound/, '.accountInUse'], [/auth_expired/, '.authExpired'],
+  [/delivery_unknown/, '.deliveryUnknown'], [/reply_unavailable/, 'assistants.weixin.error.replyUnavailable', true], [/channel_in_use/, '.channelInUse'],
+  [/connection_replaced/, 'assistants.channels.error.connectionReplaced'], [/invalid_credentials|unauthorized/, 'assistants.channels.error.invalidCredentials'], [/discovery_timeout/, 'assistants.channels.discovery.timeout'],
+];
+const errorKey = (err: string, weixin: boolean): I18nKey => {
+  const ns = weixin ? 'assistants.weixin.error' : 'assistants.channels.error', hit = errorRules.find(([re, , wx]) => (!wx || weixin) && re.test(err));
+  return (hit ? (hit[1].startsWith('.') ? `${ns}${hit[1]}` : hit[1]) : `${ns}.generic`) as I18nKey;
+};
+
 export function AssistantChannels(props: { bot: Row; active?: boolean }) {
   const selected = signal<Channel | null>(null);
   return <>
     <SettingsGroup label={t('assistants.channels.title')}>
       <Each of={channels}>{(provider, index) => <SettingsRow layout="flush" separated={index() > 0}>
-        <Button testID={`assistant-channel-${provider()}`} class="flex-row items-center active:bg-accent"
-          style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(titleKey(provider()))}
-          onPress={() => { if (!selected()) selected.set(provider()); }}>
+        <Button testID={`assistant-channel-${provider()}`} class="flex-row items-center active:bg-accent" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(titleKey(provider()))} onPress={() => { if (!selected()) selected.set(provider()); }}>
           <Image src={marks[provider()]} style={{ width: 22, height: 22, objectFit: 'contain' }} />
           <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22 }}>{t(titleKey(provider()))}</Text>
           <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
         </Button>
       </SettingsRow>}</Each>
     </SettingsGroup>
-    <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active}
-      onClosed={() => selected.set(null)} />}</Each>
+    <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active} onClosed={() => selected.set(null)} />}</Each>
   </>;
 }
 
 function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void; active?: boolean }) {
-  const open = signal(true);
-  const close = () => open.set(false);
-  const operations = createPageOperations(() => open() && props.active !== false);
-  const weixin = props.provider === 'weixin';
-  let alive = true, seeded = false, sequence = 0, discoverySequence = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const state = signal<Row | null>(null), error = signal(''), busy = signal(false), loading = signal(false), discovering = signal(false);
-  const clientID = signal(''), secret = signal(''), ownerID = signal(''), code = signal(''), qr = signal('');
-  const fence = { current: () => alive && operations.current() };
+  const open = signal(true), close = () => open.set(false), weixin = props.provider === 'weixin';
+  const validStatuses = weixin ? ['disconnected', 'waiting', 'scanned', 'verify', 'connected', 'reconnecting', 'expired', 'error', 'unsupported', 'disabled'] : ['disconnected', 'connecting', 'connected', 'reconnecting', 'error', 'disabled', 'unsupported'];
+  const lane = createScopeLane({ active: () => open() && props.active !== false }), pollTimer = createTimeout();
+  const [ui, setUi] = createStore({ state: null as Row | null, error: '', busy: false, loading: false, discovering: false, code: '', qr: '' });
+  const clientID = signal(''), secret = signal(''), ownerID = signal('');
+  const state = ui.state, error = ui.error, busy = ui.busy, loading = ui.loading;
+  type PendingWrite = { suffix: string; method: string; body?: Row; acknowledged: boolean; fields?: { clientID: string; ownerID: string; secret: string; code: string } };
+  let seeded = false, seq = 0, discoverySeq = 0;
   // Keep the original write across lease replacement. GET never proves a secret
   // update without its ACK, and recovery must not replay that update.
-  let pending: { suffix: string; method: string; body?: Row; acknowledged: boolean; fields?: { clientID: string; ownerID: string; secret: string; code: string } } | null = null;
-  operations.onRetire(() => { sequence++; discoverySequence++; busy.set(false); discovering.set(false); loading.set(false); if (timer) { clearTimeout(timer); timer = undefined; } });
-  effect(() => {
-    if (operations.displayCurrent()) return;
-    discoverySequence++; clientID.set(''); secret.set(''); ownerID.set(''); code.set(''); qr.set(''); pending = null;
-  });
-  cleanup(() => { alive = false; sequence++; discoverySequence++; secret.set(''); code.set(''); qr.set(''); if (timer) clearTimeout(timer); });
+  let pending: PendingWrite | null = null;
+  const errMsg = (f: unknown) => f instanceof Error ? f.message : String(f);
+  lane.onRetire(() => { seq++; discoverySeq++; setUi({ busy: false, discovering: false, loading: false }); pollTimer.clear(); });
+  effect(() => { if (!lane.displayCurrent()) { discoverySeq++; clientID.set(''); secret.set(''); ownerID.set(''); setUi({ code: '', qr: '' }); pending = null; } });
+  cleanup(() => { seq++; discoverySeq++; secret.set(''); setUi({ code: '', qr: '' }); });
   const path = assistantURL(text(props.bot.id), weixin ? '/weixin' : `/channels/${props.provider}`);
-  const unavailable = () => !fence.current() || !state() || state()?.status === 'disabled' || state()?.status === 'unsupported';
+  const unavailable = () => !lane.current() || !state() || state()?.status === 'disabled' || state()?.status === 'unsupported';
   const needsSecret = () => state()?.hasSecret !== true || text(state()?.clientID) !== clientID().trim();
-  function schedule() {
-    if (timer) clearTimeout(timer);
-    if (!fence.current() || lifecycle() !== 'active') return;
-    const status = text(state()?.status);
-    const delay = ['waiting', 'scanned', 'verify', 'connecting'].includes(status) ? 2000 : ['connected', 'reconnecting'].includes(status) ? 15000 : 0;
-    if (!delay) return;
-    timer = setTimeout(() => { timer = undefined; if (!fence.current()) return; if (lifecycle() === 'active') void load(); else schedule(); }, delay);
-  }
+  const schedule = () => {
+    pollTimer.clear();
+    if (!lane.current() || lifecycle() !== 'active') return;
+    const st = text(state()?.status), delay = ['waiting', 'scanned', 'verify', 'connecting'].includes(st) ? 2000 : ['connected', 'reconnecting'].includes(st) ? 15000 : 0;
+    if (delay) pollTimer.schedule(() => { if (lane.current()) { if (lifecycle() === 'active') void load(); else schedule(); } }, delay);
+  };
   function accept(value: Row, replaceFields = false) {
-    const statuses = weixin ? ['disconnected', 'waiting', 'scanned', 'verify', 'connected', 'reconnecting', 'expired', 'error', 'unsupported', 'disabled'] : ['disconnected', 'connecting', 'connected', 'reconnecting', 'error', 'disabled', 'unsupported'];
-    if (!statuses.includes(text(value.status)) || !weixin && value.status !== 'unsupported' && (value.provider !== props.provider || typeof value.configured !== 'boolean' || typeof value.hasSecret !== 'boolean')) throw new Error('invalid_response');
-    state.set(value);
-    qr.set('');
-    if (weixin && text(value.qrCode)) qr.set('data:image/svg+xml,' + encodeURIComponent(assistantQRSvg(text(value.qrCode))));
+    if (!validStatuses.includes(text(value.status)) || !weixin && value.status !== 'unsupported' && (value.provider !== props.provider || typeof value.configured !== 'boolean' || typeof value.hasSecret !== 'boolean')) throw new Error('invalid_response');
+    setUi({ state: value, qr: weixin && text(value.qrCode) ? 'data:image/svg+xml,' + encodeURIComponent(assistantQRSvg(text(value.qrCode))) : '' });
     if (!seeded || replaceFields) { clientID.set(text(value.clientID)); ownerID.set(text(value.ownerID)); seeded = true; }
-    if (replaceFields) { secret.set(''); code.set(''); }
+    if (replaceFields) { secret.set(''); setUi('code', ''); }
     schedule();
   }
   async function load(replaceFields = false, duringWrite = false, captured?: AssistantFence) {
-    if (!fence.current() || busy() && !duringWrite || lifecycle() !== 'active') return;
-    const operation = captured ?? operations.capture();
-    const attempt = ++sequence;
-    loading.set(true);
+    if (!lane.current() || busy() && !duringWrite || lifecycle() !== 'active') return;
+    const op = captured ?? lane.capture(), attempt = ++seq; setUi('loading', true);
     try {
-      const value = await assistantRequest(operation, path);
-      if (!operation.current() || attempt !== sequence) return;
-      const transferred = pending?.suffix === '/transfer' && pending.acknowledged && value.configured === true;
-      const fields = transferred ? pending?.fields : undefined;
+      const value = await assistantRequest(op, path);
+      if (!op.current() || attempt !== seq) return;
+      const transferred = pending?.suffix === '/transfer' && pending.acknowledged && value.configured === true, f = transferred ? pending?.fields : undefined;
       // An explicit transfer adopts its fields, unless the user has since edited
       // the retained draft while its acknowledged write was awaiting a GET.
-      const adoptTransfer = !!fields && fields.clientID === clientID() && fields.ownerID === ownerID() && fields.secret === secret() && fields.code === code();
-      accept(value, replaceFields || adoptTransfer); error.set('');
+      const adopt = !!f && f.clientID === clientID() && f.ownerID === ownerID() && f.secret === secret() && f.code === ui.code();
+      accept(value, replaceFields || adopt); setUi('error', '');
       if (pending) {
         const matches = pending.method === 'PUT' && value.configured === true && value.clientID === pending.body?.clientID && value.ownerID === pending.body?.ownerID;
         if (transferred || (matches && (pending.acknowledged || !pending.body?.clientSecret)) || (pending.method === 'DELETE' && value.configured === false && value.status === 'disconnected')) pending = null;
-        else error.set('delivery_unknown');
+        else setUi('error', 'delivery_unknown');
       }
     } catch (failure) {
-      if (!operation.current() || attempt !== sequence) return;
-      const status = record(failure).status;
-      if (status === 404 || status === 501) accept({ status: 'unsupported' });
-      else { error.set(failure instanceof Error ? failure.message : String(failure)); schedule(); }
-    } finally { if (operation.current() && attempt === sequence) loading.set(false); }
+      if (!op.current() || attempt !== seq) return;
+      const st = record(failure).status;
+      if (st === 404 || st === 501) accept({ status: 'unsupported' }); else { setUi('error', errMsg(failure)); schedule(); }
+    } finally { if (op.current() && attempt === seq) setUi('loading', false); }
   }
-  function cancelDiscovery() { discoverySequence++; discovering.set(false); }
-  async function perform(suffix: string, method: string, body?: Row, close = false) {
-    if (busy() || discovering() || !fence.current()) return;
+  const cancelDiscovery = () => { discoverySeq++; setUi('discovering', false); };
+  async function perform(suffix: string, method: string, body?: Row, closeAfter = false) {
+    if (busy() || ui.discovering() || !lane.current()) return;
     if (pending) { await load(); return; }
-    const captured = operations.capture();
-    const fields = suffix === '/transfer' ? { clientID: clientID(), ownerID: ownerID(), secret: secret(), code: code() } : undefined;
-    busy.set(true); error.set('');
-    if (timer) { clearTimeout(timer); timer = undefined; }
-    sequence++;
+    const captured = lane.capture(), fields = suffix === '/transfer' ? { clientID: clientID(), ownerID: ownerID(), secret: secret(), code: ui.code() } : undefined;
+    setUi({ busy: true, error: '' }); pollTimer.clear(); seq++;
     try {
-      await admitAssistantMutation(captured);
-      if (!captured.current()) return;
+      await admitAssistantMutation(captured); if (!captured.current()) return;
       if (unavailable()) throw new Error('assistant_disabled');
-      const mutation = { suffix, method, body, acknowledged: false, fields };
-      pending = mutation;
-      const result = await assistantRequest(captured, path + suffix, method, body);
-      if (!captured.current()) return;
+      const mutation: PendingWrite = pending = { suffix, method, body, acknowledged: false, fields };
+      const res = await assistantRequest(captured, path + suffix, method, body); if (!captured.current()) return;
       mutation.acknowledged = true;
-      if (!text(result.status)) {
-        await load(false, true, captured);
-        if (!captured.current() || pending) return;
-      } else { accept(result, suffix === '/transfer'); pending = null; }
-      if (suffix === '/verify') code.set('');
-      if (close && state()?.configured === true) { secret.set(''); open.set(false); }
-    } catch (failure) { if (captured.current()) error.set(failure instanceof Error ? failure.message : String(failure)); }
-    finally { if (captured.current()) { loading.set(false); busy.set(false); schedule(); } }
+      if (!text(res.status)) { await load(false, true, captured); if (!captured.current() || pending) return; }
+      else { accept(res, suffix === '/transfer'); pending = null; }
+      if (suffix === '/verify') setUi('code', '');
+      if (closeAfter && state()?.configured === true) { secret.set(''); open.set(false); }
+    } catch (failure) { if (captured.current()) setUi('error', errMsg(failure)); }
+    finally { if (captured.current()) { setUi({ loading: false, busy: false }); schedule(); } }
   }
-  async function save() {
-    if (!fence.current() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim() || discovering()) return;
-    await perform('', 'PUT', { clientID: clientID().trim(), ownerID: ownerID().trim(), ...(secret() ? { clientSecret: secret() } : {}), language: wireLanguage() }, true);
-    if (!fence.current()) return;
-  }
-  async function disconnect() {
-    if (!fence.current()) return;
-    const captured = operations.capture();
-    const answer = await showNativeConfirm({ title: t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect'), description: t('assistants.channels.disconnectWarning'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'remove', role: 'destructive', label: t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect') }] });
-    if (!captured.current() || answer.action !== 'remove') return;
-    await perform('', 'DELETE');
-    if (!fence.current()) return;
-  }
-  async function discover() {
-    if (busy() || discovering() || unavailable() || !clientID().trim() || needsSecret() && !secret().trim()) return;
-    const captured = operations.capture(), input = { clientID: clientID().trim(), ...(secret() ? { clientSecret: secret() } : {}) };
-    const attempt = ++discoverySequence;
-    discovering.set(true); error.set('');
-    try {
-      await admitAssistantMutation(captured);
-      if (!captured.current() || attempt !== discoverySequence) return;
-      const result = await assistantRequest(captured, path + '/discover', 'POST', input);
-      if (!captured.current() || attempt !== discoverySequence) return;
-      if (!text(result.ownerID)) throw new Error('invalid_response');
-      ownerID.set(text(result.ownerID));
-    } catch (failure) { if (captured.current() && attempt === discoverySequence) error.set(failure instanceof Error ? failure.message : String(failure)); }
-    finally { if (captured.current() && attempt === discoverySequence) discovering.set(false); }
-  }
-  async function transfer(source: Row) {
-    if (!fence.current()) return;
-    const captured = operations.capture();
-    const revision = text(source.revision), sourceID = text(source.assistantID);
-    const answer = await showNativeConfirm({ title: t('assistants.weixin.transfer'), description: t('assistants.weixin.transferWarning'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'transfer', label: t('assistants.weixin.transferConfirm') }] });
-    if (!captured.current() || answer.action !== 'transfer' || discovering()) return;
-    if (!list(state()?.transferSources).some(item => item.assistantID === sourceID && item.revision === revision)) { error.set('binding_changed'); return; }
-    await perform('/transfer', 'POST', { sourceAssistantID: sourceID, revision, ...(weixin ? { language: wireLanguage() } : {}) });
-    if (!fence.current()) return;
-  }
-  async function openHelp() {
-    if (!fence.current() || weixin) return;
-    const captured = operations.capture();
-    try {
-      const result = await openUrl(helpURLs[props.provider as Exclude<Channel, 'weixin'>]);
-      if (!captured.current()) return;
-      if (!result.opened) error.set('channel_error');
-    } catch { if (captured.current()) error.set('channel_error'); }
-  }
-  effect(() => {
-    const active = lifecycle() === 'active' && fence.current();
-    if (active) untracked(() => { void load(); });
-    else if (timer) { clearTimeout(timer); timer = undefined; }
-  });
-  const statusKey = (): I18nKey | undefined => {
-    const status = text(state()?.status);
-    if (weixin) {
-      const keys: Record<string, I18nKey> = { disconnected: 'assistants.weixin.status.disconnected', waiting: 'assistants.weixin.status.waiting', scanned: 'assistants.weixin.status.scanned', verify: 'assistants.weixin.status.verify', connected: 'assistants.weixin.status.connected', reconnecting: 'assistants.weixin.status.reconnecting', expired: 'assistants.weixin.status.expired', error: 'assistants.weixin.status.error', unsupported: 'assistants.weixin.status.unsupported', disabled: 'assistants.weixin.status.disabled' };
-      return keys[status];
-    }
-    const keys: Record<string, I18nKey> = { disabled: 'assistants.channels.status.disabled', unsupported: 'assistants.channels.status.unsupported', disconnected: 'assistants.channels.status.disconnected', connecting: 'assistants.channels.status.connecting', connected: 'assistants.channels.status.connected', reconnecting: 'assistants.channels.status.reconnecting', error: 'assistants.channels.status.error' };
-    return keys[status];
+  const confirm = async (title: string, description: string, id: string, label: string, destructive = false) => {
+    if (!lane.current()) return false;
+    const cap = lane.capture(), ans = await showNativeConfirm({ title, description, actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id, label, ...(destructive ? { role: 'destructive' as const } : {}) }] });
+    return cap.current() && ans.action === id;
   };
+  const save = async () => { if (lane.current() && clientID().trim() && ownerID().trim() && (!needsSecret() || secret().trim()) && !ui.discovering()) await perform('', 'PUT', { clientID: clientID().trim(), ownerID: ownerID().trim(), ...(secret() ? { clientSecret: secret() } : {}), language: wireLanguage() }, true); };
+  const disconnect = async () => { const label = t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.confirmDisconnect'); if (await confirm(label, t('assistants.channels.disconnectWarning'), 'remove', label, true)) await perform('', 'DELETE'); };
+  const discover = async () => {
+    if (busy() || ui.discovering() || unavailable() || !clientID().trim() || needsSecret() && !secret().trim()) return;
+    const cap = lane.capture(), attempt = ++discoverySeq; setUi({ discovering: true, error: '' });
+    try {
+      await admitAssistantMutation(cap); if (!cap.current() || attempt !== discoverySeq) return;
+      const res = await assistantRequest(cap, path + '/discover', 'POST', { clientID: clientID().trim(), ...(secret() ? { clientSecret: secret() } : {}) });
+      if (!cap.current() || attempt !== discoverySeq) return;
+      if (!text(res.ownerID)) throw new Error('invalid_response');
+      ownerID.set(text(res.ownerID));
+    } catch (failure) { if (cap.current() && attempt === discoverySeq) setUi('error', errMsg(failure)); }
+    finally { if (cap.current() && attempt === discoverySeq) setUi('discovering', false); }
+  };
+  const transfer = async (source: Row) => {
+    const rev = text(source.revision), sourceID = text(source.assistantID);
+    if (!(await confirm(t('assistants.weixin.transfer'), t('assistants.weixin.transferWarning'), 'transfer', t('assistants.weixin.transferConfirm'))) || ui.discovering()) return;
+    if (!list(state()?.transferSources).some(i => i.assistantID === sourceID && i.revision === rev)) { setUi('error', 'binding_changed'); return; }
+    await perform('/transfer', 'POST', { sourceAssistantID: sourceID, revision: rev, ...(weixin ? { language: wireLanguage() } : {}) });
+  };
+  const openHelp = async () => { if (!lane.current() || weixin) return; const cap = lane.capture(); try { if (!(await openUrl(helpURLs[props.provider as Exclude<Channel, 'weixin'>])).opened && cap.current()) setUi('error', 'channel_error'); } catch { if (cap.current()) setUi('error', 'channel_error'); } };
+  effect(() => { if (lifecycle() === 'active' && lane.current()) untracked(() => { void load(); }); else pollTimer.clear(); });
+  const statusKey = (): I18nKey | undefined => { const st = text(state()?.status); return validStatuses.includes(st) ? (`assistants.${weixin ? 'weixin' : 'channels'}.status.${st}` as I18nKey) : undefined; };
   const field = (name: 'clientID' | 'secret' | 'ownerID') => t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.${name}`);
-  const canClose = () => !busy();
-  return <NativeSheet open={open()} detents={[.85, 1]} popupClass="bg-background"
-    closeOnSwipe={canClose()} closeOnBackdropPress={canClose()} closeOnEscape={canClose()}
-    onOpenChange={event => { if (!event.open && canClose()) close(); }} onClose={props.onClosed}>
-    <SettingsEditorSheetHeader title={t(titleKey(props.provider))} closeTestID="assistant-channel-close" onClose={close} closeDisabled={!canClose()} actions={
-      <If when={!unavailable() && !weixin}><SettingsConfirmButton testID="assistant-channel-save" label={t('assistants.channels.actions.save')}
-        disabled={busy() || discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim()} onPress={() => { void save(); }} /></If>
-    } />
+  const canClose = () => !busy(), inFlow = () => ['connected', 'reconnecting', 'waiting', 'scanned', 'verify'].includes(text(state()?.status));
+  const btn = (label: string, onPress: () => void, opts: { disabled?: boolean; destructive?: boolean; testID?: string } = {}) => <Button testID={opts.testID} class={settingsAction} disabled={opts.disabled} onPress={onPress}><Text class={opts.destructive ? 'text-destructive' : 'text-foreground'}>{label}</Text></Button>;
+  const channelInput = (key: 'clientID' | 'secret' | 'ownerID', testID: string, value: () => string, onChange: (v: string) => void, masked = false) => <SettingsTextInput testID={testID} value={value()} disabled={busy()} masked={masked} autoCapitalize="none" autoCorrect={false} accessibilityLabel={field(key)} onChange={v => { cancelDiscovery(); onChange(v); }} />;
+  return <NativeSheet open={open()} detents={[.85, 1]} popupClass="bg-background" closeOnSwipe={canClose()} closeOnBackdropPress={canClose()} closeOnEscape={canClose()} onOpenChange={e => { if (!e.open && canClose()) close(); }} onClose={props.onClosed}>
+    <SettingsEditorSheetHeader title={t(titleKey(props.provider))} closeTestID="assistant-channel-close" onClose={close} closeDisabled={!canClose()} actions={<If when={!unavailable() && !weixin}><SettingsConfirmButton testID="assistant-channel-save" label={t('assistants.channels.actions.save')} disabled={busy() || ui.discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim()} onPress={() => { void save(); }} /></If>} />
     <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="handled">
-    <If when={!!statusKey()}><Text class="text-muted-foreground">{t(statusKey()!)}</Text></If>
-    <If when={!!error() || !!state()?.error}><Text class="text-destructive">{t(errorKey(error() || text(state()?.error), weixin))}</Text></If>
-    <If when={(!state() || !!error()) && !loading()}><Button testID="assistant-channel-refresh" class={action} disabled={busy() || discovering()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></If>
-    <If when={!unavailable() && !weixin}>
-      <SettingsGroup description={t(needsSecret() ? 'assistants.channels.field.secretRequired' : 'assistants.channels.field.secretKeep')}>
-        <SettingsRow label={field('clientID')}><SettingsTextInput testID="assistant-channel-client" value={clientID()} disabled={busy()} autoCapitalize="none" autoCorrect={false} onChange={value => { cancelDiscovery(); clientID.set(value); ownerID.set(''); }} accessibilityLabel={field('clientID')} /></SettingsRow>
-        <SettingsRow label={field('secret')} separated><SettingsTextInput testID="assistant-channel-secret" value={secret()} disabled={busy()} masked autoCapitalize="none" autoCorrect={false} onChange={value => { cancelDiscovery(); secret.set(value); }} accessibilityLabel={field('secret')} /></SettingsRow>
-      </SettingsGroup>
-      <SettingsField label={field('ownerID')} description={t('assistants.channels.field.ownerDescription')} descriptionPlacement="outside">
-        <SettingsTextInput testID="assistant-channel-owner" value={ownerID()} disabled={busy()} autoCapitalize="none" autoCorrect={false} onChange={value => { cancelDiscovery(); ownerID.set(value); }} accessibilityLabel={field('ownerID')} />
-      </SettingsField>
-      <Text class="text-xs text-muted-foreground">{t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.ownerHelp`)}</Text>
-      <Button class={action} onPress={() => { void openHelp(); }}><Text class="text-foreground">{t('assistants.channels.field.ownerHelpLink')}</Text></Button>
-      <If when={!ownerID().trim()}><Text class="text-xs text-muted-foreground">{t(discovering() ? 'assistants.channels.discovery.waiting' : 'assistants.channels.discovery.hint')}</Text><Button class={action} disabled={busy() || !discovering() && (!clientID().trim() || needsSecret() && !secret().trim())} onPress={() => { if (discovering()) cancelDiscovery(); else void discover(); }}><Text class="text-foreground">{t(discovering() ? 'settings.common.actions.cancel' : 'assistants.channels.discovery.start')}</Text></Button></If>
-    </If>
-    <If when={!unavailable() && weixin}>
-      <If when={state()?.status !== 'connected' && state()?.status !== 'reconnecting' && !['waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Button class={action} disabled={busy()} onPress={() => { void perform('/login', 'POST', { language: wireLanguage() }); }}><Text class="text-foreground">{t('assistants.weixin.connect')}</Text></Button></If>
-      <If when={['waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Text class="text-muted-foreground">{t('assistants.weixin.scan')}</Text><If when={!!qr()}><Image src={qr()} style={{ width: 224, height: 224, objectFit: 'contain' }} accessibilityLabel={t('assistants.weixin.qrAlt')} /></If></If>
-      <If when={state()?.status === 'verify'}><SettingsField label={t('assistants.weixin.verify')}><SettingsTextInput value={code()} accessibilityLabel={t('assistants.weixin.verify')} onChange={value => code.set(value.replace(/\D/g, '').slice(0, 12))} /></SettingsField><Button class={action} disabled={busy() || code().length < 4} onPress={() => { void perform('/verify', 'POST', { code: code() }); }}><Text class="text-foreground">{t('assistants.weixin.verifySubmit')}</Text></Button></If>
-    </If>
-    <If when={!unavailable() && (state()?.configured === true || ['connected', 'reconnecting', 'waiting', 'scanned', 'verify'].includes(text(state()?.status)))}><Button class={action} disabled={busy() || discovering() || state()?.status === 'connecting'} onPress={() => { void perform('/retry', 'POST', weixin ? { language: wireLanguage() } : undefined); }}><Text class="text-foreground">{t('assistants.channels.actions.retry')}</Text></Button><Button class={action} disabled={busy() || discovering()} onPress={() => { void disconnect(); }}><Text class="text-destructive">{t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.disconnect')}</Text></Button></If>
-    <If when={!unavailable() && weixin && ['expired', 'error'].includes(text(state()?.status))}><Button class={action} disabled={busy()} onPress={() => { void disconnect(); }}><Text class="text-destructive">{t('assistants.weixin.disconnect')}</Text></Button></If>
-    <If when={!unavailable() && state()?.configured !== true && !['connected', 'reconnecting', 'waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Each of={list(state()?.transferSources).filter(source => weixin || !clientID().trim() || source.clientID === clientID().trim())}>{source => <View class="gap-2"><Text class="text-muted-foreground">{t('assistants.weixin.transferFrom', { name: text(source().name) })}</Text><Button class={action} disabled={busy() || discovering()} onPress={() => { void transfer(source()); }}><Text class="text-foreground">{t('assistants.weixin.transfer')}</Text></Button></View>}</Each></If>
+      <If when={!!statusKey()}><Text class="text-muted-foreground">{t(statusKey()!)}</Text></If>
+      <If when={!!error() || !!state()?.error}><Text class="text-destructive">{t(errorKey(error() || text(state()?.error), weixin))}</Text></If>
+      <If when={(!state() || !!error()) && !loading()}>{btn(t('assistants.actions.retry'), () => { void load(); }, { testID: 'assistant-channel-refresh', disabled: busy() || ui.discovering() })}</If>
+      <If when={!unavailable()}>
+        <If when={!weixin} else={<>
+          <If when={!inFlow()}>{btn(t('assistants.weixin.connect'), () => { void perform('/login', 'POST', { language: wireLanguage() }); }, { disabled: busy() })}</If>
+          <If when={['waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Text class="text-muted-foreground">{t('assistants.weixin.scan')}</Text><If when={!!ui.qr()}><Image src={ui.qr()} style={{ width: 224, height: 224, objectFit: 'contain' }} accessibilityLabel={t('assistants.weixin.qrAlt')} /></If></If>
+          <If when={state()?.status === 'verify'}><SettingsField label={t('assistants.weixin.verify')}><SettingsTextInput value={ui.code()} accessibilityLabel={t('assistants.weixin.verify')} onChange={v => setUi('code', v.replace(/\D/g, '').slice(0, 12))} /></SettingsField>{btn(t('assistants.weixin.verifySubmit'), () => { void perform('/verify', 'POST', { code: ui.code() }); }, { disabled: busy() || ui.code().length < 4 })}</If>
+        </>}>
+          <SettingsGroup description={t(needsSecret() ? 'assistants.channels.field.secretRequired' : 'assistants.channels.field.secretKeep')}>
+            <SettingsRow label={field('clientID')}>{channelInput('clientID', 'assistant-channel-client', clientID, v => { clientID.set(v); ownerID.set(''); })}</SettingsRow>
+            <SettingsRow label={field('secret')} separated>{channelInput('secret', 'assistant-channel-secret', secret, v => secret.set(v), true)}</SettingsRow>
+          </SettingsGroup>
+          <SettingsField label={field('ownerID')} description={t('assistants.channels.field.ownerDescription')} descriptionPlacement="outside">{channelInput('ownerID', 'assistant-channel-owner', ownerID, v => ownerID.set(v))}</SettingsField>
+          <Text class="text-xs text-muted-foreground">{t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.ownerHelp`)}</Text>
+          {btn(t('assistants.channels.field.ownerHelpLink'), () => { void openHelp(); })}
+          <If when={!ownerID().trim()}><Text class="text-xs text-muted-foreground">{t(ui.discovering() ? 'assistants.channels.discovery.waiting' : 'assistants.channels.discovery.hint')}</Text>{btn(t(ui.discovering() ? 'settings.common.actions.cancel' : 'assistants.channels.discovery.start'), () => { if (ui.discovering()) cancelDiscovery(); else void discover(); }, { disabled: busy() || !ui.discovering() && (!clientID().trim() || needsSecret() && !secret().trim()) })}</If>
+        </If>
+        <If when={state()?.configured === true || inFlow()}>{btn(t('assistants.channels.actions.retry'), () => { void perform('/retry', 'POST', weixin ? { language: wireLanguage() } : undefined); }, { disabled: busy() || ui.discovering() || state()?.status === 'connecting' })}{btn(t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.disconnect'), () => { void disconnect(); }, { disabled: busy() || ui.discovering(), destructive: true })}</If>
+        <If when={weixin && ['expired', 'error'].includes(text(state()?.status))}>{btn(t('assistants.weixin.disconnect'), () => { void disconnect(); }, { disabled: busy(), destructive: true })}</If>
+        <If when={state()?.configured !== true && !inFlow()}><Each of={list(state()?.transferSources).filter(s => weixin || !clientID().trim() || s.clientID === clientID().trim())}>{source => <View class="gap-2"><Text class="text-muted-foreground">{t('assistants.weixin.transferFrom', { name: text(source().name) })}</Text>{btn(t('assistants.weixin.transfer'), () => { void transfer(source()); }, { disabled: busy() || ui.discovering() })}</View>}</Each></If>
+      </If>
     </Scroll>
     <If when={loading() && !state()}><SettingsSheetLoading /></If>
   </NativeSheet>;

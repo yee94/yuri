@@ -1,68 +1,17 @@
-import {
-  cleanup,
-  computed,
-  effect,
-  host,
-  keymap,
-  lifecycle,
-  Overlay,
-  platform,
-  reduceMotion,
-  safeArea,
-  Scroll,
-  signal,
-  Storage,
-  untracked,
-  View,
-  type JSX,
-  type ViewRef,
-} from 'nsh';
+import { cleanup, computed, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, untracked, View, type JSX, type ViewRef } from 'nsh';
 import { NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
-import {
-  appDirectResource,
-  botCreationContext,
-  createProjectsNavigation,
-  displayedRoute,
-  draftChatRoute,
-  nav,
-  openAppResourceFile,
-  openBotEditor,
-  openChat,
-  openTaskEditor,
-  projectChangesSource,
-  projectSearchCommands,
-  resourceConnectionClear,
-  retentionController,
-  settingsCallbacks,
-  showChat,
-  showNewSession,
-  type Route,
-} from './app-navigation';
+import { appDirectResource, botCreationContext, createProjectsNavigation, displayedRoute, draftChatRoute, nav, openAppResourceFile, openBotEditor, openChat, openTaskEditor, projectChangesSource, projectSearchCommands, resourceConnectionClear, retentionController, routeDirectory, settingsCallbacks, showChat, showNewSession, type Route } from './app-navigation';
 import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from './appearance';
 import { AssistantDetails, AssistantHome, AssistantSettings, assistantChatTarget } from './assistants';
 import { AssistantWallpaper } from './assistants-workspace';
 import { NativeChangesSheet } from './chat-changes';
 import { ChatModels } from './chat-models';
 import { Chat } from './chat-page';
-import {
-  AddConnectionPage,
-  canScanQr,
-  homeSurface,
-  pendingPasswordTarget,
-  RECOVERY_DELAY_MS,
-  ReauthorizeConnection,
-  recoveryElapsed,
-  redeemFromWelcome,
-  scanConnecting,
-  scanWelcomeConnection,
-  welcomeController,
-  welcomeError,
-  welcomeSharedProps,
-} from './connection-surface';
+import { AddConnectionPage, canScanQr, homeSurface, pendingPasswordTarget, RECOVERY_DELAY_MS, ReauthorizeConnection, recoveryElapsed, redeemFromWelcome, scanConnecting, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import { ContextUsageRoute } from './context-usage-route';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
-import { NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
 import { observeAndroidGlassMotion } from './glass-surface';
@@ -71,12 +20,11 @@ import { createNativeGuiAppsSource } from './gui-apps-native';
 import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
 import { language, t } from './i18n';
 import { installIosLiveActivity } from './ios-live-activity';
+import { createStore, createTimeout } from './kit';
 import { parseDirectOrPairingScan } from './mobile-init-model';
 import { MobileConnectionWelcome, StartupConnectionSplash } from './mobile-welcome';
-import { nameOf, record, text } from './model';
+import { nameOf, record, text, type Connection } from './model';
 import { NativeTabBar } from './native-tab-bar';
-import { UsageDockBar } from './usage-dock-bar';
-import { UsageInsightsPage } from './usage-insights';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
@@ -98,115 +46,66 @@ import { createRouteRenderer, type RouteContext, type RouteRenderers } from './r
 import { native } from './runtime';
 import { ScheduledHome, ScheduledTaskDetail } from './schedules';
 import { NativeSessionSwitcherPage } from './session-switcher';
-import { settingsCanvasStyle, settingsPalette } from './settings-controls';
 import { SettingsHome } from './settings';
 import { createNativeAboutDiagnosticsRoot } from './settings-about-root';
 import { NativeClientUpdateNotice } from './settings-client-update';
+import { settingsCanvasStyle, settingsPalette } from './settings-controls';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { createNativeRetentionOwner } from './settings-retention';
-import {
-  NativeSetupTourOwners,
-  openSetupTour,
-  SetupTourDetailRoutePage,
-  SetupTourRoutePage,
-} from './setup-tour-surface';
+import { NativeSetupTourOwners, openSetupTour, SetupTourDetailRoutePage, SetupTourRoutePage } from './setup-tour-surface';
+import { app, awaitNotificationCatalogReady, captureHostOperation, captureHostRequest, disconnectConnection, epoch, loadConnections, observeRuntime, refresh, registerFeedbackPageOwner, run, runtimeLifecycle } from './state';
+import { UsageDockBar } from './usage-dock-bar';
+import { UsageInsightsPage } from './usage-insights';
 import { invalidateNativeVoiceSettings } from './voice-settings';
-import {
-  app,
-  awaitNotificationCatalogReady,
-  captureHostOperation,
-  captureHostRequest,
-  disconnectConnection,
-  epoch,
-  loadConnections,
-  observeRuntime,
-  refresh,
-  registerFeedbackPageOwner,
-  run,
-  runtimeLifecycle,
-} from './state';
-import {
-  BtwRoutePage,
-  ConnectionEditorPage,
-  Files,
-  SettingsOperationPage,
-  SettingsQuotaOperationPage,
-} from './workspace-surfaces';
+import { BtwRoutePage, ConnectionEditorPage, Files, SettingsOperationPage, SettingsQuotaOperationPage } from './workspace-surfaces';
 
-const projectsNavigation = createProjectsNavigation({
-  onScanQr: () => { void scanWelcomeConnection({ fromConnectedHome: true }); },
-});
+const projectsNavigation = createProjectsNavigation({ onScanQr: () => { void scanWelcomeConnection({ fromConnectedHome: true }); } });
+const appFlag = (key: 'connectionsReady' | 'everConnectedForHost' | 'authExpired', fallback: boolean) => (app as unknown as Record<string, (() => boolean) | undefined>)[key]?.() ?? fallback;
+const connectionKey = (c: Connection) => JSON.stringify([c.id, c.url, c.authorizationID]);
+const HOME_REVEAL_START_HEIGHT = 120;
 
 function ProjectsHomeSurface(props: { active: boolean; topInset?: number; bottomInset?: number; guiApps?: GuiAppsController }) {
   const sheet = signal<ProjectHomeSheetIntent | null>(null);
   const open = (intent: ProjectHomeSheetIntent) => { if (props.active && !sheet()) sheet.set(intent); };
-  const appsAction = props.guiApps ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {};
   return <>
-    <ProjectsHome {...projectsNavigation} {...appsAction} active={props.active} topInset={props.topInset} bottomInset={props.bottomInset}
+    <ProjectsHome {...projectsNavigation} {...(props.guiApps ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {})} active={props.active} topInset={props.topInset} bottomInset={props.bottomInset}
       onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }, remoteProject) => openChat({ kind: 'session', id: sessionId, title, directory, remoteProject, remote: { hubId, hostId, instanceId, ...(scopeGeneration ? { scopeGeneration } : {}) } })}
       onNewRemoteSession={remote => nav.push({ kind: 'new-session', remote })}
       onRemoteFiles={({ directory, project, remote }) => nav.push({ kind: 'files', directory, path: directory, remote, workspaceDirectories: project.paths })}
       onRemoteChanges={({ directory, project, remote }) => projectChangesSource.set({ kind: 'workspace', directory, remote, workspaceDirectories: project.paths })}
-      onOpenProject={project => open({ kind: 'worktrees', project })}
-      onEditProject={project => open({ kind: 'edit', project })}
-      onAddProject={() => open({ kind: 'directory' })}
-      onNewWorktree={project => open({ kind: 'new-worktree', project })}
-      instanceOptions={app.connections().map(connection => ({ id: connection.id, label: connection.label, active: connection.id === app.connection()?.id, disabled: false }))} />
+      onOpenProject={project => open({ kind: 'worktrees', project })} onEditProject={project => open({ kind: 'edit', project })}
+      onAddProject={() => open({ kind: 'directory' })} onNewWorktree={project => open({ kind: 'new-worktree', project })}
+      instanceOptions={app.connections().map(c => ({ id: c.id, label: c.label, active: c.id === app.connection()?.id, disabled: false }))} />
     <If when={!!sheet()}><ProjectsHomeSheet intent={sheet()!} active={props.active} navigation={projectsNavigation} onNewRemoteSession={remote => nav.push({ kind: 'new-session', remote })} onReplace={intent => sheet.set(intent)} onClosed={() => sheet.set(null)} /></If>
   </>;
 }
 
 function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsController }) {
   const visited = signal(0);
-  effect(() => {
-    const bit = 1 << app.tab();
-    untracked(() => { if (!(visited() & bit)) visited.set(visited() | bit); });
-  });
-  const shown = (tab: number) => app.tab() === tab;
-  const active = (tab: number) => shown(tab) && nav.routes().length === 1;
-  const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0;
-  const topInset = () => platform.os === 'ios' ? safeArea().top : 0;
+  effect(() => { const bit = 1 << app.tab(); untracked(() => { if (!(visited() & bit)) visited.set(visited() | bit); }); });
+  const shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
+  const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0, topInset = () => (platform.os === 'ios' ? safeArea().top : 0);
+  const pane = (tab: number, child: JSX.Element) => <If when={mounted(tab)}><View class="flex-1 flex-col" style={{ display: shown(tab) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(tab)}>{child}</View></If>;
   return <>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
     <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
-      <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}>
-        <ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} guiApps={props.guiApps} />
-      </View></If>
-      <If when={mounted(1)}><View class="flex-1 flex-col" style={{ display: shown(1) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(1)}>
-        <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />
-      </View></If>
-      <If when={mounted(2)}><View class="flex-1 flex-col" style={{ display: shown(2) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(2)}>
-        <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenSession={openChat} />
-      </View></If>
-      <If when={mounted(3)}><View class="flex-1 flex-col" style={{ display: shown(3) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(3)}>
-        <SettingsHome {...settingsCallbacks} topInset={topInset()} bottomInset={props.bottomInset} active={active(3)} />
-      </View></If>
-      <If when={mounted(4)}><View class="flex-1 flex-col" style={{ display: shown(4) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(4)}>
-        <UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={safeArea().top} bottomInset={props.bottomInset} active={active(4)} />
-      </View></If>
+      <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} guiApps={props.guiApps} /></View></If>
+      {pane(1, <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />)}
+      {pane(2, <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenSession={openChat} />)}
+      {pane(3, <SettingsHome {...settingsCallbacks} topInset={topInset()} bottomInset={props.bottomInset} active={active(3)} />)}
+      {pane(4, <UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={safeArea().top} bottomInset={props.bottomInset} active={active(4)} />)}
     </View>
   </>;
 }
 
-const HOME_REVEAL_START_HEIGHT = 120;
-
 /** Startup reveal: the connected home opens from the splash logo's height to the full page. */
 function HomeReveal(props: { children: JSX.Element }) {
-  const full = signal(0);
-  const opened = signal(reduceMotion());
+  const [state, setState] = createStore({ full: 0, opened: reduceMotion() });
   let clip: ViewRef | undefined;
-  const height = () => opened() ? full() : Math.min(full(), HOME_REVEAL_START_HEIGHT);
-  return <View testID="home-reveal" class="absolute inset-0 justify-center" style={{ pointerEvents: 'box-none' }}
-    onLayout={event => full.set(event.bounds.size.height)}>
-    <View ref={node => { clip = node; }} style={{ height: height(), overflow: 'hidden', pointerEvents: 'box-none' }}
-      onLayout={event => {
-        if (opened() || full() <= 0 || event.bounds.size.height <= 0) return;
-        clip?.animateLayout({ type: 'spring', stiffness: 260, damping: 30, mass: 1 });
-        opened.set(true);
-      }}>
-      <View style={{ position: 'absolute', left: 0, right: 0, top: '50%', height: full(), marginTop: -full() / 2, pointerEvents: 'box-none' }}>
-        {props.children}
-      </View>
+  return <View testID="home-reveal" class="absolute inset-0 justify-center" style={{ pointerEvents: 'box-none' }} onLayout={event => setState('full', event.bounds.size.height)}>
+    <View ref={node => { clip = node; }} style={{ height: state.opened() ? state.full() : Math.min(state.full(), HOME_REVEAL_START_HEIGHT), overflow: 'hidden', pointerEvents: 'box-none' }}
+      onLayout={event => { if (state.opened() || state.full() <= 0 || event.bounds.size.height <= 0) return; clip?.animateLayout({ type: 'spring', stiffness: 260, damping: 30, mass: 1 }); setState('opened', true); }}>
+      <View style={{ position: 'absolute', left: 0, right: 0, top: '50%', height: state.full(), marginTop: -state.full() / 2, pointerEvents: 'box-none' }}>{props.children}</View>
     </View>
   </View>;
 }
@@ -215,64 +114,26 @@ function Home(props: { guiApps?: GuiAppsController }) {
   const tabBarHeight = signal(0);
   const assistantAvatarSeed = computed(() => {
     if (!app.botsEnabled()) return '';
-    const first = firstAssistantNavigationContact(app.bots().map(bot => {
-      const createdAt = record(bot.latestMessagePreview).createdAt;
-      return { bot, enabled: bot.enabled === true, latestMessagePreview: typeof createdAt === 'number' ? { createdAt } : null };
-    }));
+    const first = firstAssistantNavigationContact(app.bots().map(bot => { const createdAt = record(bot.latestMessagePreview).createdAt; return { bot, enabled: bot.enabled === true, latestMessagePreview: typeof createdAt === 'number' ? { createdAt } : null }; }));
     return first ? text(first.bot.avatarSeed) || text(first.bot.id) : '';
   });
-  const surface = homeSurface;
-  const splash = () => {
-    const state = surface();
-    return state.phase === 'splash' ? state : undefined;
-  };
-  return (
-    <NavPage
-      title="Yuri"
-      headerBackTitle=""
-      class="flex-1 bg-background"
-      headerVisible={false}
-    >
-      <If when={surface().phase === 'splash'}>
-        <StartupConnectionSplash surface={splash()} onCancel={() => {
-          welcomeError.set(null);
-          void disconnectConnection().catch(() => {});
-        }} />
-      </If>
-      <If when={surface().phase === 'welcome'}>
-        <MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} />
-      </If>
-      <If when={surface().phase === 'connected'}><HomeReveal>
-        <Each of={app.connection() ? [app.connection()!] : []} key={connection => JSON.stringify([connection.id, connection.url, connection.authorizationID])}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
-        <NativeTabBar
-          testID="main-tabs"
-          onHeight={height => { if (height > 0 && height !== tabBarHeight()) tabBarHeight.set(height); }}
-          selectedIndex={app.tab()}
-          onChange={index => app.tab.set(index)}
-          avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
-          trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
-          items={[
-            { title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' },
-            { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' },
-            { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' },
-            { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' },
-          ]}
-        />
-      </HomeReveal></If>
-    </NavPage>
-  );
+  const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
+  return <NavPage title="Yuri" headerBackTitle="" class="flex-1 bg-background" headerVisible={false}>
+    <If when={homeSurface().phase === 'splash'}><StartupConnectionSplash surface={splash()} onCancel={() => { welcomeError.set(null); void disconnectConnection().catch(() => {}); }} /></If>
+    <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} /></If>
+    <If when={homeSurface().phase === 'connected'}><HomeReveal>
+      <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
+      <NativeTabBar testID="main-tabs" selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
+        avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
+        trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
+        items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />
+    </HomeReveal></If>
+  </NavPage>;
 }
 
 function NativeRetentionRoot(props: { hostID: string; generation: number }) {
-  const hostID = props.hostID, generation = props.generation;
-  const current = () => app.connection()?.id === hostID && epoch() === generation;
-  const controller = createNativeRetentionOwner({
-    scope: hostID,
-    current,
-    active: () => current() && lifecycle() === 'active',
-    protectedIDs: () => new Set(nav.routes().map(displayedRoute).flatMap(route => route?.kind === 'chat' && route.target.kind === 'session' ? [route.target.id] : [])),
-    autoRun: true,
-  });
+  const current = () => app.connection()?.id === props.hostID && epoch() === props.generation;
+  const controller = createNativeRetentionOwner({ scope: props.hostID, current, active: () => current() && lifecycle() === 'active', autoRun: true, protectedIDs: () => new Set(nav.routes().map(displayedRoute).flatMap(r => r?.kind === 'chat' && r.target.kind === 'session' ? [r.target.id] : [])) });
   retentionController.set(controller);
   cleanup(() => { if (retentionController() === controller) retentionController.set(undefined); });
   return <></>;
@@ -283,211 +144,98 @@ const footerExperiment = signal(false);
 
 export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   cleanup(observeAndroidGlassMotion(() => nav.routes().at(-1)));
-  const appsScope = () => {
-    const operation = captureHostOperation();
-    return operation.current() ? operation.scope : null;
-  };
-  const appsHostKey = () => {
-    const connection = app.connection();
-    return connection && homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1
-      ? JSON.stringify([connection.id, connection.url, connection.authorizationID]) : null;
-  };
-  const appsActive = () => homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1 && lifecycle() === 'active';
+  const appsScope = () => { const op = captureHostOperation(); return op.current() ? op.scope : null; };
+  const onProjectsHome = () => homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1;
+  const appsActive = () => onProjectsHome() && lifecycle() === 'active';
   const appsSource = props.guiApps ?? (platform.os === 'ios' || platform.os === 'android' ? createNativeGuiAppsSource(appsScope, appsActive) : undefined);
-  const guiApps = appsSource && createGuiAppsController({
-    source: appsSource,
-    scope: appsScope,
-    active: appsActive,
-    hostKey: appsHostKey,
-  });
+  const guiApps = appsSource && createGuiAppsController({ source: appsSource, scope: appsScope, active: appsActive, hostKey: () => { const c = app.connection(); return c && onProjectsHome() ? connectionKey(c) : null; } });
 
   cleanup(keymap.bind('mod+p', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
     const top = displayedRoute(nav.routes().at(-1));
-    if (top?.kind === 'project-search') { nav.pop(); return; }
-    const directory = top?.kind === 'chat' ? top.target.remote ? undefined : top.target.directory
-      : top?.kind === 'new-session' ? top.directory ?? top.project?.path
-      : top?.kind === 'project' ? top.project.path
-      : top?.kind === 'settings' ? top.route.directory
-      : top?.kind === 'settings-home' ? top.directory
-      : top?.kind === 'setup-tour' || top?.kind === 'setup-tour-detail' ? top.owner.directory
-      : top?.kind === 'session-switcher' ? top.source?.directory : undefined;
-    nav.push({ kind: 'project-search', directory });
+    if (top?.kind === 'project-search') nav.pop(); else nav.push({ kind: 'project-search', directory: routeDirectory(top, true) });
   })));
   cleanup(keymap.bind('mod+b', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
     const top = displayedRoute(nav.routes().at(-1));
-    if (top?.kind === 'session-switcher') nav.pop();
-    else if (top?.kind === 'chat') nav.push({ kind: 'session-switcher', source: top.target });
+    if (top?.kind === 'session-switcher') nav.pop(); else if (top?.kind === 'chat') nav.push({ kind: 'session-switcher', source: top.target });
   })));
 
   let feedbackPageGeneration = 0;
   effect(() => { nav.routes().at(-1); feedbackPageGeneration++; });
-  cleanup(registerFeedbackPageOwner(() => {
-    const page = nav.routes().at(-1), captured = feedbackPageGeneration;
-    return () => nav.routes().at(-1) === page && captured === feedbackPageGeneration;
-  }));
+  cleanup(registerFeedbackPageOwner(() => { const page = nav.routes().at(-1), captured = feedbackPageGeneration; return () => nav.routes().at(-1) === page && captured === feedbackPageGeneration; }));
 
   const initializeRoot = async () => {
     // Host appearance is authoritative; legacy unscoped Storage `appearance` must not override it.
-    const [savedLanguage, scannerAvailable] = await Promise.all([
-      Storage.getItem('language'),
-      native<boolean>('camera.canScan').catch(() => false),
-    ]);
-    language.set(savedLanguage || 'system');
-    canScanQr.set(scannerAvailable === true);
-    await loadConnections();
+    const [savedLanguage, scannerAvailable] = await Promise.all([Storage.getItem('language'), native<boolean>('camera.canScan').catch(() => false)]);
+    language.set(savedLanguage || 'system'); canScanQr.set(scannerAvailable === true); await loadConnections();
   };
   void run(initializeRoot, { retry: initializeRoot, current: () => true });
   runtimeLifecycle();
 
   const notifications = createNativeNotificationRoot<Route>({
-    scope: nativeNotificationScope,
-    captureRequest: captureHostRequest,
-    authorizationID: nativeNotificationAuthorization,
+    scope: nativeNotificationScope, captureRequest: captureHostRequest, authorizationID: nativeNotificationAuthorization,
     catalogReady: current => awaitNotificationCatalogReady(nativeNotificationScope(), current),
     catalog: (_target, current) => {
       if (!current() || !app.notificationCatalog().complete) throw new Error('notification_catalog_incomplete');
-      return [
-        ...app.bots().map(bot => ({ target: { kind: 'assistant' as const, id: text(bot.id) } })),
-        ...app.tasks().map(item => ({ target: { kind: 'schedule' as const, id: text(record(item.task).id) }, projectID: text(item.projectId) })),
-      ];
+      return [...app.bots().map(bot => ({ target: { kind: 'assistant' as const, id: text(bot.id) } })), ...app.tasks().map(item => ({ target: { kind: 'schedule' as const, id: text(record(item.task).id) }, projectID: text(item.projectId) }))];
     },
     sessions: () => app.sessions(),
-    resolve: identity => {
-      if (identity.kind === 'session') return [{ kind: 'chat', target: { ...identity.session, kind: 'session' } }];
-      if (identity.kind === 'assistant') return app.bots().filter(bot => text(bot.id) === identity.id).map<Route>(bot => ({ kind: 'chat', target: assistantChatTarget(bot) }));
-      return app.tasks().filter(item => text(record(item.task).id) === identity.id).map<Route>(item => ({ kind: 'task', item }));
-    },
-    open: (route, current) => {
-      if (!current()) return;
-      if (route.kind === 'chat') showChat(route);
-      else nav.push(route);
-    },
+    resolve: id => id.kind === 'session' ? [{ kind: 'chat', target: { ...id.session, kind: 'session' } }]
+      : id.kind === 'assistant' ? app.bots().filter(b => text(b.id) === id.id).map<Route>(bot => ({ kind: 'chat', target: assistantChatTarget(bot) }))
+      : app.tasks().filter(i => text(record(i.task).id) === id.id).map<Route>(item => ({ kind: 'task', item })),
+    open: (route, current) => { if (!current()) return; if (route.kind === 'chat') showChat(route); else nav.push(route); },
   });
-  effect(() => {
-    const catalog = app.notificationCatalog(), active = lifecycle() === 'active';
-    if (active && catalog.complete) untracked(() => { void notifications.recover(); });
-  });
-  const notificationOnboardingEnable = createNotificationOnboardingEnable({
-    read: nativeNotificationSettings.read,
-    write: nativeNotificationSettings.write,
-    refresh: notifications.refresh,
-    scope: nativeNotificationScope,
-    active: () => lifecycle() === 'active' && homeSurface().phase === 'connected',
-  });
-  const requestNotificationOnboarding = createNotificationOnboarding({
-    os: platform.os,
-    call: native,
-    storage: Storage,
-    active: () => lifecycle() === 'active' && homeSurface().phase === 'connected',
-    onAuthorized: () => {
-      const hostID = app.connection()?.id;
-      if (hostID) notificationOnboardingEnable.arm(hostID);
-      void notificationOnboardingEnable.run();
-    },
-  });
-  effect(() => {
-    const scope = nativeNotificationScope();
-    if (homeSurface().phase === 'connected' && lifecycle() === 'active') {
-      untracked(() => {
-        void requestNotificationOnboarding();
-        if (scope) void notificationOnboardingEnable.run();
-      });
-    }
-  });
+  effect(() => { if (lifecycle() === 'active' && app.notificationCatalog().complete) untracked(() => { void notifications.recover(); }); });
+
+  const connectedActive = () => lifecycle() === 'active' && homeSurface().phase === 'connected';
+  const notificationOnboardingEnable = createNotificationOnboardingEnable({ read: nativeNotificationSettings.read, write: nativeNotificationSettings.write, refresh: notifications.refresh, scope: nativeNotificationScope, active: connectedActive });
+  const requestNotificationOnboarding = createNotificationOnboarding({ os: platform.os, call: native, storage: Storage, active: connectedActive, onAuthorized: () => { const hostID = app.connection()?.id; if (hostID) notificationOnboardingEnable.arm(hostID); void notificationOnboardingEnable.run(); } });
+  effect(() => { const scope = nativeNotificationScope(); if (connectedActive()) untracked(() => { void requestNotificationOnboarding(); if (scope) void notificationOnboardingEnable.run(); }); });
   // Cold launch can settle before UIApplication.didBecomeActive; retry onboarding once OS reports active status.
-  const stopOnboardingStatus = host.on('notification.status', () => {
-    if (homeSurface().phase === 'connected' && lifecycle() === 'active') {
-      void requestNotificationOnboarding();
-      void notificationOnboardingEnable.run();
-    }
-  });
-  cleanup(() => { stopOnboardingStatus(); notificationOnboardingEnable.clear(); });
+  cleanup(host.on('notification.status', () => { if (connectedActive()) { void requestNotificationOnboarding(); void notificationOnboardingEnable.run(); } }));
+  cleanup(() => notificationOnboardingEnable.clear());
 
   const iosLiveActivity = installIosLiveActivity(target => {
-    if (target.kind === 'session') {
-      openChat({ ...target.session, kind: 'session' });
-    } else if (target.kind === 'assistant') {
-      const assistant = app.bots().find(item => item.id === target.id);
-      if (assistant) openChat(assistantChatTarget(assistant));
-    } else {
-      const item = app.tasks().find(item => record(item.task).id === target.id);
-      if (item) nav.push({ kind: 'task', item });
-    }
+    if (target.kind === 'session') openChat({ ...target.session, kind: 'session' });
+    else if (target.kind === 'assistant') { const bot = app.bots().find(i => i.id === target.id); if (bot) openChat(assistantChatTarget(bot)); }
+    else { const item = app.tasks().find(i => record(i.task).id === target.id); if (item) nav.push({ kind: 'task', item }); }
   });
   const diagnostics = createNativeAboutDiagnosticsRoot();
-  observeRuntime(() => {
-    void run(refresh, { retry: refresh, current: () => true });
-  }, (event, scope) => {
+  observeRuntime(() => { void run(refresh, { retry: refresh, current: () => true }); }, (event, scope) => {
     if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') invalidateNativeVoiceSettings();
-    notifications.onEvent(event, scope);
-    onQuestionDelegateEvent(event);
-    iosLiveActivity.onEvent(event);
-    diagnostics.onEvent(event, scope);
+    notifications.onEvent(event, scope); onQuestionDelegateEvent(event); iosLiveActivity.onEvent(event); diagnostics.onEvent(event, scope);
   });
 
-  effect(() => {
-    if (app.authExpired()) untracked(() => nav.popToRoot());
-  });
-
+  effect(() => { if (app.authExpired()) untracked(() => nav.popToRoot()); });
   let attentionScope: string | undefined;
   effect(() => {
     app.runtimeScope();
-    const scope = JSON.stringify([epoch(), app.connection()?.id]);
-    const route = displayedRoute(nav.routes().at(-1));
+    const scope = JSON.stringify([epoch(), app.connection()?.id]), route = displayedRoute(nav.routes().at(-1));
     if (attentionScope && attentionScope !== scope) projectsAttention.setViewedSession(attentionScope, null);
     attentionScope = scope;
     projectsAttention.setViewedSession(scope, lifecycle() === 'active' && route?.kind === 'chat' && route.target.kind === 'session' && !route.target.remote ? route.target.id : null);
   });
   cleanup(() => { if (attentionScope) projectsAttention.setViewedSession(attentionScope, null); });
 
-  const stopLinks = host.on('connection.link', value => {
+  cleanup(host.on('connection.link', value => {
     const link = text(record(value).url);
     if (!link) return;
-    if (!app.connection() && parseDirectOrPairingScan(link).kind === 'pairing') {
-      welcomeController.pairingLink.set(link);
-      void redeemFromWelcome(link);
-    } else {
-      nav.push({ kind: 'connect', link });
-    }
-  });
-  cleanup(stopLinks);
-
+    if (!app.connection() && parseDirectOrPairingScan(link).kind === 'pairing') { welcomeController.pairingLink.set(link); void redeemFromWelcome(link); }
+    else nav.push({ kind: 'connect', link });
+  }));
+  const recoveryTimer = createTimeout();
   effect(() => {
-    const needsConnecting = Boolean(
-      ((app as { connectionsReady?: () => boolean }).connectionsReady?.() ?? true)
-      && app.connection()
-      && !app.online()
-      && !((app as { everConnectedForHost?: () => boolean }).everConnectedForHost?.() ?? false)
-      && !((app as { authExpired?: () => boolean }).authExpired?.() ?? false),
-    );
-    if (!needsConnecting) {
-      untracked(() => recoveryElapsed.set(false));
-      return;
-    }
-    const timer = setTimeout(() => { recoveryElapsed.set(true); }, RECOVERY_DELAY_MS);
-    cleanup(() => clearTimeout(timer));
+    const needsConnecting = Boolean(appFlag('connectionsReady', true) && app.connection() && !app.online() && !appFlag('everConnectedForHost', false) && !appFlag('authExpired', false));
+    untracked(() => { if (needsConnecting) recoveryTimer.schedule(() => recoveryElapsed.set(true), RECOVERY_DELAY_MS); else { recoveryTimer.clear(); recoveryElapsed.set(false); } });
   });
-  effect(() => {
-    if (homeSurface().phase === 'connected') {
-      untracked(() => {
-        welcomeController.resetAll();
-        pendingPasswordTarget.set(null);
-      });
-    }
-  });
+  effect(() => { if (homeSurface().phase === 'connected') untracked(() => { welcomeController.resetAll(); pendingPasswordTarget.set(null); }); });
 
   const appResourceNotice = signal<ToastMessage | null>(null);
   cleanup(() => { projectChangesSource.set(null); appDirectResource.set(null); });
   effect(() => { epoch(); lifecycle(); projectChangesSource.set(null); });
-
   let previous: string | undefined;
-  effect(() => {
-    const selected = app.connection()?.id;
-    if (previous && selected !== previous) untracked(() => resourceConnectionClear.clear());
-    previous = selected;
-  });
+  effect(() => { const selected = app.connection()?.id; if (previous && selected !== previous) untracked(() => resourceConnectionClear.clear()); previous = selected; });
 
   const routes: RouteRenderers<Route, RouteContext, JSX.Element> = {
     root: () => <Home guiApps={guiApps} />,
@@ -503,9 +251,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
     'context-usage': (route, ctx) => <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={ctx.active} appearance={nativeAppearance.current()} />,
     task: (route, ctx) => <ScheduledTaskDetail item={route.item} active={ctx.active} onDeleted={() => nav.pop()} onEdit={item => nav.push({ kind: 'task-editor', item })} onOpenSession={openChat} />,
-    settings: (route, ctx) => route.route.page === 'assistants'
-      ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} />
-      : <SettingsOperationPage route={route} />,
+    settings: (route, ctx) => route.route.page === 'assistants' ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} /> : <SettingsOperationPage route={route} />,
     'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
     'settings-quota': route => <SettingsQuotaOperationPage route={route} />,
     'setup-tour': route => <SetupTourRoutePage route={route} />,
@@ -515,121 +261,39 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'task-editor': (route, ctx) => <TaskEditor item={route.item} creationContext={route.creationContext} active={ctx.active} onOpenSession={openChat} syncPendingDescription={t('sessions.scheduledTasks.editor.toast.schedulerSyncPending')} onDone={() => { if (route.item && !app.tasks().some(item => item.projectId === route.item?.projectId && record(item.task).id === record(route.item?.task).id)) nav.pop(2); else nav.pop(); }} />,
     models: route => <ChatModels target={route.target} onDone={() => nav.pop()} onOpenProviders={route.target.remote ? undefined : () => { nav.pop(); nav.push({ kind: 'settings', route: { page: 'providers', directory: route.target.directory } }); }} />,
     'contact-attachment-preview': (route, ctx) => <NavPage title={route.file.name} headerBackTitle="" class="flex-1 bg-background"><View class="flex-1 p-4"><ContactAttachmentPreview file={route.file} expectedHost={route.expectedHost} active={ctx.active} onClose={ctx.close} /></View></NavPage>,
-    files: (route, ctx) => route.registering
-      ? <Files directory={route.directory} path={route.path} registering={route.registering} />
-      : <ResourceFilesPage title={t('mobile.menu.files')} directory={route.directory} workspaceDirectories={route.workspaceDirectories} path={route.path} sessionId={route.sessionId} remote={route.remote} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} />,
-    'resource-preview': (route, ctx) => <ResourcePreviewPage title={nameOf(route.path)} directory={route.directory} path={route.path} sessionId={route.sessionId} targetLine={route.targetLine} remote={route.remote} expectedHost={route.expectedHost} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} onOpen={path => { void run(async () => {
-      if (route.expectedHost !== undefined) {
-        const absolute = resourcePath(path.startsWith('/') ? path : route.directory + '/' + path);
-        if (!resourceWithin(absolute, route.directory)) throw new Error(t('mobile.files.error.readUnavailable'));
-        nav.push({ ...route, path: absolute, targetLine: undefined });
-      } else openAppResourceFile(path, route.directory);
-    }); }} />,
+    files: (route, ctx) => route.registering ? <Files directory={route.directory} path={route.path} registering={route.registering} /> : <ResourceFilesPage title={t('mobile.menu.files')} directory={route.directory} workspaceDirectories={route.workspaceDirectories} path={route.path} sessionId={route.sessionId} remote={route.remote} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} />,
+    'resource-preview': (route, ctx) => <ResourcePreviewPage title={nameOf(route.path)} directory={route.directory} path={route.path} sessionId={route.sessionId} targetLine={route.targetLine} remote={route.remote} expectedHost={route.expectedHost} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} onOpen={path => { void run(async () => { if (route.expectedHost !== undefined) { const absolute = resourcePath(path.startsWith('/') ? path : route.directory + '/' + path); if (!resourceWithin(absolute, route.directory)) throw new Error(t('mobile.files.error.readUnavailable')); nav.push({ ...route, path: absolute, targetLine: undefined }); } else openAppResourceFile(path, route.directory); }); }} />,
     preview: route => <NavPage title={route.title} overlayContent class="flex-1 bg-background"><Scroll class="flex-1" contentClass="p-5" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><TextView markdown={route.content} styles={nativeCodeTextViewStyles()} selectable class="text-foreground" /></Scroll></NavPage>,
   };
 
-  const renderRoute = createRouteRenderer(nav, routes);
-  return (
-    <View class="flex-1 bg-background">
-      <Each of={app.connection() ? [app.connection()!] : []} key={connection => JSON.stringify([connection.id, connection.url, connection.authorizationID])}>{() => <NativeSetupTourOwners />}</Each>
-      <Each of={app.connection() ? [{ hostID: app.connection()!.id, generation: epoch() }] : []} key={scope => JSON.stringify([scope.hostID, scope.generation])}>{scope => <NativeRetentionRoot hostID={scope().hostID} generation={scope().generation} />}</Each>
-      <NativeAppearanceSync />
-      <NativeDeviceChatPreferences />
-      <If when={!!guiApps}><GuiAppsSheet apps={guiApps!} /></If>
-      <If when={platform.os === 'android'}><AndroidGuiPreviewSheet /></If>
-      <NavStack state={nav} class="flex-1">
-        {renderRoute}
-      </NavStack>
-      <If when={!!scanConnecting()}>
-        <Overlay testID="scan-connecting-overlay" margin={0} onCancel={() => {}} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
-          <StartupConnectionSplash
-            connecting
-            surface={{ phase: 'splash', connectingLabel: scanConnecting()!.label, recovery: 'none' }}
-          />
-        </Overlay>
-      </If>
-      <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
-      <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={source => JSON.stringify([source.remote, source.directory])}>{value => {
-        const source = value();
-        return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />;
-      }}</Each>
-      <NativeToast testID="app-direct-resource-toast" active={lifecycle() === 'active'} message={appResourceNotice()} />
-      <NativeConfirmDialogHost />
-      <Each of={appDirectResource() ? [appDirectResource()!] : []} key={item => item}>{preview => {
-        const file = preview();
-        return (
-          <SessionResourceSheet
-            directory={file.directory}
-            path={file.path}
-            remote={file.remote}
-            expectedHost={file.expectedHost}
-            active={lifecycle() === 'active'}
-            connectionExit={file.route ? owner => resourceConnectionClear.register(file.route!, owner) : undefined}
-            onClose={() => { if (appDirectResource() === file) appDirectResource.set(null); }}
-            onError={title => appResourceNotice.set({ kind: 'error', title })}
-          />
-        );
-      }}</Each>
-    </View>
-  );
+  return <View class="flex-1 bg-background">
+    <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <NativeSetupTourOwners />}</Each>
+    <Each of={app.connection() ? [{ hostID: app.connection()!.id, generation: epoch() }] : []} key={s => JSON.stringify([s.hostID, s.generation])}>{s => <NativeRetentionRoot hostID={s().hostID} generation={s().generation} />}</Each>
+    <NativeAppearanceSync /><NativeDeviceChatPreferences />
+    <If when={!!guiApps}><GuiAppsSheet apps={guiApps!} /></If>
+    <If when={platform.os === 'android'}><AndroidGuiPreviewSheet /></If>
+    <NavStack state={nav} class="flex-1">{createRouteRenderer(nav, routes)}</NavStack>
+    <If when={!!scanConnecting()}><Overlay testID="scan-connecting-overlay" margin={0} onCancel={() => {}} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}><StartupConnectionSplash connecting surface={{ phase: 'splash', connectingLabel: scanConnecting()!.label, recovery: 'none' }} /></Overlay></If>
+    <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
+    <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={s => JSON.stringify([s.remote, s.directory])}>{v => { const source = v(); return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />; }}</Each>
+    <NativeToast testID="app-direct-resource-toast" active={lifecycle() === 'active'} message={appResourceNotice()} />
+    <NativeConfirmDialogHost />
+    <Each of={appDirectResource() ? [appDirectResource()!] : []} key={i => i}>{p => { const file = p(); return <SessionResourceSheet directory={file.directory} path={file.path} remote={file.remote} expectedHost={file.expectedHost} active={lifecycle() === 'active'} connectionExit={file.route ? owner => resourceConnectionClear.register(file.route!, owner) : undefined} onClose={() => { if (appDirectResource() === file) appDirectResource.set(null); }} onError={title => appResourceNotice.set({ kind: 'error', title })} />; }}</Each>
+  </View>;
 }
 
 function RemoteDesktopRoute(props: { scopeKey: string; active: boolean; onClose: () => void }) {
-  const orientation = signal<RemoteDesktopOrientation | undefined>(undefined);
-  const supportedOrientations = () => {
-    const value = orientation();
-    return value ? [value] : undefined;
-  };
-  return (
-    <NavPage
-      title=""
-      headerVisible={false}
-      statusBar={{ hidden: true, foreground: 'light' }}
-      ios={{ supportedOrientations: supportedOrientations() }}
-      android={{ supportedOrientations: supportedOrientations() }}
-      class="flex-1"
-      style={{ backgroundColor: '#000000' }}
-    >
-      <NativeRemoteDesktopPage
-        scopeKey={props.scopeKey}
-        active={props.active}
-        onOrientationChange={value => orientation.set(value)}
-        onClose={props.onClose}
-      />
-    </NavPage>
-  );
+  const orientation = signal<RemoteDesktopOrientation | undefined>(undefined), supported = () => { const v = orientation(); return v ? [v] : undefined; };
+  return <NavPage title="" headerVisible={false} statusBar={{ hidden: true, foreground: 'light' }} ios={{ supportedOrientations: supported() }} android={{ supportedOrientations: supported() }} class="flex-1" style={{ backgroundColor: '#000000' }}><NativeRemoteDesktopPage scopeKey={props.scopeKey} active={props.active} onOrientationChange={v => orientation.set(v)} onClose={props.onClose} /></NavPage>;
 }
 
 function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-session' }>; active: boolean }) {
-  const route = props.route;
-  const established = draftChatRoute(route);
-  const chrome = signal<Parameters<typeof NavPage>[0] | undefined>(undefined);
-
+  const route = props.route, established = draftChatRoute(route), chrome = signal<Parameters<typeof NavPage>[0] | undefined>(undefined);
   // Keep the native page registered while its draft and chat bodies exchange ownership.
-  function PageContent(page: Parameters<typeof NavPage>[0]) {
-    queueMicrotask(() => chrome.set(page));
-    return <View class="flex-1">{page.children}</View>;
-  }
-
-  const body = <View class="flex-1">
-    <If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory}
-      remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active}
-      onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)}
-      onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })}
-      onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
-      {session => {
-        const chat = untracked(session);
-        return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />;
-      }}
-    </If>
-  </View>;
-
-  return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle=""
-    title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed}
-    headerTransparent headerClass={chrome()?.headerClass} headerVisible={chrome()?.headerVisible}
-    headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header}
-    popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe}
-    onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
-    {body}
+  function PageContent(page: Parameters<typeof NavPage>[0]) { queueMicrotask(() => chrome.set(page)); return <View class="flex-1">{page.children}</View>; }
+  return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerClass={chrome()?.headerClass} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
+    <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
+      {session => { const chat = untracked(session); return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />; }}
+    </If></View>
   </NavPage>;
 }

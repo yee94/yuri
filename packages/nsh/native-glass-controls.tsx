@@ -20,21 +20,18 @@ const registered = () => platform.os === 'ios' && host.params.nativeGlassControl
 
 /** The system's glass capsule button where the host registers it, otherwise a solid capsule with the same roles. */
 export function GlassButton(props: {
-  testID: string; label: string; icon?: IconName; symbol?: string;
-  prominent?: boolean; busy?: boolean; disabled?: boolean; onPress: () => void;
+  testID: string; label: string; icon?: IconName; symbol?: string; prominent?: boolean; busy?: boolean; disabled?: boolean; onPress: () => void;
 }) {
   if (registered()) {
     return <SystemButton testID={props.testID} identifier={`${props.testID}-control`} title={props.label} symbol={props.symbol} prominent={!!props.prominent} busy={!!props.busy} disabled={!!props.disabled}
       dark={colorScheme() === 'dark'} tint={token('primary') ?? undefined} content={token('primary-foreground') ?? undefined} onPress={() => props.onPress()} />;
   }
-  return (
-    <Button testID={props.testID} class="h-11 justify-center disabled:opacity-40" disabled={props.disabled} onPress={() => { if (!props.busy) props.onPress(); }}>
-      <View class="h-9 px-3.5 rounded-full flex-row items-center gap-1" style={props.prominent ? { backgroundColor: token('primary') } : { backgroundColor: token('secondary'), ...androidFlatSurface() }}>
-        <If when={props.icon}>{icon => <Icon name={icon()} size={14} color={String(token(props.prominent ? 'primary-foreground' : 'foreground'))} />}</If>
-        <Text class={props.prominent ? 'text-sm font-semibold text-primary-foreground' : 'text-sm font-semibold text-foreground'} style={{ numberOfLines: 1 }}>{props.label}</Text>
-      </View>
-    </Button>
-  );
+  return <Button testID={props.testID} class="h-11 justify-center disabled:opacity-40" disabled={props.disabled} onPress={() => { if (!props.busy) props.onPress(); }}>
+    <View class="h-9 px-3.5 rounded-full flex-row items-center gap-1" style={props.prominent ? { backgroundColor: token('primary') } : { backgroundColor: token('secondary'), ...androidFlatSurface() }}>
+      <If when={props.icon}>{icon => <Icon name={icon()} size={14} color={String(token(props.prominent ? 'primary-foreground' : 'foreground'))} />}</If>
+      <Text class={props.prominent ? 'text-sm font-semibold text-primary-foreground' : 'text-sm font-semibold text-foreground'} style={{ numberOfLines: 1 }}>{props.label}</Text>
+    </View>
+  </Button>;
 }
 
 export type GlassStep = { id: string; label: string; text: string; done?: boolean; icon?: IconName; symbol?: string };
@@ -42,33 +39,26 @@ export type GlassStep = { id: string; label: string; text: string; done?: boolea
 /** Numbered steps on the system segmented control; a finished step shows a check mark. */
 export function GlassSteps(props: { testID: string; label: string; steps: GlassStep[]; selected: string; onChange: (id: string) => void }) {
   if (registered()) {
-    return (
-      // Dragging the glass thumb sideways must not start the page's swipe gesture.
-      <View class="shrink" onTouchStart={event => event.stopPropagation()}>
-        <SystemSegments testID={props.testID} identifier={`${props.testID}-control`} label={props.label} selected={props.selected} dark={colorScheme() === 'dark'}
-          items={props.steps.map(step => ({ id: step.id, label: step.label, text: step.text, symbol: step.done ? 'checkmark' : step.symbol }))}
-          onChange={event => props.onChange(event.id)} />
-      </View>
-    );
+    // Dragging the glass thumb sideways must not start the page's swipe gesture.
+    return <View class="shrink" onTouchStart={event => event.stopPropagation()}>
+      <SystemSegments testID={props.testID} identifier={`${props.testID}-control`} label={props.label} selected={props.selected} dark={colorScheme() === 'dark'}
+        items={props.steps.map(step => ({ id: step.id, label: step.label, text: step.text, symbol: step.done ? 'checkmark' : step.symbol }))}
+        onChange={event => props.onChange(event.id)} />
+    </View>;
   }
-  return (
-      <View testID={props.testID} role="tablist" accessibilityLabel={props.label} class="shrink flex-row p-0.5 rounded-full bg-secondary" style={platform.os === 'android' ? { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 55%, transparent)` } : undefined}>
-      <Each of={props.steps} key={step => step.id}>
-        {step => {
-          const selected = () => props.selected === step().id;
-          const icon = () => step().done ? 'check' as const : step().icon;
-          return (
-            <Button testID={`${props.testID}-${step().id}`} role="tab" selected={selected()} accessibilityLabel={step().label} hitSlop={{ top: 6, bottom: 6 }}
-              class={selected() ? 'w-9 h-7 rounded-full items-center justify-center bg-background' : 'w-9 h-7 rounded-full items-center justify-center active:bg-accent'}
-              style={selected() && platform.os === 'android' ? androidFlatSurface(token('card')) : undefined}
-              onPress={() => props.onChange(step().id)}>
-              <If when={icon()} else={<Text class={selected() ? 'text-sm font-semibold text-foreground' : 'text-sm font-medium text-muted-foreground'}>{step().text}</Text>}>
-                {name => <Icon name={name()} size={14} color={String(token(selected() ? 'foreground' : 'muted-foreground'))} />}
-              </If>
-            </Button>
-          );
-        }}
-      </Each>
-    </View>
-  );
+  return <View testID={props.testID} role="tablist" accessibilityLabel={props.label} class="shrink flex-row p-0.5 rounded-full bg-secondary"
+    style={platform.os === 'android' ? { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 55%, transparent)` } : undefined}>
+    <Each of={props.steps} key={step => step.id}>{step => {
+      const selected = () => props.selected === step().id;
+      const icon = () => step().done ? 'check' as const : step().icon;
+      return <Button testID={`${props.testID}-${step().id}`} role="tab" selected={selected()} accessibilityLabel={step().label} hitSlop={{ top: 6, bottom: 6 }}
+        class={`w-9 h-7 rounded-full items-center justify-center ${selected() ? 'bg-background' : 'active:bg-accent'}`}
+        style={selected() && platform.os === 'android' ? androidFlatSurface(token('card')) : undefined}
+        onPress={() => props.onChange(step().id)}>
+        <If when={icon()} else={<Text class={selected() ? 'text-sm font-semibold text-foreground' : 'text-sm font-medium text-muted-foreground'}>{step().text}</Text>}>
+          {name => <Icon name={name()} size={14} color={String(token(selected() ? 'foreground' : 'muted-foreground'))} />}
+        </If>
+      </Button>;
+    }}</Each>
+  </View>;
 }

@@ -50,6 +50,26 @@ const ticks = async () => { for (let index = 0; index < 100; index++) await Prom
 beforeEach(() => { vi.resetModules(); h.call.mockReset(); h.stops = []; h.cleanups = []; h.depth = 0; });
 afterEach(() => { h.stops.forEach(stop => stop()); h.cleanups.forEach(cleanup => cleanup()); });
 
+function loadKit(root: string, nsh: Record<string, unknown>, state: unknown, extra: Record<string, unknown> = {}) {
+  const kitMods: Record<string, unknown> = {
+    nsh: { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...nsh },
+    '../confirm-dialog': { showNativeConfirm: async () => ({ action: 'cancel' }) },
+    '../state': state,
+    '../settings-protocol': protocol,
+    '../model': extra.model ?? {},
+    '../runtime-scope': {},
+    '../runtime': { observeRemoteEvents: () => () => {} },
+  };
+  const runKit = (rel: string) => {
+    const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+    const exp: Record<string, unknown> = {};
+    vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+    return exp;
+  };
+  for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = runKit(`${name}.ts`);
+  return runKit('index.ts');
+}
+
 const scenarios = [
   ['commands', uiHost, '/api/command?location%5Bdirectory%5D=%2Fnative%2Fproject'],
   ['outer', outerHost, '/api/config/settings'],
@@ -93,6 +113,7 @@ for (const [kind, create, resource] of scenarios) {
     const source = ts.transpileModule(readFileSync(path.join(root, 'settings-controls.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const modules: Record<string, unknown> = { nsh, 'nsh/base': {}, './native-select': {}, './native-switch': {}, './i18n': { t: (key: string) => key }, './state': state, './settings-protocol': protocol,
       './appearance': { nativeDensity: () => nativeLayoutDensity() }, './Icon': { Icon: 'Icon' }, './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' }, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 } };
+    modules['./kit'] = loadKit(root, nsh as Record<string, unknown>, state);
     vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected fixture import ' + id); return modules[id]; } });
     let page!: ReturnType<typeof import('./settings-controls').settingsPageLifetime>;
     nsh.effect(() => {
@@ -138,7 +159,7 @@ it('actual scheduled catalog/history wait for fixture admission, retain snapshot
   const nsh = await import('nsh'), state = await import('./state'), model = await import('./model');
   const { settingsEngineFixtureBoot } = await import('./settings-engine-fixture-boot');
   const boot = settingsEngineFixtureBoot(), root = path.dirname(fileURLToPath(import.meta.url));
-  const modules: Record<string, unknown> = { nsh, './state': state, './model': model, './i18n': { t: (key: string) => key } };
+  const modules: Record<string, unknown> = { nsh, './state': state, './model': model, './i18n': { t: (key: string) => key }, './kit': loadKit(root, nsh as Record<string, unknown>, state, { model }) };
   function evaluate<T>(filename: string): T {
     const exports = {};
     vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText,
@@ -195,6 +216,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './assistants-avatar-live': { AssistantAvatar: 'Avatar' }, './assistants-swipe': { AssistantSwipeRow: 'Swipe' }, './assistants-details': {}, './assistants-settings': {},
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
+    './kit': loadKit(root, nsh as Record<string, unknown>, state),
   };
   function evaluate<T>(filename: string): T {
     const exports = {};

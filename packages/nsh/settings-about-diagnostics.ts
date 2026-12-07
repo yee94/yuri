@@ -1,15 +1,7 @@
 import { eventSessionID, type RuntimeEvent } from './model';
 
 /** Stricter, content-free subset of Web client diagnostics. No user text or raw identifiers. */
-export type AboutDiagnosticEvent = {
-  at: number;
-  feat: 'transcript';
-  kind: 'sse-event';
-  sessionID: string;
-  source: 'sse';
-  sseType: string;
-  surfaceKind: RuntimeEvent['key'];
-};
+export type AboutDiagnosticEvent = { at: number; feat: 'transcript'; kind: 'sse-event'; sessionID: string; source: 'sse'; sseType: string; surfaceKind: RuntimeEvent['key'] };
 export const aboutDiagnosticTypes = [
   'reconnected', 'server.connected', 'global.disposed', 'session.status', 'session.idle', 'session.error', 'session.created', 'session.updated', 'session.deleted',
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted',
@@ -21,8 +13,7 @@ export const aboutDiagnosticTypes = [
   'message.updated', 'message.removed', 'message.part.updated', 'message.part.removed',
   'permission.asked', 'permission.replied', 'question.asked', 'question.replied', 'question.rejected', 'form.asked', 'form.replied', 'form.cancelled',
   'yuri:session-status', 'yuri:session-index-changed', 'yuri:assistants-changed', 'yuri:scheduled-tasks-changed',
-  'yuri:contact-turn-start', 'yuri:contact-turn-end',
-  'yuri:project-order-changed', 'yuri:worktree-topology-changed',
+  'yuri:contact-turn-start', 'yuri:contact-turn-end', 'yuri:project-order-changed', 'yuri:worktree-topology-changed',
 ] as const;
 const eligible = new Set<string>(aboutDiagnosticTypes);
 type Scope = { hostID: string; generation: number };
@@ -42,31 +33,28 @@ export async function aboutDiagnosticsCall(call: Call, name: string, body?: Reco
 /** One root sink composed with the existing observeRuntime callback. No subscriptions, catalog reads or token serialization. */
 export function createAboutDiagnosticsRoot(deps: { call: Call; scope: () => Scope | null; now?: () => number }) {
   if (owner) throw new Error('about_diagnostics_duplicate_owner');
-  let scope: Scope | null = null, lease: string | null = null, enabled = false, alive = true, revision = 0;
-  let flight: Promise<void> | undefined, dropped = 0;
+  let scope: Scope | null = null, lease: string | null = null, enabled = false, alive = true, revision = 0, flight: Promise<void> | undefined, dropped = 0;
   const queue: AboutDiagnosticEvent[] = [];
   // Anonymous ordinal relation only; once the bounded identity map fills, use
   // the shared unknown bucket rather than retain unbounded raw runtime IDs.
   const identities = new Map<string, string>();
-  function clear() { lease = null; enabled = false; queue.length = 0; identities.clear(); dropped = 0; revision++; }
+  const clear = () => { lease = null; enabled = false; queue.length = 0; identities.clear(); dropped = 0; revision++; };
   function adopt(raw: unknown) {
     if (!alive || !equal(scope, deps.scope()) || !raw || typeof raw !== 'object') return;
-    const value = raw as Record<string, unknown>;
-    if (value.schemaVersion !== 2 || value.mode !== 'event-recorder' || typeof value.enabled !== 'boolean') return;
-    const nextLease = value.enabled && typeof value.recordingLease === 'string' && value.recordingLease.length <= 128 ? value.recordingLease : null;
+    const v = raw as Record<string, unknown>;
+    if (v.schemaVersion !== 2 || v.mode !== 'event-recorder' || typeof v.enabled !== 'boolean') return;
+    const nextLease = v.enabled && typeof v.recordingLease === 'string' && v.recordingLease.length <= 128 ? v.recordingLease : null;
     if (lease !== nextLease) { clear(); lease = nextLease; }
-    enabled = value.enabled && !!lease;
+    enabled = v.enabled && !!lease;
   }
   async function flush() {
     if (flight) { await flight; if (queue.length) await flush(); return; }
     if (!alive || !enabled || !lease || !scope || !equal(scope, deps.scope()) || !queue.length) return;
-    const captured = scope, capturedLease = lease, started = revision;
-    const events = queue.splice(0, 32);
-    const lost = dropped; dropped = 0;
+    const captured = scope, capturedLease = lease, started = revision, events = queue.splice(0, 32), lost = dropped;
+    dropped = 0;
     const task = (async () => {
-      try {
-        await deps.call('native.diagnostics.append', { hostID: captured.hostID, lease: capturedLease, events, dropped: lost });
-      } catch {
+      try { await deps.call('native.diagnostics.append', { hostID: captured.hostID, lease: capturedLease, events, dropped: lost }); }
+      catch {
         // Failure disables this lease. No raw error, automatic retry loop or
         // feedback event that recursively records itself. Refresh may recover.
         if (started === revision) clear();
@@ -97,9 +85,9 @@ export function createAboutDiagnosticsRoot(deps: { call: Call; scope: () => Scop
       }
       // Fixed property reads only. Never inspect text/parts/attachments or walk
       // a catalog, and skip all delta/token events before touching the body.
-      const record: AboutDiagnosticEvent = { at: (deps.now ?? Date.now)(), feat: 'transcript', kind: 'sse-event', sessionID, source: 'sse', sseType: event.type, surfaceKind: event.key };
       if (queue.length >= 128) { queue.shift(); dropped = Math.min(dropped + 1, 1_000_000); }
-      queue.push(record); void flush();
+      queue.push({ at: (deps.now ?? Date.now)(), feat: 'transcript', kind: 'sse-event', sessionID, source: 'sse', sseType: event.type, surfaceKind: event.key });
+      void flush();
     },
     dispose() { if (!alive) return; alive = false; clear(); scope = null; if (owner === root) owner = undefined; },
   };

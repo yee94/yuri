@@ -1,20 +1,18 @@
-import { batch, cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
+import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
-import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
 import { Icon } from './Icon';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { androidFlatSurface } from './glass-surface';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
-import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
-import { runtimeScopeFrom, sameRuntimeScope } from './runtime-scope';
+import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
 import { app, captureHostRequest, createSession, epoch, invalidateSessionHistoryValidation, sessionWork } from './state';
-import { createPageOperations } from './page-operations';
 import { createReadSWR } from './read-swr';
 import { createProjectsDeletes } from './projects-delete';
 import { projectsAttention } from './projects-attention';
@@ -40,28 +38,14 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
-import { ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
+import { ProjectsPagination, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
 import { createRemoteProjectsList, RemoteProjectCard, type RemoteList, type RemoteProjectNavigation } from './projects-remote-list';
+import { createDebouncedCallback, createKeySet, createPullToRefresh, createRuntimeEvent, createScopeLane, createStore, createTimeout, type ScopeLane, type ScopeLaneRequest } from './kit';
 
 export interface ProjectsNavigation {
-  active?: boolean;
-  onOpenChat: (target: ChatTarget) => void;
-  onOpenProject: (project: Project) => void;
-  onOpenFiles: (directory: string, project?: Project) => void;
-  onOpenChanges: (directory: string, project?: Project) => void;
-  onAddProject: () => void;
-  onEditProject: (project: Project) => void;
-  onNewSession?: (project?: Project) => void;
-  onScanQr?: () => void;
-  onSwitchInstance?: (id?: string) => void;
-  onRemoteDesktop?: () => void;
-  onOpenSearch?: () => void;
-  leadingActions?: () => JSX.Element;
-  onNewWorktree?: (project: Project) => void;
-  onWorktreeCreated?: (project: Project, directory: string) => void;
-  onOpenArchivedSessions?: () => void;
-  activeProjectId?: string;
-  instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
+  active?: boolean; onOpenChat: (target: ChatTarget) => void; onOpenProject: (project: Project) => void; onOpenFiles: (directory: string, project?: Project) => void; onOpenChanges: (directory: string, project?: Project) => void;
+  onAddProject: () => void; onEditProject: (project: Project) => void; onNewSession?: (project?: Project) => void; onScanQr?: () => void; onSwitchInstance?: (id?: string) => void; onRemoteDesktop?: () => void; onOpenSearch?: () => void;
+  leadingActions?: () => JSX.Element; onNewWorktree?: (project: Project) => void; onWorktreeCreated?: (project: Project, directory: string) => void; onOpenArchivedSessions?: () => void; activeProjectId?: string; instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
 }
 export type ProjectsHomeProps = ProjectsNavigation & Partial<RemoteProjectNavigation> & { topInset?: number; bottomInset?: number };
 export type ProjectDetailProps = Omit<ProjectsNavigation, 'onOpenProject' | 'onAddProject'> & { project: Project; initialCreateWorktree?: boolean; sheet?: boolean; onSheetClose?: () => void; onPendingChange?: (pending: boolean) => void; onOrderGesture?: (phase: ProjectsOrderGesturePhase) => void };
@@ -71,1300 +55,693 @@ type Page = { sessions: ProjectSession[]; cursor: string | null };
 type Bucket = { sessions: ProjectSession[]; cursor: string | null; loaded: boolean; hasMore: boolean; indexed?: ReadonlyMap<string, number | undefined>; indexedRunStarts?: ReadonlyMap<string, number> };
 type Worktree = { path: string; name: string; branch: string };
 type WorktreeOrder = { projectDirectory: string; revision: number; orderedPaths: string[] };
-const treeOrderRoute = '/api/yuri/message-queue/worktrees/order';
-const worktreeArchiveJournals = new Map<string, Map<string, ProjectSession[]>>();
-const ARCHIVE_UNDO_MS = 5_000;
-const worktreeRemovalFlights = new Set<string>();
+
+const treeOrderRoute = '/api/yuri/message-queue/worktrees/order', ARCHIVE_UNDO_MS = 5_000;
+const worktreeArchiveJournals = new Map<string, Map<string, ProjectSession[]>>(), worktreeRemovalFlights = new Set<string>();
 let deletionJournal: { key: string; controller: ReturnType<typeof createProjectsDeletes<ProjectSession>> } | undefined;
+
 function projectsDeleteJournal() {
-  const captured = epoch(), hostID = app.connection()?.id, key = JSON.stringify([captured, hostID]);
+  const cap = epoch(), hostID = app.connection()?.id, key = JSON.stringify([cap, hostID]);
   if (deletionJournal?.key === key) return deletionJournal.controller;
   deletionJournal?.controller.cancelStale();
-  const request = captureHostRequest();
-  const controller = createProjectsDeletes<ProjectSession>({
-    current: () => captured === epoch() && app.connection()?.id === hostID && !!hostID,
-    async remove(row) {
-      try {
-        const result = unwrap(await request(`/api/session/${encodeURIComponent(row.id)}?${query(row.directory)}`, 'DELETE'));
-        if (result !== true) throw new Error(t('sessions.sidebar.session.delete.error'));
-      } catch (failure) { if (record(failure).status !== 404) throw failure; }
-    },
-    committed(rows) { const ids = new Set(rows.map(row => row.id)); app.sessions.set(app.sessions().filter(row => !ids.has(row.id))); },
-  });
-  deletionJournal = { key, controller }; return controller;
+  const req = captureHostRequest();
+  return (deletionJournal = { key, controller: createProjectsDeletes<ProjectSession>({
+    current: () => cap === epoch() && app.connection()?.id === hostID && !!hostID,
+    remove: async row => { try { if (unwrap(await req(`/api/session/${encodeURIComponent(row.id)}?${query(row.directory)}`, 'DELETE')) !== true) throw new Error(t('sessions.sidebar.session.delete.error')); } catch (f) { if (record(f).status !== 404) throw f; } },
+    committed: rows => { const ids = new Set(rows.map(r => r.id)); app.sessions.set(app.sessions().filter(r => !ids.has(r.id))); },
+  }) }).controller;
 }
-function archiveJournal() {
-  const connectionID = app.connection()?.id;
-  if (!connectionID) throw new Error('Worktree deletion requires a selected connection');
-  let journal = worktreeArchiveJournals.get(connectionID);
-  if (!journal) { journal = new Map(); worktreeArchiveJournals.set(connectionID, journal); }
-  return journal;
-}
-const normalizePath = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
-function treeOrderFrom(value: unknown, directory: string): WorktreeOrder {
-  const row = record(value);
-  if (row.projectDirectory !== directory || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0 || !Array.isArray(row.orderedPaths) || !row.orderedPaths.every(path => typeof path === 'string')) throw new Error('Invalid worktree order');
-  return row as WorktreeOrder;
-}
-const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center';
-const action = `${quiet} bg-secondary`;
-const field = 'min-h-12 rounded-xl bg-secondary px-3 py-3 text-foreground android:placeholder:text-foreground/70';
-const shell = 'rounded-3xl border border-border bg-card p-3 gap-2';
+const archiveJournal = () => { const id = app.connection()?.id; if (!id) throw new Error('Worktree deletion requires a selected connection'); return worktreeArchiveJournals.get(id) ?? worktreeArchiveJournals.set(id, new Map()).get(id)!; };
+const normalizePath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+const confirmDestructive = (title: string, description: string, id: string, label: string) => showNativeConfirm({ title, description, actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id, label, role: 'destructive' }] });
+const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center', action = `${quiet} bg-secondary`;
+const field = 'min-h-12 rounded-xl bg-secondary px-3 py-3 text-foreground android:placeholder:text-foreground/70', shell = 'rounded-3xl border border-border bg-card p-3 gap-2';
 const homeGeometry = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding, platform.os));
-const addMenuSymbols = {
-  'chat-new': 'bubble.left.and.bubble.right',
-  folder: 'folder',
-  'scan-2': 'qrcode.viewfinder',
-  server: 'server.rack',
-  computer: 'desktopcomputer',
-} as const;
+const addMenuSymbols = { 'chat-new': 'bubble.left.and.bubble.right', folder: 'folder', 'scan-2': 'qrcode.viewfinder', server: 'server.rack', computer: 'desktopcomputer' } as const;
 const homeGroupStyle = () => ({ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark'), borderRadius: homeGeometry().groupRadius });
-const sessionCount = (count: number) => count === 1 ? t('mobile.sessions.project.sessionsSingle') : t('mobile.sessions.project.sessionsPlural', { count });
+const homePressStyle = () => ({ backgroundColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark', 'press') });
+const mutedIcon = () => String(token('muted-foreground'));
+const sessionCount = (n: number) => n === 1 ? t('mobile.sessions.project.sessionsSingle') : t('mobile.sessions.project.sessionsPlural', { count: n });
+const paginationStyle = (divider: boolean) => ({ ...homeGeometry().pagination, ...(divider ? { borderTopWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark') } : {}) });
+const merge = (prev: ProjectSession[], next: ProjectSession[]) => [...new Map([...prev, ...next].map(r => [r.id, r])).values()].sort((a, b) => b.updated - a.updated);
+function dedupeFlight<T>(map: Map<string, Promise<T>>, key: string, work: () => Promise<T>): Promise<T> {
+  const existing = map.get(key); if (existing) return existing;
+  const flight = work().finally(() => { if (map.get(key) === flight) map.delete(key); });
+  map.set(key, flight); return flight;
+}
 
+function treeOrderFrom(value: unknown, directory: string): WorktreeOrder {
+  const r = record(value);
+  if (r.projectDirectory !== directory || !Number.isSafeInteger(r.revision) || Number(r.revision) < 0 || !Array.isArray(r.orderedPaths) || !r.orderedPaths.every(p => typeof p === 'string')) throw new Error('Invalid worktree order');
+  return r as WorktreeOrder;
+}
 function sessionFrom(value: unknown, directory = ''): ProjectSession {
-  const row = record(value), time = record(row.time);
-  const path = text(record(row.location).directory) || text(row.directory) || directory;
-  if (!text(row.id) || !path) throw new Error('Invalid session identity');
-  return { id: text(row.id), title: text(row.title), directory: path, updated: Number(time.updated) || Number(time.created) || 0,
-    parentID: text(row.parentID) || undefined, pinned: !!time.pinned, archived: Number(time.archived) > 0,
-    ...(text(row.projectID) ? { projectID: text(row.projectID) } : {}),
-    ...(row.metadata ? { metadata: record(row.metadata) } : {}),
-    ...(Number(time.archived) > 0 ? { archivedAt: Number(time.archived) } : {}),
+  const r = record(value), time = record(r.time), path = text(record(r.location).directory) || text(r.directory) || directory;
+  if (!text(r.id) || !path) throw new Error('Invalid session identity');
+  return {
+    id: text(r.id), title: text(r.title), directory: path, updated: Number(time.updated) || Number(time.created) || 0, parentID: text(r.parentID) || undefined, pinned: !!time.pinned, archived: Number(time.archived) > 0,
+    ...(text(r.projectID) ? { projectID: text(r.projectID) } : {}), ...(r.metadata ? { metadata: record(r.metadata) } : {}), ...(Number(time.archived) > 0 ? { archivedAt: Number(time.archived) } : {}),
     ...(typeof time.settled === 'number' && Number.isFinite(time.settled) && time.settled > 0 ? { settledAt: time.settled } : {}),
-    created: Number(time.created) || 0, changes: formatSessionChangeCounts(readSessionChangeSummary(row)) ?? undefined,
-    activity: Number(record(record(record(row.metadata).yuri).titleRefresh).activityUpdatedAt) || Number(time.updated) || Number(time.created) || 0 };
+    created: Number(time.created) || 0, changes: formatSessionChangeCounts(readSessionChangeSummary(r)) ?? undefined,
+    activity: Number(record(record(record(r.metadata).yuri).titleRefresh).activityUpdatedAt) || Number(time.updated) || Number(time.created) || 0,
+  };
 }
 function orderSnapshot(payload: unknown): OrderSnapshot {
-  const value = record(payload), orders = record(value.sessionOrderByScope), activity = record(value.sessionOrderActivityByScope);
-  if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0 || !value.sessionOrderByScope || !value.sessionOrderActivityByScope
-    || typeof value.sessionOrderByScope !== 'object' || typeof value.sessionOrderActivityByScope !== 'object'
-    || Array.isArray(value.sessionOrderByScope) || Array.isArray(value.sessionOrderActivityByScope)
-    || !Object.values(orders).every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string'))
-    || !Object.values(activity).every(entries => entries && typeof entries === 'object' && !Array.isArray(entries) && Object.values(entries).every(time => typeof time === 'number' && Number.isFinite(time)))) throw new Error('Invalid session order snapshot');
-  return value as OrderSnapshot;
+  const v = record(payload), orders = record(v.sessionOrderByScope), activity = record(v.sessionOrderActivityByScope);
+  if (!Number.isSafeInteger(v.revision) || Number(v.revision) < 0 || !v.sessionOrderByScope || !v.sessionOrderActivityByScope || typeof v.sessionOrderByScope !== 'object' || typeof v.sessionOrderActivityByScope !== 'object' || Array.isArray(v.sessionOrderByScope) || Array.isArray(v.sessionOrderActivityByScope) || !Object.values(orders).every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string')) || !Object.values(activity).every(e => e && typeof e === 'object' && !Array.isArray(e) && Object.values(e).every(t => typeof t === 'number' && Number.isFinite(t)))) throw new Error('Invalid session order snapshot');
+  return v as OrderSnapshot;
 }
-/** Native equivalent of Web's effective drag order: only newer activity promotes saved members. */
 export function orderedProjectSessions(rows: ProjectSession[], scope: string, snapshot: OrderSnapshot | null, pinned: string[]): ProjectSession[] {
-  const saved = snapshot?.sessionOrderByScope[scope], baseline = snapshot?.sessionOrderActivityByScope[scope];
-  const activity = (row: ProjectSession) => row.activity ?? row.updated;
-  const natural = [...rows].sort((a, b) => scope === '__pinned__' ? (b.created ?? 0) - (a.created ?? 0) : Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)) || activity(b) - activity(a));
+  const saved = snapshot?.sessionOrderByScope[scope], baseAct = snapshot?.sessionOrderActivityByScope[scope], act = (r: ProjectSession) => r.activity ?? r.updated;
+  const natural = [...rows].sort((a, b) => scope === '__pinned__' ? (b.created ?? 0) - (a.created ?? 0) : Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)) || act(b) - act(a));
   if (!saved?.length) return natural;
-  const ranks = new Map(saved.map((id, rank) => [id, rank]));
-  const base = [...natural].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
-  if (scope === '__pinned__' || !baseline) return base;
-  const bumped = (row: ProjectSession) => baseline[row.id] === undefined ? !ranks.has(row.id) : activity(row) > baseline[row.id]!;
-  return [...base.filter(bumped).sort((a, b) => activity(b) - activity(a)), ...base.filter(row => !bumped(row))];
+  const ranks = new Map(saved.map((id, i) => [id, i])), base = [...natural].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+  if (scope === '__pinned__' || !baseAct) return base;
+  const bumped = (r: ProjectSession) => baseAct[r.id] === undefined ? !ranks.has(r.id) : act(r) > baseAct[r.id]!;
+  return [...base.filter(bumped).sort((a, b) => act(b) - act(a)), ...base.filter(r => !bumped(r))];
 }
-function visibleSession(value: unknown) {
-  const row = record(value), yuri = record(record(row.metadata).yuri);
-  if (text(row.parentID) || text(row.title) === 'smartfetch-secondary' || /^\[(Scheduled|Assistant|yuri-llm)\]/.test(text(row.title))) return false;
-  return record(yuri.assigned).from === 'contact' || ![record(yuri.assistant).assistantID, record(yuri.scheduledTask).taskID, record(yuri.smallModel).purpose, record(yuri.llm).purpose].some(value => !!text(value));
-}
+const visibleSession = (value: unknown) => {
+  const r = record(value), yuri = record(record(r.metadata).yuri);
+  return !text(r.parentID) && text(r.title) !== 'smartfetch-secondary' && !/^\[(Scheduled|Assistant|yuri-llm)\]/.test(text(r.title))
+    && (record(yuri.assigned).from === 'contact' || ![record(yuri.assistant).assistantID, record(yuri.scheduledTask).taskID, record(yuri.smallModel).purpose, record(yuri.llm).purpose].some(v => !!text(v)));
+};
 export function projectsSessionPage(payload: unknown, directory = ''): Page {
-  const value = record(payload);
-  if (!Array.isArray(value.data)) throw new Error('Invalid session page');
-  return { sessions: value.data.filter(visibleSession).map(row => sessionFrom(row, directory)), cursor: text(record(value.cursor).next) || null };
+  const v = record(payload); if (!Array.isArray(v.data)) throw new Error('Invalid session page');
+  return { sessions: v.data.filter(visibleSession).map(r => sessionFrom(r, directory)), cursor: text(record(v.cursor).next) || null };
 }
 export function projectPathHint(path: string) {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  const parts = normalized.split('/').filter(Boolean);
-  return parts.length <= 1 ? normalized : parts.length === 2 ? parts[0]! : parts.slice(-3, -1).join('/');
+  const clean = path.replace(/\\/g, '/').replace(/\/+$/, ''), parts = clean.split('/').filter(Boolean);
+  return parts.length <= 1 ? clean : parts.length === 2 ? parts[0]! : parts.slice(-3, -1).join('/');
 }
-function merge(previous: ProjectSession[], next: ProjectSession[]) {
-  const rows = new Map(previous.map(row => [row.id, row]));
-  next.forEach(row => rows.set(row.id, row));
-  return [...rows.values()].sort((a, b) => b.updated - a.updated);
-}
-/** A non-authoritative directory read refreshes the rows it returns, but never changes membership. */
-function refreshRows(previous: ProjectSession[], next: ProjectSession[]) {
-  const latest = new Map(next.map(row => [row.id, row]));
-  let changed = false;
-  const rows = previous.map(row => {
-    const value = latest.get(row.id);
-    if (!value || value.updated < row.updated || (value.updated === row.updated && value.title === row.title)) return row;
-    changed = true;
-    return value;
-  });
-  return changed ? rows : previous;
+function refreshRows(prev: ProjectSession[], next: ProjectSession[]) {
+  const latest = new Map(next.map(r => [r.id, r])); let changed = false;
+  const rows = prev.map(r => { const v = latest.get(r.id); if (!v || v.updated < r.updated || (v.updated === r.updated && v.title === r.title)) return r; changed = true; return v; });
+  return changed ? rows : prev;
 }
 
 /** Page-owned authority: neither the twenty-row index nor failed reads mean a complete directory. */
 export function createProjectsController(active: () => boolean = () => true, trackTasks = false) {
-  const operations = createPageOperations(active);
-  const swr = createReadSWR(epoch);
-  const buckets = signal<Record<string, Bucket>>({}), pins = signal<string[]>([]), legacyRunning = signal<string[]>([]);
-  const indexedCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
-  const running = computed(() => {
-    const work = sessionWork();
-    return work.authoritative ? [...work.executing] : legacyRunning();
-  });
-  const taskRunObservedAt = signal<ReadonlyMap<string, number>>(new Map());
-  if (trackTasks) effect(() => {
-    const live = new Set([...running(), ...sessionWork().running]);
-    untracked(() => {
-      const previous = taskRunObservedAt();
-      if (previous.size === live.size && [...live].every(id => previous.has(id))) return;
-      const now = Date.now();
-      taskRunObservedAt.set(new Map([...live].map(id => [id, previous.get(id) ?? now])));
-    });
-  });
-  const indexReady = signal(false);
-  const taskSettleSupported = signal(true);
-  const taskSettlements = signal<ReadonlyMap<string, { settled: boolean; acknowledged: boolean }>>(new Map());
-  const visibleCounts = signal<Record<string, number>>({});
-  const visibleCount = (directory: string) => visibleCounts()[directory] ?? 3;
-  const setVisibleCount = (key: string, count: number) => {
-    if (current()) visibleCounts.set({ ...visibleCounts(), [key]: count });
-  };
-  function showFewer(directory: string) {
-    setVisibleCount(directory, 3);
-  }
-  function showMore(directory: string) {
-    if (!current() || pending().includes(directory)) return;
-    const next = visibleCount(directory) + 7;
-    setVisibleCount(directory, next);
-    const bucket = buckets()[directory];
-    if ((byDirectory().get(directory)?.length ?? 0) < next && (!bucket || bucket.hasMore)) void loadDirectory(directory);
-  }
-  const worktrees = signal<Record<string, Worktree[]>>({}), error = signal(''), loading = signal(false), pending = signal<string[]>([]);
-  const branches = signal<string[]>([]);
-  const taskGit = signal(new Map<string, { isGitRepository: boolean; branch: string | null }>());
-  const taskGitFlights = new Map<string, Promise<void>>();
-  const treeOrders = signal<Record<string, WorktreeOrder>>({}), dirty = signal<Record<string, boolean>>({});
-  const remoteDeletes = signal<Array<{ project: Project; tree: Worktree }>>([]);
-  const order = signal<OrderSnapshot | null>(null), undoRows = signal<ProjectSession[]>([]);
-  const archiveUndoDeadline = signal(0);
-  let archiveUndoTimer: ReturnType<typeof setTimeout> | undefined;
-  function dismissArchiveUndo() {
-    clearTimeout(archiveUndoTimer);
-    batch(() => { archiveUndoDeadline.set(0); undoRows.set([]); });
-  }
-  const notice = signal('');
-  const archiveFailures = signal<ProjectSession[]>([]);
-  const archiveOperations = new Map<string, ProjectSession[]>();
-  const searchResults = signal<ProjectSession[]>([]), searchMore = signal(false), searching = signal(false);
-  const deletes = projectsDeleteJournal();
-  const deleteBatches = signal(deletes.batches()), deletedIDs = signal(deletes.hiddenIDs());
-  const publishDeletes = () => { deleteBatches.set(deletes.batches()); deletedIDs.set(deletes.hiddenIDs()); };
-  const stopDeletes = deletes.observe(publishDeletes);
-  const attentionKey = () => JSON.stringify([epoch(), app.connection()?.id]);
-  const attention = signal(projectsAttention.snapshot(attentionKey()));
-  let observedAttentionKey: string | undefined, stopAttention: (() => void) | undefined;
-  let displayRevision = app.hostDisplayRevision();
-  let acceptLegacyStatus = createSessionStatusEventFence();
-  let alive = true, searchRevision = 0, searchCursor: string | null = null, searchTerm = '';
-  let activityRevision = 0, catalogRevision = 0, taskWriteRevision = 0;
-  // The fallback follows the event-driven authority while it lasts. Otherwise a foreground resume or reconnect
-  // would show the page's first active snapshot again, and runs finished since then would read as running.
+  const ops = createScopeLane({ active }), swr = createReadSWR(epoch), pendingSet = createKeySet<string>();
+  const buckets = signal<Record<string, Bucket>>({}), pins = signal<string[]>([]), legacyRunning = signal<string[]>([]), indexedCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+  const taskRunObservedAt = signal<ReadonlyMap<string, number>>(new Map()), indexReady = signal(false), taskSettleSupported = signal(true), taskSettlements = signal<ReadonlyMap<string, { settled: boolean; acknowledged: boolean }>>(new Map());
+  const visibleCounts = signal<Record<string, number>>({}), worktrees = signal<Record<string, Worktree[]>>({}), branches = signal<string[]>([]), error = signal(''), loading = signal(false), notice = signal('');
+  const order = signal<OrderSnapshot | null>(null), treeOrders = signal<Record<string, WorktreeOrder>>({}), dirty = signal<Record<string, boolean>>({}), remoteDeletes = signal<Array<{ project: Project; tree: Worktree }>>([]);
+  const undoRows = signal<ProjectSession[]>([]), archiveUndoDeadline = signal(0), archiveFailures = signal<ProjectSession[]>([]), searchResults = signal<ProjectSession[]>([]), searchMore = signal(false), searching = signal(false);
+  const taskGit = signal(new Map<string, { isGitRepository: boolean; branch: string | null }>()), canonicalRoots = signal<ReadonlyMap<string, string>>(new Map()), pending = () => pendingSet.values() as string[];
+  const running = computed(() => { const w = sessionWork(); return w.authoritative ? [...w.executing] : legacyRunning(); });
+  if (trackTasks) effect(() => { const live = new Set([...running(), ...sessionWork().running]); untracked(() => { const prev = taskRunObservedAt(); if (prev.size !== live.size || [...live].some(id => !prev.has(id))) { const now = Date.now(); taskRunObservedAt.set(new Map([...live].map(id => [id, prev.get(id) ?? now]))); } }); });
+
+  const archiveUndoTimer = createTimeout(), indexTimer = createTimeout(), treeOrderTimer = createTimeout();
+  const dismissArchiveUndo = () => { archiveUndoTimer.clear(); batch(() => { archiveUndoDeadline.set(0); undoRows.set([]); }); };
+  const archiveOps = new Map<string, ProjectSession[]>(), taskGitFlights = new Map<string, Promise<void>>(), flights = new Map<string, Promise<void>>(), treeOrderFlights = new Map<string, Promise<WorktreeOrder>>(), treeCatalogRevs = new Map<string, number>();
+  const deletes = projectsDeleteJournal(), deleteBatches = signal(deletes.batches()), deletedIDs = signal(deletes.hiddenIDs());
+  const stopDeletes = deletes.observe(() => { deleteBatches.set(deletes.batches()); deletedIDs.set(deletes.hiddenIDs()); });
+  const attentionKey = () => JSON.stringify([epoch(), app.connection()?.id]), attention = signal(projectsAttention.snapshot(attentionKey()));
+  let observedAttKey: string | undefined, stopAttention: (() => void) | undefined, displayRev = app.hostDisplayRevision(), acceptLegacyStatus = createSessionStatusEventFence();
+  let alive = true, searchRev = 0, searchCursor: string | null = null, searchTerm = '', activityRev = 0, catalogRev = 0, taskWriteRev = 0;
+
+  effect(() => { const w = sessionWork(); if (w.authoritative) untracked(() => { const p = legacyRunning(); if (p.length !== w.executing.size || p.some(id => !w.executing.has(id))) { activityRev++; legacyRunning.set([...w.executing]); } }); });
   effect(() => {
-    const work = sessionWork();
-    if (!work.authoritative) return;
+    app.runtimeScope(); ops.lane(); lifecycle(); const key = attentionKey(), displayed = app.hostDisplayRevision();
     untracked(() => {
-      const previous = legacyRunning();
-      if (previous.length === work.executing.size && previous.every(id => work.executing.has(id))) return;
-      activityRevision++;
-      legacyRunning.set([...work.executing]);
-    });
-  });
-  effect(() => {
-    app.runtimeScope(); operations.operation(); lifecycle();
-    const key = attentionKey(), displayed = app.hostDisplayRevision();
-    untracked(() => {
-      if (displayed !== displayRevision) {
-        displayRevision = displayed;
-        legacyRunning.set([]);
-      }
-      if (!alive || !operations.displayCurrent() || key === observedAttentionKey) return;
-      if (observedAttentionKey !== undefined) acceptLegacyStatus = createSessionStatusEventFence();
-      stopAttention?.();
-      observedAttentionKey = key;
+      if (displayed !== displayRev) { displayRev = displayed; legacyRunning.set([]); }
+      if (!alive || !ops.displayCurrent() || key === observedAttKey) return;
+      if (observedAttKey !== undefined) acceptLegacyStatus = createSessionStatusEventFence();
+      stopAttention?.(); observedAttKey = key;
       stopAttention = projectsAttention.observe(key, () => attention.set(projectsAttention.snapshot(key)));
       attention.set(projectsAttention.snapshot(key));
     });
   });
-  const flights = new Map<string, Promise<void>>();
-  const treeOrderFlights = new Map<string, Promise<WorktreeOrder>>(), treeCatalogRevisions = new Map<string, number>();
-  const current = () => alive && operations.current();
-  const scope = () => { const lane = operations.capture(); return () => alive && lane.current(); };
-  operations.onRetire(() => {
-    searchRevision++; swr.suspend(); flights.clear(); treeOrderFlights.clear(); taskGitFlights.clear();
-    dismissArchiveUndo();
-    loading.set(false); searching.set(false); pending.set([]);
-  });
-  const fail = (failure: unknown) => { if (current()) error.set(failure instanceof Error ? failure.message : String(failure)); };
+
+  const current = () => alive && ops.current(), scope = () => { const lane = ops.capture(); return () => alive && lane.current(); };
+  const fail = (f: unknown) => { if (current()) error.set(f instanceof Error ? f.message : String(f)); };
+  ops.onRetire(() => { searchRev++; swr.suspend(); flights.clear(); treeOrderFlights.clear(); taskGitFlights.clear(); dismissArchiveUndo(); loading.set(false); searching.set(false); pendingSet.clear(); });
+
+  async function runLane<T>(work: (req: ScopeLaneRequest, valid: () => boolean) => Promise<T>, onError = fail): Promise<T | undefined> {
+    const lane = ops.capture(), valid = () => alive && lane.current(); if (!current()) return;
+    try { return await work(lane.request, valid); } catch (f) { if (valid()) onError(f); }
+  }
+  async function withPending<T>(key: string, work: (req: ScopeLaneRequest, valid: () => boolean) => Promise<T>): Promise<T | undefined> {
+    const lane = ops.capture(); if (!current() || pendingSet.peekHas(key)) return;
+    const valid = () => alive && lane.current(); error.set(''); pendingSet.add(key);
+    try { return await work(lane.request, valid); } catch (f) { if (valid()) fail(f); } finally { if (valid()) pendingSet.delete(key); }
+  }
+  async function walkPages(req: ScopeLaneRequest, valid: () => boolean, baseUrl: string, onRow: (value: unknown) => void, pageErr: string, cursorErr: string) {
+    const seen = new Set<string>(); let cursor: string | null = null;
+    do {
+      const page = record(await req(`${baseUrl}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)); if (!valid()) return false;
+      if (!Array.isArray(page.data)) throw new Error(pageErr);
+      for (const value of page.data) onRow(value);
+      cursor = text(record(page.cursor).next) || null;
+      if (cursor && seen.has(cursor)) throw new Error(cursorErr);
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return true;
+  }
+  const putMetadata = async (req: ScopeLaneRequest, row: ProjectSession, yuri: Record<string, unknown>) => {
+    const res = record(await req(`/api/yuri/sessions/${encodeURIComponent(row.id)}/metadata`, 'PUT', { directory: row.directory, patch: { yuri } }));
+    if (!res.metadata || typeof res.metadata !== 'object' || Array.isArray(res.metadata)) throw new Error('Invalid metadata response');
+  };
+  const setArchived = async (req: ScopeLaneRequest, row: ProjectSession, archivedAt: number) => {
+    const res = record(await req(`/api/yuri/sessions/${encodeURIComponent(row.id)}/archive`, 'PUT', { archivedAt, directory: row.directory }));
+    if (archivedAt > 0 && record(res.session).id !== row.id) throw new Error('Invalid archive response');
+    return sessionFrom(res.session, row.directory);
+  };
+
+  const visibleCount = (dir: string) => visibleCounts()[dir] ?? 3;
+  const setVisibleCount = (k: string, n: number) => { if (current()) visibleCounts.set({ ...visibleCounts(), [k]: n }); };
+  const showFewer = (dir: string) => setVisibleCount(dir, 3);
+  const showMore = (dir: string) => { if (current() && !pendingSet.peekHas(dir)) { const next = visibleCount(dir) + 7; setVisibleCount(dir, next); const b = buckets()[dir]; if ((byDirectory().get(dir)?.length ?? 0) < next && (!b || b.hasMore)) void loadDirectory(dir); } };
+
   const sessions = computed(() => {
-    const seed = app.sessions().filter(row => !buckets()[row.directory]?.loaded).map(row => ({ ...row, pinned: pins().includes(row.id), archived: false }));
-    const retained = deleteBatches().flatMap(batch => batch.rows);
-    return merge(retained, merge(seed, Object.values(buckets()).flatMap(bucket => bucket.sessions))).filter(row => !row.archived && !row.parentID && !deletedIDs().has(row.id));
+    const seed = app.sessions().filter(r => !buckets()[r.directory]?.loaded).map(r => ({ ...r, pinned: pins().includes(r.id), archived: false }));
+    return merge(deleteBatches().flatMap(b => b.rows), merge(seed, Object.values(buckets()).flatMap(b => b.sessions))).filter(r => !r.archived && !r.parentID && !deletedIDs().has(r.id));
   });
   const byDirectory = computed(() => {
-    const index = new Map<string, ProjectSession[]>();
-    for (const row of sessions()) { const bucket = index.get(row.directory) ?? []; bucket.push(row); index.set(row.directory, bucket); }
-    for (const [directory, rows] of index) index.set(directory, orderedProjectSessions(rows, directory, order(), pins()));
-    return index;
+    const idx = new Map<string, ProjectSession[]>();
+    for (const r of sessions()) (idx.get(r.directory) ?? idx.set(r.directory, []).get(r.directory)!).push(r);
+    for (const [dir, rows] of idx) idx.set(dir, orderedProjectSessions(rows, dir, order(), pins()));
+    return idx;
   });
-  const projectRegistry = computed(() => app.projects().map(project => ({ id: project.id, normalizedPath: project.path, paths: project.paths })));
+  const projectRegistry = computed(() => app.projects().map(p => ({ id: p.id, normalizedPath: p.path, paths: p.paths })));
   const projectTrees = computed(() => {
-    const registry = projectRegistry(), localTrees = worktrees();
-    const registryByRoot = new Map(registry.map(project => [normalizePath(project.normalizedPath), project.id]));
-    const known = new Map(registry.map(project => [project.id, [...(localTrees[project.normalizedPath] ?? [])]]));
-    const linked = new Map<string, { projectID: string; tree: Worktree } | null>();
+    const reg = projectRegistry(), localTrees = worktrees(), byRootID = new Map(reg.map(p => [normalizePath(p.normalizedPath), p.id]));
+    const known = new Map(reg.map(p => [p.id, [...(localTrees[p.normalizedPath] ?? [])]])), linked = new Map<string, { projectID: string; tree: Worktree } | null>();
     for (const row of sessions()) {
-      const meta = readSessionWorktreeMetadata(row);
-      if (!meta || normalizePath(row.directory) !== normalizePath(meta.path)) continue;
-      const projectID = meta.projectId && known.has(meta.projectId) ? meta.projectId : registryByRoot.get(meta.projectDirectory);
-      if (!projectID) continue;
-      const prior = linked.get(meta.path);
-      if (prior === null || (prior && prior.projectID !== projectID)) linked.set(meta.path, null);
-      else if (!prior) linked.set(meta.path, { projectID, tree: { path: meta.path, name: meta.name ?? nameOf(meta.path), branch: meta.branch ?? '' } });
+      const m = readSessionWorktreeMetadata(row); if (!m || normalizePath(row.directory) !== normalizePath(m.path)) continue;
+      const pid = m.projectId && known.has(m.projectId) ? m.projectId : byRootID.get(m.projectDirectory); if (!pid) continue;
+      const prior = linked.get(m.path);
+      if (prior === null || (prior && prior.projectID !== pid)) linked.set(m.path, null);
+      else if (!prior) linked.set(m.path, { projectID: pid, tree: { path: m.path, name: m.name ?? nameOf(m.path), branch: m.branch ?? '' } });
     }
     for (const link of linked.values()) if (link) known.get(link.projectID)?.push(link.tree);
     const byRoot = new Map<string, Worktree[]>();
-    for (const project of registry) {
-      byRoot.set(project.normalizedPath, [...(byRoot.get(project.normalizedPath) ?? []), ...(known.get(project.id) ?? [])]);
-    }
+    for (const p of reg) byRoot.set(p.normalizedPath, [...(byRoot.get(p.normalizedPath) ?? []), ...(known.get(p.id) ?? [])]);
     return byRoot;
   });
   const baseOwnership = computed(() => createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false));
-  const canonicalRoots = signal<ReadonlyMap<string, string>>(new Map());
   const unresolvedKey = computed(() => baseOwnership().unresolvedOpenCodeProjectIds.join('\n'));
   effect(() => {
-    const key = trackTasks ? unresolvedKey() : '';
-    const lane = operations.operation();
-    if (!key || !lane?.current()) return;
-    untracked(() => { void lane.request('/api/project').then(value => {
-      if (!lane.current() || !Array.isArray(unwrap(value))) return;
-      canonicalRoots.set(new Map(list(unwrap(value)).flatMap(project => {
-        const id = text(project.id), root = normalizePath(text(project.canonical));
-        return id && root ? [[id, root] as const] : [];
-      })));
-    }).catch(fail); });
+    const key = trackTasks ? unresolvedKey() : '', lane = ops.lane(); if (!key || !lane?.current()) return;
+    untracked(() => { void lane.request('/api/project').then(v => { if (lane.current() && Array.isArray(unwrap(v))) canonicalRoots.set(new Map(list(unwrap(v)).flatMap(p => { const id = text(p.id), root = normalizePath(text(p.canonical)); return id && root ? [[id, root] as const] : []; }))); }).catch(fail); });
   });
-  const projectOwnership = computed(() => baseOwnership().unresolvedOpenCodeProjectIds.some(id => canonicalRoots().has(id))
-    ? createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false, [], canonicalRoots())
-    : baseOwnership());
-  const worktreesByDirectory = computed(() => new Map([...projectTrees().values()].flat().map(tree => [normalizePath(tree.path), tree])));
-  const checkoutFor = (directory: string) => indexedCheckouts().get(normalizePath(directory));
-  function branchLabel(row: ProjectSession) {
-    const checkout = checkoutFor(row.directory);
-    if (checkout) return formatSessionCheckoutWorktree(checkout);
-    const explicit = sessionBranchLabel(row);
-    const linked = worktreesByDirectory().get(normalizePath(row.directory));
-    return explicit ?? (linked ? formatWorktreeFooterLabel({ ...linked, label: linked.branch || linked.name }) : null);
-  }
-  const taskProjectGit = (directory: string) => taskGit().get(normalizePath(directory));
-  async function loadTaskProjectGit(directory: string) {
-    const key = normalizePath(directory);
-    if (!trackTasks || !key || !current()) return;
-    const existing = taskGitFlights.get(key);
-    if (existing) return existing;
-    const lane = operations.capture();
-    const flight = (async () => {
-      try {
-        const result = record(await lane.request(`/api/git/status?${query(directory)}&mode=light`));
-        if (!lane.current()) return;
-        const isGitRepository = result.isGitRepository !== false;
-        if (isGitRepository && result.current !== null && typeof result.current !== 'string') return;
-        const branch = isGitRepository ? text(result.current).trim() || null : null;
-        const previous = taskGit().get(key);
-        if (previous?.branch === branch && previous.isGitRepository === isGitRepository) return;
-        const next = new Map(taskGit());
-        next.delete(key);
-        next.set(key, { isGitRepository, branch });
-        if (next.size > 100) next.delete(next.keys().next().value!);
-        taskGit.set(next);
-      } catch {
-        // This optional label keeps its last confirmed value on a failed read.
-      }
-    })();
-    taskGitFlights.set(key, flight);
-    try { await flight; } finally { if (taskGitFlights.get(key) === flight) taskGitFlights.delete(key); }
-  }
-  async function loadOrder() {
-    const request = operations.capture().request;
-    const valid = scope(), value = orderSnapshot(await request('/api/session-folders/order'));
-    if (valid() && (!order() || value.revision >= order()!.revision)) order.set(value);
-  }
-  async function reorder(scopeKey: string, activeID: string, overID: string, visibleIDs?: readonly string[], projectID?: string) {
-    const request = operations.capture().request;
-    if (!current() || pending().includes(`order:${scopeKey}`) || activeID === overID) return;
-    const valid = scope(); error.set(''); pending.set([...pending(), `order:${scopeKey}`]);
-    try {
-      // Read the shared Host rank before writing so unloaded/hidden ranks are retained.
+  const projectOwnership = computed(() => baseOwnership().unresolvedOpenCodeProjectIds.some(id => canonicalRoots().has(id)) ? createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false, [], canonicalRoots()) : baseOwnership());
+  const worktreesByDir = computed(() => new Map([...projectTrees().values()].flat().map(w => [normalizePath(w.path), w])));
+  const checkoutFor = (dir: string) => indexedCheckouts().get(normalizePath(dir));
+  const branchLabel = (row: ProjectSession) => { const co = checkoutFor(row.directory); if (co) return formatSessionCheckoutWorktree(co); const linked = worktreesByDir().get(normalizePath(row.directory)); return sessionBranchLabel(row) ?? (linked ? formatWorktreeFooterLabel({ ...linked, label: linked.branch || linked.name }) : null); };
+  const taskProjectGit = (dir: string) => taskGit().get(normalizePath(dir));
+  const loadTaskProjectGit = (dir: string) => {
+    const key = normalizePath(dir); if (!trackTasks || !key || !current()) return Promise.resolve();
+    return dedupeFlight(taskGitFlights, key, () => runLane(async (req, valid) => {
+      const res = record(await req(`/api/git/status?${query(dir)}&mode=light`)); if (!valid()) return;
+      const isGitRepository = res.isGitRepository !== false; if (isGitRepository && res.current !== null && typeof res.current !== 'string') return;
+      const branch = isGitRepository ? text(res.current).trim() || null : null, prev = taskGit().get(key);
+      if (prev?.branch === branch && prev.isGitRepository === isGitRepository) return;
+      const next = new Map(taskGit()); next.delete(key); next.set(key, { isGitRepository, branch });
+      if (next.size > 100) next.delete(next.keys().next().value!);
+      taskGit.set(next);
+    }, () => {}));
+  };
+
+  async function loadOrder() { const lane = ops.capture(), val = orderSnapshot(await lane.request('/api/session-folders/order')); if (alive && lane.current() && (!order() || val.revision >= order()!.revision)) order.set(val); }
+  const reorder = (scopeKey: string, activeID: string, overID: string, visibleIDs?: readonly string[], projectID?: string) =>
+    activeID === overID ? Promise.resolve() : withPending(`order:${scopeKey}`, async (req, valid) => {
       await loadOrder(); if (!valid()) return;
-      const rows = projectID
-        ? orderedProjectSessions(projectOwnership().sessionsByProject.get(projectID) ?? [], scopeKey, order(), pins())
-        : scopeKey === '__pinned__' ? orderedProjectSessions(sessions().filter(row => pins().includes(row.id)), scopeKey, order(), pins()) : byDirectory().get(scopeKey) ?? [];
-      const visible = visibleIDs ? new Set(visibleIDs) : undefined;
-      const known = new Set(rows.map(row => row.id));
-      if (visibleIDs && visible && (visible.size !== visibleIDs.length || visibleIDs.some(id => !known.has(id)))) return;
-      const ids = rows.filter(row => !visible || visible.has(row.id)).map(row => row.id), from = ids.indexOf(activeID), to = ids.indexOf(overID);
-      if (from < 0 || to < 0) return;
+      const rows = projectID ? orderedProjectSessions(projectOwnership().sessionsByProject.get(projectID) ?? [], scopeKey, order(), pins()) : scopeKey === '__pinned__' ? orderedProjectSessions(sessions().filter(r => pins().includes(r.id)), scopeKey, order(), pins()) : byDirectory().get(scopeKey) ?? [];
+      const ids = visibleIDs ? [...visibleIDs] : rows.map(r => r.id), from = ids.indexOf(activeID), to = ids.indexOf(overID); if (from < 0 || to < 0) return;
       ids.splice(from, 1); ids.splice(to, 0, activeID);
-      const visibleOrder = new Set(ids);
-      const hidden = (order()?.sessionOrderByScope[scopeKey] ?? []).filter(id => !visibleOrder.has(id));
-      const activity = scopeKey === '__pinned__' ? {} : Object.fromEntries(rows.map(row => [row.id, row.activity ?? row.updated]));
-      const result = orderSnapshot(await request('/api/session-folders/order', 'POST', { scopeKey, order: [...ids, ...hidden], activity, onlyIfAbsent: false }));
-      if (valid() && (!order() || result.revision >= order()!.revision)) order.set(result);
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(key => key !== `order:${scopeKey}`)); }
-  }
-  function removeRows(ids: Set<string>) {
-    catalogRevision++;
-    const next = { ...buckets() };
-    for (const [path, bucket] of Object.entries(next)) next[path] = { ...bucket, sessions: bucket.sessions.filter(item => !ids.has(item.id)) };
-    buckets.set(next); pins.set(pins().filter(id => !ids.has(id)));
-    app.sessions.set(app.sessions().filter(item => !ids.has(item.id)));
-    searchResults.set(searchResults().filter(item => !ids.has(item.id)));
-  }
+      const hidden = [...(order()?.sessionOrderByScope[scopeKey] ?? []), ...rows.map(r => r.id)].filter((id, i, a) => !ids.includes(id) && a.indexOf(id) === i);
+      const res = orderSnapshot(await req('/api/session-folders/order', 'POST', { scopeKey, order: [...ids, ...hidden], activity: Object.fromEntries(rows.map(r => [r.id, r.activity ?? r.updated])), onlyIfAbsent: false }));
+      if (valid() && (!order() || res.revision >= order()!.revision)) order.set(res);
+    });
+
+  const patchBuckets = (fn: (rows: ProjectSession[]) => ProjectSession[]) => buckets.set(Object.fromEntries(Object.entries(buckets()).map(([p, b]) => [p, { ...b, sessions: fn(b.sessions) }])));
+  const upsertBucket = (row: ProjectSession) => { const old = buckets()[row.directory]; buckets.set({ ...buckets(), [row.directory]: { ...old, sessions: merge(old?.sessions ?? [], [row]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } }); };
+  const removeRows = (ids: Set<string>) => { catalogRev++; patchBuckets(rows => rows.filter(i => !ids.has(i.id))); pins.set(pins().filter(id => !ids.has(id))); app.sessions.set(app.sessions().filter(i => !ids.has(i.id))); searchResults.set(searchResults().filter(i => !ids.has(i.id))); };
   async function collectSessionTrees(seeds: ProjectSession[]) {
-    const request = operations.capture().request;
-    const valid = scope(), rows = [...seeds], positions = new Map(rows.map((row, index) => [row.id, index]));
-    // A bounded index cannot enumerate descendants. Walk official parent-filtered pages first.
-    for (let index = 0; index < rows.length; index++) {
-      const parent = rows[index]!; let cursor: string | null = null;
-      const cursors = new Set<string>();
-      do {
-        const result = record(await request(`/api/session?parentID=${encodeURIComponent(parent.id)}&limit=50&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
-        if (!valid()) return null;
-        if (!Array.isArray(result.data)) throw new Error('Invalid child session page');
-        for (const value of result.data) {
-          const child = sessionFrom(value, parent.directory);
-          if (child.parentID !== parent.id) throw new Error('Invalid child session parent');
-          const position = positions.get(child.id);
-          if (position === undefined) { positions.set(child.id, rows.length); rows.push(child); }
-          else {
-            if (rows[position]?.parentID !== child.parentID) throw new Error('Invalid cyclic session tree');
-            rows[position] = child;
-          }
-        }
-        cursor = text(record(result.cursor).next) || null;
-        if (cursor && cursors.has(cursor)) throw new Error('Child session cursor did not advance');
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
+    const lane = ops.capture(), valid = () => alive && lane.current(), rows = [...seeds], pos = new Map(rows.map((r, i) => [r.id, i]));
+    for (let i = 0; i < rows.length; i++) {
+      const parent = rows[i]!;
+      if (!await walkPages(lane.request, valid, `/api/session?parentID=${encodeURIComponent(parent.id)}&limit=50&order=desc`, value => {
+        const child = sessionFrom(value, parent.directory); if (child.parentID !== parent.id) throw new Error('Invalid child session parent');
+        const idx = pos.get(child.id);
+        if (idx === undefined) { pos.set(child.id, rows.length); rows.push(child); } else { if (rows[idx]?.parentID !== child.parentID) throw new Error('Invalid cyclic session tree'); rows[idx] = child; }
+      }, 'Invalid child session page', 'Child session cursor did not advance')) return null;
     }
     return rows;
   }
-  async function scheduleDelete(root: ProjectSession) {
-    if (!current() || pending().includes(root.id) || deletedIDs().has(root.id)) return;
-    const valid = scope(); error.set(''); pending.set([...pending(), root.id]);
-    try {
-      const rows = await collectSessionTrees([root]);
-      if (!rows || !valid()) return;
-      // Keep the actual records/ranks/pins intact until commit; a mask makes Undo lossless.
-      catalogRevision++;
-      deletes.schedule(rows);
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(id => id !== root.id)); }
-  }
-  function markViewed(id: string) { if (current()) projectsAttention.markSessionViewed(attentionKey(), id); }
-  function markUnread(id: string) { if (current()) projectsAttention.markSessionUnread(attentionKey(), id); }
+  const scheduleDelete = (root: ProjectSession) => deletedIDs().has(root.id) ? Promise.resolve() : withPending(root.id, async (_req, valid) => { const rows = await collectSessionTrees([root]); if (rows && valid()) { catalogRev++; deletes.schedule(rows); } });
   function undoDelete(id: string) {
     if (!current()) return false;
-    const rows = deletes.batches().find(batch => batch.id === id)?.rows;
-    if (!rows || !deletes.undo(id)) return false;
-    catalogRevision++;
-    const next = { ...buckets() };
-    for (const row of rows) {
-      const bucket = next[row.directory];
-      next[row.directory] = { ...bucket, sessions: merge([row], bucket?.sessions ?? []), cursor: bucket?.cursor ?? null, loaded: bucket?.loaded ?? false, hasMore: bucket?.hasMore ?? true };
-    }
+    const rows = deletes.batches().find(b => b.id === id)?.rows; if (!rows || !deletes.undo(id)) return false;
+    catalogRev++; const next = { ...buckets() };
+    for (const row of rows) { const old = next[row.directory]; next[row.directory] = { ...old, sessions: merge([row], old?.sessions ?? []), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true }; }
     buckets.set(next); return true;
   }
   async function archiveRows(rows: ProjectSession[], onArchived?: (row: ProjectSession) => void) {
-    const request = operations.capture().request;
-    const valid = scope(), archived: ProjectSession[] = [], failures: unknown[] = [];
-    catalogRevision++;
+    const lane = ops.capture(), valid = () => alive && lane.current(), archived: ProjectSession[] = [], failures: unknown[] = [];
+    catalogRev++;
     for (const row of [...rows].reverse()) {
       if (!valid()) return;
       if (row.archived) continue;
       try {
-        const result = record(await request(`/api/yuri/sessions/${encodeURIComponent(row.id)}/archive`, 'PUT', { archivedAt: Date.now(), directory: row.directory }));
-        if (record(result.session).id !== row.id) throw new Error('Invalid archive response');
-        const confirmed = sessionFrom(result.session, row.directory);
+        const confirmed = await setArchived(lane.request, row, Date.now());
         if (!confirmed.archived || normalizePath(confirmed.directory) !== normalizePath(row.directory)) throw new Error('Session archive was not confirmed');
         if (valid()) { archived.push(row); removeRows(new Set([row.id])); onArchived?.(row); }
-      } catch (failure) { failures.push(failure); }
+      } catch (f) { failures.push(f); }
     }
     if (!valid()) return;
     if (archived.length) {
-      const now = Date.now();
-      const prior = archiveUndoDeadline() > now ? undoRows() : [];
-      clearTimeout(archiveUndoTimer);
+      const now = Date.now(), prior = archiveUndoDeadline() > now ? undoRows() : [];
       batch(() => { undoRows.set(merge(prior, archived)); archiveUndoDeadline.set(now + ARCHIVE_UNDO_MS); });
-      archiveUndoTimer = setTimeout(dismissArchiveUndo, ARCHIVE_UNDO_MS);
+      archiveUndoTimer.schedule(dismissArchiveUndo, ARCHIVE_UNDO_MS);
     }
     if (failures.length) fail(failures[0]);
-    return failures.length === 0;
+    return !failures.length;
   }
-  async function archiveTree(root: ProjectSession) {
-    if (!current() || pending().includes(root.id)) return;
-    const valid = scope(); error.set(''); pending.set([...pending(), root.id]);
-    try {
-      const rows = await collectSessionTrees(archiveOperations.get(root.id) ?? [root]);
-      if (!rows || !valid()) return;
-      archiveOperations.set(root.id, rows);
-      const ok = await archiveRows(rows, archived => { const position = rows.findIndex(row => row.id === archived.id); rows[position] = { ...archived, archived: true }; });
-      if (!valid()) return;
-      archiveFailures.set(ok ? archiveFailures().filter(row => row.id !== root.id) : [...archiveFailures().filter(row => row.id !== root.id), root]);
-      if (ok) archiveOperations.delete(root.id);
-      return ok;
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(id => id !== root.id)); }
-  }
-  async function undoArchive() {
-    if (!current() || pending().includes('undo-archive') || Date.now() >= archiveUndoDeadline()) return;
-    const request = operations.capture().request;
-    const valid = scope(); error.set(''); pending.set([...pending(), 'undo-archive']);
-    const byID = new Map(undoRows().map(row => [row.id, row]));
-    const unresolved = new Set(byID.keys());
-    try {
-      // Parents first; each restored entity commits independently and failures remain retryable.
-      const depth = (row: ProjectSession) => { let count = 0, parent = row.parentID; const seen = new Set<string>(); while (parent && byID.has(parent) && !seen.has(parent)) { seen.add(parent); count++; parent = byID.get(parent)?.parentID; } return count; };
-      catalogRevision++;
-      for (const row of [...byID.values()].sort((a, b) => depth(a) - depth(b))) {
+  const archiveTree = (root: ProjectSession) => withPending(root.id, async (_req, valid) => {
+    const rows = await collectSessionTrees(archiveOps.get(root.id) ?? [root]); if (!rows || !valid()) return;
+    archiveOps.set(root.id, rows);
+    const ok = await archiveRows(rows, a => { rows[rows.findIndex(r => r.id === a.id)] = { ...a, archived: true }; }); if (!valid()) return;
+    archiveFailures.set(ok ? archiveFailures().filter(r => r.id !== root.id) : [...archiveFailures().filter(r => r.id !== root.id), root]);
+    if (ok) archiveOps.delete(root.id); return ok;
+  });
+  const undoArchive = () => Date.now() >= archiveUndoDeadline() ? Promise.resolve(undefined) : withPending('undo-archive', async (req, valid) => {
+    const byID = new Map(undoRows().map(r => [r.id, r])), unresolved = new Set(byID.keys());
+    const depth = (r: ProjectSession) => { let n = 0, p = r.parentID; const seen = new Set<string>(); while (p && byID.has(p) && !seen.has(p)) { seen.add(p); n++; p = byID.get(p)?.parentID; } return n; };
+    catalogRev++;
+    for (const row of [...byID.values()].sort((a, b) => depth(a) - depth(b))) {
+      if (!valid()) return; if (row.parentID && unresolved.has(row.parentID)) continue;
+      try {
+        const restored = await setArchived(req, row, 0); if (restored.id !== row.id || restored.archived) throw new Error('Invalid unarchive response');
         if (!valid()) return;
-        if (row.parentID && unresolved.has(row.parentID)) continue;
-        try {
-          const result = record(await request(`/api/yuri/sessions/${encodeURIComponent(row.id)}/archive`, 'PUT', { archivedAt: 0, directory: row.directory }));
-          const restored = sessionFrom(result.session, row.directory);
-          if (restored.id !== row.id || restored.archived) throw new Error('Invalid unarchive response');
-          if (!valid()) return;
-          catalogRevision++;
-          const old = buckets()[restored.directory];
-          buckets.set({ ...buckets(), [restored.directory]: { ...old, sessions: merge(old?.sessions ?? [], [restored]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
-          unresolved.delete(row.id);
-          undoRows.set(undoRows().filter(item => item.id !== row.id));
-           const journal = archiveJournal();
-           for (const [path, operation] of journal) journal.set(path, operation.map(item => item.id === restored.id ? restored : item));
-           for (const [root, operation] of archiveOperations) archiveOperations.set(root, operation.map(item => item.id === restored.id ? restored : item));
-           if (!restored.parentID) { archiveOperations.delete(restored.id); archiveFailures.set(archiveFailures().filter(root => root.id !== restored.id)); }
-        } catch { /* The failed entry remains available for an explicit retry. */ }
-      }
-      return valid() ? unresolved.size === 0 : undefined;
-    } finally { if (valid()) pending.set(pending().filter(id => id !== 'undo-archive')); }
-  }
+        catalogRev++; upsertBucket(restored); unresolved.delete(row.id); undoRows.set(undoRows().filter(i => i.id !== row.id));
+        for (const map of [archiveJournal(), archiveOps]) for (const [k, op] of map) map.set(k, op.map(i => i.id === restored.id ? restored : i));
+        if (!restored.parentID) { archiveOps.delete(restored.id); archiveFailures.set(archiveFailures().filter(r => r.id !== restored.id)); }
+      } catch {}
+    }
+    return valid() ? unresolved.size === 0 : undefined;
+  });
+
   async function snapshot() {
-    const request = operations.capture().request;
-    const valid = scope(), revision = catalogRevision, taskRevision = taskWriteRevision;
-    const value = record(await request('/api/yuri/session-index'));
+    const lane = ops.capture(), valid = () => alive && lane.current(), rev = catalogRev, taskRev = taskWriteRev;
+    const value = record(await lane.request('/api/yuri/session-index'));
     if (value.available !== true || !Array.isArray(value.directories)) throw new Error('Session index unavailable');
-    if (!valid() || revision !== catalogRevision || taskRevision !== taskWriteRevision) return false;
-    const sync = record(value.sync);
-    const syncPaths = (key: string) => new Set(Array.isArray(sync[key]) ? (sync[key] as unknown[]).filter((path): path is string => typeof path === 'string').map(normalizePath) : []);
-    const failed = syncPaths('failedDirectories'), pendingDirectories = syncPaths('pendingDirectories'), completed = syncPaths('completedDirectories');
-    const incomplete = value.partial === true || value.complete === false || sync.active === true
-      || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
-    let complete = !incomplete && !failed.size && !pendingDirectories.size;
-    const next = { ...buckets() };
-    const seen = new Set<string>();
-    const verifiedSettlements: string[] = [];
-    const previousSettlements = trackTasks ? taskSettlements() : undefined;
-    const reportedPins = Array.isArray(value.pinnedSessionIds)
-      ? value.pinnedSessionIds.filter((id): id is string => typeof id === 'string') : null;
-    for (const directory of list(value.directories)) {
-      const path = text(directory.directory), key = normalizePath(path);
-      if (!path || !Array.isArray(directory.sessions)) { complete = false; continue; }
+    if (!valid() || rev !== catalogRev || taskRev !== taskWriteRev) return false;
+    const sync = record(value.sync), syncPaths = (k: string) => new Set(Array.isArray(sync[k]) ? (sync[k] as unknown[]).filter((p): p is string => typeof p === 'string').map(normalizePath) : []);
+    const failed = syncPaths('failedDirectories'), pendingDirs = syncPaths('pendingDirectories'), completed = syncPaths('completedDirectories');
+    const incomplete = value.partial === true || value.complete === false || sync.active === true || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+    let complete = !incomplete && !failed.size && !pendingDirs.size;
+    const next = { ...buckets() }, seen = new Set<string>(), verified: string[] = [], prevSettle = trackTasks ? taskSettlements() : undefined;
+    const reportedPins = Array.isArray(value.pinnedSessionIds) ? value.pinnedSessionIds.filter((id): id is string => typeof id === 'string') : null;
+    for (const dir of list(value.directories)) {
+      const path = text(dir.directory), key = normalizePath(path); if (!path || !Array.isArray(dir.sessions)) { complete = false; continue; }
       seen.add(path);
-      const old = next[path];
-      const known = !failed.has(key) && !pendingDirectories.has(key) && (!incomplete || completed.has(key));
-      const head = directory.sessions.filter(visibleSession).map(row => sessionFrom(row, path));
-      if (failed.has(key) || (trackTasks && !known && old)) {
-        const sessions = old ? refreshRows(old.sessions, head) : undefined;
-        if (old && sessions && sessions !== old.sessions) next[path] = { ...old, sessions };
-        continue;
-      }
-      const indexed = trackTasks && known ? new Map(head.map(row => [row.id, row.settledAt])) : undefined;
-      const indexedRunStarts = indexed && new Map(head.flatMap(row => {
-        const startedAt = readRemoteTaskRunStartedAt(row);
-        return startedAt === null ? [] : [[row.id, startedAt] as const];
-      }));
-      if (indexed && previousSettlements?.size) {
-        for (const [id, settledAt] of indexed) {
-          const change = previousSettlements.get(id);
-          if (change && change.settled === Boolean(settledAt)) {
-            verifiedSettlements.push(id);
-          }
-        }
-      }
-      if (old?.loaded && head.length === 0 && directory.hasMore === true) {
-        if (indexed) next[path] = { ...old, indexed, indexedRunStarts };
-        continue;
-      }
-      const boundary = head.length ? Math.min(...head.map(row => row.updated)) : 0;
-      const tail = old?.loaded && directory.hasMore === true ? old.sessions.filter(row => row.updated <= boundary) : [];
-      next[path] = { sessions: old?.loaded ? merge(tail, head) : head,
-        ...(indexed ? { indexed, indexedRunStarts } : {}),
-        cursor: directory.hasMore === true ? old?.cursor ?? null : null, loaded: old?.loaded ?? false, hasMore: old?.loaded && directory.hasMore === true ? old.hasMore : directory.hasMore === true };
+      const old = next[path], known = !failed.has(key) && !pendingDirs.has(key) && (!incomplete || completed.has(key)), head = dir.sessions.filter(visibleSession).map(r => sessionFrom(r, path));
+      if (failed.has(key) || (trackTasks && !known && old)) { const ref = old ? refreshRows(old.sessions, head) : undefined; if (old && ref && ref !== old.sessions) next[path] = { ...old, sessions: ref }; continue; }
+      const indexed = trackTasks && known ? new Map(head.map(r => [r.id, r.settledAt])) : undefined;
+      const indexedRunStarts = indexed && new Map(head.flatMap(r => { const s = readRemoteTaskRunStartedAt(r); return s === null ? [] : [[r.id, s] as const]; }));
+      if (indexed && prevSettle?.size) for (const [id, sa] of indexed) if (prevSettle.get(id)?.settled === Boolean(sa)) verified.push(id);
+      if (old?.loaded && !head.length && dir.hasMore === true) { if (indexed) next[path] = { ...old, indexed, indexedRunStarts }; continue; }
+      const boundary = head.length ? Math.min(...head.map(r => r.updated)) : 0, tail = old?.loaded && dir.hasMore === true ? old.sessions.filter(r => r.updated <= boundary) : [];
+      next[path] = { sessions: old?.loaded ? merge(tail, head) : head, ...(indexed ? { indexed, indexedRunStarts } : {}), cursor: dir.hasMore === true ? old?.cursor ?? null : null, loaded: old?.loaded ?? false, hasMore: old?.loaded && dir.hasMore === true ? old.hasMore : dir.hasMore === true };
     }
-    if (trackTasks && complete) {
-      for (const [path, bucket] of Object.entries(next)) {
-        if (!seen.has(path) && bucket.indexed?.size) next[path] = { ...bucket, indexed: new Map(), indexedRunStarts: undefined };
-      }
-    }
+    if (trackTasks && complete) for (const [p, b] of Object.entries(next)) if (!seen.has(p) && b.indexed?.size) next[p] = { ...b, indexed: new Map(), indexedRunStarts: undefined };
     batch(() => {
-      indexedCheckouts.set(indexSessionCheckouts(list(value.directories).map(entry => ({
-        directory: text(entry.directory), checkout: entry.checkout,
-      })), indexedCheckouts()));
-      buckets.set(next);
+      indexedCheckouts.set(indexSessionCheckouts(list(value.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })), indexedCheckouts()));
+      buckets.set(next); indexReady.set(complete);
+      if (trackTasks && typeof value.supportsTaskSettle === 'boolean') taskSettleSupported.set(value.supportsTaskSettle);
+      if (reportedPins) pins.set(reportedPins);
+      if (verified.length) { const rem = new Map(taskSettlements()); verified.forEach(id => rem.delete(id)); taskSettlements.set(rem); }
     });
-    indexReady.set(complete);
-    if (trackTasks && typeof value.supportsTaskSettle === 'boolean') taskSettleSupported.set(value.supportsTaskSettle);
-    if (reportedPins) pins.set(reportedPins);
-    if (verifiedSettlements.length) {
-      const remaining = new Map(taskSettlements());
-      for (const id of verifiedSettlements) remaining.delete(id);
-      taskSettlements.set(remaining);
-    }
-    // Pins outside the bounded index are resolved explicitly; one miss never clears other rows.
-    await Promise.allSettled(pins().filter(id => !sessions().some(row => row.id === id)).map(async id => {
-      const hit = record(await request(`/api/yuri/session-index/session/${encodeURIComponent(id)}`));
-      const row = sessionFrom(hit.session);
-      if (!valid() || revision !== catalogRevision || taskRevision !== taskWriteRevision) return;
-      const old = buckets()[row.directory];
-      buckets.set({ ...buckets(), [row.directory]: { ...old, sessions: merge(old?.sessions ?? [], [row]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
-    }));
+    await Promise.allSettled(pins().filter(id => !sessions().some(r => r.id === id)).map(async id => { const row = sessionFrom(record(await lane.request(`/api/yuri/session-index/session/${encodeURIComponent(id)}`)).session); if (valid() && rev === catalogRev && taskRev === taskWriteRev) upsertBucket(row); }));
     return true;
   }
   async function changeTaskSettlement(row: ProjectSession, settled: boolean) {
-    const indexed = () => buckets()[row.directory]?.indexed;
-    const key = `task-settle:${row.id}`;
+    const indexed = () => buckets()[row.directory]?.indexed, key = `task-settle:${row.id}`;
     if (!current() || !taskSettleSupported() || row.archived || pending().some(id => id.startsWith('task-settle:')) || !indexed()?.has(row.id)) return;
-    const operation = operations.capture();
-    const previous = taskSettlements().get(row.id);
-    const desired = previous?.settled ?? settled;
+    const op = ops.capture(), prev = taskSettlements().get(row.id), desired = prev?.settled ?? settled;
     const matches = () => indexed()?.has(row.id) && Boolean(indexed()?.get(row.id)) === desired;
     const remember = (acknowledged: boolean) => taskSettlements.set(new Map(taskSettlements()).set(row.id, { settled: desired, acknowledged }));
     const clear = () => { const next = new Map(taskSettlements()); next.delete(row.id); taskSettlements.set(next); };
-    pending.set([...pending(), key]);
+    pendingSet.add(key);
     try {
-      if (previous) {
-        if (!await snapshot() || !operation.current()) return;
-        if (matches() || previous.acknowledged) { clear(); return; }
-        if (!taskSettleSupported() || !indexed()?.has(row.id)) return;
-      }
-      const blocking = readProjectsBlocking(attention().blockingByDirectory, row.directory, row.id);
-      if (desired && (running().includes(row.id) || sessionWork().running.has(row.id) || blocking.hasPendingQuestion || blocking.hasPendingPermission)) return;
-      remember(false);
-      await operation.request(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/settle`, desired ? 'POST' : 'DELETE');
-      if (!operation.current()) return;
-      taskWriteRevision++;
-      remember(true);
-      if (await snapshot() && operation.current() && matches()) clear();
-    } catch (failure) {
-      // Never move the card optimistically; retry first reconciles the Host's index.
-      if (operation.current() && record(failure).status === 501) { taskSettleSupported.set(false); clear(); }
-    } finally {
-      if (operation.current()) pending.set(pending().filter(id => id !== key));
-    }
+      if (prev) { if (!await snapshot() || !op.current()) return; if (matches() || prev.acknowledged) return clear(); if (!taskSettleSupported() || !indexed()?.has(row.id)) return; }
+      const blk = readProjectsBlocking(attention().blockingByDirectory, row.directory, row.id);
+      if (desired && (running().includes(row.id) || sessionWork().running.has(row.id) || blk.hasPendingQuestion || blk.hasPendingPermission)) return;
+      remember(false); await op.request(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/settle`, desired ? 'POST' : 'DELETE'); if (!op.current()) return;
+      taskWriteRev++; remember(true); if (await snapshot() && op.current() && matches()) clear();
+    } catch (f) { if (op.current() && record(f).status === 501) { taskSettleSupported.set(false); clear(); } }
+    finally { if (op.current()) pendingSet.delete(key); }
   }
   function refresh(force = true) {
     if (!current()) return Promise.resolve();
-    const lane = operations.capture();
+    const lane = ops.capture();
     return swr.load(async ticket => {
-      const valid = () => ticket() && alive && lane.current();
-      if (!valid()) return false;
-      loading.set(true); error.set('');
-      const activityAtStart = activityRevision;
+      const valid = () => ticket() && alive && lane.current(); if (!valid()) return false;
+      loading.set(true); error.set(''); const actStart = activityRev;
       try {
         const [index, ...others] = await Promise.allSettled([snapshot(), loadOrder(), (async () => {
           if (sessionWork().authoritative) return;
-          const value = unwrap(await lane.request('/api/session/active'));
-          if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(item => record(item).type !== 'running')) throw new Error('Invalid active snapshot');
-          if (valid() && activityAtStart === activityRevision) legacyRunning.set(Object.keys(value));
+          const v = unwrap(await lane.request('/api/session/active'));
+          if (!v || typeof v !== 'object' || Array.isArray(v) || Object.values(v).some(i => record(i).type !== 'running')) throw new Error('Invalid active snapshot');
+          if (valid() && actStart === activityRev) legacyRunning.set(Object.keys(v));
         })()] as const);
-        for (const result of [index, ...others]) if (valid() && result.status === 'rejected') fail(result.reason);
-        return valid() && index.status === 'fulfilled' && index.value && indexReady() && others.every(result => result.status === 'fulfilled');
+        for (const r of [index, ...others]) if (valid() && r.status === 'rejected') fail(r.reason);
+        return valid() && index.status === 'fulfilled' && index.value && indexReady() && others.every(r => r.status === 'fulfilled');
       } finally { if (valid()) loading.set(false); }
     }, force);
   }
-  async function loadDirectory(directory: string, reset = false) {
-    const request = operations.capture().request;
-    if (!current()) return;
-    const valid = scope(), revision = catalogRevision;
-    if (flights.has(directory)) return flights.get(directory);
-    const old = buckets()[directory];
-    if (!reset && old?.loaded && !old.hasMore) return;
-    pending.set([...pending(), directory]);
-    const flight = (async () => {
+  const loadDirectory = (directory: string, reset = false) => {
+    const lane = ops.capture(), old = buckets()[directory];
+    if (!current() || (!flights.has(directory) && !reset && old?.loaded && !old.hasMore)) return Promise.resolve();
+    return dedupeFlight(flights, directory, async () => {
+      const valid = () => alive && lane.current(), rev = catalogRev; pendingSet.add(directory);
       try {
-        const cursor = reset ? null : old?.cursor;
-        const page = projectsSessionPage(await request(`/api/session?${query(directory)}&parentID=null&limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`), directory);
-        if (!valid() || revision !== catalogRevision) return;
+        const cursor = reset ? null : old?.cursor, page = projectsSessionPage(await lane.request(`/api/session?${query(directory)}&parentID=null&limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`), directory);
+        if (!valid() || rev !== catalogRev) return;
         if (page.cursor && page.cursor === cursor) throw new Error('Session cursor did not advance');
-        const rows = page.sessions.filter(row => row.directory === directory && !row.archived);
+        const rows = page.sessions.filter(r => r.directory === directory && !r.archived);
         buckets.set({ ...buckets(), [directory]: { ...buckets()[directory], sessions: reset ? rows : merge(buckets()[directory]?.sessions ?? [], rows), loaded: true, cursor: page.cursor, hasMore: !!page.cursor } });
-      } catch (failure) { if (valid()) fail(failure); }
-      finally { if (valid()) { flights.delete(directory); pending.set(pending().filter(path => path !== directory)); } }
-    })();
-    flights.set(directory, flight); return flight;
-  }
+      } catch (f) { if (valid()) fail(f); } finally { if (valid()) pendingSet.delete(directory); }
+    });
+  };
   async function search(term: string, more = false) {
-    const lane = operations.capture(), request = lane.request;
-    const current = lane.current;
-    if (!current()) return;
-    const valid = scope(), catalogAtStart = catalogRevision;
-    const revision = ++searchRevision; const normalized = term.trim();
-    if (!more) { searchTerm = normalized; searchCursor = null; }
-    const cursor = more ? searchCursor : null;
-    searching.set(true);
+    const lane = ops.capture(); if (!lane.current()) return;
+    const valid = () => alive && lane.current(), catStart = catalogRev, rev = ++searchRev, norm = term.trim();
+    if (!more) { searchTerm = norm; searchCursor = null; }
+    const cursor = more ? searchCursor : null; searching.set(true);
     try {
-      const page = projectsSessionPage(await request(`/api/session?parentID=null&limit=30&order=desc${normalized ? `&search=${encodeURIComponent(normalized)}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
-      if (!valid() || catalogAtStart !== catalogRevision || revision !== searchRevision || normalized !== searchTerm) return;
-      searchResults.set(more ? merge(searchResults(), page.sessions) : page.sessions);
-      searchCursor = page.cursor; searchMore.set(!!page.cursor && cursor !== page.cursor);
-    } catch (failure) { if (revision === searchRevision) fail(failure); }
-    finally { if (current() && revision === searchRevision) searching.set(false); }
+      const page = projectsSessionPage(await lane.request(`/api/session?parentID=null&limit=30&order=desc${norm ? `&search=${encodeURIComponent(norm)}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
+      if (!valid() || catStart !== catalogRev || rev !== searchRev || norm !== searchTerm) return;
+      searchResults.set(more ? merge(searchResults(), page.sessions) : page.sessions); searchCursor = page.cursor; searchMore.set(!!page.cursor && cursor !== page.cursor);
+    } catch (f) { if (rev === searchRev) fail(f); } finally { if (lane.current() && rev === searchRev) searching.set(false); }
   }
-  function cancelSearch() { searchRevision++; searchCursor = null; searchTerm = ''; searching.set(false); }
-  async function loadWorktrees(project: Project) {
-    const request = operations.capture().request;
-    if (!current()) return;
-    const valid = scope(), revision = treeCatalogRevisions.get(project.path) ?? 0;
-    try {
-      const value = await request(`/api/git/worktrees?${query(project.path)}`);
-      if (!Array.isArray(value)) throw new Error('Invalid worktree catalog');
-      const rows = list(value).map(row => ({ path: text(row.path), name: text(row.name), branch: text(row.branch) })).filter(row => row.path);
-      if (valid() && revision === (treeCatalogRevisions.get(project.path) ?? 0)) worktrees.set({ ...worktrees(), [project.path]: rows });
-    } catch (failure) { if (valid()) fail(failure); }
-    if (valid()) { try { await loadTreeOrder(project); } catch (failure) { if (valid()) fail(failure); } }
-  }
-  function orderedWorktrees(project: Project) {
-    const ranks = new Map((treeOrders()[normalizePath(project.path)]?.orderedPaths ?? []).map((path, index) => [normalizePath(path), index]));
-    return (worktrees()[project.path] ?? []).filter(tree => normalizePath(tree.path) !== normalizePath(project.path)).slice().sort((a, b) => (ranks.get(normalizePath(a.path)) ?? Infinity) - (ranks.get(normalizePath(b.path)) ?? Infinity));
-  }
-  async function loadTreeOrder(project: Project) {
-    const request = operations.capture().request;
-    const valid = scope(), path = normalizePath(project.path);
-    const existing = treeOrderFlights.get(path); if (existing) return existing;
-    const flight = (async () => {
-      const next = treeOrderFrom(await request(`${treeOrderRoute}?projectDirectory=${encodeURIComponent(path)}`), path);
+  const loadTreeOrder = (project: Project) => {
+    const lane = ops.capture(), valid = () => alive && lane.current(), path = normalizePath(project.path);
+    return dedupeFlight(treeOrderFlights, path, async () => {
+      const next = treeOrderFrom(await lane.request(`${treeOrderRoute}?projectDirectory=${encodeURIComponent(path)}`), path);
       if (valid() && (!treeOrders()[path] || next.revision > treeOrders()[path]!.revision)) treeOrders.set({ ...treeOrders(), [path]: next });
       return next;
-    })();
-    treeOrderFlights.set(path, flight);
-    try { return await flight; } finally { if (treeOrderFlights.get(path) === flight) treeOrderFlights.delete(path); }
-  }
-  async function reorderWorktree(project: Project, active: string, over: string) {
-    const request = operations.capture().request;
-    const key = `tree-order:${project.path}`;
-    if (!current() || pending().includes(key) || active === over) return;
-    const valid = scope(); pending.set([...pending(), key]); error.set('');
+    });
+  };
+  const loadWorktrees = (project: Project) => runLane(async (req, valid) => {
+    const rev = treeCatalogRevs.get(project.path) ?? 0;
     try {
-      // Read authority first, then rebase a conflicting gesture over the latest revision.
+      const value = await req(`/api/git/worktrees?${query(project.path)}`); if (!Array.isArray(value)) throw new Error('Invalid worktree catalog');
+      const rows = list(value).map(r => ({ path: text(r.path), name: text(r.name), branch: text(r.branch) })).filter(r => r.path);
+      if (valid() && rev === (treeCatalogRevs.get(project.path) ?? 0)) worktrees.set({ ...worktrees(), [project.path]: rows });
+    } catch (f) { if (valid()) fail(f); }
+    if (valid()) { try { await loadTreeOrder(project); } catch (f) { if (valid()) fail(f); } }
+  });
+  const orderedWorktrees = (project: Project) => { const ranks = new Map((treeOrders()[normalizePath(project.path)]?.orderedPaths ?? []).map((p, i) => [normalizePath(p), i])); return (worktrees()[project.path] ?? []).filter(w => normalizePath(w.path) !== normalizePath(project.path)).slice().sort((a, b) => (ranks.get(normalizePath(a.path)) ?? Infinity) - (ranks.get(normalizePath(b.path)) ?? Infinity)); };
+  const reorderWorktree = (project: Project, activePath: string, overPath: string) =>
+    activePath === overPath ? Promise.resolve() : withPending(`tree-order:${project.path}`, async (req, valid) => {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const snapshot = await loadTreeOrder(project); if (!valid()) return;
-        const paths = orderedWorktrees(project).map(tree => tree.path), from = paths.indexOf(active), to = paths.indexOf(over);
-        if (from < 0 || to < 0) return;
-        paths.splice(from, 1); paths.splice(to, 0, active);
-        const orderedPaths = [...paths, ...snapshot.orderedPaths.filter(path => !paths.some(visible => normalizePath(visible) === normalizePath(path)))];
+        const snap = await loadTreeOrder(project); if (!valid()) return;
+        const paths = orderedWorktrees(project).map(w => w.path), from = paths.indexOf(activePath), to = paths.indexOf(overPath); if (from < 0 || to < 0) return;
+        paths.splice(from, 1); paths.splice(to, 0, activePath);
+        const orderedPaths = [...paths, ...snap.orderedPaths.filter(p => !paths.some(v => normalizePath(v) === normalizePath(p)))];
         try {
-          const result = record(await request(treeOrderRoute, 'PUT', { requestID: `nsh-tree-order-${Date.now()}-${Math.random().toString(36).slice(2)}`, projectDirectory: snapshot.projectDirectory, expectedRevision: snapshot.revision, orderedPaths }));
-          if (!Number.isSafeInteger(result.revision) || Number(result.revision) < 0) throw new Error('Invalid worktree order result');
-          if (valid()) { treeOrderFlights.delete(normalizePath(project.path)); await loadTreeOrder(project); }
-          return;
-        } catch (failure) { if (!valid()) return; if (record(failure).status !== 409 || attempt === 1) throw failure; }
+          const res = record(await req(treeOrderRoute, 'PUT', { requestID: `nsh-tree-order-${Date.now()}-${Math.random().toString(36).slice(2)}`, projectDirectory: snap.projectDirectory, expectedRevision: snap.revision, orderedPaths }));
+          if (!Number.isSafeInteger(res.revision) || Number(res.revision) < 0) throw new Error('Invalid worktree order result');
+          if (valid()) { treeOrderFlights.delete(normalizePath(project.path)); await loadTreeOrder(project); } return;
+        } catch (f) { if (!valid()) return; if (record(f).status !== 409 || attempt === 1) throw f; }
       }
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(item => item !== key)); }
-  }
-  async function loadWorktreeStatus(tree: Worktree) {
-    const request = operations.capture().request;
-    if (!current()) return;
-    const valid = scope();
-    try {
-      const result = record(await request(`/api/git/status?${query(tree.path)}`));
-      if (typeof result.isClean !== 'boolean') throw new Error('Invalid worktree status');
-      if (valid()) { dirty.set({ ...dirty(), [tree.path]: !result.isClean }); return true; }
-    } catch (failure) { if (valid()) fail(failure); }
-  }
+    });
+  const loadWorktreeStatus = (tree: Worktree) => runLane(async (req, valid) => { const res = record(await req(`/api/git/status?${query(tree.path)}`)); if (typeof res.isClean !== 'boolean') throw new Error('Invalid worktree status'); if (valid()) { dirty.set({ ...dirty(), [tree.path]: !res.isClean }); return true; } });
   async function deleteRemote(project: Project, tree: Worktree) {
-    const request = operations.capture().request;
-    const key = `remote:${tree.path}`;
-    if (!current() || pending().includes(key) || !tree.branch.trim()) return;
-    const valid = scope(); pending.set([...pending(), key]);
+    const lane = ops.capture(), key = `remote:${tree.path}`; if (!current() || pendingSet.peekHas(key) || !tree.branch.trim()) return;
+    const valid = () => alive && lane.current(); pendingSet.add(key);
     try {
-      const result = record(await request(`/api/git/remote-branches?${query(project.path)}`, 'DELETE', { branch: tree.branch.replace(/^refs\/heads\//, '').trim() }));
-      if (result.success !== true) throw new Error('Remote branch removal failed');
-      if (valid()) { remoteDeletes.set(remoteDeletes().filter(item => item.tree.path !== tree.path)); return true; }
-    } catch (failure) { if (valid()) { fail(failure); if (!remoteDeletes().some(item => item.tree.path === tree.path)) remoteDeletes.set([...remoteDeletes(), { project, tree }]); } }
-    finally { if (valid()) pending.set(pending().filter(item => item !== key)); }
+      if (record(await lane.request(`/api/git/remote-branches?${query(project.path)}`, 'DELETE', { branch: tree.branch.replace(/^refs\/heads\//, '').trim() })).success !== true) throw new Error('Remote branch removal failed');
+      if (valid()) { remoteDeletes.set(remoteDeletes().filter(i => i.tree.path !== tree.path)); return true; }
+    } catch (f) { if (valid()) { fail(f); if (!remoteDeletes().some(i => i.tree.path === tree.path)) remoteDeletes.set([...remoteDeletes(), { project, tree }]); } }
+    finally { if (valid()) pendingSet.delete(key); }
   }
-  async function mutate(row: ProjectSession, kind: 'pin' | 'archive' | 'stop' | 'delete' | 'rename', title?: string) {
-    const request = operations.capture().request;
-    if (kind === 'archive') return archiveTree(row);
-    if (kind === 'delete') return scheduleDelete(row);
-    if (!current() || pending().includes(row.id)) return;
-    const valid = scope();
-    error.set(''); pending.set([...pending(), row.id]);
-    try {
-      if (kind === 'pin') {
-        const pinned = pins().includes(row.id);
-        await request(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/pin`, pinned ? 'DELETE' : 'POST');
-        if (valid()) pins.set(pinned ? pins().filter(id => id !== row.id) : [...pins(), row.id]);
-      } else if (kind === 'stop') {
-        await request(`${sessionPath(row.id, 'interrupt')}?${query(row.directory)}`, 'POST', {});
-        if (valid()) await refresh();
-      } else if (kind === 'rename') {
-        if (!title?.trim()) return;
-        const metadata = record(await request(`/api/yuri/sessions/${encodeURIComponent(row.id)}/metadata`, 'PUT', { directory: row.directory, patch: { yuri: {
-          titleAuthority: { sessionID: row.id, title: title.trim(), revision: `nsh-title-${Date.now()}-${Math.random().toString(36).slice(2)}`, source: 'manual' },
-          titleRefresh: { activityUpdatedAt: row.activity ?? row.updated, isGenerating: null, requestedAt: null, lastError: null, failedAt: null },
-        } } }));
-        if (!valid()) return;
-        if (!metadata.metadata || typeof metadata.metadata !== 'object' || Array.isArray(metadata.metadata)) throw new Error('Invalid metadata response');
-        await request(`/api/session/${encodeURIComponent(row.id)}`, 'PATCH', { title: title.trim() });
-        if (!valid()) return;
-        const next = { ...buckets() };
-        for (const [path, bucket] of Object.entries(next)) next[path] = { ...bucket, sessions: bucket.sessions.map(item => item.id === row.id ? { ...item, title: title.trim() } : item) };
-        buckets.set(next);
-        app.sessions.set(app.sessions().map(item => item.id === row.id ? { ...item, title: title.trim() } : item));
-        searchResults.set(searchResults().map(item => item.id === row.id ? { ...item, title: title.trim() } : item));
-        return true;
+  const mutate = (row: ProjectSession, kind: 'pin' | 'archive' | 'stop' | 'delete' | 'rename', title?: string) =>
+    kind === 'archive' ? archiveTree(row) : kind === 'delete' ? scheduleDelete(row) : withPending(row.id, async (req, valid) => {
+      if (kind === 'pin') { const pinned = pins().includes(row.id); await req(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/pin`, pinned ? 'DELETE' : 'POST'); if (valid()) pins.set(pinned ? pins().filter(id => id !== row.id) : [...pins(), row.id]); }
+      else if (kind === 'stop') { await req(`${sessionPath(row.id, 'interrupt')}?${query(row.directory)}`, 'POST', {}); if (valid()) await refresh(); }
+      else if (kind === 'rename' && title?.trim()) {
+        const trimmed = title.trim();
+        await putMetadata(req, row, { titleAuthority: { sessionID: row.id, title: trimmed, revision: `nsh-title-${Date.now()}-${Math.random().toString(36).slice(2)}`, source: 'manual' }, titleRefresh: { activityUpdatedAt: row.activity ?? row.updated, isGenerating: null, requestedAt: null, lastError: null, failedAt: null } });
+        if (!valid()) return; await req(`/api/session/${encodeURIComponent(row.id)}`, 'PATCH', { title: trimmed }); if (!valid()) return;
+        const rename = <T extends { id: string; title: string }>(rows: T[]) => rows.map(i => i.id === row.id ? { ...i, title: trimmed } : i);
+        patchBuckets(rename); app.sessions.set(rename(app.sessions())); searchResults.set(rename(searchResults())); return true;
       }
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(id => id !== row.id)); }
-  }
-  async function loadBranches(project: Project) {
-    const request = operations.capture().request;
-    if (!current()) return;
-    const valid = scope();
-    try {
-      const value = record(await request(`/api/git/branches?${query(project.path)}`));
-      if (!Array.isArray(value.all)) throw new Error('Invalid branch catalog');
-      if (valid()) branches.set(value.all.filter((branch): branch is string => typeof branch === 'string'));
-    } catch (failure) { if (valid()) fail(failure); }
-  }
-  async function loadRepository(project: Project) {
-    const request = operations.capture().request;
-    if (!current()) return;
-    const valid = scope();
-    try {
-      const result = record(await request(`/api/git/check?${query(project.path)}`));
-      if (typeof result.isGitRepository !== 'boolean') throw new Error('Invalid repository status');
-      if (valid()) return result.isGitRepository;
-    } catch (failure) { if (valid()) fail(failure); }
-  }
-  async function smartTitle(row: ProjectSession) {
-    const request = operations.capture().request;
-    if (!current() || pending().includes(row.id)) return;
-    const valid = scope(); error.set(''); pending.set([...pending(), row.id]);
-    try {
-      const titleRefresh = { ...(row.title.trim() ? { lastAutoTitle: row.title.trim() } : {}), requestedAt: Date.now(), isGenerating: null, lastError: null, failedAt: null };
-      const result = record(await request(`/api/yuri/sessions/${encodeURIComponent(row.id)}/metadata`, 'PUT', { directory: row.directory, patch: { yuri: { titleRefresh } } }));
-      if (!result.metadata || typeof result.metadata !== 'object' || Array.isArray(result.metadata)) throw new Error('Invalid metadata response');
-      if (valid()) return true;
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(id => id !== row.id)); }
-  }
-  async function syncMessages(row: ProjectSession) {
-    const request = operations.capture().request;
-    if (!current() || running().includes(row.id) || pending().includes(row.id)) return;
-    const valid = scope(); error.set(''); pending.set([...pending(), row.id]);
-    try {
-      if (activeFrom(await request('/api/session/active'), row.id)) throw new Error(t('sessions.sidebar.session.status.active'));
-      if (!valid()) return;
-      invalidateSessionHistoryValidation({ kind: 'session', id: row.id, directory: row.directory, title: row.title });
-      messagesFrom(await request(`${sessionPath(row.id, 'message')}?${query(row.directory)}&limit=20&order=desc`), false);
-      if (valid()) notice.set(t('sessions.sidebar.session.menu.refreshTranscriptSuccess'));
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(id => id !== row.id)); }
-  }
-  async function updateProjectCatalog(kind: 'close' | 'reorder', projectID: string, overID?: string) {
-    const request = operations.capture().request;
-    if (!current() || pending().includes('project-catalog')) return;
-    const valid = scope(); error.set(''); pending.set([...pending(), 'project-catalog']);
-    try {
-      const settings = record(unwrap(await request('/api/config/settings')));
-      if (!Array.isArray(settings.projects)) throw new Error('Invalid project catalog');
-      if (!valid()) return;
-      let projects = list(settings.projects);
-      const from = projects.findIndex(project => project.id === projectID);
-      if (from < 0) return;
-      const label = text(projects[from]?.label) || text(projects[from]?.name) || nameOf(text(projects[from]?.path));
-      if (kind === 'close') projects = projects.filter(project => project.id !== projectID);
-      else { const to = projects.findIndex(project => project.id === overID); if (to < 0 || to === from) return; const [moved] = projects.splice(from, 1); projects.splice(to, 0, moved!); }
-      const activeProjectId = projects.some(project => project.id === settings.activeProjectId) ? settings.activeProjectId : projects[0]?.id;
-      const result = record(unwrap(await request('/api/config/settings', 'PUT', { projects, ...(activeProjectId ? { activeProjectId } : {}) })));
-      if (!Array.isArray(result.projects)) throw new Error('Invalid saved project catalog');
-      if (valid()) { app.projects.set(projectsFrom(result)); notice.set(kind === 'close' ? t('mobile.sessions.toast.projectRemoved', { label }) : ''); return true; }
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(key => key !== 'project-catalog')); }
-  }
-  async function syncProject(project: Project) {
-    const request = operations.capture().request;
-    if (!current()) return;
-    const valid = scope();
-    await loadWorktrees(project); if (!valid()) return;
-    const directories = [project.path, ...(worktrees()[project.path] ?? []).map(tree => tree.path)];
-    try { await request('/api/yuri/session-index/sync', 'POST', { directories: [...new Set(directories)] }); if (valid()) await refresh(); }
-    catch (failure) { if (valid()) fail(failure); }
-  }
+    });
+  const loadBranches = (p: Project) => runLane(async (req, valid) => { const v = record(await req(`/api/git/branches?${query(p.path)}`)); if (!Array.isArray(v.all)) throw new Error('Invalid branch catalog'); if (valid()) branches.set(v.all.filter((b): b is string => typeof b === 'string')); });
+  const loadRepository = (p: Project) => runLane(async (req, valid) => { const r = record(await req(`/api/git/check?${query(p.path)}`)); if (typeof r.isGitRepository !== 'boolean') throw new Error('Invalid repository status'); if (valid()) return r.isGitRepository; });
+  const smartTitle = (row: ProjectSession) => withPending(row.id, async (req, valid) => { await putMetadata(req, row, { titleRefresh: { ...(row.title.trim() ? { lastAutoTitle: row.title.trim() } : {}), requestedAt: Date.now(), isGenerating: null, lastError: null, failedAt: null } }); if (valid()) return true; });
+  const syncMessages = (row: ProjectSession) => running().includes(row.id) ? Promise.resolve() : withPending(row.id, async (req, valid) => {
+    if (activeFrom(await req('/api/session/active'), row.id)) throw new Error(t('sessions.sidebar.session.status.active')); if (!valid()) return;
+    invalidateSessionHistoryValidation({ kind: 'session', id: row.id, directory: row.directory, title: row.title });
+    messagesFrom(await req(`${sessionPath(row.id, 'message')}?${query(row.directory)}&limit=20&order=desc`), false);
+    if (valid()) notice.set(t('sessions.sidebar.session.menu.refreshTranscriptSuccess'));
+  });
+  const updateProjectCatalog = (kind: 'close' | 'reorder', projectID: string, overID?: string) => withPending('project-catalog', async (req, valid) => {
+    const settings = record(unwrap(await req('/api/config/settings'))); if (!Array.isArray(settings.projects)) throw new Error('Invalid project catalog'); if (!valid()) return;
+    let projects = list(settings.projects); const from = projects.findIndex(p => p.id === projectID); if (from < 0) return;
+    const label = text(projects[from]?.label) || text(projects[from]?.name) || nameOf(text(projects[from]?.path));
+    if (kind === 'close') projects = projects.filter(p => p.id !== projectID);
+    else { const to = projects.findIndex(p => p.id === overID); if (to < 0 || to === from) return; const [moved] = projects.splice(from, 1); projects.splice(to, 0, moved!); }
+    const activeProjectId = projects.some(p => p.id === settings.activeProjectId) ? settings.activeProjectId : projects[0]?.id;
+    const res = record(unwrap(await req('/api/config/settings', 'PUT', { projects, ...(activeProjectId ? { activeProjectId } : {}) }))); if (!Array.isArray(res.projects)) throw new Error('Invalid saved project catalog');
+    if (valid()) { app.projects.set(projectsFrom(res)); notice.set(kind === 'close' ? t('mobile.sessions.toast.projectRemoved', { label }) : ''); return true; }
+  });
+  const syncProject = (p: Project) => runLane(async (req, valid) => { await loadWorktrees(p); if (!valid()) return; await req('/api/yuri/session-index/sync', 'POST', { directories: [...new Set([p.path, ...(worktrees()[p.path] ?? []).map(w => w.path)])] }); if (valid()) await refresh(); });
   async function removeWorktree(project: Project, tree: Worktree, deleteLocalBranch: boolean, deleteRemoteBranch = false) {
-    const request = operations.capture().request;
-    if (!current() || normalizePath(tree.path) === normalizePath(project.path) || pending().includes(tree.path)) return;
-    const connectionID = app.connection()?.id;
-    if (!connectionID) { fail(new Error('Worktree deletion requires a selected connection')); return; }
-    const operationFlight = JSON.stringify([connectionID, normalizePath(tree.path)]);
-    if (worktreeRemovalFlights.has(operationFlight)) { fail(new Error('Worktree deletion is already pending')); return; }
-    worktreeRemovalFlights.add(operationFlight);
-    const valid = scope(); pending.set([...pending(), tree.path]); error.set('');
+    const lane = ops.capture(); if (!current() || normalizePath(tree.path) === normalizePath(project.path) || pendingSet.peekHas(tree.path)) return;
+    const connID = app.connection()?.id; if (!connID) { fail(new Error('Worktree deletion requires a selected connection')); return; }
+    const opFlight = JSON.stringify([connID, normalizePath(tree.path)]); if (worktreeRemovalFlights.has(opFlight)) { fail(new Error('Worktree deletion is already pending')); return; }
+    worktreeRemovalFlights.add(opFlight); const valid = () => alive && lane.current(); pendingSet.add(tree.path); error.set('');
     try {
-      // Enumerate every root page before archiving; a bounded sidebar is not a deletion inventory.
-      const roots: ProjectSession[] = []; let cursor: string | null = null; const seen = new Set<string>();
-      do {
-        const page = record(await request(`/api/session?${query(tree.path)}&parentID=null&limit=50&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
-        if (!valid()) return;
-        if (!Array.isArray(page.data)) throw new Error('Invalid worktree session catalog');
-        for (const value of page.data) { const row = sessionFrom(value, tree.path); if (normalizePath(row.directory) !== normalizePath(tree.path) || row.parentID) throw new Error('Invalid worktree session scope'); roots.push(row); }
-        cursor = text(record(page.cursor).next) || null;
-        if (cursor && seen.has(cursor)) throw new Error('Worktree session cursor did not advance');
-        if (cursor) seen.add(cursor);
-      } while (cursor);
-      const operationKey = normalizePath(tree.path);
-      const worktreeArchiveOperations = archiveJournal();
-      const seeds = new Map((worktreeArchiveOperations.get(operationKey) ?? []).map(row => [row.id, row]));
-      for (const root of roots) seeds.set(root.id, root);
-      const operation = await collectSessionTrees([...seeds.values()]);
-      if (!valid() || !operation) return;
-      if (operation.some(row => normalizePath(row.directory) !== normalizePath(tree.path))) throw new Error('Invalid worktree descendant scope');
-      // Retain the complete inventory until directory removal commits, including failed children of archived parents.
-      worktreeArchiveOperations.set(operationKey, operation);
-      const positions = new Map(operation.map((row, index) => [row.id, index]));
-      if (!await archiveRows(operation, row => { operation[positions.get(row.id)!] = { ...row, archived: true }; })) return;
+      const roots: ProjectSession[] = [];
+      if (!await walkPages(lane.request, valid, `/api/session?${query(tree.path)}&parentID=null&limit=50&order=desc`, value => { const row = sessionFrom(value, tree.path); if (normalizePath(row.directory) !== normalizePath(tree.path) || row.parentID) throw new Error('Invalid worktree session scope'); roots.push(row); }, 'Invalid worktree session catalog', 'Worktree session cursor did not advance')) return;
+      const opKey = normalizePath(tree.path), journal = archiveJournal(), seeds = new Map((journal.get(opKey) ?? []).map(r => [r.id, r]));
+      roots.forEach(r => seeds.set(r.id, r));
+      const operation = await collectSessionTrees([...seeds.values()]); if (!valid() || !operation) return;
+      if (operation.some(r => normalizePath(r.directory) !== normalizePath(tree.path))) throw new Error('Invalid worktree descendant scope');
+      journal.set(opKey, operation); const pos = new Map(operation.map((r, i) => [r.id, i]));
+      if (!await archiveRows(operation, r => { operation[pos.get(r.id)!] = { ...r, archived: true }; }) || !valid()) return;
+      if (record(await lane.request(`/api/git/worktrees?${query(project.path)}`, 'DELETE', { directory: tree.path, deleteLocalBranch: !!tree.branch.trim() && deleteLocalBranch })).success !== true) throw new Error('Worktree removal failed');
       if (!valid()) return;
-      const removed = record(await request(`/api/git/worktrees?${query(project.path)}`, 'DELETE', { directory: tree.path, deleteLocalBranch: !!tree.branch.trim() && deleteLocalBranch }));
-      if (removed.success !== true) throw new Error('Worktree removal failed');
-      if (!valid()) return;
-      worktreeArchiveOperations.delete(operationKey);
-      treeCatalogRevisions.set(project.path, (treeCatalogRevisions.get(project.path) ?? 0) + 1);
-      worktrees.set({ ...worktrees(), [project.path]: (worktrees()[project.path] ?? []).filter(row => row.path !== tree.path) });
+      journal.delete(opKey); treeCatalogRevs.set(project.path, (treeCatalogRevs.get(project.path) ?? 0) + 1);
+      worktrees.set({ ...worktrees(), [project.path]: (worktrees()[project.path] ?? []).filter(r => r.path !== tree.path) });
       if (deleteRemoteBranch && tree.branch.trim()) await deleteRemote(project, tree);
-      if (!valid()) return;
-      await loadWorktrees(project); return valid();
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { worktreeRemovalFlights.delete(operationFlight); if (valid()) pending.set(pending().filter(path => path !== tree.path)); }
+      if (valid()) { await loadWorktrees(project); return valid(); }
+    } catch (f) { if (valid()) fail(f); } finally { worktreeRemovalFlights.delete(opFlight); if (valid()) pendingSet.delete(tree.path); }
   }
-  async function createWorktree(project: Project, branch: string, folder: string, startRef: string, mode: 'new' | 'existing' = 'new') {
-    const request = operations.capture().request;
-    if (!current() || pending().includes('worktree')) return;
-    const valid = scope();
-    pending.set([...pending(), 'worktree']);
-    error.set('');
-    try {
-      const path = await requestWorktree({ request, current: valid }, project.path, { mode, branch, folder, startRef });
-      if (path && valid()) { treeCatalogRevisions.set(project.path, (treeCatalogRevisions.get(project.path) ?? 0) + 1); await loadWorktrees(project); if (valid()) return path; }
-    } catch (failure) { if (valid()) fail(failure); }
-    finally { if (valid()) pending.set(pending().filter(id => id !== 'worktree')); }
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined, treeOrderTimer: ReturnType<typeof setTimeout> | undefined;
-  const stop = host.on('runtime.event', payload => {
-    const event = runtimeEventFrom(payload); if (!event) return;
-    const global = event.key === 'global';
-    const indexChanged = global && ['reconnected', 'yuri:session-index-changed'].includes(event.type);
-    const orderChanged = global && event.type === 'yuri:session-order-changed';
-    const queueChanged = global && event.type === 'yuri:message-queue-changed';
-    const work = sessionWork().authoritative ? undefined : sessionWorkLifecycleEvent(event);
-    const busy = work && eventBusy(work);
+  const createWorktree = (project: Project, branch: string, folder: string, startRef: string, mode: 'new' | 'existing' = 'new') =>
+    withPending('worktree', async (req, valid) => { const path = await requestWorktree({ request: req, current: valid }, project.path, { mode, branch, folder, startRef }); if (path && valid()) { treeCatalogRevs.set(project.path, (treeCatalogRevs.get(project.path) ?? 0) + 1); await loadWorktrees(project); if (valid()) return path; } });
+
+  createRuntimeEvent({ key: 'any', active: () => alive }, events => events.forEach(event => {
+    const isGlobal = event.key === 'global', indexChanged = isGlobal && ['reconnected', 'yuri:session-index-changed'].includes(event.type), orderChanged = isGlobal && event.type === 'yuri:session-order-changed', queueChanged = isGlobal && event.type === 'yuri:message-queue-changed';
+    const work = sessionWork().authoritative ? undefined : sessionWorkLifecycleEvent(event), busy = work && eventBusy(work);
     if (busy === undefined && !indexChanged && !orderChanged && !queueChanged) return;
-    let eventScope;
-    try { eventScope = runtimeScopeFrom(record(payload).expectedHost); } catch { return; }
-    if (!sameRuntimeScope(eventScope, app.runtimeScope())) return;
     if (indexChanged || orderChanged) swr.invalidate();
     if (lifecycle() !== 'active') return;
-    if (work && busy !== undefined && operations.displayCurrent() && (global || current())) {
+    if (work && busy !== undefined && ops.displayCurrent() && (isGlobal || current())) {
       const id = eventSessionID(work);
-      if (id && acceptLegacyStatus(id, work)) {
-        activityRevision++;
-        const previous = legacyRunning();
-        if (busy !== previous.includes(id)) legacyRunning.set(busy ? [...previous, id] : previous.filter(item => item !== id));
-      }
+      if (id && acceptLegacyStatus(id, work)) { activityRev++; const prev = legacyRunning(); if (busy !== prev.includes(id)) legacyRunning.set(busy ? [...prev, id] : prev.filter(i => i !== id)); }
     }
     if (!current()) return;
-    if ((queueChanged || global && event.type === 'reconnected') && !treeOrderTimer) {
-      treeOrderTimer = setTimeout(() => {
-        treeOrderTimer = undefined;
-        if (!current() || lifecycle() !== 'active') return;
-        const valid = scope();
-        void (async () => { const paths = Object.keys(worktrees()); for (let i = 0; i < paths.length && valid(); i += 2) await Promise.all(paths.slice(i, i + 2).map(path => loadTreeOrder({ id: path, path, name: path }).catch(failure => { if (valid()) fail(failure); }))); })();
-      }, 120);
-    }
+    if ((queueChanged || (isGlobal && event.type === 'reconnected')) && !treeOrderTimer.active()) treeOrderTimer.schedule(() => { if (!current() || lifecycle() !== 'active') return; const valid = scope(); void (async () => { const paths = Object.keys(worktrees()); for (let i = 0; i < paths.length && valid(); i += 2) await Promise.all(paths.slice(i, i + 2).map(p => loadTreeOrder({ id: p, path: p, name: p }).catch(f => { if (valid()) fail(f); }))); })(); }, 120);
     if (queueChanged) return;
-    if (orderChanged) { const valid = scope(); void loadOrder().catch(failure => { if (valid()) fail(failure); }); return; }
-    if (!indexChanged || timer) return;
-    timer = setTimeout(() => { timer = undefined; if (current()) void refresh(false); }, record(event.body.sync).active ? 1000 : 120);
-  });
-  const dispose = () => { alive = false; dismissArchiveUndo(); swr.suspend(); searchRevision++; stop(); stopDeletes(); stopAttention?.(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
+    if (orderChanged) { const valid = scope(); void loadOrder().catch(f => { if (valid()) fail(f); }); return; }
+    if (indexChanged && !indexTimer.active()) indexTimer.schedule(() => { if (current()) void refresh(false); }, record(event.body.sync).active ? 1000 : 120);
+  }));
+  const dispose = () => { alive = false; dismissArchiveUndo(); swr.suspend(); searchRev++; stopDeletes(); stopAttention?.(); indexTimer.clear(); treeOrderTimer.clear(); };
   cleanup(dispose);
-  return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, markUnread, notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
+  return {
+    buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree,
+    loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention,
+    markViewed: (id: string) => { if (current()) projectsAttention.markSessionViewed(attentionKey(), id); }, markUnread: (id: string) => { if (current()) projectsAttention.markSessionUnread(attentionKey(), id); },
+    notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(r => !deletedIDs().has(r.id)),
+    searchMore, searching, current, captureWorktreeOperation: () => ops.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search,
+    cancelSearch: () => { searchRev++; searchCursor = null; searchTerm = ''; searching.set(false); }, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose,
+  };
 }
 type Controller = ReturnType<typeof createProjectsController>;
 
 function WorktreeRow(props: { project: Project; tree: Worktree; controller: Controller; geometry?: ProjectsOrderGeometry; scroll?: ProjectsScroll; onOrderGesture?: (phase: ProjectsOrderGesturePhase) => void; expanded?: boolean; onSelect: () => void; onNewSession: () => void; onRemoved?: () => void; home?: boolean }) {
   const offset = signal(0), deleting = signal(false), local = signal(false), remote = signal(false), checked = signal(false), dragOffset = signal(0), dragX = signal(0);
-  let headerRef: ViewRef | undefined;
-  let start = 0, suppress = false, checkRevision = 0;
-  effect(() => { app.connection(); untracked(() => { checkRevision++; checked.set(false); deleting.set(false); offset.set(0); }); });
-  const rows = () => props.controller.orderedWorktrees(props.project);
-  const pending = () => props.controller.pending().includes(props.tree.path);
+  let headerRef: ViewRef | undefined, start = 0, suppress = false, checkRev = 0;
+  effect(() => { app.connection(); untracked(() => { checkRev++; checked.set(false); deleting.set(false); offset.set(0); }); });
+  const rows = () => props.controller.orderedWorktrees(props.project), pending = () => props.controller.pending().includes(props.tree.path);
   const pan = PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) => !props.scroll?.dragging() && !pending() && Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy),
-    onPanResponderGrant: () => { start = offset(); suppress = true; },
-    onPanResponderMove: (_, g) => offset.set(Math.max(-112, Math.min(0, start + g.dx))),
-    onPanResponderRelease: () => offset.set(offset() < -39 ? -112 : 0),
-    onPanResponderTerminate: () => offset.set(start),
+    onPanResponderGrant: () => { start = offset(); suppress = true; }, onPanResponderMove: (_, g) => offset.set(Math.max(-112, Math.min(0, start + g.dx))),
+    onPanResponderRelease: () => offset.set(offset() < -39 ? -112 : 0), onPanResponderTerminate: () => offset.set(start),
   });
-  const gesture = props.geometry ? createProjectsOrderGesture({
-    id: props.tree.path, ids: () => rows().map(row => row.path), geometry: props.geometry,
-    current: () => props.controller.current() && !props.controller.pending().includes(`tree-order:${props.project.path}`), generation: epoch,
-    offset: value => dragOffset.set(value), horizontal: value => dragX.set(value), started: () => { suppress = true; offset.set(0); },
-    claim: () => props.scroll?.drag.claim() ?? null, audit: props.onOrderGesture,
-    commit: over => { void props.controller.reorderWorktree(props.project, props.tree.path, over); },
-  }) : undefined;
+  const gesture = props.geometry ? createProjectsOrderGesture({ id: props.tree.path, ids: () => rows().map(r => r.path), geometry: props.geometry, current: () => props.controller.current() && !props.controller.pending().includes(`tree-order:${props.project.path}`), generation: epoch, offset: v => dragOffset.set(v), horizontal: v => dragX.set(v), started: () => { suppress = true; offset.set(0); }, claim: () => props.scroll?.drag.claim() ?? null, audit: props.onOrderGesture, commit: over => { void props.controller.reorderWorktree(props.project, props.tree.path, over); } }) : undefined;
   const unregister = gesture ? props.scroll?.register(gesture.cancel) : undefined;
   effect(() => { props.controller.current(); props.controller.pending(); props.controller.worktrees(); props.controller.treeOrders(); epoch(); untracked(() => gesture?.reconcile()); });
   cleanup(() => { unregister?.(); gesture?.dispose(); if (props.geometry?.get(props.tree.path) === headerRef) props.geometry?.delete(props.tree.path); });
-  const check = async () => { const revision = ++checkRevision; checked.set(false); const result = await props.controller.loadWorktreeStatus(props.tree); if (props.controller.current() && revision === checkRevision) checked.set(result === true); };
+  const check = async () => { const rev = ++checkRev; checked.set(false); const ok = await props.controller.loadWorktreeStatus(props.tree); if (props.controller.current() && rev === checkRev) checked.set(ok === true); };
   const openDelete = () => { offset.set(0); local.set(false); remote.set(false); deleting.set(true); void check(); };
-  const menu = async () => {
-    const started = epoch();
-    const result = await AlertDialog.show({ title: props.tree.branch || props.tree.name, presentation: 'actionSheet', actions: [
-      { id: 'new', label: t('mobile.sessions.startNewChat') },
-      { id: 'delete', label: t('mobile.projectEdit.deleteWorktreeConfirmButton'), role: 'destructive' },
-      { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
-    ] });
-    if (!props.controller.current() || started !== epoch()) return;
-    if (result.action === 'new') props.onNewSession();
-    if (result.action === 'delete') openDelete();
-  };
+  const menu = async () => { const started = epoch(), { action } = await AlertDialog.show({ title: props.tree.branch || props.tree.name, presentation: 'actionSheet', actions: [{ id: 'new', label: t('mobile.sessions.startNewChat') }, { id: 'delete', label: t('mobile.projectEdit.deleteWorktreeConfirmButton'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] }); if (props.controller.current() && started === epoch()) { if (action === 'new') props.onNewSession(); else if (action === 'delete') openDelete(); } };
   return <View class="gap-1" style={{ transform: [{ translateX: dragX() }, { translateY: dragOffset() }], zIndex: dragOffset() || dragX() ? 1 : 0 }}>
     <View class="overflow-hidden rounded-xl">
-      <If when={offset() < 0}><View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: 112 }}>
-        <Button class="flex-1 bg-secondary items-center justify-center" onPress={() => { offset.set(0); props.onNewSession(); }} accessibilityLabel={t('mobile.sessions.newSessionAria')}><Icon name="add" size={18} /></Button>
-        <Button class="flex-1 bg-muted items-center justify-center" disabled={pending()} onPress={openDelete} accessibilityLabel={t('mobile.projectEdit.deleteWorktreeAria', { label: props.tree.branch || props.tree.name })}><Icon name="delete-bin" size={18} /></Button>
-      </View></If>
-      <View ref={node => { headerRef = node; props.geometry?.set(props.tree.path, node); }} {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : 'flex-row items-center bg-card'} style={{ transform: [{ translateX: offset() }], height: props.home ? homeGeometry().worktreeHeight : nativeDensity().forms.worktree.minHeight, ...(props.home && props.expanded ? { borderBottomWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark') } : {}) }}>
+      <If when={offset() < 0}><View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: 112 }}><Button class="flex-1 bg-secondary items-center justify-center" onPress={() => { offset.set(0); props.onNewSession(); }} accessibilityLabel={t('mobile.sessions.newSessionAria')}><Icon name="add" size={18} /></Button><Button class="flex-1 bg-muted items-center justify-center" disabled={pending()} onPress={openDelete} accessibilityLabel={t('mobile.projectEdit.deleteWorktreeAria', { label: props.tree.branch || props.tree.name })}><Icon name="delete-bin" size={18} /></Button></View></If>
+      <View ref={n => { headerRef = n; props.geometry?.set(props.tree.path, n); }} {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : 'flex-row items-center bg-card'} style={{ transform: [{ translateX: offset() }], height: props.home ? homeGeometry().worktreeHeight : nativeDensity().forms.worktree.minHeight, ...(props.home && props.expanded ? { borderBottomWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark') } : {}) }}>
         <If when={!!gesture}><View testID={`project-worktree-drag-${props.tree.path}`} {...gesture?.handlers} class="min-w-11 min-h-11 items-center justify-center" accessibilityLabel={t('mobile.projectEdit.dragWorktreeAria', { label: props.tree.branch || props.tree.name })}><Icon name="drag-move-2" size={15} /></View></If>
         <View class="flex-1" onLongPress={() => { suppress = true; void menu(); }}><Button testID={`project-worktree-${props.tree.path}`} class={props.home ? 'flex-1 flex-row items-center gap-1.5 px-2.5 py-1.5' : `flex-1 flex-row gap-2 ${quiet}`} style={props.home ? { minHeight: homeGeometry().worktreeHeight, paddingHorizontal: 10 * nativeDensity().scale, paddingVertical: 6 * nativeDensity().scale, gap: 6 * nativeDensity().scale } : { ...nativeDensity().forms.quiet, ...nativeDensity().forms.inline }} onPress={() => { if (suppress) { suppress = false; return; } if (offset()) { offset.set(0); return; } props.onSelect(); }}><Icon name="git-branch" size={props.home ? 14 : 15} /><Text class={props.home ? 'flex-1 font-semibold text-foreground' : 'flex-1 text-foreground'} style={{ numberOfLines: 1, ...(props.home ? geometry.title : { fontSize: 14 }) }}>{props.tree.branch || props.tree.name}</Text><If when={props.expanded !== undefined}><Text class="text-muted-foreground" style={{ fontSize: props.home ? 11 : 12 }}>{sessionCount(props.controller.byDirectory().get(props.tree.path)?.length ?? 0)}</Text><Icon name={props.expanded ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></If></Button></View>
         <Button class={props.home ? 'w-9 h-9 items-center justify-center' : quiet} style={props.home ? { width: homeGeometry().action, height: homeGeometry().action } : nativeDensity().forms.quiet} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void menu(); }}><Icon name="more-2" size={props.home ? 14 : 16} /></Button>
       </View>
     </View>
-    <Sheet open={deleting()} closeOnSwipe={!pending()} closeOnBackdropPress={!pending()} closeOnEscape={!pending()} onOpenChange={event => { if (!pending()) { deleting.set(event.open); if (!event.open) checkRevision++; } }} popupClass="bg-background rounded-t-3xl p-5 gap-3">
-      <Text class="text-xl font-semibold text-foreground">{t('mobile.projectEdit.deleteWorktreeTitle')}</Text>
+    <Sheet open={deleting()} onOpenChange={e => { if (!pending()) deleting.set(e.open); }} closeOnSwipe={!pending()} closeOnEscape={!pending()} closeOnBackdropPress={!pending()} popupClass="bg-background rounded-t-3xl p-5 gap-3">
+      <Text class="text-lg font-semibold text-foreground">{t('mobile.projectEdit.deleteWorktreeTitle')}</Text>
       <Text class="text-sm text-muted-foreground">{t('mobile.projectEdit.deleteWorktreeConfirm', { name: props.tree.branch || props.tree.name })}</Text>
-      <If when={props.controller.dirty()[props.tree.path]}><Text class="text-sm text-foreground">{t('mobile.projectEdit.deleteWorktreeDirty')}</Text></If>
-      <If when={props.controller.byDirectory().get(props.tree.path)?.length}><Text class="text-sm text-muted-foreground">{t('mobile.projectEdit.deleteWorktreeArchiveNote', { count: props.controller.byDirectory().get(props.tree.path)?.length ?? 0 })}</Text></If>
-      <If when={!!props.tree.branch.trim()}><View><Button class={quiet} disabled={pending()} onPress={() => local.set(!local())}><Text class="text-foreground">{t('mobile.projectEdit.deleteLocalBranch')}{local() ? ' ✓' : ''}</Text></Button><Button class={quiet} disabled={pending()} onPress={() => remote.set(!remote())}><Text class="text-foreground">{t('mobile.projectEdit.deleteRemoteBranch')}{remote() ? ' ✓' : ''}</Text></Button></View></If>
+      <If when={props.controller.dirty()[props.tree.path]}><Text class="text-sm text-destructive">{t('mobile.projectEdit.deleteWorktreeDirty')}</Text></If>
+      <If when={!!props.tree.branch.trim()}><View class="gap-2"><Button class={quiet} style={nativeDensity().forms.quiet} disabled={pending()} onPress={() => local.set(!local())}><Text class="text-foreground">{t('mobile.projectEdit.deleteLocalBranch')}{local() ? ' ✓' : ''}</Text></Button><Button class={quiet} style={nativeDensity().forms.quiet} disabled={pending()} onPress={() => remote.set(!remote())}><Text class="text-foreground">{t('mobile.projectEdit.deleteRemoteBranch')}{remote() ? ' ✓' : ''}</Text></Button></View></If>
       <If when={props.controller.error()}><Text class="text-sm text-destructive">{props.controller.error()}</Text></If>
-      <If when={!checked()}><Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => { void check(); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
-      <Button class={action} disabled={!checked() || pending()} onPress={() => { void (async () => { if (await props.controller.removeWorktree(props.project, props.tree, local(), remote())) { deleting.set(false); props.onRemoved?.(); } })(); }}><Text class="text-destructive">{t('mobile.projectEdit.deleteWorktreeConfirmButton')}</Text></Button>
-      <Button class={quiet} style={nativeDensity().forms.quiet} disabled={pending()} onPress={() => { checkRevision++; deleting.set(false); }}><Text class="text-muted-foreground">{t('gitView.common.cancel')}</Text></Button>
+      <If when={!checked()}><Button class={quiet} style={nativeDensity().forms.quiet} disabled={pending()} onPress={() => { void check(); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
+      <Button class={action} disabled={!checked() || pending()} onPress={() => { void props.controller.removeWorktree(props.project, props.tree, local(), remote()).then(ok => { if (ok) { deleting.set(false); props.onRemoved?.(); } }); }}><Text class="text-destructive">{t('mobile.projectEdit.deleteWorktreeConfirmButton')}</Text></Button>
+      <Button class={quiet} style={nativeDensity().forms.quiet} disabled={pending()} onPress={() => deleting.set(false)}><Text class="text-muted-foreground">{t('gitView.common.cancel')}</Text></Button>
     </Sheet>
   </View>;
 }
 
-function RemoteDeleteRetries(props: { controller: Controller }) {
-  return <View><Each of={props.controller.remoteDeletes()}>{item => <Button class={action} disabled={props.controller.pending().includes(`remote:${item().tree.path}`)} onPress={() => { void props.controller.deleteRemote(item().project, item().tree); }}><Text class="text-destructive">{t('mobile.projectEdit.deleteRemoteBranch')} · {item().tree.branch}</Text></Button>}</Each></View>;
-}
-
-function ProjectsMutationRecovery(props: { controller: Controller }) {
-  return <View class="gap-2"><Each of={props.controller.deleteBatches()}>{batch => <View class="gap-1 rounded-2xl bg-secondary px-3 py-2">
-    <Text class="text-sm text-foreground">{batch().phase === 'failed' ? t('sessions.sidebar.session.delete.error') : batch().rows.length === 1 ? t('sessions.sidebar.session.delete.success') : t('sessions.sidebar.bulkActions.deletedPlural', { count: batch().rows.length })}</Text>
-    <If when={batch().phase === 'failed'}><Text class="text-sm text-destructive">{batch().error}</Text></If>
-    <Button testID={`projects-delete-${batch().phase}-${batch().id}`} class={quiet} disabled={batch().phase === 'committing'} onPress={() => { if (batch().phase === 'undo') props.controller.undoDelete(batch().id); else if (batch().phase === 'failed') void props.controller.retryDelete(batch().id); }}><Text class="text-foreground">{t(batch().phase === 'undo' ? 'sessions.sidebar.undo' : batch().phase === 'failed' ? 'layout.browserProvider.retry' : 'sessions.sidebar.undo')}</Text></Button>
-  </View>}</Each><Each of={props.controller.archiveFailures()}>{row => <Button class={action} disabled={props.controller.pending().includes(row().id)} onPress={() => { void props.controller.mutate(row(), 'archive'); }}><Text class="text-foreground">{t('sessions.sidebar.bulkActions.archive')} · {row().title} · {t('layout.browserProvider.retry')}</Text></Button>}</Each></View>;
-}
+const RemoteDeleteRetries = (props: { controller: Controller }) => <View><Each of={props.controller.remoteDeletes()}>{i => <Button class={action} disabled={props.controller.pending().includes(`remote:${i().tree.path}`)} onPress={() => { void props.controller.deleteRemote(i().project, i().tree); }}><Text class="text-destructive">{t('mobile.projectEdit.deleteRemoteBranch')} · {i().tree.branch}</Text></Button>}</Each></View>;
+const ProjectsMutationRecovery = (props: { controller: Controller }) => <View class="gap-2">
+  <Each of={props.controller.deleteBatches()}>{b => <View class="gap-1 rounded-2xl bg-secondary px-3 py-2"><Text class="text-sm text-foreground">{b().phase === 'failed' ? t('sessions.sidebar.session.delete.error') : b().rows.length === 1 ? t('sessions.sidebar.session.delete.success') : t('sessions.sidebar.bulkActions.deletedPlural', { count: b().rows.length })}</Text><If when={b().phase === 'failed'}><Text class="text-sm text-destructive">{b().error}</Text></If><Button testID={`projects-delete-${b().phase}-${b().id}`} class={quiet} disabled={b().phase === 'committing'} onPress={() => { if (b().phase === 'undo') props.controller.undoDelete(b().id); else if (b().phase === 'failed') void props.controller.retryDelete(b().id); }}><Text class="text-foreground">{t(b().phase === 'failed' ? 'layout.browserProvider.retry' : 'sessions.sidebar.undo')}</Text></Button></View>}</Each>
+  <Each of={props.controller.archiveFailures()}>{r => <Button class={action} disabled={props.controller.pending().includes(r().id)} onPress={() => { void props.controller.mutate(r(), 'archive'); }}><Text class="text-foreground">{t('sessions.sidebar.bulkActions.archive')} · {r().title} · {t('layout.browserProvider.retry')}</Text></Button>}</Each>
+</View>;
 
 function ProjectsArchiveToast(props: { controller: Controller; active?: boolean; onOpenArchivedSessions?: () => void }) {
-  const controller = props.controller;
-  const feedback = signal<ToastMessage | null>(null);
+  const { controller } = props, feedback = signal<ToastMessage | null>(null);
   effect(() => { if (controller.archiveUndoDeadline()) feedback.set(null); });
   const message = computed(() => {
-    const deadline = controller.archiveUndoDeadline();
-    if (!deadline || !controller.undoRows().length || controller.pending().includes('undo-archive')) return null;
+    const deadline = controller.archiveUndoDeadline(); if (!deadline || !controller.undoRows().length || controller.pending().includes('undo-archive')) return null;
     return {
-      title: t('sessions.sidebar.session.archive.success'),
-      deadline,
-      duration: ARCHIVE_UNDO_MS,
-      undo: { label: t('sessions.sidebar.undo'), onPress: () => {
-        if (controller.archiveUndoDeadline() !== deadline) return;
-        void controller.undoArchive().then(restored => {
-          const latest = controller.archiveUndoDeadline();
-          if (restored === false && (!latest || latest === deadline)) feedback.set({ kind: 'error', title: t('sessions.sidebar.session.archive.undoFailed') });
-        });
-      } },
-      secondary: props.onOpenArchivedSessions ? { label: t('settings.yuri.archivedSessions.actions.view'), onPress: () => {
-        if (!controller.current() || controller.archiveUndoDeadline() !== deadline || Date.now() >= deadline) return;
-        controller.dismissArchiveUndo();
-        props.onOpenArchivedSessions?.();
-      } } : undefined,
+      title: t('sessions.sidebar.session.archive.success'), deadline, duration: ARCHIVE_UNDO_MS,
+      undo: { label: t('sessions.sidebar.undo'), onPress: () => { if (controller.archiveUndoDeadline() === deadline) void controller.undoArchive().then(ok => { const cur = controller.archiveUndoDeadline(); if (ok === false && (!cur || cur === deadline)) feedback.set({ kind: 'error', title: t('sessions.sidebar.session.archive.undoFailed') }); }); } },
+      secondary: props.onOpenArchivedSessions ? { label: t('settings.yuri.archivedSessions.actions.view'), onPress: () => { if (controller.current() && controller.archiveUndoDeadline() === deadline && Date.now() < deadline) { controller.dismissArchiveUndo(); props.onOpenArchivedSessions?.(); } } } : undefined,
     };
   });
-  const active = () => props.active !== false && controller.current();
-  return <NativeToast testID={feedback() ? 'projects-archive-undo-error' : 'projects-archive-toast'} active={active()} message={feedback() ?? message()} />;
+  return <NativeToast testID={feedback() ? 'projects-archive-undo-error' : 'projects-archive-toast'} active={props.active !== false && controller.current()} message={feedback() ?? message()} />;
 }
+
 export function createProjectsScroll() {
-  const dragging = signal(false);
-  const cancellations = new Set<() => void>();
-  const cancel = () => cancellations.forEach(stop => stop());
-  let closeRevealedSwipe: (() => void) | undefined;
-  function dismissSwipe() {
-    const close = closeRevealedSwipe;
-    closeRevealedSwipe = undefined;
-    close?.();
-  }
-  let node: ScrollRef | undefined, content: ViewRef | undefined, offset = 0, maximum = 0;
+  const dragging = signal(false), cancellations = new Set<() => void>(), cancel = () => cancellations.forEach(s => s());
+  let closeRevealed: (() => void) | undefined, node: ScrollRef | undefined, content: ViewRef | undefined, offset = 0, maximum = 0;
+  const dismissSwipe = () => { const c = closeRevealed; closeRevealed = undefined; c?.(); };
   const drag: ProjectsOrderScroll = {
-    viewport: async () => { const [measured, body] = await Promise.all([node?.measure(), content?.measure()]); if (!measured || !body) return null; maximum = Math.max(0, body.bounds.size.height - measured.bounds.size.height); return { top: measured.pagePosition.y, height: measured.bounds.size.height }; },
-    offset: () => offset, max: () => maximum,
-    scrollTo: y => node?.scrollTo({ y, animated: false }),
+    viewport: async () => { const [m, body] = await Promise.all([node?.measure(), content?.measure()]); if (!m || !body) return null; maximum = Math.max(0, body.bounds.size.height - m.bounds.size.height); return { top: m.pagePosition.y, height: m.bounds.size.height }; },
+    offset: () => offset, max: () => maximum, scrollTo: y => node?.scrollTo({ y, animated: false }),
     claim() { if (dragging()) return null; dragging.set(true); let released = false; return () => { if (!released) { released = true; dragging.set(false); } }; },
   };
-  return { drag, dragging, cancel, dismissSwipe, measure: () => node?.measure(),
-    revealSwipe(close: () => void) { if (closeRevealedSwipe !== close) { dismissSwipe(); closeRevealedSwipe = close; } },
-    releaseSwipe(close: () => void) { if (closeRevealedSwipe === close) closeRevealedSwipe = undefined; },
-    register(stop: () => void) { cancellations.add(stop); return () => { cancellations.delete(stop); }; },
-    ref: (ref: ScrollRef) => { node = ref; }, contentRef: (ref: ViewRef) => { content = ref; },
-    onTouchStartCapture: (event: GestureResponderEvent) => { if (event.touches.length > 1) cancel(); },
+  return {
+    drag, dragging, cancel, dismissSwipe, measure: () => node?.measure(),
+    revealSwipe: (c: () => void) => { if (closeRevealed !== c) { dismissSwipe(); closeRevealed = c; } },
+    releaseSwipe: (c: () => void) => { if (closeRevealed === c) closeRevealed = undefined; },
+    register: (stop: () => void) => { cancellations.add(stop); return () => { cancellations.delete(stop); }; },
+    ref: (r: ScrollRef) => { node = r; }, contentRef: (r: ViewRef) => { content = r; },
+    onTouchStartCapture: (e: GestureResponderEvent) => { if (e.touches.length > 1) cancel(); },
     onScrollDragStart() { dismissSwipe(); cancel(); }, onContentLayout: cancel,
-    onScroll: (event: ScrollEvent) => { offset = Math.max(0, event.offset.y); maximum = Math.max(0, event.contentSize.height - event.size.height); },
+    onScroll: (e: ScrollEvent) => { offset = Math.max(0, e.offset.y); maximum = Math.max(0, e.contentSize.height - e.size.height); },
   };
 }
 type ProjectsScroll = ReturnType<typeof createProjectsScroll>;
 type ShowRowOptions = (kind: 'session' | 'project', title: string, items: ProjectsRowMenuItem[], current: () => boolean) => Promise<{ action?: string }>;
 
 function ProjectsSessionGroup(props: { controller: Controller; scope: string; projectID?: string; rows: () => ProjectSession[]; scroll: ProjectsScroll; onOpen: ProjectsNavigation['onOpenChat']; subtitle?: (row: ProjectSession) => string; branch?: (row: ProjectSession) => string | null; home?: boolean; pagination?: boolean; showRowOptions?: ShowRowOptions }) {
-  const capturedScope = props.scope, capturedProjectID = props.projectID;
-  const geometry: ProjectsSessionGeometry = new Map();
+  const capScope = props.scope, capProjectID = props.projectID, geometry: ProjectsSessionGeometry = new Map();
   const overlay = signal<ProjectsSessionDragProjection | null>(null), draggedID = signal<string | null>(null), shifts = signal<ReadonlyMap<string, number>>(new Map());
-  const draggedTitle = computed(() => props.rows().find(row => row.id === draggedID())?.title ?? '');
-  const firstID = computed(() => props.rows()[0]?.id), lastID = computed(() => props.rows().at(-1)?.id);
-  const ids = () => props.rows().map(row => row.id);
-  const current = () => props.scope === capturedScope && props.projectID === capturedProjectID && props.controller.current() && !props.controller.pending().includes(`order:${capturedScope}`);
-  const drag = createProjectsSessionDrag({ ids, geometry, scroll: props.scroll.drag, generation: epoch, current,
-    changed(value) { overlay.set(value); if (draggedID() !== (value?.id ?? null)) draggedID.set(value?.id ?? null); if (shifts() !== value?.shifts) shifts.set(value?.shifts ?? new Map()); },
-    commit: (active, over, visibleIDs) => {
-      if (capturedProjectID) void props.controller.reorder(capturedScope, active, over, visibleIDs, capturedProjectID);
-      else void props.controller.reorder(capturedScope, active, over, visibleIDs);
-    },
-  });
+  const draggedTitle = computed(() => props.rows().find(r => r.id === draggedID())?.title ?? ''), firstID = computed(() => props.rows()[0]?.id), lastID = computed(() => props.rows().at(-1)?.id), ids = () => props.rows().map(r => r.id);
+  const current = () => props.scope === capScope && props.projectID === capProjectID && props.controller.current() && !props.controller.pending().includes(`order:${capScope}`);
+  const drag = createProjectsSessionDrag({ ids, geometry, scroll: props.scroll.drag, generation: epoch, current, changed(v) { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }, commit: (a, o, vis) => { if (capProjectID) void props.controller.reorder(capScope, a, o, vis, capProjectID); else void props.controller.reorder(capScope, a, o, vis); } });
   const unregister = props.scroll.register(drag.cancel);
-  effect(() => { const members = ids(), admitted = current(); epoch(); untracked(() => { const retained = new Set(members); for (const id of geometry.keys()) if (!retained.has(id)) geometry.delete(id); if (!admitted) drag.cancel(); else drag.reconcile(members); }); });
+  effect(() => { const members = ids(), admitted = current(); epoch(); untracked(() => { const keep = new Set(members); for (const id of geometry.keys()) if (!keep.has(id)) geometry.delete(id); if (!admitted) drag.cancel(); else drag.reconcile(members); }); });
   cleanup(() => { unregister(); drag.dispose(); geometry.clear(); });
   return <View>
     <View testID={`projects-session-group-${props.scope}`} class={props.home ? 'gap-0' : 'gap-1'} style={props.home ? undefined : nativeDensity().forms.rowGap}>
-    <Each of={props.rows()} key={row => row.id}>{row => <View ref={ref => geometry.set(row().id, ref)} style={{ opacity: draggedID() === row().id ? .3 : 1, transform: [{ translateY: shifts().get(row().id) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 }}>
-      <SessionRow row={row()} controller={props.controller} onOpen={props.onOpen} subtitle={props.subtitle?.(row())} branch={props.branch?.(row())} showRowOptions={props.showRowOptions}
-        drag={drag} dragScope={props.scope} dragActive={() => draggedID() === row().id} home={props.home} scroll={props.home ? props.scroll : undefined} first={row().id === firstID()} divider={props.pagination || row().id !== lastID()} />
-    </View>}</Each>
+      <Each of={props.rows()} key={r => r.id}>{row => <View ref={ref => geometry.set(row().id, ref)} style={{ opacity: draggedID() === row().id ? .3 : 1, transform: [{ translateY: shifts().get(row().id) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 }}><SessionRow row={row()} controller={props.controller} onOpen={props.onOpen} subtitle={props.subtitle?.(row())} branch={props.branch?.(row())} showRowOptions={props.showRowOptions} drag={drag} dragScope={props.scope} dragActive={() => draggedID() === row().id} home={props.home} scroll={props.home ? props.scroll : undefined} first={row().id === firstID()} divider={props.pagination || row().id !== lastID()} /></View>}</Each>
     </View>
-    <If when={overlay() !== null}><Overlay testID={`projects-session-drag-overlay-${props.scope}`} onCancel={drag.cancel} style={{ position: 'absolute', top: overlay()?.y ?? 0, left: overlay()?.x ?? 0, width: overlay()?.width ?? 0, height: overlay()?.height ?? 0, pointerEvents: 'none' }}>
-      <View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{draggedTitle()}</Text></View>
-    </Overlay></If>
+    <If when={overlay() !== null}><Overlay testID={`projects-session-drag-overlay-${props.scope}`} onCancel={drag.cancel} style={{ position: 'absolute', top: overlay()?.y ?? 0, left: overlay()?.x ?? 0, width: overlay()?.width ?? 0, height: overlay()?.height ?? 0, pointerEvents: 'none' }}><View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{draggedTitle()}</Text></View></Overlay></If>
   </View>;
 }
 
-const homePressStyle = () => ({ backgroundColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark', 'press') });
-const mutedIcon = () => String(token('muted-foreground'));
-
 function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen: (target: ChatTarget) => void; subtitle?: string; branch?: string | null; drag?: ReturnType<typeof createProjectsSessionDrag>; dragScope?: string; dragActive?: () => boolean; home?: boolean; scroll?: ProjectsScroll; first?: boolean; divider?: boolean; showRowOptions?: ShowRowOptions }) {
-  const offset = signal(0), renaming = signal<(() => boolean) | null>(null), title = signal(props.row.title); let start = 0, swiped = false;
-  let mounted = true;
-  const swiping = signal(false), pressed = signal(false);
-  const unread = () => (props.controller.attention().unseenBySession[props.row.id] ?? 0) > 0;
-  const indicator = computed(() => resolveMobileSessionIndicator({ ...readProjectsBlocking(props.controller.attention().blockingByDirectory, props.row.directory, props.row.id), running: props.controller.running().includes(props.row.id) || sessionWork().running.has(props.row.id), unread: unread() }));
-  const pinned = () => props.controller.pins().includes(props.row.id);
+  const offset = signal(0), swiping = signal(false), pressed = signal(false), width = signal(0), renaming = signal<(() => boolean) | null>(null), title = signal('');
+  let start = 0, swiped = false, mounted = true, hapticDelivered = false, startedWithArchive = false, swipeCurrent: (() => boolean) | undefined;
+  const actionWidth = () => props.home ? 64 : 56, pinned = () => props.controller.pins().includes(props.row.id);
+  const running = () => props.controller.running().includes(props.row.id) || sessionWork().running.has(props.row.id), unread = () => (props.controller.attention().unseenBySession[props.row.id] ?? 0) > 0;
+  const blocking = () => readProjectsBlocking(props.controller.attention().blockingByDirectory, props.row.directory, props.row.id);
+  const indicator = () => resolveMobileSessionIndicator({ ...blocking(), running: running(), unread: unread() });
+  const archiveAvailable = () => { const b = blocking(); return !running() && !b.hasPendingQuestion && !b.hasPendingPermission; };
+  const railWidth = () => !props.home || archiveAvailable() ? actionWidth() * 2 : actionWidth(), canFullSwipe = () => !!props.home && archiveAvailable() && width() >= railWidth() + 48;
+  const fullDistance = () => Math.min(width() - 16, Math.max(railWidth() + 56, width() * .68)), fullTravel = () => Math.max(fullDistance() + 16, width() - 16);
+  const fullProgress = () => !canFullSwipe() ? 0 : Math.max(0, Math.min(1, (-offset() - railWidth()) / Math.max(1, fullDistance() - railWidth())));
   const pinLabel = () => t(pinned() ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin');
-  const width = signal(0);
-  const archiveAvailable = () => {
-    const status = indicator();
-    return status !== 'running' && status !== 'permission' && status !== 'question';
-  };
-  const actionWidth = props.home ? geometry.sessionRailWidth / 2 : 56;
-  const railWidth = () => !props.home || archiveAvailable() ? actionWidth * 2 : actionWidth;
-  const canFullSwipe = computed(() => !!props.home && archiveAvailable() && !props.row.archived && !props.controller.pending().includes(props.row.id) && width() > 0);
-  const fullTravel = () => Math.max(railWidth() + 96, width());
-  const fullDistance = () => railWidth() + Math.max(64, (fullTravel() - railWidth()) * .55);
-  const fullProgress = computed(() => canFullSwipe() ? Math.max(0, Math.min(1, (-offset() - railWidth()) / (fullDistance() - railWidth()))) : 0);
-  let swipeCurrent: (() => boolean) | undefined, startedWithArchive = false, hapticDelivered = false;
-  const closeRail = () => {
-    swipeCurrent = undefined;
-    swiping.set(false);
-    pressed.set(false);
-    offset.set(0);
-    props.scroll?.releaseSwipe(closeRail);
-  };
-  const mutate = (kind: 'pin' | 'archive') => {
-    closeRail();
-    if (kind === 'pin' || !props.home || archiveAvailable()) void props.controller.mutate(props.row, kind);
-  };
-  cleanup(() => { mounted = false; swipeCurrent = undefined; props.scroll?.releaseSwipe(closeRail); });
-  effect(() => {
-    if (props.dragActive?.()) untracked(() => { closeRail(); start = 0; swiped = true; });
-  });
-  effect(() => {
-    if (!props.home) return;
-    const admitted = canFullSwipe(), limit = railWidth();
-    if (!admitted) untracked(() => {
-      startedWithArchive = false;
-      if (offset() < -limit) offset.set(-limit);
-    });
-  });
+  const closeRail = () => { offset.set(0); props.scroll?.releaseSwipe(closeRail); }, mutate = (kind: 'pin' | 'archive') => { closeRail(); void props.controller.mutate(props.row, kind); };
+  effect(() => { const valid = renaming(); if (valid && !valid()) untracked(() => renaming.set(null)); });
+  effect(() => { if (!props.controller.current() || props.dragActive?.()) untracked(closeRail); else if (props.home && !archiveAvailable() && offset() < -railWidth()) untracked(() => offset.set(-railWidth())); });
+  cleanup(() => { mounted = false; props.scroll?.releaseSwipe(closeRail); });
   const pan = PanResponder.create({
-    onMoveShouldSetPanResponder: (_, g) => props.controller.current() && !props.drag?.claimed(props.row.id) && g.numberActiveTouches === 1 && Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) && (g.dx < 0 || offset() < 0),
+    onMoveShouldSetPanResponder: (_, g) => !props.drag?.claimed(props.row.id) && !props.controller.pending().includes(props.row.id) && Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) && (offset() < 0 || g.dx < 0),
     onPanResponderGrant: () => {
-      props.drag?.cancel();
-      start = offset();
-      swiped = true;
-      startedWithArchive = canFullSwipe();
-      hapticDelivered = false;
-      pressed.set(false);
-      swiping.set(true);
-      props.scroll?.revealSwipe(closeRail);
-      swipeCurrent = undefined;
-      if (props.home && props.controller.current()) swipeCurrent = props.controller.captureWorktreeOperation().current;
+      props.drag?.cancel(); start = offset(); swiped = true; hapticDelivered = false; startedWithArchive = archiveAvailable(); swiping.set(true); pressed.set(false);
+      if (props.home) { const { id, directory } = props.row, op = props.controller.captureWorktreeOperation(); swipeCurrent = () => mounted && op.current() && props.row.id === id && props.row.directory === directory; props.scroll?.revealSwipe(closeRail); }
     },
     onPanResponderMove: (_, g) => {
-      if (props.home && (!swipeCurrent?.() || g.numberActiveTouches !== 1)) {
-        closeRail();
-        return;
-      }
-      const limit = startedWithArchive && canFullSwipe() ? fullTravel() : railWidth();
-      const next = Math.max(-limit, Math.min(0, start + g.dx));
-      if (startedWithArchive && canFullSwipe() && !hapticDelivered && -next >= fullDistance()) {
-        hapticDelivered = true;
-        Haptics.impact('medium');
-      }
+      if (props.drag?.claimed(props.row.id) || (props.home && !swipeCurrent?.())) return closeRail();
+      const lim = startedWithArchive && canFullSwipe() ? fullTravel() : railWidth(), next = Math.max(-lim, Math.min(0, start + g.dx));
+      if (startedWithArchive && canFullSwipe() && !hapticDelivered && -next >= fullDistance()) { hapticDelivered = true; Haptics.impact('medium'); }
       offset.set(next);
     },
     onPanResponderRelease: () => {
-      const admitted = !props.home || swipeCurrent?.();
-      swipeCurrent = undefined;
-      swiping.set(false);
-      pressed.set(false);
-      if (!admitted || props.drag?.claimed(props.row.id)) { closeRail(); return; }
-      if (startedWithArchive && canFullSwipe() && -offset() >= fullDistance()) { mutate('archive'); return; }
-      const closing = start < 0 && offset() - start > 10;
-      if (!closing && offset() < -railWidth() * .35) offset.set(-railWidth());
-      else closeRail();
+      const admitted = !props.home || swipeCurrent?.(); swipeCurrent = undefined; swiping.set(false); pressed.set(false);
+      if (!admitted || props.drag?.claimed(props.row.id)) return closeRail();
+      if (startedWithArchive && canFullSwipe() && -offset() >= fullDistance()) return mutate('archive');
+      if (!(start < 0 && offset() - start > 10) && offset() < -railWidth() * .35) offset.set(-railWidth()); else closeRail();
     },
-    onPanResponderTerminate: () => {
-      const admitted = !props.home || swipeCurrent?.();
-      swipeCurrent = undefined;
-      swiping.set(false);
-      pressed.set(false);
-      if (admitted && start < 0) offset.set(Math.max(-railWidth(), start));
-      else closeRail();
-    },
+    onPanResponderTerminate: () => { const admitted = !props.home || swipeCurrent?.(); swipeCurrent = undefined; swiping.set(false); pressed.set(false); if (admitted && start < 0) offset.set(Math.max(-railWidth(), start)); else closeRail(); },
   });
   async function menu() {
     if (!props.controller.current()) return;
-    props.drag?.cancel();
-    closeRail();
-    const { id, directory } = props.row;
-    const operation = props.controller.captureWorktreeOperation();
-    const current = () => mounted && operation.current() && props.row.id === id && props.row.directory === directory;
-    const executing = () => props.controller.running().includes(id);
-    const running = () => executing() || sessionWork().running.has(id);
-    const pending = () => props.controller.pending().includes(id);
-    const rename = () => { title.set(props.row.title); renaming.set(current); };
-    const stop = () => { if (executing()) void props.controller.mutate(props.row, 'stop'); };
-    const sync = () => { if (!running()) void props.controller.syncMessages(props.row); };
-    const remove = async () => {
-      const confirmed = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: props.row.title }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }] });
-      if (confirmed.action === 'delete' && current()) void props.controller.mutate(props.row, 'delete');
-    };
+    props.drag?.cancel(); closeRail();
+    const { id, directory } = props.row, op = props.controller.captureWorktreeOperation(), current = () => mounted && op.current() && props.row.id === id && props.row.directory === directory;
+    const executing = () => props.controller.running().includes(id), isRunning = () => executing() || sessionWork().running.has(id), isPending = () => props.controller.pending().includes(id);
+    const rename = () => { title.set(props.row.title); renaming.set(current); }, stop = () => { if (executing()) void props.controller.mutate(props.row, 'stop'); }, sync = () => { if (!isRunning()) void props.controller.syncMessages(props.row); };
+    const remove = async () => { const res = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: props.row.title }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }] }); if (res.action === 'delete' && current()) void props.controller.mutate(props.row, 'delete'); };
     if (props.showRowOptions) {
       const rowTitle = props.row.title.trim() || t('mobile.sessions.untitled');
-      const items: ProjectsRowMenuItem[] = buildSessionMenuItems({
-        pinned: pinned(), shared: false, unread: unread(),
-        onTogglePin: () => mutate('pin'),
-        onToggleRead: !props.row.parentID && !running() ? () => {
-          if (!running()) (unread() ? props.controller.markViewed : props.controller.markUnread)(id);
-        } : undefined,
-        onRename: rename,
-        onRefreshTranscript: sync, refreshTranscriptDisabled: pending() || executing(),
-        onArchive: archiveAvailable() ? () => mutate('archive') : undefined,
-        onDelete: () => { void remove(); },
-      }).map(item => ({ ...item, disabled: item.disabled || (item.id !== 'toggleRead' && pending()) }));
-      if (executing()) items.splice(items.findIndex(item => item.id === 'refreshTranscript'), 0, {
-        id: 'stop', icon: 'stop-circle', labelKey: 'mobile.sessions.stopSessionAria', label: t('mobile.sessions.stopSessionAria', { title: rowTitle }),
-        disabled: pending(), onClick: stop,
-      });
-      const result = await props.showRowOptions('session', rowTitle, items, current);
-      if (!current()) return;
-      items.find(item => item.id === result.action && !item.disabled && (item.id === 'toggleRead' || !pending()))?.onClick();
+      const items: ProjectsRowMenuItem[] = buildSessionMenuItems({ pinned: pinned(), shared: false, unread: unread(), onTogglePin: () => mutate('pin'), onToggleRead: !props.row.parentID && !isRunning() ? () => { if (!isRunning()) (unread() ? props.controller.markViewed : props.controller.markUnread)(id); } : undefined, onRename: rename, onRefreshTranscript: sync, refreshTranscriptDisabled: isPending() || executing(), onArchive: archiveAvailable() ? () => mutate('archive') : undefined, onDelete: () => { void remove(); } }).map(i => ({ ...i, disabled: i.disabled || (i.id !== 'toggleRead' && isPending()) }));
+      if (executing()) items.splice(items.findIndex(i => i.id === 'refreshTranscript'), 0, { id: 'stop', icon: 'stop-circle', labelKey: 'mobile.sessions.stopSessionAria', label: t('mobile.sessions.stopSessionAria', { title: rowTitle }), disabled: isPending(), onClick: stop });
+      const res = await props.showRowOptions('session', rowTitle, items, current);
+      if (current()) items.find(i => i.id === res.action && !i.disabled && (i.id === 'toggleRead' || !isPending()))?.onClick();
       return;
     }
-    const result = await AlertDialog.show({ title: props.row.title, presentation: 'actionSheet', actions: [
-      { id: 'rename', label: t('sessions.sidebar.session.menu.rename') }, { id: 'pin', label: pinLabel() },
-      ...(props.controller.running().includes(props.row.id) ? [{ id: 'stop', label: t('mobile.sessions.stopSessionAria', { title: props.row.title }) }] : []),
-      ...(!props.controller.running().includes(props.row.id) ? [{ id: 'sync', label: t('sessions.sidebar.session.menu.refreshTranscript') }] : []),
-      ...(!props.home || archiveAvailable() ? [{ id: 'archive', label: t('sessions.sidebar.bulkActions.archive'), role: 'destructive' as const }] : []),
-      { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' },
-      { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
-    ] });
+    const { action } = await AlertDialog.show({ title: props.row.title, presentation: 'actionSheet', actions: [{ id: 'rename', label: t('sessions.sidebar.session.menu.rename') }, { id: 'pin', label: pinLabel() }, ...(executing() ? [{ id: 'stop', label: t('mobile.sessions.stopSessionAria', { title: props.row.title }) }] : [{ id: 'sync', label: t('sessions.sidebar.session.menu.refreshTranscript') }]), ...(!props.home || archiveAvailable() ? [{ id: 'archive', label: t('sessions.sidebar.bulkActions.archive'), role: 'destructive' as const }] : []), { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] });
     if (!current()) return;
-    if (result.action === 'pin' || result.action === 'archive') mutate(result.action);
-    if (result.action === 'rename') rename();
-    if (result.action === 'stop') stop();
-    if (result.action === 'sync') sync();
-    if (result.action === 'delete') await remove();
+    if (action === 'pin' || action === 'archive') mutate(action); else if (action === 'rename') rename(); else if (action === 'stop') stop(); else if (action === 'sync') sync(); else if (action === 'delete') await remove();
   }
-  const rowCorners = () => {
-    const corner = geometry.groupRadius - 1;
-    return {
-      borderTopLeftRadius: props.first ? corner : 0, borderTopRightRadius: props.first ? corner : 0,
-      borderBottomLeftRadius: props.divider ? 0 : corner, borderBottomRightRadius: props.divider ? 0 : corner,
-    };
-  };
-  return <View class={props.home ? 'overflow-hidden' : 'overflow-hidden rounded-xl'} style={props.home ? rowCorners() : undefined}
-    onLayout={props.home ? event => { const next = event.bounds.size.width; if (next !== width()) width.set(next); } : undefined}>
+  const rowCorners = () => { const c = geometry.groupRadius - 1; return { borderTopLeftRadius: props.first ? c : 0, borderTopRightRadius: props.first ? c : 0, borderBottomLeftRadius: props.divider ? 0 : c, borderBottomRightRadius: props.divider ? 0 : c }; };
+  return <View class={props.home ? 'overflow-hidden' : 'overflow-hidden rounded-xl'} style={props.home ? rowCorners() : undefined} onLayout={props.home ? e => { const n = e.bounds.size.width; if (n !== width()) width.set(n); } : undefined}>
     <If when={offset() < 0}><View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: Math.max(railWidth(), -offset()), transform: [{ translateX: Math.max(0, railWidth() + offset()) }] }}>
-      <Button class="bg-accent items-center justify-center" style={{ width: actionWidth, gap: 3, opacity: 1 - fullProgress() }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => mutate('pin')}><Icon name={pinned() ? 'unpin' : 'pushpin'} size={18} /><Text class="font-medium text-foreground" style={{ fontSize: 10, lineHeight: 12 }}>{pinLabel()}</Text></Button>
-      <If when={!props.home || archiveAvailable()}>
-         <Button class="absolute right-0 top-0 bottom-0 bg-destructive items-center justify-center"
-           style={{ width: actionWidth + (Math.max(railWidth(), -offset()) - actionWidth) * fullProgress(), gap: 3, backgroundColor: props.home ? projectArchiveRailColors.background : undefined }}
-          disabled={props.controller.pending().includes(props.row.id)} onPress={() => { if (!props.home || archiveAvailable()) mutate('archive'); }}>
-           <Icon name="archive" size={18} color={props.home ? projectArchiveRailColors.foreground : undefined} /><Text class="font-medium text-white" style={{ fontSize: 10, lineHeight: 12 }}>{t('sessions.sidebar.bulkActions.archive')}</Text>
-        </Button>
-      </If>
+      <Button class="bg-accent items-center justify-center" style={{ width: actionWidth(), gap: 3, opacity: 1 - fullProgress() }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => mutate('pin')}><Icon name={pinned() ? 'unpin' : 'pushpin'} size={18} /><Text class="font-medium text-foreground" style={{ fontSize: 10, lineHeight: 12 }}>{pinLabel()}</Text></Button>
+      <If when={!props.home || archiveAvailable()}><Button class="absolute right-0 top-0 bottom-0 bg-destructive items-center justify-center" style={{ width: actionWidth() + (Math.max(railWidth(), -offset()) - actionWidth()) * fullProgress(), gap: 3, backgroundColor: props.home ? projectArchiveRailColors.background : undefined }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => { if (!props.home || archiveAvailable()) mutate('archive'); }}><Icon name="archive" size={18} color={props.home ? projectArchiveRailColors.foreground : undefined} /><Text class="font-medium text-white" style={{ fontSize: 10, lineHeight: 12 }}>{t('sessions.sidebar.bulkActions.archive')}</Text></Button></If>
     </View></If>
-     <View {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionTimingFunction: 'ease-out', transitionDuration: props.home && !swiping() && !reduceMotion() ? 150 : 0, minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight, ...(props.home && pressed() && !swiping() && !props.dragActive?.() ? homePressStyle() : {}) }}>
-      <View testID={`project-session-touch-${props.dragScope ?? 'plain'}-${props.row.id}`} class="flex-1"
-        onTouchStartCapture={event => props.drag?.start(props.row.id, event)} onTouchMoveCapture={event => props.drag?.move(props.row.id, event)} onTouchEndCapture={event => props.drag?.finish(props.row.id, event)} onTouchCancelCapture={() => props.drag?.cancel()}
-        onMoveShouldSetResponderCapture={() => props.drag?.claimed(props.row.id) ?? false} onResponderGrant={() => props.drag?.claimed(props.row.id) ?? false}
-        onResponderMove={event => props.drag?.move(props.row.id, event)} onResponderRelease={event => props.drag?.finish(props.row.id, event)} onResponderTerminate={() => props.drag?.cancel()} onResponderTerminationRequest={() => !props.drag?.claimed(props.row.id)}>
-      <Button testID={`project-session-${props.row.id}`} class={props.home ? 'flex-1 flex-row items-center bg-transparent' : 'flex-1 flex-row items-center gap-2 px-3 py-3 min-h-12'} style={props.home ? { minHeight: homeGeometry().rowHeight, ...homeGeometry().sessionMain } : nativeDensity().forms.session}
-        onPressDown={() => { if (!props.drag?.claimed(props.row.id)) { swiped = false; pressed.set(true); } }} onPressUp={() => pressed.set(false)} onPress={() => {
-        pressed.set(false);
-        if (props.drag?.consumeClick(props.row.id)) { swiped = false; return; }
-         if (swiped) { swiped = false; return; } if (offset()) { closeRail(); return; } props.scroll?.dismissSwipe(); props.controller.markViewed(props.row.id); props.onOpen({ kind: 'session', ...props.row });
-      }}>
-        <ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} />
-        <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
-          <View class="flex-row items-center" style={{ gap: 6 * nativeDensity().scale }}>
-            <Text class={props.home ? `text-foreground ${unread() ? 'font-semibold' : 'font-medium'}` : `text-sm font-medium ${props.controller.attention().currentSessionID === props.row.id ? 'text-primary' : 'text-foreground'}`}
-              style={{ numberOfLines: 1, flexShrink: 1, ...(props.home ? geometry.sessionTitle : {}) }}>{props.row.title.trim() || t('mobile.sessions.untitled')}</Text>
-            <If when={props.row.changes}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{props.row.changes}</Text></If>
+    <View {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionTimingFunction: 'ease-out', transitionDuration: props.home && !swiping() && !reduceMotion() ? 150 : 0, minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight, ...(props.home && pressed() && !swiping() && !props.dragActive?.() ? homePressStyle() : {}) }}>
+      <View testID={`project-session-touch-${props.dragScope ?? 'plain'}-${props.row.id}`} class="flex-1" onTouchStartCapture={e => props.drag?.start(props.row.id, e)} onTouchMoveCapture={e => props.drag?.move(props.row.id, e)} onTouchEndCapture={e => props.drag?.finish(props.row.id, e)} onTouchCancelCapture={() => props.drag?.cancel()} onMoveShouldSetResponderCapture={() => props.drag?.claimed(props.row.id) ?? false} onResponderGrant={() => props.drag?.claimed(props.row.id) ?? false} onResponderMove={e => props.drag?.move(props.row.id, e)} onResponderRelease={e => props.drag?.finish(props.row.id, e)} onResponderTerminate={() => props.drag?.cancel()} onResponderTerminationRequest={() => !props.drag?.claimed(props.row.id)}>
+        <Button testID={`project-session-${props.row.id}`} class={props.home ? 'flex-1 flex-row items-center bg-transparent' : 'flex-1 flex-row items-center gap-2 px-3 py-3 min-h-12'} style={props.home ? { minHeight: homeGeometry().rowHeight, ...homeGeometry().sessionMain } : nativeDensity().forms.session} onPressDown={() => { if (!props.drag?.claimed(props.row.id)) { swiped = false; pressed.set(true); } }} onPressUp={() => pressed.set(false)} onPress={() => { pressed.set(false); if (props.drag?.consumeClick(props.row.id) || swiped) { swiped = false; return; } if (offset()) return closeRail(); props.scroll?.dismissSwipe(); props.controller.markViewed(props.row.id); props.onOpen({ kind: 'session', ...props.row }); }}>
+          <ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} />
+          <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
+            <View class="flex-row items-center" style={{ gap: 6 * nativeDensity().scale }}><Text class={props.home ? `text-foreground ${unread() ? 'font-semibold' : 'font-medium'}` : `text-sm font-medium ${props.controller.attention().currentSessionID === props.row.id ? 'text-primary' : 'text-foreground'}`} style={{ numberOfLines: 1, flexShrink: 1, ...(props.home ? geometry.sessionTitle : {}) }}>{props.row.title.trim() || t('mobile.sessions.untitled')}</Text><If when={props.row.changes}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{props.row.changes}</Text></If></View>
+            <If when={props.subtitle} else={props.branch ? <View testID={`project-session-branch-${props.row.id}`} class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={mutedIcon()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...geometry.branch, numberOfLines: 1 }}>{props.branch}</Text></View> : null}><Text class="text-muted-foreground" style={{ numberOfLines: 1, ...(props.home ? geometry.sessionMeta : { fontSize: 12 }) }}>{props.subtitle}</Text></If>
           </View>
-          <If when={props.subtitle} else={
-            props.branch ? <View testID={`project-session-branch-${props.row.id}`} class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}>
-              <Icon name="git-branch" size={10 * nativeDensity().scale} color={mutedIcon()} />
-              <Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...geometry.branch, numberOfLines: 1 }}>{props.branch}</Text>
-            </View> : null
-          }><Text class="text-muted-foreground" style={{ numberOfLines: 1, ...(props.home ? geometry.sessionMeta : { fontSize: 12 }) }}>{props.subtitle}</Text></If>
-        </View>
-        <If when={props.row.updated > 0}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{relative(props.row.updated)}</Text></If>
-      </Button>
+          <If when={props.row.updated > 0}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{relative(props.row.updated)}</Text></If>
+        </Button>
       </View>
-      <Button testID={`project-session-menu-${props.row.id}`} class={props.home ? 'shrink-0 rounded-full items-center justify-center' : 'min-h-11 min-w-9 items-center justify-center'} style={props.home ? { width: 36, height: 36, marginRight: 4 * nativeDensity().scale } : undefined}
-        accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void menu(); }}><Icon name="more-2" size={props.home ? 14 : 16} color={props.home ? mutedIcon() : undefined} /></Button>
+      <Button testID={`project-session-menu-${props.row.id}`} class={props.home ? 'shrink-0 rounded-full items-center justify-center' : 'min-h-11 min-w-9 items-center justify-center'} style={props.home ? { width: 36, height: 36, marginRight: 4 * nativeDensity().scale } : undefined} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void menu(); }}><Icon name="more-2" size={props.home ? 14 : 16} color={props.home ? mutedIcon() : undefined} /></Button>
     </View>
     {props.home && props.divider ? <View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark', 'row') }} /> : null}
-    <Sheet open={renaming()?.() === true} closeOnSwipe={!props.controller.pending().includes(props.row.id)} closeOnEscape={!props.controller.pending().includes(props.row.id)} closeOnBackdropPress={!props.controller.pending().includes(props.row.id)} onOpenChange={event => { if (!event.open && !props.controller.pending().includes(props.row.id)) renaming.set(null); }} popupClass="bg-background rounded-t-3xl p-5 gap-3">
+    <Sheet open={renaming()?.() === true} closeOnSwipe={!props.controller.pending().includes(props.row.id)} closeOnEscape={!props.controller.pending().includes(props.row.id)} closeOnBackdropPress={!props.controller.pending().includes(props.row.id)} onOpenChange={e => { if (!e.open && !props.controller.pending().includes(props.row.id)) renaming.set(null); }} popupClass="bg-background rounded-t-3xl p-5 gap-3">
       <Text class="text-lg font-semibold text-foreground">{t('sessions.sidebar.session.menu.rename')}</Text>
-      <Input class={field} style={nativeDensity().settings.field} value={title()} onChange={event => title.set(event.value)} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} />
+      <Input class={field} style={nativeDensity().settings.field} value={title()} onChange={e => title.set(e.value)} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} />
       <If when={props.controller.error()}><Text class="text-sm text-destructive">{props.controller.error()}</Text></If>
       <Button class={action} disabled={!title().trim() || props.controller.pending().includes(props.row.id)} onPress={() => { void (async () => { if (renaming()?.() && await props.controller.mutate(props.row, 'rename', title())) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
       <Button class={quiet} style={nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.row.id)} onPress={() => { void (async () => { if (renaming()?.() && await props.controller.smartTitle(props.row)) renaming.set(null); })(); }}><Icon name="pencil-ai" size={18} /><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
@@ -1373,135 +750,53 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
   </View>;
 }
 
-const paginationStyle = (divider: boolean) => ({
-  ...homeGeometry().pagination,
-  ...(divider ? { borderTopWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark') } : {}),
-});
-
 function DirectoryRows(props: { directory: string; controller: Controller; scroll: ProjectsScroll; onOpenChat: ProjectsNavigation['onOpenChat']; home?: boolean; embedded?: boolean }) {
-  const count = () => props.controller.visibleCount(props.directory);
-  const rows = () => props.controller.byDirectory().get(props.directory) ?? [];
-  const visible = () => {
-    const running = new Set([...props.controller.running(), ...sessionWork().running]), currentID = props.controller.attention().currentSessionID;
-    return rows().filter((row, index) => index < count() || running.has(row.id) || currentID === row.id);
-  };
+  const count = () => props.controller.visibleCount(props.directory), rows = () => props.controller.byDirectory().get(props.directory) ?? [];
+  const visible = () => { const live = new Set([...props.controller.running(), ...sessionWork().running]), cur = props.controller.attention().currentSessionID; return rows().filter((r, i) => i < count() || live.has(r.id) || cur === r.id); };
   return <View class={props.home ? 'gap-0' : 'gap-1'} style={props.home ? !props.embedded ? homeGroupStyle() : undefined : nativeDensity().forms.rowGap}>
     <Each of={[props.directory]}>{scope => <ProjectsSessionGroup controller={props.controller} scope={scope()} rows={visible} scroll={props.scroll} onOpen={props.onOpenChat} home={props.home} />}</Each>
     <If when={count() > 3 && rows().length > 3}><Button testID={`projects-fewer-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0) : nativeDensity().forms.quiet} onPress={() => props.controller.showFewer(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{t('sessions.sidebar.group.showFewer')}</Text><If when={!!props.home}><Icon name="arrow-up-s" size={16} /></If></Button></If>
-    <If when={rows().length > count() || props.controller.buckets()[props.directory]?.hasMore || !props.controller.buckets()[props.directory]}>
-      <Button testID={`projects-more-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0 && !(count() > 3 && rows().length > 3)) : nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.directory)} onPress={() => props.controller.showMore(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{t('sessions.sidebar.group.showMore')}</Text><If when={!!props.home}><Icon name="arrow-right-s" size={16} /></If></Button>
-    </If>
+    <If when={rows().length > count() || props.controller.buckets()[props.directory]?.hasMore || !props.controller.buckets()[props.directory]}><Button testID={`projects-more-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0 && !(count() > 3 && rows().length > 3)) : nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.directory)} onPress={() => props.controller.showMore(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{t('sessions.sidebar.group.showMore')}</Text><If when={!!props.home}><Icon name="arrow-right-s" size={16} /></If></Button></If>
   </View>;
 }
 
-function sessionBranchLabel(row: ProjectSession): string | null {
-  const metadata = readSessionWorktreeMetadata(row);
-  if (!metadata || normalizePath(row.directory) !== normalizePath(metadata.path)) return null;
-  return formatWorktreeFooterLabel({
-    ...metadata,
-    branch: metadata.branch ?? '',
-    name: metadata.name ?? '',
-    label: metadata.branch ?? metadata.name ?? metadata.path,
-  });
-}
+const sessionBranchLabel = (row: ProjectSession): string | null => { const m = readSessionWorktreeMetadata(row); return !m || normalizePath(row.directory) !== normalizePath(m.path) ? null : formatWorktreeFooterLabel({ ...m, branch: m.branch ?? '', name: m.name ?? '', label: m.branch ?? m.name ?? m.path }); };
 
 function ProjectHomeRows(props: { project: Project; controller: Controller; scroll: ProjectsScroll; onOpen: ProjectsNavigation['onOpenChat']; showRowOptions: ShowRowOptions }) {
-  const { controller } = props;
-  const pageKey = () => `project:${props.project.id}`;
-  const limit = () => controller.visibleCount(pageKey());
-  const scope = () => normalizePath(props.project.path) || props.project.id;
+  const { controller } = props, pageKey = () => `project:${props.project.id}`, limit = () => controller.visibleCount(pageKey()), scope = () => normalizePath(props.project.path) || props.project.id;
   const rows = computed(() => orderedProjectSessions(controller.projectOwnership().sessionsByProject.get(props.project.id) ?? [], scope(), controller.order(), controller.pins()));
-  const visible = computed(() => {
-    const running = new Set([...controller.running(), ...sessionWork().running]), currentID = controller.attention().currentSessionID;
-    return rows().filter((row, index) => index < limit() || running.has(row.id) || currentID === row.id);
-  });
-  const branch = (row: ProjectSession) => normalizePath(row.directory) !== scope() ? controller.branchLabel(row) : null;
-  const pageable = computed(() => {
-    const directories = new Map(getWorkspacePaths(props.project).map(directory => [directory, directory]));
-    for (const row of rows()) directories.set(normalizePath(row.directory), row.directory);
-    const buckets = controller.buckets();
-    return [...directories.values()].filter(directory => !buckets[directory] || buckets[directory].hasMore);
-  });
-  const pending = () => pageable().some(directory => controller.pending().includes(directory));
-  const showFewer = () => limit() > 3 && rows().length > 3;
-  const showMore = () => visible().length < rows().length || pageable().length > 0;
-  function more() {
-    if (!controller.current() || pending()) return;
-    const next = limit() + 7;
-    controller.setVisibleCount(pageKey(), next);
-    if (rows().length < next) for (const directory of pageable().slice(0, 2)) void controller.loadDirectory(directory);
-  }
-  return <If when={rows().length > 0 || pageable().length > 0} else={
-    <Text class="px-3 py-3 text-muted-foreground" style={geometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text>
-  }>
-    <View style={homeGroupStyle()}>
-      <ProjectsSessionGroup controller={controller} scope={scope()} projectID={props.project.id} rows={visible} scroll={props.scroll} onOpen={props.onOpen} branch={branch} pagination={showFewer() || showMore()} showRowOptions={props.showRowOptions} home />
-      <If when={showFewer()}><Button testID={`projects-fewer-${scope()}`} class="flex-row items-center" style={paginationStyle(false)} activeStyle={homePressStyle()} onPress={() => controller.showFewer(pageKey())}>
-        <Text class="flex-1 font-medium text-muted-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showFewer')}</Text>
-        <Icon name="arrow-right-s" size={geometry.chevron} color={mutedIcon()} />
-      </Button></If>
-      <If when={showMore()}><Button testID={`projects-more-${scope()}`} class="flex-row items-center" style={paginationStyle(false)} activeStyle={homePressStyle()}
-        disabled={pending()} accessibilityHint={pending() ? t('common.loading') : undefined} onPress={more}>
-        <Text class="flex-1 font-medium text-muted-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showMore')}</Text>
-        <If when={pending()}><Text class="text-muted-foreground" accessible={false}>…</Text></If>
-        <Icon name="arrow-right-s" size={geometry.chevron} color={mutedIcon()} />
-      </Button></If>
-    </View>
-  </If>;
+  const visible = computed(() => { const live = new Set([...controller.running(), ...sessionWork().running]), cur = controller.attention().currentSessionID; return rows().filter((r, i) => i < limit() || live.has(r.id) || cur === r.id); });
+  const branch = (r: ProjectSession) => normalizePath(r.directory) !== scope() ? controller.branchLabel(r) : null;
+  const pageable = computed(() => { const dirs = new Map(getWorkspacePaths(props.project).map(d => [d, d])); rows().forEach(r => dirs.set(normalizePath(r.directory), r.directory)); const b = controller.buckets(); return [...dirs.values()].filter(d => !b[d] || b[d].hasMore); });
+  const pending = () => pageable().some(d => controller.pending().includes(d)), showFewer = () => limit() > 3 && rows().length > 3, showMore = () => visible().length < rows().length || pageable().length > 0;
+  const more = () => { if (controller.current() && !pending()) { const next = limit() + 7; controller.setVisibleCount(pageKey(), next); if (rows().length < next) pageable().slice(0, 2).forEach(d => { void controller.loadDirectory(d); }); } };
+  return <If when={rows().length > 0 || pageable().length > 0} else={<Text class="px-3 py-3 text-muted-foreground" style={geometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text>}><View style={homeGroupStyle()}>
+    <ProjectsSessionGroup controller={controller} scope={scope()} projectID={props.project.id} rows={visible} scroll={props.scroll} onOpen={props.onOpen} branch={branch} pagination={showFewer() || showMore()} showRowOptions={props.showRowOptions} home />
+    <ProjectsPagination showFewer={showFewer()} showMore={showMore()} fewerTestID={`projects-fewer-${scope()}`} moreTestID={`projects-more-${scope()}`} onFewer={() => controller.showFewer(pageKey())} onMore={more} style={paginationStyle(false)} activeStyle={homePressStyle()} loading={pending()} showBusyDots />
+  </View></If>;
 }
 
-// Serialize device-local reads/writes across remounts of the same project's Home.
 const projectCollapseLanes = new Map<string, Promise<void>>();
 function ProjectCollapsePreference(props: { collapsed: { (): string[]; set(value: string[]): void }; controller: Controller }) {
-  const connection = app.connection();
-  if (!connection) return null;
-  const { id, url, authorizationID } = connection;
-  const key = `yuri.mobile.project-collapse:${encodeURIComponent(JSON.stringify([id, authorizationID ?? null]))}`;
-  let disposed = false, reading = false, loaded = false;
-  let displayed = props.collapsed();
-  const changes = new Map<string, boolean>();
-  const samePageHost = () => {
-    const selected = app.connection();
-    return !disposed && selected?.id === id && selected.url === url && selected.authorizationID === authorizationID;
-  };
-  const enqueue = (work: () => Promise<void>) => {
-    const operation = (projectCollapseLanes.get(key) ?? Promise.resolve()).then(work).catch(() => {});
-    projectCollapseLanes.set(key, operation);
-    void operation.then(() => { if (projectCollapseLanes.get(key) === operation) projectCollapseLanes.delete(key); });
-  };
-  const save = () => {
-    const serialized = JSON.stringify(displayed);
-    enqueue(() => Storage.setItem(key, serialized));
-  };
+  const conn = app.connection(); if (!conn) return null;
+  const { id, url, authorizationID } = conn, key = `yuri.mobile.project-collapse:${encodeURIComponent(JSON.stringify([id, authorizationID ?? null]))}`;
+  let disposed = false, reading = false, loaded = false, displayed = props.collapsed();
+  const changes = new Map<string, boolean>(), sameHost = () => { const s = app.connection(); return !disposed && s?.id === id && s.url === url && s.authorizationID === authorizationID; };
+  const enqueue = (work: () => Promise<void>) => { const op = (projectCollapseLanes.get(key) ?? Promise.resolve()).then(work).catch(() => {}); projectCollapseLanes.set(key, op); void op.then(() => { if (projectCollapseLanes.get(key) === op) projectCollapseLanes.delete(key); }); };
+  const save = () => { const raw = JSON.stringify(displayed); enqueue(() => Storage.setItem(key, raw)); };
   effect(() => {
-    const current = props.controller.current(), next = props.collapsed();
+    const cur = props.controller.current(), next = props.collapsed();
     untracked(() => {
-      if (!samePageHost()) return;
-      if (next !== displayed) {
-        const before = new Set(displayed), after = new Set(next);
-        for (const projectID of before) if (!after.has(projectID)) changes.set(projectID, false);
-        for (const projectID of after) if (!before.has(projectID)) changes.set(projectID, true);
-        displayed = next;
-        if (loaded) { save(); changes.clear(); }
-      }
-      if (!current || loaded || reading) return;
+      if (!sameHost()) return;
+      if (next !== displayed) { const b = new Set(displayed), a = new Set(next); b.forEach(p => { if (!a.has(p)) changes.set(p, false); }); a.forEach(p => { if (!b.has(p)) changes.set(p, true); }); displayed = next; if (loaded) { save(); changes.clear(); } }
+      if (!cur || loaded || reading) return;
       reading = true;
       enqueue(async () => {
         try {
-          if (!samePageHost()) return;
-          const raw = await Storage.getItem(key);
-          if (!samePageHost()) return;
-          const value: unknown = raw === null ? [] : JSON.parse(raw);
-          if (!Array.isArray(value) || value.some(id => typeof id !== 'string')) return;
-          const restored = new Set<string>(value);
-          for (const [projectID, collapsed] of changes) {
-            if (collapsed) restored.add(projectID);
-            else restored.delete(projectID);
-          }
-          loaded = true;
-          displayed = [...restored];
-          props.collapsed.set(displayed);
-          if (changes.size > 0) { save(); changes.clear(); }
+          if (!sameHost()) return; const raw = await Storage.getItem(key); if (!sameHost()) return;
+          const val: unknown = raw === null ? [] : JSON.parse(raw); if (!Array.isArray(val) || val.some(v => typeof v !== 'string')) return;
+          const restored = new Set<string>(val); changes.forEach((c, pid) => { if (c) restored.add(pid); else restored.delete(pid); });
+          loaded = true; displayed = [...restored]; props.collapsed.set(displayed); if (changes.size) { save(); changes.clear(); }
         } finally { reading = false; }
       });
     });
@@ -1510,725 +805,332 @@ function ProjectCollapsePreference(props: { collapsed: { (): string[]; set(value
   return null;
 }
 
-const taskFilters = [
-  { id: 'active', label: 'mobile.tasks.status.active', icon: 'list-check-2' },
-  { id: 'unread', label: 'sessions.sidebar.session.swipe.markUnread', icon: 'mail' },
-  { id: 'archived', label: 'sessions.sidebar.task.shelf.settled', icon: 'inbox-archive' },
-] as const;
+const taskFilters = [{ id: 'active', label: 'mobile.tasks.status.active', icon: 'list-check-2' }, { id: 'unread', label: 'sessions.sidebar.session.swipe.markUnread', icon: 'mail' }, { id: 'archived', label: 'sessions.sidebar.task.shelf.settled', icon: 'inbox-archive' }] as const;
 type TaskFilter = typeof taskFilters[number]['id'];
-const taskPageSize = 30;
-const taskArchiveKey = (row: ProjectSession) => JSON.stringify([row.id, row.directory]);
-
-export type TaskListViewport = {
-  measure: () => ReturnType<ScrollRef['measure']> | undefined;
-  onScroll?: (event: ScrollEvent) => void;
-};
+const taskPageSize = 30, taskArchiveKey = (r: ProjectSession) => JSON.stringify([r.id, r.directory]);
+export type TaskListViewport = { measure: () => ReturnType<ScrollRef['measure']> | undefined; onScroll?: (event: ScrollEvent) => void };
 
 export function ProjectsTaskList(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport; remote?: RemoteList; onOpenRemoteSession?: RemoteProjectNavigation['onOpenRemoteSession']; hideEmpty?: boolean }) {
-  const { controller } = props;
-  const archiveLane = createPageOperations(() => props.active && props.filter === 'archived');
-  const taskLane = createPageOperations(() => props.active);
-  const revealed = signal<string | null>(null);
-  const archives = signal<Page | null>(null), archiveBusy = signal(false), archiveFailure = signal<'refresh' | 'more' | null>(null);
-  const restoring = signal<string | null>(null), retryRestore = signal<ReadonlySet<string>>(new Set());
-  const restoreArchived = createSettingsArchiveRestore(async () => { throw new Error('page_operation_stale'); }, () => false);
-  const taskLimit = signal(taskPageSize), archiveLimit = signal(taskPageSize);
-  const windowLimit = () => props.filter === 'archived' ? archiveLimit() : taskLimit();
-  archiveLane.onRetire(() => {
-    archiveBusy.set(false);
-    restoring.set(null);
-    restoreArchived.replaceLane(null);
-  });
-  effect(() => { restoreArchived.replaceLane(archiveLane.operation()); });
+  const { controller } = props, archiveLane = createScopeLane({ active: () => props.active && props.filter === 'archived' }), taskLane = createScopeLane({ active: () => props.active });
+  type Target = { row: ProjectSession; revision: number; operation: ScopeLane };
+  const [st, setSt] = createStore({ revealed: null as string | null, archives: null as Page | null, archiveBusy: false, archiveFailure: null as 'refresh' | 'more' | null, restoring: null as string | null, retryRestore: new Set<string>() as ReadonlySet<string>, taskLimit: taskPageSize, archiveLimit: taskPageSize, viewRevision: 0, menu: null as Target | null, menuOpen: false, menuHeight: 0, renaming: null as Target | null, draft: '' });
+  const restoreArchived = createSettingsArchiveRestore(async () => { throw new Error('page_operation_stale'); }, () => false), windowLimit = () => props.filter === 'archived' ? st.archiveLimit() : st.taskLimit();
+  let picked: (() => void) | undefined, refreshed = props.archiveRefresh, displayRows: ProjectSession[] = [], endMarker: ViewRef | undefined, measuringEnd = false;
+  archiveLane.onRetire(() => { setSt({ archiveBusy: false, restoring: null }); restoreArchived.replaceLane(null); });
+  effect(() => { restoreArchived.replaceLane(archiveLane.lane()); });
 
   async function restoreArchive(row: ProjectSession) {
-    const operation = archiveLane.operation();
-    const key = taskArchiveKey(row);
-    if (!operation?.current() || archiveBusy() || restoring() || !row.archived) return;
-    if (!archives()?.sessions.some(session => session.id === row.id && session.directory === row.directory)) return;
-    restoring.set(key);
-    retryRestore.set(new Set([...retryRestore(), key]));
-    try {
-      await restoreArchived(row);
-      if (!operation.current()) return;
-      const page = archives();
-      if (!page) return;
-      archives.set({ ...page, sessions: page.sessions.filter(session => session.id !== row.id || session.directory !== row.directory) });
-      const next = new Set(retryRestore()); next.delete(key); retryRestore.set(next);
-    } catch {
-      // The existing restore owner keeps uncertain writes for exact read-back on retry.
-    } finally {
-      if (operation.current()) restoring.set(null);
-    }
+    const op = archiveLane.lane(), key = taskArchiveKey(row);
+    if (!op?.current() || st.archiveBusy() || st.restoring() || !row.archived || !st.archives()?.sessions.some(s => s.id === row.id && s.directory === row.directory)) return;
+    setSt({ restoring: key, retryRestore: new Set([...st.retryRestore(), key]) });
+    try { await restoreArchived(row); const page = st.archives(); if (!op.current() || !page) return; const nextRetry = new Set(st.retryRestore()); nextRetry.delete(key); setSt({ archives: { ...page, sessions: page.sessions.filter(s => s.id !== row.id || s.directory !== row.directory) }, retryRestore: nextRetry }); }
+    catch {} finally { if (op.current()) setSt('restoring', null); }
   }
   async function loadArchive(reset: boolean) {
-    const operation = archiveLane.operation();
-    if (!operation?.current() || archiveBusy() || restoring()) return;
-    const cursor = reset ? null : archives()?.cursor;
-    if (!reset && !cursor) return;
-    archiveBusy.set(true);
+    const op = archiveLane.lane(); if (!op?.current() || st.archiveBusy() || st.restoring()) return;
+    const cursor = reset ? null : st.archives()?.cursor; if (!reset && !cursor) return;
+    setSt('archiveBusy', true);
     try {
-      const page = projectsSessionPage(await operation.request(`/api/session?limit=${taskPageSize}&archived=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
-      if (!operation.current()) return;
-      if (page.sessions.some(row => !row.archived) || (cursor && page.cursor === cursor)) throw new Error('Invalid archived session page');
-      const prior = archives()?.sessions ?? [];
-      const retained = reset ? prior.filter(row => retryRestore().has(taskArchiveKey(row))) : prior;
-      archives.set({ sessions: merge(retained, page.sessions), cursor: page.cursor });
-      archiveFailure.set(null);
-      if (!reset) archiveLimit.set(archiveLimit() + taskPageSize);
-    } catch {
-      if (operation.current()) archiveFailure.set(reset ? 'refresh' : 'more');
-    } finally {
-      if (operation.current()) archiveBusy.set(false);
-    }
+      const page = projectsSessionPage(await op.request(`/api/session?limit=${taskPageSize}&archived=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)); if (!op.current()) return;
+      if (page.sessions.some(r => !r.archived) || (cursor && page.cursor === cursor)) throw new Error('Invalid archived session page');
+      const prior = st.archives()?.sessions ?? [], retained = reset ? prior.filter(r => st.retryRestore().has(taskArchiveKey(r))) : prior;
+      setSt({ archives: { sessions: merge(retained, page.sessions), cursor: page.cursor }, archiveFailure: null, ...(reset ? {} : { archiveLimit: st.archiveLimit() + taskPageSize }) });
+    } catch { if (op.current()) setSt('archiveFailure', reset ? 'refresh' : 'more'); } finally { if (op.current()) setSt('archiveBusy', false); }
   }
-  // Covering the homepage or switching filters retires I/O, but does not replace the displayed page.
-  let refreshed = props.archiveRefresh;
-  effect(() => {
-    const revision = props.archiveRefresh;
-    if (!archiveLane.current()) return;
-    untracked(() => {
-      if (revision !== refreshed || (!archives() && !archiveFailure())) {
-        refreshed = revision;
-        void loadArchive(true);
-      }
-    });
-  });
+  effect(() => { const rev = props.archiveRefresh; if (archiveLane.current()) untracked(() => { if (rev !== refreshed || (!st.archives() && !st.archiveFailure())) { refreshed = rev; void loadArchive(true); } }); });
 
-  const taskBlocking = computed(() => controller.attention().blockingByDirectory);
-  const taskUnread = computed(() => controller.attention().unseenBySession);
-  let displayRows: ProjectSession[] = [];
+  const taskBlocking = computed(() => controller.attention().blockingByDirectory), taskUnread = computed(() => controller.attention().unseenBySession);
   const rows = computed(() => {
     if (!props.active) return displayRows;
-    const filter = props.filter, sessions = controller.sessions(), buckets = controller.buckets(), indexReady = controller.indexReady();
-    const blockingByDirectory = taskBlocking();
-    const unseenBySession = filter === 'unread' ? taskUnread() : undefined;
-    const pinned = new Set(controller.pins()), running = new Set([...controller.running(), ...sessionWork().running]);
-    const active: ProjectSession[] = [], pinnedRows: ProjectSession[] = [], settled: ProjectSession[] = [];
-    const pendingRequests = new Set<string>();
-    for (const row of sessions) {
-      const { hasPendingQuestion, hasPendingPermission } = readProjectsBlocking(blockingByDirectory, row.directory, row.id);
-      const blocked = hasPendingQuestion || hasPendingPermission, unread = (unseenBySession?.[row.id] ?? 0) > 0;
-      const live = blocked || running.has(row.id);
-      if (pinned.has(row.id)) {
-        if (filter === 'active' || (filter === 'unread' && unread)) pinnedRows.push(row);
-        continue;
-      }
-      const indexed = buckets[row.directory]?.indexed;
-      if (!live && (indexed ? !indexed.has(row.id) : indexReady)) continue;
+    const filter = props.filter, b = controller.buckets(), ready = controller.indexReady(), blkMap = taskBlocking(), unseen = filter === 'unread' ? taskUnread() : undefined;
+    const pinnedSet = new Set(controller.pins()), liveSet = new Set([...controller.running(), ...sessionWork().running]);
+    const active: ProjectSession[] = [], pinnedRows: ProjectSession[] = [], settled: ProjectSession[] = [], pendingReqs = new Set<string>();
+    for (const row of controller.sessions()) {
+      const { hasPendingQuestion, hasPendingPermission } = readProjectsBlocking(blkMap, row.directory, row.id);
+      const blocked = hasPendingQuestion || hasPendingPermission, isUnread = (unseen?.[row.id] ?? 0) > 0, isLive = blocked || liveSet.has(row.id);
+      if (pinnedSet.has(row.id)) { if (filter === 'active' || (filter === 'unread' && isUnread)) pinnedRows.push(row); continue; }
+      const indexed = b[row.directory]?.indexed; if (!isLive && (indexed ? !indexed.has(row.id) : ready)) continue;
       const settledAt = indexed?.get(row.id);
-      if (!live && settledAt) {
-        if (filter === 'archived') settled.push(row.settledAt === settledAt ? row : { ...row, settledAt });
-        continue;
-      }
-      if (filter === 'archived' || (filter === 'unread' && !unread)) continue;
-      if (blocked) pendingRequests.add(row.id);
-      active.push(row);
+      if (!isLive && settledAt) { if (filter === 'archived') settled.push(row.settledAt === settledAt ? row : { ...row, settledAt }); continue; }
+      if (filter === 'archived' || (filter === 'unread' && !isUnread)) continue;
+      if (blocked) pendingReqs.add(row.id); active.push(row);
     }
-    const byActivity = (a: ProjectSession, b: ProjectSession) => (b.activity ?? b.updated) - (a.activity ?? a.updated);
-    if (filter === 'archived') {
-      displayRows = merge(settled, archives()?.sessions ?? []).sort((a, b) =>
-        (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byActivity(a, b));
-    } else {
-      active.sort((a, b) => Number(pendingRequests.has(b.id)) - Number(pendingRequests.has(a.id)) || byActivity(a, b));
-      displayRows = [...orderedProjectSessions(pinnedRows, '__pinned__', controller.order(), [...pinned]), ...active];
-    }
-    return displayRows;
+    const byAct = (a: ProjectSession, b: ProjectSession) => (b.activity ?? b.updated) - (a.activity ?? a.updated);
+    return displayRows = filter === 'archived' ? merge(settled, st.archives()?.sessions ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
+      : [...orderedProjectSessions(pinnedRows, '__pinned__', controller.order(), [...pinnedSet]), ...active.sort((a, b) => Number(pendingReqs.has(b.id)) - Number(pendingReqs.has(a.id)) || byAct(a, b))];
   });
-  const remotePage = computed(() => props.active && props.remote?.entries().find(entry => {
-    const state = props.remote!.state(entry.key);
-    return state.online && !state.loading && state.hasMore;
-  }));
+  const remotePage = computed(() => props.active && props.remote?.entries().find(e => { const s = props.remote!.state(e.key); return s.online && !s.loading && s.hasMore; }));
   const taskRows = computed(() => {
-    const filter = props.filter, pins = new Set(controller.pins()), requests = taskBlocking();
-    const local = rows().map(row => {
-      const blocked = readProjectsBlocking(requests, row.directory, row.id);
-      return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pins.has(row.id),
-        pending: blocked.hasPendingQuestion || blocked.hasPendingPermission, created: row.created ?? 0, activity: row.activity ?? row.updated,
-        archivedAt: row.archivedAt ?? row.settledAt ?? 0 };
-    });
-    const remote = (props.active ? props.remote?.taskRows() ?? [] : []).filter(item => item.row.archived === (filter === 'archived') && (filter !== 'unread' || item.unread))
-      .map(item => ({ key: item.key, id: item.key, local: undefined, remote: item, pinned: item.pinned, pending: false,
-        created: item.row.created, activity: item.row.activity, archivedAt: item.row.archivedAt }));
+    const filter = props.filter, pinnedSet = new Set(controller.pins()), reqs = taskBlocking();
+    const local = rows().map(row => { const b = readProjectsBlocking(reqs, row.directory, row.id); return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pinnedSet.has(row.id), pending: b.hasPendingQuestion || b.hasPendingPermission, created: row.created ?? 0, activity: row.activity ?? row.updated, archivedAt: row.archivedAt ?? row.settledAt ?? 0 }; });
+    const remote = (props.active ? props.remote?.taskRows() ?? [] : []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
     if (!remote.length) return local;
-    const order = new Map(controller.order()?.sessionOrderByScope.__pinned__?.map((id, index) => [id, index]));
-    return [...local, ...remote].sort((a, b) => {
-      if (filter === 'archived') return b.archivedAt - a.archivedAt || b.activity - a.activity;
-      if (a.pinned && b.pinned) return (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created;
-      return Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity;
-    });
+    const order = new Map(controller.order()?.sessionOrderByScope.__pinned__?.map((id, i) => [id, i]));
+    return [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
   });
-  const display = computed(() => taskRows().slice(0, windowLimit()));
-  const visible = computed(() => display().flatMap(item => item.local ? [item.local] : []));
-  const hasMore = () => taskRows().length > windowLimit() || (props.filter === 'archived' && !!archives()?.cursor && !archiveFailure()) || !!remotePage();
-  const remoteLoading = () => !!props.active && !!props.remote?.entries().some(entry => props.remote!.state(entry.key).loading);
-  function loadMore() {
-    if (!props.active || !controller.current() || !hasMore()) return;
-    const limit = props.filter === 'archived' ? archiveLimit : taskLimit;
-    if (taskRows().length > limit()) limit.set(limit() + taskPageSize);
-    else if (props.filter === 'archived' && archives()?.cursor && !archiveFailure()) void loadArchive(false);
-    else { const next = remotePage(); if (next) void props.remote?.more(next.key); }
-  }
-  const viewport = props.viewport;
-  viewport.onScroll = event => {
-    if (event.offset.y >= 0 && event.size.height > 0 && event.contentSize.height - event.offset.y - event.size.height <= 24) void checkEndReached();
-  };
-  let endMarker: ViewRef | undefined;
-  let measuringEnd = false;
-  cleanup(() => { viewport.onScroll = undefined; endMarker = undefined; });
+  const display = computed(() => taskRows().slice(0, windowLimit())), visible = computed(() => display().flatMap(i => i.local ? [i.local] : []));
+  const hasMore = () => taskRows().length > windowLimit() || (props.filter === 'archived' && !!st.archives()?.cursor && !st.archiveFailure()) || !!remotePage();
+  const remoteLoading = () => !!props.active && !!props.remote?.entries().some(e => props.remote!.state(e.key).loading);
+  const loadMore = () => { if (!props.active || !controller.current() || !hasMore()) return; if (taskRows().length > windowLimit()) setSt(props.filter === 'archived' ? 'archiveLimit' : 'taskLimit', windowLimit() + taskPageSize); else if (props.filter === 'archived' && st.archives()?.cursor && !st.archiveFailure()) void loadArchive(false); else { const next = remotePage(); if (next) void props.remote?.more(next.key); } };
+  props.viewport.onScroll = e => { if (e.offset.y >= 0 && e.size.height > 0 && e.contentSize.height - e.offset.y - e.size.height <= 24) void checkEndReached(); };
+  cleanup(() => { props.viewport.onScroll = undefined; endMarker = undefined; });
   async function checkEndReached() {
-    if (measuringEnd || !endMarker || !props.active || archiveBusy() || !hasMore()) return;
-    const marker = endMarker, filter = props.filter;
-    measuringEnd = true;
-    const [end, frame] = await Promise.all([marker.measure(), viewport.measure()]).finally(() => { measuringEnd = false; });
-    if (marker !== endMarker || filter !== props.filter || !end || !frame || !frame.bounds.size.height) return;
-    const bottom = frame.pagePosition.y + frame.bounds.size.height;
-    if (end.pagePosition.y >= frame.pagePosition.y && end.pagePosition.y <= bottom) loadMore();
+    if (measuringEnd || !endMarker || !props.active || st.archiveBusy() || !hasMore()) return;
+    const marker = endMarker, filter = props.filter; measuringEnd = true;
+    const [end, frame] = await Promise.all([marker.measure(), props.viewport.measure()]).finally(() => { measuringEnd = false; });
+    if (marker === endMarker && filter === props.filter && end && frame && frame.bounds.size.height && end.pagePosition.y >= frame.pagePosition.y && end.pagePosition.y <= frame.pagePosition.y + frame.bounds.size.height) loadMore();
   }
-  const projects = computed(() => new Map(app.projects().map(project => [project.id, project])));
-  const projectsByPath = computed(() => new Map(app.projects().flatMap(project => getWorkspacePaths(project).map(path => [normalizePath(path), project] as const))));
+
+  const projects = computed(() => new Map(app.projects().map(p => [p.id, p]))), projectsByPath = computed(() => new Map(app.projects().flatMap(p => getWorkspacePaths(p).map(d => [normalizePath(d), p] as const))));
   const taskProjects = computed(() => {
-    const ownership = controller.projectOwnership();
+    const own = controller.projectOwnership();
     return visible().map(row => {
-      const owner = ownership.bySessionId.get(row.id);
-      const project = owner ? projects().get(owner.projectId) : projectsByPath().get(normalizePath(row.directory));
-      const checkout = controller.checkoutFor(row.directory);
-      const linkedBranch = controller.branchLabel(row);
-      const rootPath = project && !checkout && !linkedBranch && owner?.kind !== 'worktree'
-        && normalizePath(owner?.scopeDirectory ?? row.directory) === normalizePath(project.path) ? project.path : undefined;
+      const owner = own.bySessionId.get(row.id), project = owner ? projects().get(owner.projectId) : projectsByPath().get(normalizePath(row.directory));
+      const checkout = controller.checkoutFor(row.directory), linkedBranch = controller.branchLabel(row);
+      const rootPath = project && !checkout && !linkedBranch && owner?.kind !== 'worktree' && normalizePath(owner?.scopeDirectory ?? row.directory) === normalizePath(project.path) ? project.path : undefined;
       return { key: taskArchiveKey(row), project, checkout, linkedBranch, rootPath };
     });
   });
-  const branchDemand = computed(() => !props.active ? '' : JSON.stringify([...new Set(taskProjects().flatMap(({ rootPath }) =>
-    rootPath ? [rootPath] : []))].sort()));
-  effect(() => {
-    const demand = branchDemand();
-    props.archiveRefresh;
-    if (!demand || !taskLane.current()) return;
-    untracked(() => {
-      for (const directory of JSON.parse(demand) as string[]) void controller.loadTaskProjectGit(directory);
-    });
-  });
+  const branchDemand = computed(() => !props.active ? '' : JSON.stringify([...new Set(taskProjects().flatMap(({ rootPath }) => rootPath ? [rootPath] : []))].sort()));
+  effect(() => { const d = branchDemand(); props.archiveRefresh; if (d && taskLane.current()) untracked(() => { (JSON.parse(d) as string[]).forEach(dir => { void controller.loadTaskProjectGit(dir); }); }); });
   const metadata = computed(() => new Map(taskProjects().map(({ key, project, checkout, linkedBranch, rootPath }) => {
-    const status = rootPath ? controller.taskProjectGit(rootPath) : undefined;
-    const candidate = (linkedBranch ?? status?.branch)?.trim();
-    const branch = checkout ? linkedBranch ?? checkout.branch ?? undefined
-      : candidate && candidate !== 'HEAD' && candidate !== project?.name ? candidate : undefined;
-    return [key, {
-      project: project?.name || t('sessions.sidebar.task.unassigned'),
-      projectIcon: project?.icon,
-      projectColor: project?.color,
-      projectMark: project,
-      branch,
-      branchState: branch || checkout || (project && !rootPath) ? null : !project || status?.isGitRepository === false ? 'no-git' as const : 'loading' as const,
-      pathLabel: project && status?.isGitRepository === false && !branch ? project.path.replace(/\/+$/, '') || '/' : undefined,
-      multiPath: !!project && getWorkspacePaths(project).length > 1,
-    }];
+    const status = rootPath ? controller.taskProjectGit(rootPath) : undefined, cand = (linkedBranch ?? status?.branch)?.trim();
+    const branch = checkout ? linkedBranch ?? checkout.branch ?? undefined : cand && cand !== 'HEAD' && cand !== project?.name ? cand : undefined;
+    return [key, { project: project?.name || t('sessions.sidebar.task.unassigned'), projectIcon: project?.icon, projectColor: project?.color, projectMark: project, branch, branchState: branch || checkout || (project && !rootPath) ? null : !project || status?.isGitRepository === false ? 'no-git' as const : 'loading' as const, pathLabel: project && status?.isGitRepository === false && !branch ? project.path.replace(/\/+$/, '') || '/' : undefined, multiPath: !!project && getWorkspacePaths(project).length > 1 }];
   })));
-  const live = computed(() => new Set([...controller.running(), ...sessionWork().running]));
-  const executing = computed(() => new Set([...controller.running(), ...sessionWork().executing]));
-  function taskStartedAt(row: ProjectSession): number | undefined {
-    const work = sessionWork();
-    const liveStart = work.executionStartedAt.get(row.id);
-    if (liveStart !== undefined) return liveStart;
-    if (executing().has(row.id)) {
-      const bucket = controller.buckets()[row.directory];
-      const indexed = bucket?.indexed?.has(row.id) ? bucket.indexedRunStarts?.get(row.id) : readRemoteTaskRunStartedAt(row);
-      if (indexed != null) return indexed;
-    }
-    return work.runStartedAt.get(row.id);
-  }
-  const pins = computed(() => new Set(controller.pins()));
-  const current = () => taskLane.current() && controller.current();
-  const isArchived = () => props.filter === 'archived';
-  const isUnread = (row: ProjectSession) => (controller.attention().unseenBySession[row.id] ?? 0) > 0;
-  const blocking = (row: ProjectSession) => readProjectsBlocking(controller.attention().blockingByDirectory, row.directory, row.id);
+  const live = computed(() => new Set([...controller.running(), ...sessionWork().running])), executing = computed(() => new Set([...controller.running(), ...sessionWork().executing]));
+  const pins = computed(() => new Set(controller.pins())), current = () => taskLane.current() && controller.current(), isArchived = () => props.filter === 'archived';
+  const isUnread = (r: ProjectSession) => (controller.attention().unseenBySession[r.id] ?? 0) > 0, blocking = (r: ProjectSession) => readProjectsBlocking(controller.attention().blockingByDirectory, r.directory, r.id);
+  const taskStartedAt = (r: ProjectSession): number | undefined => { const w = sessionWork(), ls = w.executionStartedAt.get(r.id); if (ls !== undefined) return ls; if (executing().has(r.id)) { const b = controller.buckets()[r.directory], idx = b?.indexed?.has(r.id) ? b.indexedRunStarts?.get(r.id) : readRemoteTaskRunStartedAt(r); if (idx != null) return idx; } return w.runStartedAt.get(r.id); };
   function taskActions(row: ProjectSession): TaskRailAction[] {
-    const actions: TaskRailAction[] = [];
-    const pending = controller.pending(), running = live().has(row.id), pinned = pins().has(row.id);
-    if (!row.parentID && !running) {
-      const unread = isUnread(row);
-      actions.push({ id: 'read', icon: unread ? 'mail-open' : 'mail', label: unread ? 'sessions.sidebar.session.swipe.markRead' : 'sessions.sidebar.session.swipe.markUnread',
-        accessibilityLabel: unread ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread' });
-    }
+    const actions: TaskRailAction[] = [], pending = controller.pending(), running = live().has(row.id), pinned = pins().has(row.id), unread = isUnread(row);
+    if (!row.parentID && !running) actions.push({ id: 'read', icon: unread ? 'mail-open' : 'mail', label: unread ? 'sessions.sidebar.session.swipe.markRead' : 'sessions.sidebar.session.swipe.markUnread', accessibilityLabel: unread ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread' });
     if (!isArchived()) actions.push({ id: 'pin', icon: pinned ? 'unpin' : 'pushpin', label: pinned ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin', disabled: pending.includes(row.id) });
     if (row.archived) {
-      const retry = retryRestore().has(taskArchiveKey(row));
-      actions.push({ id: 'restore', icon: retry ? 'refresh' : 'undo-2', label: retry ? 'layout.browserProvider.retry' : 'sessions.sidebar.session.menu.unsettle', disabled: !archiveLane.current() || archiveBusy() || !!restoring(), fullSwipe: !retry });
+      const retry = st.retryRestore().has(taskArchiveKey(row));
+      actions.push({ id: 'restore', icon: retry ? 'refresh' : 'undo-2', label: retry ? 'layout.browserProvider.retry' : 'sessions.sidebar.session.menu.unsettle', disabled: !archiveLane.current() || st.archiveBusy() || !!st.restoring(), fullSwipe: !retry });
     } else if (controller.taskSettleSupported() && controller.buckets()[row.directory]?.indexed?.has(row.id)) {
-      const settle = !isArchived(), retry = controller.taskSettlements().has(row.id);
-      const { hasPendingQuestion, hasPendingPermission } = blocking(row);
-      if (retry || !settle || (!running && !hasPendingQuestion && !hasPendingPermission)) {
-        actions.push({ id: 'settle', icon: retry ? 'refresh' : settle ? 'inbox-archive' : 'undo-2',
-          label: retry ? 'layout.browserProvider.retry' : settle ? 'sessions.sidebar.bulkActions.archive' : 'sessions.sidebar.session.menu.unsettle',
-          destructive: settle, disabled: pending.includes(row.id) || pending.some(id => id.startsWith('task-settle:')), fullSwipe: !retry });
-      }
+      const settle = !isArchived(), retry = controller.taskSettlements().has(row.id), b = blocking(row);
+      if (retry || !settle || (!running && !b.hasPendingQuestion && !b.hasPendingPermission))
+        actions.push({ id: 'settle', icon: retry ? 'refresh' : settle ? 'inbox-archive' : 'undo-2', label: retry ? 'layout.browserProvider.retry' : settle ? 'sessions.sidebar.bulkActions.archive' : 'sessions.sidebar.session.menu.unsettle', destructive: settle, disabled: pending.includes(row.id) || pending.some(id => id.startsWith('task-settle:')), fullSwipe: !retry });
     }
     return actions;
   }
   function runTaskAction(row: ProjectSession, id: TaskRailAction['id']) {
-    if (!current() || !taskActions(row).some(action => action.id === id && !action.disabled)) return;
+    if (!current() || !taskActions(row).some(a => a.id === id && !a.disabled)) return;
     if (id === 'pin') void controller.mutate(row, 'pin');
-    if (id === 'read') (isUnread(row) ? controller.markViewed : controller.markUnread)(row.id);
-    if (id === 'restore') void restoreArchive(row);
-    if (id === 'settle') void controller.changeTaskSettlement(row, !isArchived());
+    else if (id === 'read') (isUnread(row) ? controller.markViewed : controller.markUnread)(row.id);
+    else if (id === 'restore') void restoreArchive(row);
+    else void controller.changeTaskSettlement(row, !isArchived());
   }
-  const viewRevision = signal(0);
-  const menu = signal<{ row: ProjectSession; revision: number; operation: NonNullable<ReturnType<typeof taskLane.operation>> } | null>(null);
-  type Target = NonNullable<ReturnType<typeof menu>>;
-  const menuOpen = signal(false), menuHeight = signal(0), renaming = signal<Target | null>(null), draft = signal('');
-  let picked: (() => void) | undefined;
-  const targetRow = (target: Target) => target.operation.current() && target.revision === viewRevision()
-    ? visible().find(row => taskArchiveKey(row) === taskArchiveKey(target.row) && row.archived === target.row.archived)
-    : undefined;
-  const closeMenu = () => { picked = undefined; menuOpen.set(false); };
-  effect(() => {
-    props.filter;
-    untracked(() => { viewRevision.set(viewRevision() + 1); revealed.set(null); closeMenu(); renaming.set(null); });
-  });
-  taskLane.onRetire(() => { revealed.set(null); closeMenu(); renaming.set(null); });
-  function openMenu(row: ProjectSession) {
-    const operation = taskLane.operation();
-    if (!operation?.current() || menu()) return;
-    revealed.set(null);
-    menu.set({ row, revision: viewRevision(), operation });
-    menuHeight.set(rowMenuContentHeight(menuItems())); menuOpen.set(true);
-  }
-  const menuItems = computed(() => {
-    const target = menu(), row = target && targetRow(target);
-    if (!target || !row) return [];
-    const actions = taskActions(row), pin = actions.find(item => item.id === 'pin'), read = actions.find(item => item.id === 'read');
-    const archive = actions.find(item => item.id === 'settle' || item.id === 'restore');
-    const run = (id: TaskRailAction['id']) => () => { const next = targetRow(target); if (next) runTaskAction(next, id); };
-    const pending = controller.pending().includes(row.id), archived = isArchived(), running = controller.running().includes(row.id);
-    const archiveItem: MobileMenuItem[] = archive ? [{ id: archive.id, icon: archive.icon, disabled: archive.disabled, onClick: run(archive.id), labelKey: archive.label }] : [];
+  const closeMenu = () => { picked = undefined; setSt('menuOpen', false); };
+  const targetRow = (t: Target) => t.revision === st.viewRevision() && t.operation.current() && controller.current() ? visible().find(r => r.id === t.row.id && r.directory === t.row.directory && r.archived === t.row.archived) : undefined;
+  effect(() => { props.active; props.filter; untracked(() => { picked = undefined; setSt({ viewRevision: st.viewRevision() + 1, revealed: null, menuOpen: false, menu: null, renaming: null }); }); });
+  effect(() => { const m = st.menu(), r = st.renaming(); if ((m && !targetRow(m)) || (r && !targetRow(r))) untracked(() => { if (m && !targetRow(m)) closeMenu(); if (r && !targetRow(r)) setSt('renaming', null); }); });
+  const openMenu = (row: ProjectSession) => { const op = taskLane.lane(); if (!op?.current() || !controller.current()) return; setSt({ revealed: null, menu: { row, revision: st.viewRevision(), operation: op }, menuHeight: 0, menuOpen: false }); const items = menuItems(); if (!items.length) return setSt('menu', null); setSt({ menuHeight: rowMenuContentHeight(items), menuOpen: true }); };
+  const menuItems = computed<MobileMenuItem[]>(() => {
+    const target = st.menu(), row = target && targetRow(target); if (!target || !row) return [];
+    const actions = taskActions(row), pin = actions.find(i => i.id === 'pin'), read = actions.find(i => i.id === 'read'), arch = actions.find(i => i.id === 'settle' || i.id === 'restore');
+    const run = (id: TaskRailAction['id']) => () => { const n = targetRow(target); if (n) runTaskAction(n, id); }, isPending = controller.pending().includes(row.id), archived = isArchived(), isRunning = controller.running().includes(row.id);
+    const archiveItem: MobileMenuItem[] = arch ? [{ id: arch.id, icon: arch.icon, disabled: arch.disabled, onClick: run(arch.id), labelKey: arch.label }] : [];
     return buildSessionMenuItems({
-      // The Web V2 public-session gate is off. Native message-text sharing is a different operation.
-      pinned: pins().has(row.id), shared: false, unread: isUnread(row),
-      onTogglePin: pin && run('pin'), onToggleRead: read && run('read'),
-      onRename: !archived ? () => { const next = targetRow(target); if (next) { draft.set(next.title); renaming.set(target); } } : undefined,
-      onRefreshTranscript: !archived ? () => { const next = targetRow(target); if (next) void controller.syncMessages(next); } : undefined,
-      refreshTranscriptDisabled: pending || running,
-      onDelete: !archived ? () => { void (async () => {
-        const next = targetRow(target);
-        if (!next) return;
-        const result = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: next.title }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }] });
-        const latest = targetRow(target);
-        if (latest && result.action === 'delete') void controller.mutate(latest, 'delete');
-      })(); } : undefined,
-    }).map(item => ({ ...item, disabled: item.disabled || (item.id === 'pin' ? pin?.disabled : item.id === 'rename' || item.id === 'delete' ? pending : false) }))
-      .flatMap<MobileMenuItem>(item => item.id === 'delete' ? [...archiveItem, item] : [item])
-      .concat(archived ? archiveItem : []);
+      pinned: pins().has(row.id), shared: false, unread: isUnread(row), onTogglePin: pin && run('pin'), onToggleRead: read && run('read'),
+      onRename: !archived ? () => { const n = targetRow(target); if (n) setSt({ draft: n.title, renaming: target }); } : undefined,
+      onRefreshTranscript: !archived ? () => { const n = targetRow(target); if (n) void controller.syncMessages(n); } : undefined, refreshTranscriptDisabled: isPending || isRunning,
+      onDelete: !archived ? () => { void (async () => { const n = targetRow(target); if (!n) return; const res = await confirmDestructive(t('sessions.sidebar.dialogs.deleteSession.title'), t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: n.title }), 'delete', t('sessions.sidebar.dialogs.deleteSession.titleAction')); const latest = targetRow(target); if (latest && res.action === 'delete') void controller.mutate(latest, 'delete'); })(); } : undefined,
+    }).map(i => ({ ...i, disabled: i.disabled || (i.id === 'pin' ? pin?.disabled : i.id === 'rename' || i.id === 'delete' ? isPending : false) })).flatMap<MobileMenuItem>(i => i.id === 'delete' ? [...archiveItem, i] : [i]).concat(archived ? archiveItem : []);
   });
-  const renameRow = () => { const target = renaming(); return target ? targetRow(target) : undefined; };
-  const renameBusy = () => controller.pending().includes(renameRow()?.id ?? '');
+  const renameRow = () => { const target = st.renaming(); return target ? targetRow(target) : undefined; }, renameBusy = () => controller.pending().includes(renameRow()?.id ?? '');
   const shelfReady = () => controller.indexReady() && !controller.loading() && !controller.error() && !app.notificationCatalog().sessionIssues;
-  const allDone = computed(() => props.active && props.filter === 'active' && shelfReady() && rows().every(row => pins().has(row.id)));
+  const allDone = computed(() => props.active && props.filter === 'active' && shelfReady() && rows().every(r => pins().has(r.id)));
   return <View testID="projects-task-view" class="flex-col" style={{ gap: 8 }}>
     <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0}><ProjectsMutationRecovery controller={controller} /></If>
-    <If when={props.onFilter}><View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}>
-      <Each of={taskFilters}>{(option, index) => <Button testID={`projects-task-filter-${option().id}`} class="relative flex-1 flex-row items-center justify-center gap-1 active:bg-accent"
-        style={{ height: 36 }} selected={props.filter === option().id} accessibilityLabel={t(option().label)} onPress={() => { revealed.set(null); props.onFilter?.(option().id); }}>
-        <If when={index() > 0}><View class="absolute left-0 bg-foreground" style={{ width: 1, height: 12, top: 12, opacity: .14, pointerEvents: 'none' }} /></If>
-        <Icon name={option().icon} size={14} color={String(token(props.filter === option().id ? 'foreground' : 'muted-foreground'))} />
-        <Text class={props.filter === option().id ? 'text-foreground font-medium' : 'text-muted-foreground'} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{t(option().label)}</Text>
-      </Button>}</Each>
-    </View></If>
-    <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}>
-      <Each of={display()} key={item => item.key}>{item => {
-        if (item().remote && props.remote && props.onOpenRemoteSession) return <RemoteProjectCard entry={item().remote!.entry}
-          list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession}
-          revealed={revealed()} onReveal={value => revealed.set(value)}
-          selected={target => props.selected?.({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true} />;
-        const row = () => item().local!;
-        const details = () => metadata().get(taskArchiveKey(row()));
-        const actions = computed(() => taskActions(row()));
-        const identity = () => `${props.filter}:${taskArchiveKey(row())}:${row().archived}`;
-        const target = () => ({ kind: 'session' as const, id: row().id, title: row().title, directory: row().directory });
-        return <ProjectsTaskCard id={row().id} identity={identity()} title={row().title || t('mobile.sessions.untitled')} project={details()?.project}
-          projectIcon={details()?.projectIcon} projectColor={details()?.projectColor} projectMark={details()?.projectMark}
-          branch={details()?.branch} branchState={details()?.branchState} pathLabel={details()?.pathLabel} multiPath={details()?.multiPath} activity={relative(row().activity ?? row().updated)}
-          startedAt={taskStartedAt(row())} observedRunningAt={controller.taskRunObservedAt().get(row().id)}
-          indicator={resolveMobileSessionIndicator({ ...blocking(row()), running: live().has(row().id), unread: isUnread(row()) })} unread={isUnread(row())} pinned={pins().has(row().id)}
-          actions={actions()} current={current()} selected={props.selected?.(target())} revealed={revealed()} onReveal={value => revealed.set(value)}
-          onMenu={() => openMenu(row())} onAction={id => runTaskAction(row(), id)} onSelect={() => {
-            if (!current()) return;
-            if (!row().archived) controller.markViewed(row().id);
-            props.onOpen(target());
-          }} />;
-      }}</Each>
-    </View>
-    <ProjectsRowMenu open={menuOpen()} title={menu()?.row.title || t('mobile.sessions.untitled')} contentHeight={menuHeight()} items={menuItems()}
-      onDismiss={closeMenu} onClose={() => { const run = picked; picked = undefined; menu.set(null); run?.(); }}
-      onPick={item => { if (menuOpen() && !item.disabled) { picked = item.onClick; menuOpen.set(false); } }} />
-    <Sheet open={!!renaming()} onOpenChange={event => { if (!event.open && !renameBusy()) renaming.set(null); }} closeOnSwipe={!renameBusy()} closeOnBackdropPress={!renameBusy()} closeOnEscape={!renameBusy()} popupClass="bg-background p-5 gap-3">
+    <If when={props.onFilter}><View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}><Each of={taskFilters}>{(opt, index) => <Button testID={`projects-task-filter-${opt().id}`} class="relative flex-1 flex-row items-center justify-center gap-1 active:bg-accent" style={{ height: 36 }} selected={props.filter === opt().id} accessibilityLabel={t(opt().label)} onPress={() => { setSt('revealed', null); props.onFilter?.(opt().id); }}><If when={index() > 0}><View class="absolute left-0 bg-foreground" style={{ width: 1, height: 12, top: 12, opacity: .14, pointerEvents: 'none' }} /></If><Icon name={opt().icon} size={14} color={String(token(props.filter === opt().id ? 'foreground' : 'muted-foreground'))} /><Text class={props.filter === opt().id ? 'text-foreground font-medium' : 'text-muted-foreground'} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{t(opt().label)}</Text></Button>}</Each></View></If>
+    <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}><Each of={display()} key={i => i.key}>{item => {
+      if (item().remote && props.remote && props.onOpenRemoteSession) return <RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} selected={target => props.selected?.({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true} />;
+      const row = () => item().local!, d = () => metadata().get(taskArchiveKey(row())), actions = computed(() => taskActions(row())), target = () => ({ kind: 'session' as const, id: row().id, title: row().title, directory: row().directory });
+      return <ProjectsTaskCard id={row().id} identity={`${props.filter}:${taskArchiveKey(row())}:${row().archived}`} title={row().title || t('mobile.sessions.untitled')} project={d()?.project} projectIcon={d()?.projectIcon} projectColor={d()?.projectColor} projectMark={d()?.projectMark} branch={d()?.branch} branchState={d()?.branchState} pathLabel={d()?.pathLabel} multiPath={d()?.multiPath} activity={relative(row().activity ?? row().updated)} startedAt={taskStartedAt(row())} observedRunningAt={controller.taskRunObservedAt().get(row().id)} indicator={resolveMobileSessionIndicator({ ...blocking(row()), running: live().has(row().id), unread: isUnread(row()) })} unread={isUnread(row())} pinned={pins().has(row().id)} actions={actions()} current={current()} selected={props.selected?.(target())} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} onMenu={() => openMenu(row())} onAction={id => runTaskAction(row(), id)} onSelect={() => { if (!current()) return; if (!row().archived) controller.markViewed(row().id); props.onOpen(target()); }} />;
+    }}</Each></View>
+    <ProjectsRowMenu open={st.menuOpen()} title={st.menu()?.row.title || t('mobile.sessions.untitled')} contentHeight={st.menuHeight()} items={menuItems()} onDismiss={closeMenu} onClose={() => { const run = picked; picked = undefined; setSt('menu', null); run?.(); }} onPick={item => { if (st.menuOpen() && !item.disabled) { picked = item.onClick; setSt('menuOpen', false); } }} />
+    <Sheet open={!!st.renaming()} onOpenChange={e => { if (!e.open && !renameBusy()) setSt('renaming', null); }} closeOnSwipe={!renameBusy()} closeOnBackdropPress={!renameBusy()} closeOnEscape={!renameBusy()} popupClass="bg-background p-5 gap-3">
       <Text class="text-lg font-semibold text-foreground">{t('sessions.sidebar.session.menu.rename')}</Text>
-      <Input value={draft()} class={field} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} onChange={event => draft.set(event.value)} />
-      <Button class={action} disabled={!draft().trim() || renameBusy()} onPress={() => { void (async () => { const row = renameRow(); if (row && await controller.mutate(row, 'rename', draft())) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
-      <Button class={quiet} disabled={renameBusy()} onPress={() => { void (async () => { const row = renameRow(); if (row && await controller.smartTitle(row)) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
+      <Input value={st.draft()} class={field} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} onChange={e => setSt('draft', e.value)} />
+      <Button class={action} disabled={!st.draft().trim() || renameBusy()} onPress={() => { void (async () => { const r = renameRow(); if (r && await controller.mutate(r, 'rename', st.draft())) setSt('renaming', null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
+      <Button class={quiet} disabled={renameBusy()} onPress={() => { void (async () => { const r = renameRow(); if (r && await controller.smartTitle(r)) setSt('renaming', null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
     </Sheet>
-    <If when={props.active && (isArchived() ? archiveBusy() : !display().length && (controller.loading() || remoteLoading()))}>
-      <View testID="projects-task-loading" class="min-h-8 items-center justify-center" role="progressbar" accessibilityLabel={t('common.loading')}>
-        <View accessibilityElementsHidden class={props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View>
-      </View>
-    </If>
-    <If when={props.filter === 'archived' && archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet}
-      disabled={archiveBusy() || !!restoring()}
-      onPress={() => { void loadArchive(archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
-    <If when={!props.hideEmpty && allDone() && !display().some(item => item.remote && !item.pinned) && !remoteLoading() && !remotePage()}><ProjectsTasksEmpty onNewSession={props.onNewSession} disabled={!current()} /></If>
-    <If when={props.filter !== 'active' && !display().length && !remoteLoading() && !remotePage() && (props.filter === 'archived' ? archives() && !archiveFailure() && !archiveBusy() : shelfReady())}>
-      <ProjectsTasksEmpty filtered />
-    </If>
+    <If when={props.active && (isArchived() ? st.archiveBusy() : !display().length && (controller.loading() || remoteLoading()))}><View testID="projects-task-loading" class="min-h-8 items-center justify-center" role="progressbar" accessibilityLabel={t('common.loading')}><View accessibilityElementsHidden class={props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View></View></If>
+    <If when={props.filter === 'archived' && st.archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet} disabled={st.archiveBusy() || !!st.restoring()} onPress={() => { void loadArchive(st.archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
+    <If when={!props.hideEmpty && allDone() && !display().some(i => i.remote && !i.pinned) && !remoteLoading() && !remotePage()}><ProjectsTasksEmpty onNewSession={props.onNewSession} disabled={!current()} /></If>
+    <If when={props.filter !== 'active' && !display().length && !remoteLoading() && !remotePage() && (props.filter === 'archived' ? st.archives() && !st.archiveFailure() && !st.archiveBusy() : shelfReady())}><ProjectsTasksEmpty filtered /></If>
     <If when={props.filter === 'archived' && props.onArchive}><Button class={quiet} onPress={() => props.onArchive?.()}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.view')}</Text></Button></If>
-    <If when={props.active && hasMore() && !archiveBusy()}><View class="h-px" ref={ref => { endMarker = ref; }} onLayout={() => { void checkEndReached(); }} /></If>
+    <If when={props.active && hasMore() && !st.archiveBusy()}><View class="h-px" ref={ref => { endMarker = ref; }} onLayout={() => { void checkEndReached(); }} /></If>
   </View>;
 }
 
 export function ProjectsHome(props: ProjectsHomeProps) {
-  const scroll = createProjectsScroll();
-  const taskViewport: TaskListViewport = { measure: scroll.measure };
-  const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
-  const homeView = signal<'projects' | 'tasks'>('projects'), projectsMounted = signal(true), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
-  const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && !searching(), () => homeView() === 'tasks' && taskFilter() === 'archived');
-  let viewChanged = false, disposed = false;
-  void Storage.getItem('yuri.mobile.homeView').then(value => {
-    if (!disposed && !viewChanged && value === 'tasks') { tasksVisited.set(true); projectsMounted.set(false); homeView.set('tasks'); }
-  }).catch(() => {});
-  cleanup(() => { disposed = true; });
-  let debounce: ReturnType<typeof setTimeout> | undefined;
+  const scroll = createProjectsScroll(), taskViewport: TaskListViewport = { measure: scroll.measure }, controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]);
   type RowOptions = { kind: 'project' | 'session'; title: string; items: ProjectsRowMenuItem[]; height: number; current: () => boolean };
-  const optionsOpen = signal(false), rowOptions = signal<RowOptions | null>(null);
-  let optionResult: string | undefined, resolveOptions: ((result: { action?: string }) => void) | undefined;
-  const showRowOptions: ShowRowOptions = (kind, title, items, current) => {
-    const available = () => homeView() === 'projects' && current();
-    if (rowOptions() || !available()) return Promise.resolve({});
-    rowOptions.set({ kind, title, items, height: rowMenuContentHeight(items), current: available });
-    return new Promise<{ action?: string }>(resolve => { resolveOptions = resolve; optionsOpen.set(true); });
-  };
-  function pickOption(item: ProjectsRowMenuItem) {
-    if (optionsOpen() && !item.disabled && rowOptions()?.current()) { optionResult = item.id; optionsOpen.set(false); }
-  }
-  function dismissOptions() { optionResult = undefined; optionsOpen.set(false); }
-  function finishOptions() {
-    const resolve = resolveOptions, result = rowOptions()?.current() ? { action: optionResult } : {};
-    resolveOptions = undefined; optionResult = undefined; rowOptions.set(null);
-    resolve?.(result);
-  }
-  cleanup(() => { const resolve = resolveOptions; resolveOptions = undefined; resolve?.({}); });
-  effect(() => { const target = rowOptions(); if (target && !target.current()) untracked(dismissOptions); });
-  effect(() => { if (controller.current()) untracked(() => { newSessionPending.set(false); void controller.refresh(false); }); });
-  const hasProjectSnapshot = signal(false);
-  effect(() => {
-    if (app.projects().length > 0 || controller.indexReady()) hasProjectSnapshot.set(true);
-  });
-  cleanup(() => { if (debounce) clearTimeout(debounce); });
-  function closeSearch() { if (debounce) clearTimeout(debounce); debounce = undefined; controller.cancelSearch(); searching.set(false); }
-  const pinnedRows = computed(() => {
-    const pins = controller.pins();
-    if (!pins.length) return [];
-    return orderedProjectSessions(controller.sessions().filter(row => pins.includes(row.id)), '__pinned__', controller.order(), pins);
-  });
-  const remotePins = computed(() => homeView() === 'projects' ? remote.taskRows().filter(item => item.pinned && !item.row.archived).sort((a, b) => b.row.created - a.row.created) : []);
+  const [ui, setUi] = createStore({ pinnedClosed: false, searching: false, term: '', newChat: false, newSessionPending: false, homeView: 'projects' as 'projects' | 'tasks', projectsMounted: true, tasksVisited: false, taskFilter: 'active' as TaskFilter, archiveRefresh: 0, optionsOpen: false, rowOptions: null as RowOptions | null });
+  const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && !ui.searching(), () => ui.homeView() === 'tasks' && ui.taskFilter() === 'archived');
+  const pull = createPullToRefresh(() => { setUi('archiveRefresh', ui.archiveRefresh() + 1); return Promise.all([controller.refresh(), remote.refresh()]); }, { active: () => !disposed });
+  const debouncedSearch = createDebouncedCallback(() => { if (ui.searching()) void controller.search(ui.term()); }, 250);
+  let viewChanged = false, disposed = false, optionResult: string | undefined, resolveOptions: ((r: { action?: string }) => void) | undefined;
+  void Storage.getItem('yuri.mobile.homeView').then(v => { if (!disposed && !viewChanged && v === 'tasks') setUi({ tasksVisited: true, projectsMounted: false, homeView: 'tasks' }); }).catch(() => {});
+  cleanup(() => { disposed = true; const r = resolveOptions; resolveOptions = undefined; r?.({}); });
+
+  const showRowOptions: ShowRowOptions = (kind, title, items, current) => { const avail = () => ui.homeView() === 'projects' && current(); if (ui.rowOptions() || !avail()) return Promise.resolve({}); setUi('rowOptions', { kind, title, items, height: rowMenuContentHeight(items), current: avail }); return new Promise(resolve => { resolveOptions = resolve; setUi('optionsOpen', true); }); };
+  const pickOption = (item: ProjectsRowMenuItem) => { if (ui.optionsOpen() && !item.disabled && ui.rowOptions()?.current()) { optionResult = item.id; setUi('optionsOpen', false); } };
+  const dismissOptions = () => { optionResult = undefined; setUi('optionsOpen', false); };
+  const finishOptions = () => { const resolve = resolveOptions, res = ui.rowOptions()?.current() ? { action: optionResult } : {}; resolveOptions = undefined; optionResult = undefined; setUi('rowOptions', null); resolve?.(res); };
+  effect(() => { const t = ui.rowOptions(); if (t && !t.current()) untracked(dismissOptions); });
+  effect(() => { if (controller.current()) untracked(() => { setUi('newSessionPending', false); void controller.refresh(false); }); });
+  const closeSearch = () => { debouncedSearch.cancel(); controller.cancelSearch(); setUi('searching', false); };
+
+  const pinnedRows = computed(() => { const p = controller.pins(); return p.length ? orderedProjectSessions(controller.sessions().filter(r => p.includes(r.id)), '__pinned__', controller.order(), p) : []; });
+  const remotePins = computed(() => ui.homeView() === 'projects' ? remote.taskRows().filter(i => i.pinned && !i.row.archived).sort((a, b) => b.row.created - a.row.created) : []);
   const pinnedCount = () => pinnedRows().length + remotePins().length;
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
-  const isCollapsed = (project: Project) => remote.layout()?.collapsed[project.id] ?? collapsed().includes(project.id);
-  const toggle = (project: Project) => {
-    if (remote.setCollapsed(project.id, !isCollapsed(project))) return;
-    collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);
-  };
-  const homeProjects = computed(() => {
-    const local = app.projects().map(project => ({ ...project, iconImage: undefined, key: `local:${project.id}`, project, entry: undefined }));
-    const hosted = remote.entries().map(entry => ({ ...entry.project, key: entry.key, project: undefined, entry }));
-    return remote.orderProjects([...local, ...hosted]);
-  });
-  function projectMove(id: string) {
-    const items = homeProjects(), position = items.findIndex(item => item.id === id);
-    if (!remote.canOrder() || position < 0) return;
-    return { up: position > 0, down: position < items.length - 1, move(delta: -1 | 1) {
-      if (!remote.canOrder()) return;
-      const order = homeProjects().map(item => item.id);
-      const from = order.indexOf(id), to = from + delta;
-      if (from < 0 || to < 0 || to >= order.length) return;
-      order.splice(from, 1);
-      order.splice(to, 0, id);
-      remote.saveOrder(order);
-    } };
+  const isCollapsed = (p: Project) => remote.layout()?.collapsed[p.id] ?? collapsed().includes(p.id);
+  const toggle = (p: Project) => { if (!remote.setCollapsed(p.id, !isCollapsed(p))) collapsed.set(collapsed().includes(p.id) ? collapsed().filter(id => id !== p.id) : [...collapsed(), p.id]); };
+  const homeProjects = computed(() => remote.orderProjects([...app.projects().map(project => ({ ...project, iconImage: undefined, key: `local:${project.id}`, project, entry: undefined })), ...remote.entries().map(entry => ({ ...entry.project, key: entry.key, project: undefined, entry }))]));
+  const projectMove = (id: string) => { const items = homeProjects(), pos = items.findIndex(i => i.id === id); return !remote.canOrder() || pos < 0 ? undefined : { up: pos > 0, down: pos < items.length - 1, move(delta: -1 | 1) { if (!remote.canOrder()) return; const order = homeProjects().map(i => i.id), from = order.indexOf(id), to = from + delta; if (from >= 0 && to >= 0 && to < order.length) { order.splice(from, 1); order.splice(to, 0, id); remote.saveOrder(order); } } }; };
+  const switchHomeView = (view: 'projects' | 'tasks') => { if (!controller.current() || view === ui.homeView()) return; scroll.dismissSwipe(); viewChanged = true; setUi({ homeView: view, ...(view === 'tasks' ? { tasksVisited: true } : { projectsMounted: true }) }); void Storage.setItem('yuri.mobile.homeView', view).catch(() => {}); scroll.drag.scrollTo(0); };
+  const viewMenu = { get label() { return t('mobile.home.view.aria'); }, testID: 'projects-home-view', get active() { return controller.current() && !ui.rowOptions() && !ui.newChat(); }, get options() { return [{ testID: 'projects-option-tasks', label: t('sessions.sidebar.view.tasks'), icon: 'list-check-2', symbol: 'checklist', selected: ui.homeView() === 'tasks', onSelect: () => switchHomeView('tasks') }, { testID: 'projects-option-projects', label: t('mobile.sessions.section.projects'), icon: 'folder-tree', symbol: 'folder', selected: ui.homeView() === 'projects', onSelect: () => switchHomeView('projects') }] as const; } };
+  async function create(project: Project) {
+    if (ui.newSessionPending() || !controller.current()) return;
+    if (props.onNewSession) { setUi('newChat', false); props.onNewSession(project); return; }
+    const started = epoch(); setUi('newSessionPending', true);
+    try { const target = await createSession(project); if (controller.current() && started === epoch()) { setUi('newChat', false); props.onOpenChat(target); } }
+    catch (f) { if (controller.current() && started === epoch()) controller.error.set(String(f)); } finally { if (controller.current() && started === epoch()) setUi('newSessionPending', false); }
   }
-  const homeTitle = () => t(homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks');
-  function switchHomeView(view: 'projects' | 'tasks') {
-    if (!controller.current() || view === homeView()) return;
-    scroll.dismissSwipe();
-    viewChanged = true;
-    if (view === 'tasks') tasksVisited.set(true);
-    if (view === 'projects') projectsMounted.set(true);
-    homeView.set(view);
-    void Storage.setItem('yuri.mobile.homeView', view).catch(() => {});
-    scroll.drag.scrollTo(0);
-  }
-  const viewMenu = {
-    get label() { return t('mobile.home.view.aria'); },
-    testID: 'projects-home-view',
-    get active() { return controller.current() && !rowOptions() && !newChat(); },
-    get options() {
-      return [
-        { testID: 'projects-option-tasks', label: t('sessions.sidebar.view.tasks'), icon: 'list-check-2', symbol: 'checklist', selected: homeView() === 'tasks', onSelect: () => switchHomeView('tasks') },
-        { testID: 'projects-option-projects', label: t('mobile.sessions.section.projects'), icon: 'folder-tree', symbol: 'folder', selected: homeView() === 'projects', onSelect: () => switchHomeView('projects') },
-      ] as const;
-    },
-  };
-  const create = async (project: Project) => {
-    if (newSessionPending() || !controller.current()) return;
-    if (props.onNewSession) { newChat.set(false); props.onNewSession(project); return; }
-    const started = epoch(); newSessionPending.set(true);
-    try { const target = await createSession(project); if (controller.current() && started === epoch()) { newChat.set(false); props.onOpenChat(target); } }
-    catch (failure) { if (controller.current() && started === epoch()) controller.error.set(String(failure)); }
-    finally { if (controller.current() && started === epoch()) newSessionPending.set(false); }
-  };
   async function projectMenu(project: Project) {
-    if (!controller.current() || rowOptions()) return;
-    const operation = controller.captureWorktreeOperation();
-    const current = () => operation.current() && homeView() === 'projects' && app.projects().some(item => item.id === project.id && item.path === project.path);
-    const gitRepository = await controller.loadRepository(project);
-    if (!current()) return;
+    if (!controller.current() || ui.rowOptions()) return;
+    const op = controller.captureWorktreeOperation(), current = () => op.current() && ui.homeView() === 'projects' && app.projects().some(i => i.id === project.id && i.path === project.path);
+    const gitRepository = await controller.loadRepository(project); if (!current()) return;
     const move = projectMove(project.id);
     const items = buildProjectMenuItems({
-      gitRepository: gitRepository === true,
-      onNewSession: () => { void create(project); },
-      onNewWorktree: () => { if (props.onNewWorktree) props.onNewWorktree(project); else props.onOpenProject(project); },
-      onSyncSessions: () => { void controller.syncProject(project); },
-      onEditProject: () => props.onEditProject(project),
-      onCloseProject: () => { void (async () => {
-        const result = await showNativeConfirm({ title: t('sessions.sidebar.project.actions.closeProject'), description: t('mobile.projects.closeConfirmMessage', { title: project.name }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' }] });
-        if (result.action === 'close' && current()) void controller.updateProjectCatalog('close', project.id);
-      })(); },
-      extraItems: [
-        { id: 'open', labelKey: 'mobile.projectEdit.worktreesTitle', icon: 'node-tree', onClick: () => props.onOpenProject(project) },
-        { id: 'files', labelKey: 'mobile.menu.files', icon: 'folder', onClick: () => props.onOpenFiles(project.path, project) },
-        { id: 'changes', labelKey: 'mobile.menu.changes', icon: 'git-branch', onClick: () => props.onOpenChanges(project.path, project) },
-      ],
+      gitRepository: gitRepository === true, onNewSession: () => { void create(project); }, onNewWorktree: () => { if (props.onNewWorktree) props.onNewWorktree(project); else props.onOpenProject(project); },
+      onSyncSessions: () => { void controller.syncProject(project); }, onEditProject: () => props.onEditProject(project),
+      onCloseProject: () => { void confirmDestructive(t('sessions.sidebar.project.actions.closeProject'), t('mobile.projects.closeConfirmMessage', { title: project.name }), 'close', t('mobile.sessions.confirmRemoveProject')).then(r => { if (r.action === 'close' && current()) void controller.updateProjectCatalog('close', project.id); }); },
+      extraItems: [{ id: 'open', labelKey: 'mobile.projectEdit.worktreesTitle', icon: 'node-tree', onClick: () => props.onOpenProject(project) }, { id: 'files', labelKey: 'mobile.menu.files', icon: 'folder', onClick: () => props.onOpenFiles(project.path, project) }, { id: 'changes', labelKey: 'mobile.menu.changes', icon: 'git-branch', onClick: () => props.onOpenChanges(project.path, project) }],
     });
-    const orderItems: ProjectsRowMenuItem[] = [];
-    if (move?.up) orderItems.push({ id: 'move-up', labelKey: 'mobile.sessions.moveUpAria', label: t('mobile.sessions.moveUpAria', { label: project.name }), icon: 'arrow-up', onClick: () => move.move(-1) });
-    if (move?.down) orderItems.push({ id: 'move-down', labelKey: 'mobile.sessions.moveDownAria', label: t('mobile.sessions.moveDownAria', { label: project.name }), icon: 'arrow-down', onClick: () => move.move(1) });
-    const result = await showRowOptions('project', project.name, [...items.slice(0, -1), ...orderItems, ...items.slice(-1)], current);
-    if (!current()) return;
-    [...items, ...orderItems].find(item => item.id === result.action)?.onClick();
+    const orderItems: ProjectsRowMenuItem[] = [...(move?.up ? [{ id: 'move-up', labelKey: 'mobile.sessions.moveUpAria' as const, label: t('mobile.sessions.moveUpAria', { label: project.name }), icon: 'arrow-up' as const, onClick: () => move.move(-1) }] : []), ...(move?.down ? [{ id: 'move-down', labelKey: 'mobile.sessions.moveDownAria' as const, label: t('mobile.sessions.moveDownAria', { label: project.name }), icon: 'arrow-down' as const, onClick: () => move.move(1) }] : [])];
+    const res = await showRowOptions('project', project.name, [...items.slice(0, -1), ...orderItems, ...items.slice(-1)], current);
+    if (current()) [...items, ...orderItems].find(i => i.id === res.action)?.onClick();
   }
-  function openNewSession() {
-    if (!controller.current()) return;
-    if (props.onNewSession) props.onNewSession();
-    else newChat.set(true);
-  }
+  const openNewSession = () => { if (controller.current()) { if (props.onNewSession) props.onNewSession(); else setUi('newChat', true); } };
   const addMenu = {
-    testID: 'projects-open-menu',
-    get label() { return t('mobile.projects.menu.label'); },
-    get active() { return viewMenu.active; },
+    testID: 'projects-open-menu', get label() { return t('mobile.projects.menu.label'); }, get active() { return viewMenu.active; },
     get options() {
       const instances = props.instanceOptions ?? [];
       return ([
-        { testID: 'projects-option-chat', label: t('mobile.projects.menu.newChat'), icon: 'chat-new', onSelect: openNewSession },
-        { testID: 'projects-option-project', label: t('mobile.projects.menu.newProject'), icon: 'folder', onSelect: () => props.onAddProject() },
+        { testID: 'projects-option-chat', label: t('mobile.projects.menu.newChat'), icon: 'chat-new', onSelect: openNewSession }, { testID: 'projects-option-project', label: t('mobile.projects.menu.newProject'), icon: 'folder', onSelect: () => props.onAddProject() },
         ...(props.onScanQr ? [{ testID: 'projects-option-scan', label: t('mobile.projects.menu.scanQr'), icon: 'scan-2' as const, onSelect: () => props.onScanQr?.() }] : []),
-        ...(props.onSwitchInstance && instances.length ? instances.map(instance => ({
-          testID: `projects-option-${instance.id}`, label: instance.label, icon: 'server' as const,
-          accessibilityLabel: t('desktopHostSwitcher.actions.switchToAria', { instance: instance.label }),
-          disabled: instance.disabled || instance.active, selected: instance.active,
-          onSelect: () => {
-            if (props.instanceOptions?.some(option => option.id === instance.id && !option.disabled && !option.active)) props.onSwitchInstance?.(instance.id);
-          },
-        })) : props.onSwitchInstance ? [{ testID: 'projects-option-instance', label: t('mobile.projects.menu.switchInstance'), icon: 'server' as const, onSelect: () => props.onSwitchInstance?.() }] : []),
+        ...(props.onSwitchInstance && instances.length ? instances.map(inst => ({ testID: `projects-option-${inst.id}`, label: inst.label, icon: 'server' as const, accessibilityLabel: t('desktopHostSwitcher.actions.switchToAria', { instance: inst.label }), disabled: inst.disabled || inst.active, selected: inst.active, onSelect: () => { if (props.instanceOptions?.some(o => o.id === inst.id && !o.disabled && !o.active)) props.onSwitchInstance?.(inst.id); } })) : props.onSwitchInstance ? [{ testID: 'projects-option-instance', label: t('mobile.projects.menu.switchInstance'), icon: 'server' as const, onSelect: () => props.onSwitchInstance?.() }] : []),
         ...(props.onRemoteDesktop ? [{ testID: 'projects-option-desktop', label: t('remoteDesktop.title'), icon: 'computer' as const, onSelect: () => props.onRemoteDesktop?.() }] : []),
-      ] as const).map(option => ({ ...option, symbol: addMenuSymbols[option.icon] }));
+      ] as const).map(opt => ({ ...opt, symbol: addMenuSymbols[opt.icon] }));
     },
   };
-  const headerCollapse = createOuterHeaderCollapse();
-  const homeWidth = () => homeView() === 'projects' ? 452 : undefined;
-  const dark = () => colorScheme() === 'dark';
-  const android = platform.os === 'android';
+  const headerCollapse = createOuterHeaderCollapse(), dark = () => colorScheme() === 'dark', android = platform.os === 'android';
   const cardMaterial = computed(() => android ? { ...androidFlatSurface(), borderRadius: geometry.radius } : projectHomeSurface(token('card'), dark()));
-  const iconMaterial = computed(() => ({
-    ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
-  }));
+  const iconMaterial = computed(() => ({ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon }));
+
   return <View class="flex-1 bg-background">
-    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>
-        {props.leadingActions?.()}
-        <OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
-          <Icon name="search" size={16} opacity={.55} />
-        </OuterHeaderAction>
-        <OuterHeaderAddMenu menu={addMenu} />
-    </OuterHeader>
-    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); taskViewport.onScroll?.(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
-      <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>
-      <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
-      <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
-       <If when={homeView() === 'projects' && (controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0)}><ProjectsMutationRecovery controller={controller} /></If>
-        <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
-       <If when={tasksVisited()}><View class="flex-col self-stretch" style={{ display: homeView() === 'tasks' ? 'flex' : 'none' }}>
-          <ProjectsTaskList active={props.active !== false && homeView() === 'tasks' && !searching()} controller={controller} filter={taskFilter()} onFilter={filter => taskFilter.set(filter)}
-            viewport={taskViewport} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={archiveRefresh()}
-            remote={props.onOpenRemoteSession ? remote : undefined} onOpenRemoteSession={props.onOpenRemoteSession} />
-       </View></If>
-       <If when={projectsMounted()}><View class="flex-col self-stretch" style={{ display: homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
-        <If when={pinnedCount() > 0}><View testID="projects-pinned-card" style={cardMaterial()}>
-         <View class="flex-row items-center" role="button" accessible accessibilityLabel={`${t('directoryTree.section.pinned')}, ${sessionCount(pinnedCount())}`}
-           style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap, borderRadius: geometry.radius }}
-           activeStyle={homePressStyle()} accessibilityState={{ expanded: !pinnedClosed() }} onPress={() => pinnedClosed.set(!pinnedClosed())}>
-           <View class="rounded-full shrink-0 items-center justify-center" style={iconMaterial()}><Icon name="pushpin" size={homeGeometry().glyph} color={mutedIcon()} /></View>
-           <View class="flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{t('directoryTree.section.pinned')}</Text><Text class="text-muted-foreground" style={geometry.meta}>{sessionCount(pinnedCount())}</Text></View>
-           <View class="shrink-0" style={{ transform: [{ rotate: pinnedClosed() ? '-90deg' : '0deg' }] }}><Icon name="arrow-down-s" size={geometry.chevron} color={mutedIcon()} /></View>
-         </View>
-        <If when={!pinnedClosed()}><View style={{ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom, gap: homeGeometry().groupGap }}>
-          <View style={homeGroupStyle()}><If when={pinnedRows().length > 0}><ProjectsSessionGroup controller={controller} scope="__pinned__" rows={pinnedRows} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} home subtitle={row => app.projects().find(project => project.path === row.directory)?.name || nameOf(row.directory)} /></If>
-            <Each of={remotePins()} key={item => item.key}>{item => <RemoteProjectCard entry={item().entry} list={remote} taskRow={item().row} compact onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}</Each>
-          </View>
-        </View></If>
-      </View></If>
-       <ProjectCollapsePreference collapsed={collapsed} controller={controller} />
-       <NativeToast testID="projects-layout-notice" message={remote.layoutError()} active={props.active !== false} />
-       <Each of={homeProjects()} key={item => item.key}>{item => {
-         if (item().entry) return <If when={homeView() === 'projects' && !!props.onOpenRemoteSession}><RemoteProjectCard entry={item().entry!} list={remote} scroll={scroll} projectMove={projectMove(item().id)}
-           onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} onNewRemoteSession={props.onNewRemoteSession} onRemoteFiles={props.onRemoteFiles} onRemoteChanges={props.onRemoteChanges} /></If>;
-         const project = () => item().project!;
-         let suppressToggle = false;
-         const expanded = () => !isCollapsed(project());
-         const summary = () => projectSummaries().get(project().id);
-         const count = () => sessionCount(summary()?.count ?? 0) + (summary()?.partial ? '+' : '');
-         const activity = () => relative(summary()?.latest ?? 0);
-         const path = () => projectPathHint(project().path);
-         const isActive = () => props.activeProjectId === project().id;
-          return <View testID={`projects-card-${project().id}`} style={cardMaterial()}>
-         <View class="flex-row items-center" style={{ minHeight: homeGeometry().headerHeight, borderRadius: geometry.radius, overflow: 'hidden' }}>
-           <View testID={`projects-toggle-${project().id}`} class="flex-1 min-w-0 flex-row items-center" role="button" accessible
-             accessibilityLabel={[project().name, count(), activity(), path(), isActive() ? t('mobile.sessions.activeProjectAria') : ''].filter(Boolean).join(', ')}
-             accessibilityState={{ expanded: expanded() }}
-             style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap }}
-             activeStyle={homePressStyle()}
-             onTouchStart={() => { suppressToggle = false; }}
-             onLongPress={() => { suppressToggle = true; void projectMenu(project()); }}
-             onPress={() => { if (suppressToggle) { suppressToggle = false; return; } if (controller.current()) toggle(project()); }}
-             accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={event => { if (event.actionName === 'activate' && controller.current()) toggle(project()); }}>
-              <View class="rounded-full shrink-0 items-center justify-center" style={iconMaterial()}>
-                <NativeProjectIcon project={project()} size={24} active={controller.current() && homeView() === 'projects' && !searching()}
-                  fallback={<Icon name={configuredProjectIcon(project().icon) ?? (getWorkspacePaths(project()).length > 1 ? 'folders' : 'code-box')} size={homeGeometry().glyph} color={mutedIcon()} />} />
-             </View>
-             <View class="flex-1 min-w-0 gap-1">
-               <View class="flex-row items-center gap-2">
-                 <Text class="shrink font-semibold text-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{project().name}</Text>
-                 <If when={isActive()}><View class="w-2 h-2 shrink-0 rounded-full bg-success" /></If>
-               </View>
-               <View class="flex-row items-center min-w-0" style={{ gap: 5 * nativeDensity().scale }}>
-                 <Text class="shrink-0 text-muted-foreground" style={geometry.meta}>{count()}</Text>
-                 <If when={activity()}>
-                   <Text class="shrink-0 text-muted-foreground" style={{ ...geometry.meta, opacity: .5 }}>·</Text>
-                   <Text class="shrink-0 text-muted-foreground" style={geometry.meta}>{activity()}</Text>
-                 </If>
-                 <If when={path()}>
-                   <Text class="shrink-0 text-muted-foreground" style={{ ...geometry.meta, opacity: .5 }}>·</Text>
-                   <Text class="min-w-0 shrink text-muted-foreground" style={{ ...geometry.meta, numberOfLines: 1 }}>{path()}</Text>
-                 </If>
-               </View>
-             </View>
-             <View class="shrink-0" style={{ transform: [{ rotate: expanded() ? '0deg' : '-90deg' }] }}><Icon name="arrow-down-s" size={geometry.chevron} color={mutedIcon()} /></View>
-           </View>
-           <Button testID={`projects-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: homeGeometry().action, height: homeGeometry().action, marginRight: 4 * nativeDensity().scale }} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void projectMenu(project()); }}><Icon name="more-2" size={16} color={mutedIcon()} /></Button>
-         </View>
-         <If when={expanded()}><View style={{ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom }}>
-          <ProjectHomeRows project={project()} controller={controller} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} />
-        </View></If>
-      </View>;
-      }}</Each>
-       <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}>
-         <View testID="projects-home-empty" class="items-center justify-center px-6" style={{ minHeight: windowSize().height * .52 }}>
-           <View class="mb-4 size-14 items-center justify-center rounded-2xl bg-secondary"><Icon name="folder-add" size={24} color={token('muted-foreground')} /></View>
-           <Text role="header" class="text-center font-semibold text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('mobile.sessions.empty.noProjectsTitle')}</Text>
-           <Text class="mt-1.5 max-w-xs text-center text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('mobile.sessions.empty.noProjectsDescription')}</Text>
-           <Button class="mt-4 min-h-10 flex-row items-center justify-center gap-2 rounded-full bg-secondary px-5 active:bg-accent" onPress={props.onAddProject}>
-             <Icon name="folder-add" size={16} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('sessions.sidebar.header.actions.addProject')}</Text>
-           </Button>
-         </View>
-       </If>
-       </View></If>
-       </View>
+    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={16} opacity={.55} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
+    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={e => { scroll.onScroll(e); headerCollapse.onScroll(e); taskViewport.onScroll?.(e); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pull.refreshing()} onRefresh={pull.trigger}>
+      <View style={{ maxWidth: ui.homeView() === 'projects' ? 452 : undefined, width: '100%', alignSelf: 'center' }}>
+        <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
+          <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
+          <If when={ui.homeView() === 'projects' && (controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0)}><ProjectsMutationRecovery controller={controller} /></If>
+          <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
+          <If when={ui.tasksVisited()}><View class="flex-col self-stretch" style={{ display: ui.homeView() === 'tasks' ? 'flex' : 'none' }}><ProjectsTaskList active={props.active !== false && ui.homeView() === 'tasks' && !ui.searching()} controller={controller} filter={ui.taskFilter()} onFilter={f => setUi('taskFilter', f)} viewport={taskViewport} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={ui.archiveRefresh()} remote={props.onOpenRemoteSession ? remote : undefined} onOpenRemoteSession={props.onOpenRemoteSession} /></View></If>
+          <If when={ui.projectsMounted()}><View class="flex-col self-stretch" style={{ display: ui.homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
+            <If when={pinnedCount() > 0}><View testID="projects-pinned-card" style={cardMaterial()}>
+              <View class="flex-row items-center" role="button" accessible accessibilityLabel={`${t('directoryTree.section.pinned')}, ${sessionCount(pinnedCount())}`} style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap, borderRadius: geometry.radius }} activeStyle={homePressStyle()} accessibilityState={{ expanded: !ui.pinnedClosed() }} onPress={() => setUi('pinnedClosed', !ui.pinnedClosed())}>
+                <View class="rounded-full shrink-0 items-center justify-center" style={iconMaterial()}><Icon name="pushpin" size={homeGeometry().glyph} color={mutedIcon()} /></View>
+                <View class="flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{t('directoryTree.section.pinned')}</Text><Text class="text-muted-foreground" style={geometry.meta}>{sessionCount(pinnedCount())}</Text></View>
+                <View class="shrink-0" style={{ transform: [{ rotate: ui.pinnedClosed() ? '-90deg' : '0deg' }] }}><Icon name="arrow-down-s" size={geometry.chevron} color={mutedIcon()} /></View>
+              </View>
+              <If when={!ui.pinnedClosed()}><View style={{ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom, gap: homeGeometry().groupGap }}><View style={homeGroupStyle()}>
+                <If when={pinnedRows().length > 0}><ProjectsSessionGroup controller={controller} scope="__pinned__" rows={pinnedRows} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} home subtitle={row => app.projects().find(p => p.path === row.directory)?.name || nameOf(row.directory)} /></If>
+                <Each of={remotePins()} key={i => i.key}>{item => <RemoteProjectCard entry={item().entry} list={remote} taskRow={item().row} compact onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}</Each>
+              </View></View></If>
+            </View></If>
+            <ProjectCollapsePreference collapsed={collapsed} controller={controller} />
+            <NativeToast testID="projects-layout-notice" message={remote.layoutError()} active={props.active !== false} />
+            <Each of={homeProjects()} key={i => i.key}>{item => {
+              if (item().entry) return <If when={ui.homeView() === 'projects' && !!props.onOpenRemoteSession}><RemoteProjectCard entry={item().entry!} list={remote} scroll={scroll} projectMove={projectMove(item().id)} onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} onNewRemoteSession={props.onNewRemoteSession} onRemoteFiles={props.onRemoteFiles} onRemoteChanges={props.onRemoteChanges} /></If>;
+              const project = () => item().project!, expanded = () => !isCollapsed(project()), summary = () => projectSummaries().get(project().id);
+              const count = () => sessionCount(summary()?.count ?? 0) + (summary()?.partial ? '+' : ''), activity = () => relative(summary()?.latest ?? 0), path = () => projectPathHint(project().path), isActive = () => props.activeProjectId === project().id;
+              let suppressToggle = false;
+              return <View testID={`projects-card-${project().id}`} style={cardMaterial()}>
+                <View class="flex-row items-center" style={{ minHeight: homeGeometry().headerHeight, borderRadius: geometry.radius, overflow: 'hidden' }}>
+                  <View testID={`projects-toggle-${project().id}`} class="flex-1 min-w-0 flex-row items-center" role="button" accessible accessibilityLabel={[project().name, count(), activity(), path(), isActive() ? t('mobile.sessions.activeProjectAria') : ''].filter(Boolean).join(', ')} accessibilityState={{ expanded: expanded() }} style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap }} activeStyle={homePressStyle()} onTouchStart={() => { suppressToggle = false; }} onLongPress={() => { suppressToggle = true; void projectMenu(project()); }} onPress={() => { if (suppressToggle) { suppressToggle = false; return; } if (controller.current()) toggle(project()); }} accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={e => { if (e.actionName === 'activate' && controller.current()) toggle(project()); }}>
+                    <View class="rounded-full shrink-0 items-center justify-center" style={iconMaterial()}><NativeProjectIcon project={project()} size={24} active={controller.current() && ui.homeView() === 'projects' && !ui.searching()} fallback={<Icon name={configuredProjectIcon(project().icon) ?? (getWorkspacePaths(project()).length > 1 ? 'folders' : 'code-box')} size={homeGeometry().glyph} color={mutedIcon()} />} /></View>
+                    <View class="flex-1 min-w-0 gap-1">
+                      <View class="flex-row items-center gap-2"><Text class="shrink font-semibold text-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{project().name}</Text><If when={isActive()}><View class="w-2 h-2 shrink-0 rounded-full bg-success" /></If></View>
+                      <View class="flex-row items-center min-w-0" style={{ gap: 5 * nativeDensity().scale }}><Text class="shrink-0 text-muted-foreground" style={geometry.meta}>{count()}</Text><If when={activity()}><Text class="shrink-0 text-muted-foreground" style={{ ...geometry.meta, opacity: .5 }}>·</Text><Text class="shrink-0 text-muted-foreground" style={geometry.meta}>{activity()}</Text></If><If when={path()}><Text class="shrink-0 text-muted-foreground" style={{ ...geometry.meta, opacity: .5 }}>·</Text><Text class="min-w-0 shrink text-muted-foreground" style={{ ...geometry.meta, numberOfLines: 1 }}>{path()}</Text></If></View>
+                    </View>
+                    <View class="shrink-0" style={{ transform: [{ rotate: expanded() ? '0deg' : '-90deg' }] }}><Icon name="arrow-down-s" size={geometry.chevron} color={mutedIcon()} /></View>
+                  </View>
+                  <Button testID={`projects-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: homeGeometry().action, height: homeGeometry().action, marginRight: 4 * nativeDensity().scale }} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void projectMenu(project()); }}><Icon name="more-2" size={16} color={mutedIcon()} /></Button>
+                </View>
+                <If when={expanded()}><View style={{ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom }}><ProjectHomeRows project={project()} controller={controller} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} /></View></If>
+              </View>;
+            }}</Each>
+            <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}><View testID="projects-home-empty" class="items-center justify-center px-6" style={{ minHeight: windowSize().height * .52 }}><View class="mb-4 size-14 items-center justify-center rounded-2xl bg-secondary"><Icon name="folder-add" size={24} color={token('muted-foreground')} /></View><Text role="header" class="text-center font-semibold text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('mobile.sessions.empty.noProjectsTitle')}</Text><Text class="mt-1.5 max-w-xs text-center text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('mobile.sessions.empty.noProjectsDescription')}</Text><Button class="mt-4 min-h-10 flex-row items-center justify-center gap-2 rounded-full bg-secondary px-5 active:bg-accent" onPress={props.onAddProject}><Icon name="folder-add" size={16} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('sessions.sidebar.header.actions.addProject')}</Text></Button></View></If>
+          </View></If>
+        </View>
       </View>
     </Scroll>
-    <ProjectsArchiveToast controller={controller} active={!searching()} onOpenArchivedSessions={props.onOpenArchivedSessions} />
-    <If when={!!rowOptions()}>
-      <ProjectsRowMenu kind={rowOptions()?.kind} open={optionsOpen()} title={rowOptions()?.title ?? ''} contentHeight={rowOptions()?.height ?? 0} items={rowOptions()?.items ?? []}
-        onDismiss={dismissOptions} onClose={finishOptions} onPick={pickOption} />
-    </If>
-    <Sheet open={searching()} detents={[.85]} viewportDetents onOpenChange={event => { if (!event.open) closeSearch(); }} closeOnSwipe popupClass="bg-background rounded-t-3xl p-4 gap-3" popupStyle={{ paddingBottom: 0 }}>
-      <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={event => { term.set(event.value); if (debounce) clearTimeout(debounce); debounce = setTimeout(() => { if (searching()) void controller.search(term()); }, 250); }} /><Button testID="projects-search-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
-      <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
-      <If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>
-      <ProjectsMutationRecovery controller={controller} />
-      <ProjectsArchiveToast controller={controller} active={searching()} />
+    <ProjectsArchiveToast controller={controller} active={!ui.searching()} onOpenArchivedSessions={props.onOpenArchivedSessions} />
+    <If when={!!ui.rowOptions()}><ProjectsRowMenu kind={ui.rowOptions()?.kind} open={ui.optionsOpen()} title={ui.rowOptions()?.title ?? ''} contentHeight={ui.rowOptions()?.height ?? 0} items={ui.rowOptions()?.items ?? []} onDismiss={dismissOptions} onClose={finishOptions} onPick={pickOption} /></If>
+    <Sheet open={ui.searching()} detents={[.85]} viewportDetents onOpenChange={e => { if (!e.open) closeSearch(); }} closeOnSwipe popupClass="bg-background rounded-t-3xl p-4 gap-3" popupStyle={{ paddingBottom: 0 }}>
+      <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={ui.term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={e => { setUi('term', e.value); debouncedSearch.run(); }} /><Button testID="projects-search-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
+      <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If><If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>
+      <ProjectsMutationRecovery controller={controller} /><ProjectsArchiveToast controller={controller} active={ui.searching()} />
       <If when={!controller.searching() && !controller.error() && controller.searchResults().length === 0}><Text class="text-muted-foreground">{t('mobile.sessions.empty.searchTitle')}</Text></If>
-      <If when={controller.error()}><Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => { void controller.search(term()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
-      <List class="flex-1" contentInset={{ bottom: Math.max(16 * nativeDensity().scale, safeArea().bottom) }} each={controller.searchResults()} keyExtractor={row => row.id} onLoadMore={() => { if (controller.searchMore() && !controller.searching()) void controller.search(term(), true); }}>
-        {row => <SessionRow row={row()} controller={controller} onOpen={target => { closeSearch(); props.onOpenChat(target); }} subtitle={row().directory} />}
-      </List>
+      <If when={controller.error()}><Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => { void controller.search(ui.term()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
+      <List class="flex-1" contentInset={{ bottom: Math.max(16 * nativeDensity().scale, safeArea().bottom) }} each={controller.searchResults()} keyExtractor={r => r.id} onLoadMore={() => { if (controller.searchMore() && !controller.searching()) void controller.search(ui.term(), true); }}>{row => <SessionRow row={row()} controller={controller} onOpen={target => { closeSearch(); props.onOpenChat(target); }} subtitle={row().directory} />}</List>
     </Sheet>
-    <Sheet open={newChat()} onOpenChange={event => newChat.set(event.open)} closeOnSwipe popupClass="bg-background rounded-t-3xl p-5 gap-3">
+    <Sheet open={ui.newChat()} onOpenChange={e => setUi('newChat', e.open)} closeOnSwipe popupClass="bg-background rounded-t-3xl p-5 gap-3">
       <Text class="text-xl font-semibold text-foreground">{t('mobile.sessions.section.otherProjects')}</Text>
       <If when={controller.error()}><Text class="text-sm text-destructive">{controller.error()}</Text></If>
-      <Each of={app.projects()}>{project => <Button class={action} disabled={newSessionPending()} onPress={() => { void create(project()); }}><Text class="text-foreground">{project().name}</Text><Text class="text-xs text-muted-foreground">{project().path}</Text></Button>}</Each>
-      <Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => newChat.set(false)}><Text class="text-muted-foreground">{t('gitView.common.cancel')}</Text></Button>
+      <Each of={app.projects()}>{p => <Button class={action} disabled={ui.newSessionPending()} onPress={() => { void create(p()); }}><Text class="text-foreground">{p().name}</Text><Text class="text-xs text-muted-foreground">{p().path}</Text></Button>}</Each>
+      <Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => setUi('newChat', false)}><Text class="text-muted-foreground">{t('gitView.common.cancel')}</Text></Button>
     </Sheet>
   </View>;
 }
 
 export function ProjectDetail(props: ProjectDetailProps) {
-  const treeGeometry: ProjectsOrderGeometry = new Map();
-  const scroll = createProjectsScroll();
-  const controller = createProjectsController(() => props.active !== false), directory = signal(props.project.path), creating = signal(props.initialCreateWorktree === true);
-  const connection = app.connection();
-  const form = createWorktreeForm({ directory: props.project.path, hostKey: JSON.stringify([connection?.id, connection?.url, connection?.authorizationID]), active: () => creating() && props.active !== false, current: controller.current, capture: controller.captureWorktreeOperation, worktrees: () => controller.worktrees()[props.project.path] });
+  const treeGeometry: ProjectsOrderGeometry = new Map(), scroll = createProjectsScroll(), controller = createProjectsController(() => props.active !== false);
+  const directory = signal(props.project.path), creating = signal(props.initialCreateWorktree === true), sessionPending = signal(false), conn = app.connection();
+  const form = createWorktreeForm({ directory: props.project.path, hostKey: JSON.stringify([conn?.id, conn?.url, conn?.authorizationID]), active: () => creating() && props.active !== false, current: controller.current, capture: controller.captureWorktreeOperation, worktrees: () => controller.worktrees()[props.project.path] });
   const worktreePending = () => controller.pending().includes('worktree') || form.submitting();
-  const sessionPending = signal(false);
   effect(() => { props.onPendingChange?.(controller.pending().length > 0 || sessionPending() || form.submitting()); });
   effect(() => { if (controller.current()) untracked(() => { void controller.refresh(); void controller.loadWorktrees(props.project); void controller.loadDirectory(directory(), true); }); });
-  const select = (path: string) => { directory.set(path); void controller.loadDirectory(path); };
+  const select = (p: string) => { directory.set(p); void controller.loadDirectory(p); };
   async function create() {
     if (sessionPending() || !controller.current()) return;
-    if (props.onNewSession) { props.onNewSession({ ...props.project, path: directory() }); return; }
+    if (props.onNewSession) return props.onNewSession({ ...props.project, path: directory() });
     const started = epoch(); sessionPending.set(true);
     try { const target = await createSession({ ...props.project, path: directory() }); if (controller.current() && started === epoch()) props.onOpenChat(target); }
-    catch (failure) { if (controller.current() && started === epoch()) controller.error.set(String(failure)); }
-    finally { if (controller.current() && started === epoch()) sessionPending.set(false); }
+    catch (f) { if (controller.current() && started === epoch()) controller.error.set(String(f)); } finally { if (controller.current() && started === epoch()) sessionPending.set(false); }
   }
-  const closeCreation = () => { if (worktreePending()) return; if (props.sheet && props.initialCreateWorktree) props.onSheetClose?.(); else creating.set(false); };
-  function openCreation() {
-    form.reset(); creating.set(true);
-  }
-  function creationForm() {
-    return <NativeWorktreeFields form={form} pending={worktreePending} error={controller.error} title={!props.sheet || !props.initialCreateWorktree}
-      fieldClass={field} quietClass={quiet} actionClass={action} onClose={closeCreation} onSubmit={() => {
-        void form.submit(() => controller.createWorktree(props.project, form.selectedBranch(), form.selectedFolder(), form.source(), form.mode())).then(path => {
-          if (!path || !controller.current()) return;
-          if (!props.sheet) creating.set(false);
-          select(path); props.onWorktreeCreated?.(props.project, path);
-        });
-      }} />;
-  }
+  const closeCreation = () => { if (!worktreePending()) { if (props.sheet && props.initialCreateWorktree) props.onSheetClose?.(); else creating.set(false); } };
+  const creationForm = () => <NativeWorktreeFields form={form} pending={worktreePending} error={controller.error} title={!props.sheet || !props.initialCreateWorktree} fieldClass={field} quietClass={quiet} actionClass={action} onClose={closeCreation} onSubmit={() => { void form.submit(() => controller.createWorktree(props.project, form.selectedBranch(), form.selectedFolder(), form.source(), form.mode())).then(p => { if (p && controller.current()) { if (!props.sheet) creating.set(false); select(p); props.onWorktreeCreated?.(props.project, p); } }); }} />;
   return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} overlayContent={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={navigationIconActionClass()} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
-    <If when={!props.sheet || !creating()}>
-    <Scroll ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={scroll.onScroll} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); void controller.loadDirectory(directory(), true); void controller.loadWorktrees(props.project); }}>
+    <If when={!props.sheet || !creating()}><Scroll ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={scroll.onScroll} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); void controller.loadDirectory(directory(), true); void controller.loadWorktrees(props.project); }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="p-4 gap-4" style={androidNavigationHeaderTopInset() > 0 ? { ...nativeDensity().pages.projectDetail, paddingTop: nativeDensity().pages.projectDetail.padding + androidNavigationHeaderTopInset() } : nativeDensity().pages.projectDetail}>
-      <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
-      <RemoteDeleteRetries controller={controller} />
-      <ProjectsMutationRecovery controller={controller} />
-      <View class="flex-row gap-2" style={nativeDensity().forms.inline}><Button class={`flex-1 ${action}`} style={nativeDensity().forms.quiet} onPress={() => props.onOpenFiles(directory(), props.project)}><Icon name="folder" size={17} /><Text class="text-foreground">{t('mobile.menu.files')}</Text></Button><Button class={`flex-1 ${action}`} style={nativeDensity().forms.quiet} onPress={() => props.onOpenChanges(directory(), props.project)}><Icon name="git-branch" size={17} /><Text class="text-foreground">{t('mobile.menu.changes')}</Text></Button><Button class={action} style={nativeDensity().forms.quiet} onPress={() => props.onEditProject(props.project)}><Icon name="edit" size={17} /></Button></View>
-      <View class={shell} style={nativeDensity().forms.card}><Text class="text-sm font-semibold text-foreground">{t('mobile.projectEdit.worktreesTitle')}</Text>
-        <Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => select(props.project.path)}><Text class="text-foreground">{t('mobile.sessions.mainWorkspace')}{directory() === props.project.path ? ' ✓' : ''}</Text><Text class="text-xs text-muted-foreground">{props.project.path}</Text></Button>
-        <Each of={controller.orderedWorktrees(props.project)}>{tree => <WorktreeRow project={props.project} tree={tree()} controller={controller} geometry={treeGeometry} scroll={scroll} onOrderGesture={props.onOrderGesture} onSelect={() => select(tree().path)} onNewSession={() => { select(tree().path); void create(); }} onRemoved={() => { if (directory() === tree().path) select(props.project.path); }} />}</Each>
-        <Button class={action} style={nativeDensity().forms.quiet} onPress={openCreation}><Icon name="add" size={17} /><Text class="text-foreground">{t('session.newWorktree.actions.createWorktree')}</Text></Button>
+        <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
+        <RemoteDeleteRetries controller={controller} /><ProjectsMutationRecovery controller={controller} />
+        <View class="flex-row gap-2" style={nativeDensity().forms.inline}><Button class={`flex-1 ${action}`} style={nativeDensity().forms.quiet} onPress={() => props.onOpenFiles(directory(), props.project)}><Icon name="folder" size={17} /><Text class="text-foreground">{t('mobile.menu.files')}</Text></Button><Button class={`flex-1 ${action}`} style={nativeDensity().forms.quiet} onPress={() => props.onOpenChanges(directory(), props.project)}><Icon name="git-branch" size={17} /><Text class="text-foreground">{t('mobile.menu.changes')}</Text></Button><Button class={action} style={nativeDensity().forms.quiet} onPress={() => props.onEditProject(props.project)}><Icon name="edit" size={17} /></Button></View>
+        <View class={shell} style={nativeDensity().forms.card}><Text class="text-sm font-semibold text-foreground">{t('mobile.projectEdit.worktreesTitle')}</Text><Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => select(props.project.path)}><Text class="text-foreground">{t('mobile.sessions.mainWorkspace')}{directory() === props.project.path ? ' ✓' : ''}</Text><Text class="text-xs text-muted-foreground">{props.project.path}</Text></Button><Each of={controller.orderedWorktrees(props.project)}>{tree => <WorktreeRow project={props.project} tree={tree()} controller={controller} geometry={treeGeometry} scroll={scroll} onOrderGesture={props.onOrderGesture} onSelect={() => select(tree().path)} onNewSession={() => { select(tree().path); void create(); }} onRemoved={() => { if (directory() === tree().path) select(props.project.path); }} />}</Each><Button class={action} style={nativeDensity().forms.quiet} onPress={() => { form.reset(); creating.set(true); }}><Icon name="add" size={17} /><Text class="text-foreground">{t('session.newWorktree.actions.createWorktree')}</Text></Button></View>
+        <View class={shell} style={nativeDensity().forms.card}><DirectoryRows directory={directory()} controller={controller} scroll={scroll} onOpenChat={props.onOpenChat} /><Button class={action} style={nativeDensity().forms.quiet} disabled={sessionPending()} onPress={() => { void create(); }}><Text class="text-foreground">{t('mobile.sessions.startNewChat')}</Text></Button></View>
       </View>
-      <View class={shell} style={nativeDensity().forms.card}><DirectoryRows directory={directory()} controller={controller} scroll={scroll} onOpenChat={props.onOpenChat} /><Button class={action} style={nativeDensity().forms.quiet} disabled={sessionPending()} onPress={() => { void create(); }}><Text class="text-foreground">{t('mobile.sessions.startNewChat')}</Text></Button></View>
-      </View>
-    </Scroll>
-    </If>
+    </Scroll></If>
     <ProjectsArchiveToast controller={controller} onOpenArchivedSessions={props.onOpenArchivedSessions} />
     <If when={props.sheet && creating()}>{creationForm()}</If>
-    <If when={!props.sheet}><Sheet open={creating()} onOpenChange={event => { if (!controller.pending().includes('worktree')) creating.set(event.open); }} closeOnSwipe={!controller.pending().includes('worktree')} closeOnEscape={!controller.pending().includes('worktree')} closeOnBackdropPress={!controller.pending().includes('worktree')} popupClass="bg-background rounded-t-3xl p-5 gap-3">{creationForm()}</Sheet></If>
+    <If when={!props.sheet}><Sheet open={creating()} onOpenChange={e => { if (!controller.pending().includes('worktree')) creating.set(e.open); }} closeOnSwipe={!controller.pending().includes('worktree')} closeOnEscape={!controller.pending().includes('worktree')} closeOnBackdropPress={!controller.pending().includes('worktree')} popupClass="bg-background rounded-t-3xl p-5 gap-3">{creationForm()}</Sheet></If>
   </NavPage>;
 }

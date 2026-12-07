@@ -9,6 +9,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | 模块 | 职责 |
 | --- | --- |
 | `App.tsx` | 挂载原生应用 |
+| `kit/`（`scope.ts` / `store.ts` / `query.ts` / `primitives.ts` / `form.ts`） | Solid 风格细粒度 Signal 封装层：`createScopeLane`/`createLaneOwner`/`createActive`（Host/Lease 权威围栏 + `AbortSignal`）、`createStore`/`createKeySet`（字段级 Signal Store 替代粗粒度 snapshot）、`createQueryClient`/`createQuery`/`createInfiniteQuery`/`createMutation`（Signal 原生 TanStack Query，含 LRU 缓存、SWR、游标分页、并发锁与事件失效）、`createTimeout`/`createInterval`/`createDebouncedCallback`/`createRuntimeEvent`/`createStorageSignal`/`createPullToRefresh`/`createToastSignal`/`createConfirmAction` 与 `createForm` |
 | `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。安全区顶部浮层通知统一采用 iOS 26 Liquid Glass 浮岛语言（iOS 26 原生 `glassEffect: 'regular'`，旧系统磨砂玻璃回退，Android 走 `androidMenuSurface()` 实底降级），不改变页面布局：单行短反馈收缩为自适应宽度胶囊，归档撤销为全宽胶囊配主操作实心撤销钮，带说明或操作按钮的常驻通知以及 `NativeErrorNotice` 统一延展为 `24pt` 连续圆角横幅（左端语义圆徽章，下方胶囊操作条，主操作为 `bg-primary` 实心胶囊），3.5 秒自动收起且入场与上滑关闭手势均遵循 `reduceMotion()`；所有顶部通知支持向上滑动跟手关闭（未达阈值回弹，拖动期间暂停自动计时，卡片外区域继续透传点击） |
 | `confirm-dialog.tsx` | 非原生 Liquid Glass 确认弹层（`showNativeConfirm` / `NativeConfirmDialogHost`），复用 `error-notice.tsx` 的 `noticeSurfaceStyle(26)` 材质与 `NoticeBadge` 语义圆徽章，挂载于应用根与 iOS `NativeSheet` 内（LIFO 栈仅最顶层渲染）以覆盖页面与 Sheet。1–2 个动作始终将取消放左侧（`bg-secondary` 胶囊）、确认/危险操作放右侧（`bg-primary` / `bg-destructive` 实心胶囊），多选项纵向排布并将取消置于底部；ActionSheet 菜单仍由系统 `AlertDialog` 承担 |
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；后续失败保持页面并提供显式重试 |

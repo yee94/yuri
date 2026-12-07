@@ -88,6 +88,11 @@ function fixture(instrument = false) {
     './tests/assistants-list-pointer/trace': { recordPage: (event: string) => trace.push('page/' + event), recordRow: (event: string, pinned: () => boolean) => trace.push((pinned() ? 'pinned/' : 'normal/') + event) },
     './assistants-details': {}, './assistants-settings': {},
     './page-operations': { createPageOperations: () => ({ ...operation, capture: () => operation, onRetire() {} }) },
+    './kit': {
+      createScopeLane: () => ({ ...operation, lane: () => operation, displayCurrent: () => true, active: () => active(), identityKey: 'fixture', capture: () => operation, onRetire: () => () => {}, onLane: () => () => {} }),
+      createInterval: () => {},
+      createRuntimeEvent: () => {},
+    },
     './read-swr': { createReadSWR },
   };
   function evaluate<T>(filename: string): T {

@@ -1,47 +1,40 @@
-import { Clipboard, Scroll, signal, Text } from 'nsh';
-import { Button } from 'nsh/base';
+import { Clipboard, Scroll, Text } from 'nsh';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
 import type { Row } from './model';
 import { nativeMcpImport } from './settings-collections-core';
 import { nativeEditorTextStyle } from './native-editor-style';
-import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsCanvasStyle, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { createStore } from './kit';
 
 /** Import owns only a disposable draft. Save/connect remain with their existing owners. */
 export function SettingsMcpImport(props: { name: string; disabled: boolean; onOpenChange: (open: boolean) => void; onImport: (name: string, fields: Row) => void }) {
-  const state = settingsPageLifetime(), open = signal(false), source = signal(''), error = signal('');
+  const state = settingsPageLifetime();
+  const [s, setS] = createStore({ open: false, source: '', error: '' });
   let revision = 0;
-  function close() { revision++; open.set(false); source.set(''); error.set(''); props.onOpenChange(false); }
-  function begin() { if (props.disabled || !state.current()) return; revision++; source.set(''); error.set(''); open.set(true); props.onOpenChange(true); }
+  const close = () => { revision++; setS({ open: false, source: '', error: '' }); props.onOpenChange(false); };
+  const begin = () => { if (props.disabled || !state.current()) return; revision++; setS({ open: true, source: '', error: '' }); props.onOpenChange(true); };
   async function paste() {
-    const operation = state.operation();
-    if (!operation?.current()) return;
-    const captured = revision;
-    try { const value = await Clipboard.readText(); if (operation.current() && open() && revision === captured) { source.set(value); error.set(''); } }
-    catch { if (operation.current() && open() && revision === captured) error.set(t('settings.mcp.page.toast.clipboardReadFailed')); }
+    const op = state.operation(), captured = revision;
+    if (!op?.current()) return;
+    try { const value = await Clipboard.readText(); if (op.current() && s.open() && revision === captured) setS({ source: value, error: '' }); }
+    catch { if (op.current() && s.open() && revision === captured) setS('error', t('settings.mcp.page.toast.clipboardReadFailed')); }
   }
-  function apply() {
+  const apply = () => {
     if (props.disabled || !state.current()) return;
-    const outcome = nativeMcpImport(source(), props.name, true);
-    if (!outcome.ok) { error.set(outcome.error); return; }
+    const outcome = nativeMcpImport(s.source(), props.name, true);
+    if (!outcome.ok) { setS('error', outcome.error); return; }
     props.onImport(outcome.name, outcome.fields); close();
-  }
+  };
   return <>
-    <SettingsGroup><SettingsRow>
-      <Button testID="mcp-import-open" class={settingsAction} disabled={props.disabled} onPress={begin}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.server.importJson')}</Text></Button>
-    </SettingsRow></SettingsGroup>
-    <Sheet open={open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open && state.current()) close(); }} popupClass="rounded-t-3xl" popupStyle={settingsCanvasStyle()} backdropClass="bg-background/50">
-      <SettingsEditorSheetHeader title={t('settings.mcp.page.importDialog.title')} closeTestID="mcp-import-cancel" onClose={close}
-        actions={<SettingsConfirmButton testID="mcp-import-apply" disabled={props.disabled} onPress={apply} label={t('settings.mcp.page.server.importJson')} />} />
-      <Scroll testID="mcp-import-sheet" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always"><If when={open()}>
-        <SettingsGroup description={t('settings.mcp.page.importDialog.description')}
-          actions={<Button testID="mcp-import-paste" class={settingsAction} disabled={props.disabled} onPress={() => { void paste(); }}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.importDialog.pasteFromClipboard')}</Text></Button>}>
-          <SettingsRow layout="flush">
-            <SettingsTextInput testID="mcp-import-source" accessibilityLabel={t('settings.mcp.page.importDialog.title')} multiline value={source()} disabled={props.disabled}
-              inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={next => { revision++; source.set(next); error.set(''); }} />
-          </SettingsRow>
+    <SettingsGroup><SettingsRow><SettingsActionButton testID="mcp-import-open" label={t('settings.mcp.page.server.importJson')} disabled={props.disabled} onPress={begin} /></SettingsRow></SettingsGroup>
+    <Sheet open={s.open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={e => { if (!e.open && state.current()) close(); }} popupClass="rounded-t-3xl" popupStyle={settingsCanvasStyle()} backdropClass="bg-background/50">
+      <SettingsEditorSheetHeader title={t('settings.mcp.page.importDialog.title')} closeTestID="mcp-import-cancel" onClose={close} actions={<SettingsConfirmButton testID="mcp-import-apply" disabled={props.disabled} onPress={apply} label={t('settings.mcp.page.server.importJson')} />} />
+      <Scroll testID="mcp-import-sheet" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always"><If when={s.open()}>
+        <SettingsGroup description={t('settings.mcp.page.importDialog.description')} actions={<SettingsActionButton testID="mcp-import-paste" label={t('settings.mcp.page.importDialog.pasteFromClipboard')} disabled={props.disabled} onPress={() => { void paste(); }} />}>
+          <SettingsRow layout="flush"><SettingsTextInput testID="mcp-import-source" accessibilityLabel={t('settings.mcp.page.importDialog.title')} multiline value={s.source()} disabled={props.disabled} inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={next => { revision++; setS({ source: next, error: '' }); }} /></SettingsRow>
         </SettingsGroup>
-        <If when={!!error()}><Text class="text-destructive">{t('settings.nsh.collections.importInvalid', { reason: error() })}</Text></If>
+        <If when={!!s.error()}><Text class="text-destructive">{t('settings.nsh.collections.importInvalid', { reason: s.error() })}</Text></If>
       </If></Scroll>
     </Sheet>
   </>;

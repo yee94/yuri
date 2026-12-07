@@ -3,47 +3,32 @@ import { CronExpressionParser } from './features-cron-parser.js';
 /** Same parser and options as Web lib/cron.ts; only its Node-only barrel is avoided. */
 export function isValidCronExpression(expression: string): { valid: boolean; error?: string } {
   if (!expression.trim()) return { valid: false, error: 'required' };
-  try {
-    CronExpressionParser.parse(expression);
-    return { valid: true };
-  } catch (error) {
-    return { valid: false, error: error instanceof Error ? error.message : String(error) };
-  }
+  try { CronExpressionParser.parse(expression); return { valid: true }; }
+  catch (error) { return { valid: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
 export function getNextRuns(expression: string, timezone: string, count = 4): Date[] {
-  const interval = CronExpressionParser.parse(expression, {
-    currentDate: new Date(), ...(timezone ? { tz: timezone } : {}),
-  });
+  const interval = CronExpressionParser.parse(expression, { currentDate: new Date(), ...(timezone ? { tz: timezone } : {}) });
   return Array.from({ length: count }, () => interval.next().toDate());
 }
 
 export type CronFailure = { stage: string; name: string; message: string; stack: string; previous?: CronFailure };
 export type CronPreview = { ok: true; dates: Date[]; formatted: string[] } | { ok: false; error: CronFailure };
-export function cronFailure(stage: string, error: unknown): CronFailure {
-  return error instanceof Error
-    ? { stage, name: error.name, message: error.message, stack: error.stack || "" }
-    : { stage, name: "Error", message: String(error), stack: "" };
-}
-export function cronFailureText(error: CronFailure): string {
-  return [`${error.stage}: ${error.name}: ${error.message}`, error.stack, error.previous ? cronFailureText(error.previous) : ""].filter(Boolean).join("\n");
-}
+export const cronFailure = (stage: string, error: unknown): CronFailure => error instanceof Error
+  ? { stage, name: error.name, message: error.message, stack: error.stack || "" }
+  : { stage, name: "Error", message: String(error), stack: "" };
+export const cronFailureText = (error: CronFailure): string =>
+  [`${error.stage}: ${error.name}: ${error.message}`, error.stack, error.previous ? cronFailureText(error.previous) : ""].filter(Boolean).join("\n");
 
 /** Failure is not an authoritative empty preview; retain the exact failing stage. */
 export function cronPreview(expression: string, timezone: string, locale: string, currentDate = new Date()): CronPreview {
   let stage = "parse";
   try {
     const interval = CronExpressionParser.parse(expression, { currentDate, ...(timezone ? { tz: timezone } : {}) });
-    const dates: Date[] = [];
-    for (let index = 0; index < 4; index++) {
-      stage = `next[${index}]`;
-      dates.push(interval.next().toDate());
-    }
+    const dates = Array.from({ length: 4 }, (_, i) => { stage = `next[${i}]`; return interval.next().toDate(); });
     stage = "format";
-    const formatter = new Intl.DateTimeFormat(locale, {
-      timeZone: timezone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-    });
-    return { ok: true, dates, formatted: dates.map(date => formatter.format(date)) };
+    const formatter = new Intl.DateTimeFormat(locale, { timeZone: timezone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    return { ok: true, dates, formatted: dates.map(d => formatter.format(d)) };
   } catch (error) {
     const failure = cronFailure(stage, error);
     if (stage === "parse") {

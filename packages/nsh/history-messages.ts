@@ -2,227 +2,92 @@ import { messageFrom, record, text, type Message, type Row } from './model';
 import { mergeTranscriptOrder } from '../ui/src/sync/transcript-order';
 import { projectionToolOutput, projectionToolTime } from '../ui/src/sync/session-tool-content';
 
-function toolStatusRank(status: string): number {
-  const normalized = status.trim().toLowerCase();
-  if (['completed', 'error', 'failed', 'aborted', 'timeout', 'cancelled'].includes(normalized)) return 3;
-  if (normalized === 'running') return 2;
-  if (normalized === 'pending' || normalized === 'streaming') return 1;
-  return 0;
-}
-
-function hasRichToolInput(value: unknown): boolean {
-  if (typeof value === 'string') return value.length > 0;
-  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0;
-}
-
-function toolPartKeys(part: Row): string[] {
-  const keys: string[] = [];
-  const id = text(part.id), callID = text(part.callID);
-  if (id) keys.push(id);
-  if (callID && callID !== id) keys.push(callID);
-  return keys;
-}
-
+const TERMINAL_TOOL_STATUSES = new Set(['completed', 'error', 'failed', 'aborted', 'timeout', 'cancelled']), isBodyPart = (p: Row) => p.type === 'text' || p.type === 'reasoning';
+const toolStatusRank = (s: string) => { const n = s.trim().toLowerCase(); return TERMINAL_TOOL_STATUSES.has(n) ? 3 : n === 'running' ? 2 : n === 'pending' || n === 'streaming' ? 1 : 0; };
+const hasRichToolInput = (v: unknown) => typeof v === 'string' ? v.length > 0 : !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0;
+const toolPartKeys = (part: Row) => { const id = text(part.id), callID = text(part.callID); return id && callID && callID !== id ? [id, callID] : id ? [id] : callID ? [callID] : []; };
+const projectContentFields = (content: Row[]) => ({ content, text: content.filter(p => p.type === 'text').map(p => text(p.text)).join('\n\n'), reasoning: content.filter(p => p.type === 'reasoning').map(p => text(p.text)).join('\n'), tools: content.filter(p => p.type === 'tool') });
+const indexLiveTools = <V,>(parts: readonly Row[], valueOf: (p: Row, i: number) => V) => { const map = new Map<string, V>(); parts.forEach((p, i) => { if (p.type === 'tool') for (const k of toolPartKeys(p)) if (!map.has(k)) map.set(k, valueOf(p, i)); }); return map; };
 function mergeOpenToolPart(incoming: Row, live: Row): Row {
-  const incomingState = record(incoming.state), liveState = record(live.state);
-  const incomingName = text(incoming.name).trim() || text(incoming.tool).trim();
-  const liveName = text(live.name).trim() || text(live.tool).trim();
-  const name = liveName || incomingName;
-  const incomingStatus = text(incomingState.status), liveStatus = text(liveState.status);
-  const status = toolStatusRank(liveStatus) >= toolStatusRank(incomingStatus) ? (liveStatus || incomingStatus) : incomingStatus;
-  const input = hasRichToolInput(liveState.input) ? liveState.input
-    : hasRichToolInput(incomingState.input) ? incomingState.input
-    : incomingState.input !== undefined ? incomingState.input
-    : (toolStatusRank(liveStatus) >= toolStatusRank(incomingStatus) && liveState.input !== '' ? liveState.input : undefined);
-  const liveOutput = projectionToolOutput(liveState);
-  const liveHasOutput = typeof liveOutput === 'string' && liveOutput.length > 0;
-  const liveHasContent = Array.isArray(liveState.content) && liveState.content.length > 0;
-  const incomingMeta = record(incomingState.metadata), liveMeta = record(liveState.metadata);
-  const metadata = Object.keys(incomingMeta).length || Object.keys(liveMeta).length ? { ...incomingMeta, ...liveMeta } : undefined;
-  const incomingClock = incoming.time !== undefined ? projectionToolTime(incoming.time) : record(incomingState.time);
-  const liveClock = live.time !== undefined ? projectionToolTime(live.time) : record(liveState.time);
-  const start = typeof liveClock.start === 'number' ? liveClock.start : (typeof incomingClock.start === 'number' ? incomingClock.start : undefined);
-  const end = typeof liveClock.end === 'number' ? liveClock.end : (typeof incomingClock.end === 'number' ? incomingClock.end : undefined);
+  const incState = record(incoming.state), liveState = record(live.state), name = text(live.name).trim() || text(live.tool).trim() || text(incoming.name).trim() || text(incoming.tool).trim();
+  const incStatus = text(incState.status), liveStatus = text(liveState.status), liveHigher = toolStatusRank(liveStatus) >= toolStatusRank(incStatus), status = liveHigher ? (liveStatus || incStatus) : incStatus;
+  const input = hasRichToolInput(liveState.input) ? liveState.input : hasRichToolInput(incState.input) ? incState.input : incState.input !== undefined ? incState.input : (liveHigher && liveState.input !== '' ? liveState.input : undefined);
+  const liveOut = projectionToolOutput(liveState), liveHasOut = typeof liveOut === 'string' && liveOut.length > 0, liveHasContent = Array.isArray(liveState.content) && liveState.content.length > 0;
+  const incMeta = record(incState.metadata), liveMeta = record(liveState.metadata), metadata = Object.keys(incMeta).length || Object.keys(liveMeta).length ? { ...incMeta, ...liveMeta } : undefined;
+  const incClock = incoming.time !== undefined ? projectionToolTime(incoming.time) : record(incState.time), liveClock = live.time !== undefined ? projectionToolTime(live.time) : record(liveState.time);
+  const start = typeof liveClock.start === 'number' ? liveClock.start : typeof incClock.start === 'number' ? incClock.start : undefined, end = typeof liveClock.end === 'number' ? liveClock.end : typeof incClock.end === 'number' ? incClock.end : undefined;
   const time = start !== undefined || end !== undefined ? { ...(start !== undefined ? { start } : {}), ...(end !== undefined ? { end } : {}) } : undefined;
-  const error = liveState.error ?? incomingState.error;
-  const { content: incomingContent, ...incomingStateRest } = incomingState;
-  const { input: _liveInput, ...liveStateRest } = liveState;
-  const nextState: Row = {
-    ...incomingStateRest,
-    ...liveStateRest,
-    ...(status ? { status } : {}),
-    ...(input !== undefined ? { input } : {}),
-    ...(liveHasOutput ? {} : incomingState.output !== undefined ? { output: incomingState.output } : {}),
-    ...(!liveHasOutput && !liveHasContent && Array.isArray(incomingContent) ? { content: incomingContent } : {}),
-    ...(error !== undefined ? { error } : {}),
-    ...(metadata ? { metadata } : {}),
-    ...(time ? { time } : {}),
-  };
-  const { slim: _incomingSlim, time: _incomingTime, ...incomingBase } = incoming;
-  const { time: _liveTime, ...liveBase } = live;
-  return { ...incomingBase, ...liveBase, ...(name ? { name } : {}), state: nextState };
+  const error = liveState.error ?? incState.error, { content: incContent, ...incRest } = incState, { input: _li, ...liveRest } = liveState, { slim: _s, time: _it, ...incBase } = incoming, { time: _lt, ...liveBase } = live;
+  return { ...incBase, ...liveBase, ...(name ? { name } : {}), state: { ...incRest, ...liveRest, ...(status ? { status } : {}), ...(input !== undefined ? { input } : {}), ...(liveHasOut ? {} : incState.output !== undefined ? { output: incState.output } : {}), ...(!liveHasOut && !liveHasContent && Array.isArray(incContent) ? { content: incContent } : {}), ...(error !== undefined ? { error } : {}), ...(metadata ? { metadata } : {}), ...(time ? { time } : {}) } };
 }
-
 /** Backfill authoritative identity, earlier parts, and missing tool names from GET under a newer live stream overlay. */
 export function reconcileStreamOverlay(incoming: Message, live: Message): Message {
   if (incoming === live || incoming.role !== 'assistant' || live.role !== 'assistant' || incoming.id !== live.id || !Array.isArray(live.content)) return live;
-  const incomingParts = incoming.content ?? [], liveParts = live.content ?? [];
-  const liveByBody = new Map<string, number>();
-  const liveByTool = new Map<string, number>();
-  const liveOrdinals = { text: 0, reasoning: 0 };
-  liveParts.forEach((part, index) => {
-    if (part.type === 'text' || part.type === 'reasoning') {
-      const ordinal = typeof part.ordinal === 'number' ? part.ordinal : liveOrdinals[part.type];
-      liveOrdinals[part.type] = Math.max(liveOrdinals[part.type], ordinal + 1);
-      liveByBody.set(`${part.type}:${ordinal}`, index);
-    } else if (part.type === 'tool') {
-      for (const key of toolPartKeys(part)) if (!liveByTool.has(key)) liveByTool.set(key, index);
-    }
-  });
-  const consumed = new Set<number>();
-  const incomingOrdinals = { text: 0, reasoning: 0 };
-  const content: Row[] = [];
+  const incomingParts = incoming.content ?? [], liveParts = live.content ?? [], liveByBody = new Map<string, number>(), liveByTool = indexLiveTools(liveParts, (_p, i) => i), consumed = new Set<number>(), content: Row[] = [];
+  const nextOrd = (ord: { text: number; reasoning: number }, p: Row) => { const k = p.type as 'text' | 'reasoning', n = typeof p.ordinal === 'number' ? p.ordinal : ord[k]; ord[k] = Math.max(ord[k], n + 1); return `${k}:${n}`; };
+  const liveOrd = { text: 0, reasoning: 0 }, incOrd = { text: 0, reasoning: 0 };
+  liveParts.forEach((p, i) => { if (isBodyPart(p)) liveByBody.set(nextOrd(liveOrd, p), i); });
   for (const part of incomingParts) {
-    if (part.type === 'text' || part.type === 'reasoning') {
-      const ordinal = typeof part.ordinal === 'number' ? part.ordinal : incomingOrdinals[part.type];
-      incomingOrdinals[part.type] = Math.max(incomingOrdinals[part.type], ordinal + 1);
-      const liveIndex = liveByBody.get(`${part.type}:${ordinal}`);
-      if (liveIndex !== undefined && !consumed.has(liveIndex)) {
-        consumed.add(liveIndex);
-        const livePart = liveParts[liveIndex]!;
-        content.push(text(livePart.text).length > 0 || livePart.streamEnded === true || text(part.text).length === 0 ? livePart : part);
-      } else {
-        content.push(part);
-      }
-      continue;
-    }
-    if (part.type === 'tool') {
-      const liveIndex = toolPartKeys(part).map(key => liveByTool.get(key)).find(index => index !== undefined && !consumed.has(index));
-      if (liveIndex !== undefined) {
-        consumed.add(liveIndex);
-        content.push(mergeOpenToolPart(part, liveParts[liveIndex]!));
-      } else {
-        content.push(part);
-      }
-      continue;
-    }
-    content.push(part);
+    if (isBodyPart(part)) { const i = liveByBody.get(nextOrd(incOrd, part)); if (i !== undefined && !consumed.has(i)) { consumed.add(i); const lp = liveParts[i]!; content.push(text(lp.text).length > 0 || lp.streamEnded === true || !text(part.text).length ? lp : part); } else content.push(part); }
+    else if (part.type === 'tool') { const i = toolPartKeys(part).map(k => liveByTool.get(k)).find(idx => idx !== undefined && !consumed.has(idx)); if (i !== undefined) { consumed.add(i); content.push(mergeOpenToolPart(part, liveParts[i]!)); } else content.push(part); }
+    else content.push(part);
   }
-  liveParts.forEach((part, index) => { if (!consumed.has(index)) content.push(part); });
-  const mergedTime = incoming.time || live.time ? { ...incoming.time, ...live.time } : undefined;
-  const mergedProjectionInfo = incoming.projectionInfo || live.projectionInfo
-    ? { ...incoming.projectionInfo, ...live.projectionInfo } : undefined;
+  liveParts.forEach((p, i) => { if (!consumed.has(i)) content.push(p); });
+  const pick = <K extends 'modelID' | 'providerID' | 'modelName' | 'variant' | 'agent'>(k: K) => (live[k] || incoming[k] ? { [k]: live[k] || incoming[k] } : {});
   const merged: Message = {
-    ...incoming,
-    ...live,
-    ...(live.modelID || incoming.modelID ? { modelID: live.modelID || incoming.modelID } : {}),
-    ...(live.providerID || incoming.providerID ? { providerID: live.providerID || incoming.providerID } : {}),
-    ...(live.modelName || incoming.modelName ? { modelName: live.modelName || incoming.modelName } : {}),
-    ...(live.variant || incoming.variant ? { variant: live.variant || incoming.variant } : {}),
-    ...(live.agent || incoming.agent ? { agent: live.agent || incoming.agent } : {}),
-    ...(mergedTime ? { time: mergedTime } : {}),
-    ...(live.tokens || incoming.tokens ? { tokens: live.tokens ?? incoming.tokens } : {}),
-    ...(mergedProjectionInfo ? { projectionInfo: mergedProjectionInfo } : {}),
+    ...incoming, ...live, ...pick('modelID'), ...pick('providerID'), ...pick('modelName'), ...pick('variant'), ...pick('agent'),
+    ...(incoming.time || live.time ? { time: { ...incoming.time, ...live.time } } : {}), ...(live.tokens || incoming.tokens ? { tokens: live.tokens ?? incoming.tokens } : {}),
+    ...(incoming.projectionInfo || live.projectionInfo ? { projectionInfo: { ...incoming.projectionInfo, ...live.projectionInfo } } : {}),
     contextRaw: live.contextOrigin === 'stream' && incoming.contextRaw ? incoming.contextRaw : (live.contextRaw ?? incoming.contextRaw),
-    content,
-    text: content.filter(part => part.type === 'text').map(part => text(part.text)).join('\n\n'),
-    reasoning: content.filter(part => part.type === 'reasoning').map(part => text(part.text)).join('\n'),
-    tools: content.filter(part => part.type === 'tool'),
-    cards: live.cards.length ? live.cards : incoming.cards,
-    files: live.files.length ? live.files : incoming.files,
+    ...projectContentFields(content), cards: live.cards.length ? live.cards : incoming.cards, files: live.files.length ? live.files : incoming.files,
   };
   return JSON.stringify(merged) === JSON.stringify(live) ? live : merged;
 }
-
 /** History persists streamed text only at its end event, so an unsettled snapshot must not withdraw text already shown live. */
 export function retainStreamedBody(live: Message | undefined, incoming: Message): Message {
   if (!live?.content?.length || live === incoming || incoming.role !== 'assistant' || incoming.finish || incoming.error || incoming.time?.completed !== undefined) return incoming;
-  const body = (part: Row) => part.type === 'text' || part.type === 'reasoning';
-  const key = (part: Row) => `${part.type}:${part.ordinal}`;
-  const shown = new Map(live.content.filter(part => body(part) && text(part.text)).map(part => [key(part), part]));
-  const liveTools = new Map<string, Row>();
-  for (const part of live.content) {
-    if (part.type !== 'tool') continue;
-    for (const toolKey of toolPartKeys(part)) if (!liveTools.has(toolKey)) liveTools.set(toolKey, part);
-  }
+  const key = (p: Row) => `${p.type}:${p.ordinal}`, shown = new Map(live.content.filter(p => isBodyPart(p) && text(p.text)).map(p => [key(p), p])), liveTools = indexLiveTools(live.content, p => p);
   if (!shown.size && !liveTools.size) return incoming;
   let changed = false;
   const content = (incoming.content ?? []).map(part => {
-    if (body(part)) {
-      const old = shown.get(key(part));
-      if (!old) return part;
-      shown.delete(key(part));
-      const value = text(part.text), streamed = text(old.text);
-      if (streamed.length <= value.length || !streamed.startsWith(value)) return part;
-      changed = true;
-      return { ...part, text: streamed, ...(old.streamEnded === true ? { streamEnded: true } : {}) };
+    if (isBodyPart(part)) {
+      const old = shown.get(key(part)); if (!old) return part; shown.delete(key(part));
+      const val = text(part.text), streamed = text(old.text);
+      if (streamed.length <= val.length || !streamed.startsWith(val)) return part;
+      changed = true; return { ...part, text: streamed, ...(old.streamEnded === true ? { streamEnded: true } : {}) };
     }
-    if (part.type === 'tool') {
-      const old = toolPartKeys(part).map(toolKey => liveTools.get(toolKey)).find(Boolean);
-      if (!old) return part;
-      const merged = mergeOpenToolPart(part, old);
-      if (JSON.stringify(merged) === JSON.stringify(part)) return part;
-      changed = true;
-      return merged;
-    }
+    if (part.type === 'tool') { const old = toolPartKeys(part).map(k => liveTools.get(k)).find(Boolean), merged = old ? mergeOpenToolPart(part, old) : undefined; if (merged && JSON.stringify(merged) !== JSON.stringify(part)) { changed = true; return merged; } }
     return part;
   });
   // The snapshot predates a streamed part entirely; inserting it would guess its place among tools.
-  if (shown.size) return live;
-  if (!changed) return incoming;
-  return { ...incoming, content,
-    text: content.filter(part => part.type === 'text').map(part => text(part.text)).join('\n\n'),
-    reasoning: content.filter(part => part.type === 'reasoning').map(part => text(part.text)).join('\n'),
-    tools: content.filter(part => part.type === 'tool') };
+  return shown.size ? live : changed ? { ...incoming, ...projectContentFields(content) } : incoming;
 }
-
 /** A slim summary may update metadata, but must not erase a previously exact-filled settled body. */
 function retainFullActivity(previous: Message | undefined, incoming: Message): Message {
-  if (!previous?.content?.length || !incoming.content?.some(part => part.slim === true)) return incoming;
-  const key = (part: Row, index: number) => String(part.id || `${part.type}:${part.ordinal ?? index}`);
-  const known = new Map(previous.content.map((part, index) => [key(part, index), part]));
+  if (!previous?.content?.length || !incoming.content?.some(p => p.slim === true)) return incoming;
+  const key = (p: Row, i: number) => String(p.id || `${p.type}:${p.ordinal ?? i}`), known = new Map(previous.content.map((p, i) => [key(p, i), p]));
   let changed = false;
-  const content = incoming.content.map((part, index) => {
-    const old = known.get(key(part, index));
-    if (part.slim !== true || !old || old.slim === true || old.type !== part.type) return part;
+  const content = incoming.content.map((part, i) => {
+    const old = known.get(key(part, i)); if (part.slim !== true || !old || old.slim === true || old.type !== part.type) return part;
     const nextState = record(part.state), oldState = record(old.state);
-    if (JSON.stringify(part.time ?? nextState.time) !== JSON.stringify(old.time ?? oldState.time)) return part;
-    if (part.type === 'tool' && (nextState.status !== oldState.status || !['completed', 'error'].includes(String(nextState.status)))) return part;
-    const { slim: _slim, ...summary } = part;
-    changed = true;
-    return { ...old, ...summary, ...(part.type === 'tool' ? { state: { ...oldState, ...nextState,
-      ...('input' in oldState ? { input: oldState.input } : {}),
-      ...(oldState.metadata || nextState.metadata ? { metadata: { ...record(oldState.metadata), ...record(nextState.metadata) } } : {}),
-    } } : {}) };
+    if (JSON.stringify(part.time ?? nextState.time) !== JSON.stringify(old.time ?? oldState.time) || part.type === 'tool' && (nextState.status !== oldState.status || !['completed', 'error'].includes(String(nextState.status)))) return part;
+    const { slim: _, ...summary } = part; changed = true;
+    return { ...old, ...summary, ...(part.type === 'tool' ? { state: { ...oldState, ...nextState, ...('input' in oldState ? { input: oldState.input } : {}), ...(oldState.metadata || nextState.metadata ? { metadata: { ...record(oldState.metadata), ...record(nextState.metadata) } } : {}) } } : {}) };
   });
   if (!changed) return incoming;
-  const externalFiles = incoming.files.filter(file => !incoming.content!.includes(file));
-  const parsed = messageFrom({ id: incoming.id, type: incoming.role, content, files: externalFiles })!;
+  const parsed = messageFrom({ id: incoming.id, type: incoming.role, content, files: incoming.files.filter(f => !incoming.content!.includes(f)) })!;
   return { ...incoming, content: parsed.content, text: incoming.text || parsed.text, reasoning: parsed.reasoning, tools: parsed.tools, cards: parsed.cards, files: parsed.files };
 }
-
 /** Reconcile identity independently of order; a no-op read publishes nothing new. */
 export function stableHistoryMessages(previous: Message[], incoming: Message[]): Message[] {
-  const known = new Map(previous.map(message => [message.id, message]));
-  const seen = new Set<string>();
-  const next: Message[] = [];
-  for (const message of incoming) {
-    if (seen.has(message.id)) continue;
-    seen.add(message.id);
-    const old = known.get(message.id), full = retainFullActivity(old, message);
-    next.push(old && (old === full || JSON.stringify(old) === JSON.stringify(full)) ? old : full);
-  }
-  return next.length === previous.length && next.every((message, index) => message === previous[index]) ? previous : next;
+  const known = new Map(previous.map(m => [m.id, m])), seen = new Set<string>(), next: Message[] = [];
+  for (const m of incoming) { if (seen.has(m.id)) continue; seen.add(m.id); const old = known.get(m.id), full = retainFullActivity(old, m); next.push(old && (old === full || JSON.stringify(old) === JSON.stringify(full)) ? old : full); }
+  return next.length === previous.length && next.every((m, i) => m === previous[i]) ? previous : next;
 }
-
 /** Page order is authority. Disjoint pages need an explicit older/newer placement. */
 export function mergeHistoryMessages(previous: Message[], incoming: Message[], older = false): Message[] {
   if (!incoming.length) return previous;
-  const known = new Map(previous.map(message => [message.id, message]));
-  const overlap = incoming.some(message => known.has(message.id));
-  const order = overlap
-    ? mergeTranscriptOrder(previous.map(message => message.id), incoming.map(message => message.id))
-    : (older ? [...incoming, ...previous] : [...previous, ...incoming]).map(message => message.id);
-  for (const message of incoming) if (!older || !known.has(message.id)) known.set(message.id, message);
+  const known = new Map(previous.map(m => [m.id, m])), order = incoming.some(m => known.has(m.id)) ? mergeTranscriptOrder(previous.map(m => m.id), incoming.map(m => m.id)) : (older ? [...incoming, ...previous] : [...previous, ...incoming]).map(m => m.id);
+  for (const m of incoming) if (!older || !known.has(m.id)) known.set(m.id, m);
   return stableHistoryMessages(previous, order.map(id => known.get(id)!));
 }

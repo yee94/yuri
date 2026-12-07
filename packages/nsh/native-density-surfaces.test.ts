@@ -66,6 +66,12 @@ function settingsControls(density: ReturnType<typeof nativeLayoutDensity>) {
     if (id === './error-notice') return { NativeToast: 'NativeToast' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
     if (id === './navigation-inset') return { androidNavigationHeaderTopInset: () => 0 };
+    if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') return {
+      createInterval: inert('createInterval'), createPullToRefresh: inert('createPullToRefresh'),
+      createScopeLane: inert('createScopeLane'), createStore: inert('createStore'),
+      createTimeout: inert('createTimeout'), createToastSignal: (fn: () => unknown) => fn,
+      queryClient: { invalidateQueries: () => {}, subscribe: () => () => {} },
+    };
     throw new Error('Unexpected settings-controls dependency: ' + id);
   } });
   return exports;

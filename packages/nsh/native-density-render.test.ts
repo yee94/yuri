@@ -48,6 +48,28 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
+    if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
+      const sig = <T>(v: T) => Object.assign(() => v, { set(n: T) { v = n; } });
+      const createStore = <T extends Record<string, unknown>>(init: T) => {
+        const st: Record<string, ReturnType<typeof sig>> = {};
+        for (const k of Object.keys(init)) st[k] = sig(init[k]);
+        const set = (k: string | Partial<T>, v?: unknown) => {
+          if (typeof k === 'string') st[k]?.set(typeof v === 'function' ? (v as (p: unknown) => unknown)(st[k]()) : v);
+          else if (k && typeof k === 'object') for (const [p, val] of Object.entries(k)) st[p]?.set(val);
+        };
+        return [st, Object.assign(set, { reset: () => {}, peek: () => init })] as const;
+      };
+      return {
+        createStore,
+        createActive: (fn: () => boolean = () => true) => fn,
+        createTimeout: () => ({ schedule: () => {}, clear: () => {}, active: () => false }),
+        createInterval: () => {},
+        createPullToRefresh: () => ({ refreshing: () => false, trigger: async () => {}, onScrollDragEnd: () => {} }),
+        createToastSignal: (fn: () => unknown) => fn,
+        createScopeLane: () => ({ lane: () => null, current: () => false, displayCurrent: () => true, active: () => false, identityKey: '', capture: () => { throw new Error('stale'); }, onRetire: () => () => {}, onLane: () => () => {} }),
+        queryClient: { invalidateQueries: () => {}, subscribe: () => () => {} },
+      };
+    }
     throw new Error('Unexpected density render dependency: ' + id);
   } });
   return exports;

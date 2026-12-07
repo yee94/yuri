@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-vi.mock('nsh', () => ({ signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); } }));
+vi.mock('nsh', () => ({ batch: <T>(work: () => T) => work(), untracked: <T>(work: () => T) => work(), signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); } }));
 vi.mock('./runtime', () => ({ request: vi.fn(), query: (directory: string) => `directory=${encodeURIComponent(directory)}` }));
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => vi.resetModules());

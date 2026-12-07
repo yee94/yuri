@@ -112,6 +112,19 @@ function productionPages() {
     }) });
   });
   Object.assign(modules['./state'] as object, { captureHostOperation, app: { connection: () => ({ id: connection }), runtimeScope: () => selected } });
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   const controls = evaluate<typeof import('./settings-controls')>('settings-controls.tsx');
   modules['./settings-controls'] = controls;
   const expanded = new Set<Node>();

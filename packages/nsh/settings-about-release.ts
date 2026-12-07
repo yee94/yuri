@@ -11,22 +11,17 @@ type ReleaseResponse = { ok: boolean; json(): Promise<unknown>; text(): Promise<
 export type ReleaseFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<ReleaseResponse>;
 
 const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@yuriai/web/dist-tags';
-const changelogUrl = (version: string) => `https://raw.githubusercontent.com/yee94/yuri/v${version}/CHANGELOG.md`;
+const changelogUrl = (v: string) => `https://raw.githubusercontent.com/yee94/yuri/v${v}/CHANGELOG.md`;
 const RELEASE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/;
 const HEADING = /^## \[([^\]\n]+)\][^\n]*$/gm;
-const MAX_NOTES = 16_384;
-const REQUEST_TIMEOUT = 8_000;
-const CHANGELOG_CACHE = 2;
+const MAX_NOTES = 16_384, REQUEST_TIMEOUT = 8_000, CHANGELOG_CACHE = 2;
 
-function releaseParts(version: string) {
-  const match = version.trim().match(RELEASE);
-  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? Infinity : Number(match[4])] : null;
-}
-const releaseVersion = (version: string) => releaseParts(version) ? version.trim().replace(/^v/, '') : null;
+const releaseParts = (v: string) => { const m = v.trim().match(RELEASE); return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? Infinity : Number(m[4])] : null; };
+const releaseVersion = (v: string) => releaseParts(v) ? v.trim().replace(/^v/, '') : null;
 function compareRelease(left: string, right: string) {
   const a = releaseParts(left), b = releaseParts(right);
   if (!a || !b) throw new Error('release_version_invalid');
-  for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
   return 0;
 }
 
@@ -35,8 +30,8 @@ export function selectPublicRelease(tags: unknown, channel: ReleaseChannel, curr
   if (!tags || typeof tags !== 'object' || Array.isArray(tags)) throw new Error('release_tags_invalid');
   const row = tags as Record<string, unknown>;
   const latest = (channel === 'beta' ? [row.latest, row.beta] : [row.latest])
-    .flatMap(value => typeof value === 'string' && releaseVersion(value) ? [releaseVersion(value)!] : [])
-    .filter(value => channel === 'beta' || !value.includes('-'))
+    .flatMap(v => typeof v === 'string' && releaseVersion(v) ? [releaseVersion(v)!] : [])
+    .filter(v => channel === 'beta' || !v.includes('-'))
     .sort(compareRelease).at(-1);
   if (!latest) throw new Error('release_tags_invalid');
   return compareRelease(latest, current) > 0 ? latest : null;
@@ -44,33 +39,30 @@ export function selectPublicRelease(tags: unknown, channel: ReleaseChannel, curr
 
 /** Whole CHANGELOG sections in (from, to]; stable keeps stable sections because they summarize their betas. */
 export function changelogBetween(markdown: string, from: string, to: string, channel: ReleaseChannel): string | null {
-  const headings = [...markdown.matchAll(HEADING)];
-  const sections: string[] = [];
+  const headings = [...markdown.matchAll(HEADING)], sections: string[] = [];
   let length = 0;
   for (const [index, heading] of headings.entries()) {
-    const version = heading[1];
-    if (!releaseParts(version) || (channel === 'stable' && version.includes('-'))) continue;
-    if (compareRelease(version, from) <= 0 || compareRelease(version, to) > 0) continue;
+    const v = heading[1];
+    if (!releaseParts(v) || (channel === 'stable' && v.includes('-')) || compareRelease(v, from) <= 0 || compareRelease(v, to) > 0) continue;
     const section = markdown.slice(heading.index, headings[index + 1]?.index ?? markdown.length).trim();
     if (sections.length && length + section.length + 2 > MAX_NOTES) break;
-    sections.push(section.slice(0, MAX_NOTES));
-    length += section.length + 2;
+    sections.push(section.slice(0, MAX_NOTES)); length += section.length + 2;
   }
   return sections.length ? sections.join('\n\n') : null;
 }
 
-async function request(url: string, accept: string, fetcher: ReleaseFetch) {
-  const response = await fetcher(url, { headers: { Accept: accept }, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
-  if (!response.ok) throw new Error('release_metadata_unavailable');
-  return response;
-}
+const request = async (url: string, accept: string, fetcher: ReleaseFetch) => {
+  const res = await fetcher(url, { headers: { Accept: accept }, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
+  if (!res.ok) throw new Error('release_metadata_unavailable');
+  return res;
+};
 
 /** Tag-pinned CHANGELOG text is immutable; keep a small single-flight cache and drop failed reads. */
 const changelogs = new Map<string, Promise<string>>();
 function readChangelog(version: string, fetcher: ReleaseFetch) {
   const cached = changelogs.get(version);
   if (cached) return cached;
-  const pending = request(changelogUrl(version), 'text/markdown, text/plain', fetcher).then(response => response.text());
+  const pending = request(changelogUrl(version), 'text/markdown, text/plain', fetcher).then(r => r.text());
   changelogs.set(version, pending);
   pending.catch(() => { if (changelogs.get(version) === pending) changelogs.delete(version); });
   while (changelogs.size > CHANGELOG_CACHE) changelogs.delete(changelogs.keys().next().value!);
@@ -79,8 +71,7 @@ function readChangelog(version: string, fetcher: ReleaseFetch) {
 
 export async function readReleaseNotes(from: string, to: string, channel: ReleaseChannel, fetcher: ReleaseFetch = fetch): Promise<string | null> {
   const current = releaseVersion(from), target = releaseVersion(to);
-  if (!current || !target || compareRelease(target, current) <= 0) return null;
-  return changelogBetween(await readChangelog(target, fetcher), current, target, channel);
+  return !current || !target || compareRelease(target, current) <= 0 ? null : changelogBetween(await readChangelog(target, fetcher), current, target, channel);
 }
 
 /** Registry failure rejects; notes stay optional, as in the Host's own release discovery. */

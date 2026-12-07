@@ -82,6 +82,31 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     nsh: { View: 'View', Text: 'Text', Scroll: 'Scroll', Image: 'Image', List: 'List', signal: source, computed: (read: () => unknown) => read,
       effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
       platform: { os: 'ios' }, host: { on: () => () => {} }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
+    './kit': {
+      createActive: (active: () => boolean = () => true) => {
+        let alive = true;
+        cleanups.push(() => { alive = false; });
+        return () => alive && active();
+      },
+      createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+        cleanups.push(clear);
+        return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, ms)); }, active: () => handle !== undefined };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(k => [k, source(initial[k])])) as Record<string, ReturnType<typeof source>>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') {
+            const sig = entries[keyOrPartial]; if (!sig) return;
+            sig.set(typeof val === 'function' ? (val as (p: unknown) => unknown)(sig()) : val); return;
+          }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial(Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])) as T) : keyOrPartial;
+          for (const [k, v] of Object.entries(patch ?? {})) entries[k]?.set(v);
+        };
+        return [entries, Object.assign(set, { peek: () => Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])), reset: (next?: Partial<T>) => set({ ...initial, ...next }) })];
+      },
+    },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
     './navigation-page': { NavPage: 'NavPage' },
     './runtime': { native, bindRequest: () => request }, './state': { app: { runtimeScope: receipt, connection }, epoch: () => 1 },

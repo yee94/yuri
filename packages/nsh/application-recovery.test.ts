@@ -116,7 +116,14 @@ function harness() {
   const captureHostRequest = () => captureHostOperation().request;
   const ports = { ...reactive, app, lifecycle, epoch: generation, captureHostOperation, captureHostRequest };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
-  return { ...ports, createPageOperations, ready, accepted, rejected,
+  const makeAbortController = production('kit/scope.ts', 'makeAbortController', {});
+  const isLifecycleActive = production('kit/scope.ts', 'isLifecycleActive', { lifecycle });
+  const createScopeLane = production('kit/scope.ts', 'createScopeLane', { ...ports, makeAbortController, isLifecycleActive, createSettingsTransaction: () => async () => ({}) });
+  const createActive = production('kit/scope.ts', 'createActive', { ...ports, isLifecycleActive });
+  const createStore = production('kit/store.ts', 'createStore', ports);
+  const createKeySet = production('kit/store.ts', 'createKeySet', ports);
+  const createTimeout = production('kit/primitives.ts', 'createTimeout', ports);
+  return { ...ports, createPageOperations, createScopeLane, createActive, createStore, createKeySet, createTimeout, ready, accepted, rejected,
     respond(work: typeof response) { response = work; },
     background() { batch(() => { ready.set(false); generation.set(generation() + 1); runtimeScope.set(null); lifecycle.set('background'); }); },
     foreground() { lifecycle.set('active'); },
@@ -145,7 +152,7 @@ describe('collection route and native Back assembly', () => {
     const h = setup(), route = { kind: 'settings', route: { page: 'agents', directory: '/old' } };
     const routes = h.signal([route]), replace = vi.fn();
     const page = production('workspace-surfaces.tsx', 'SettingsOperationPage', {
-      createPageOperations: h.createPageOperations, nav: { routes }, settingsCallbacks: {},
+      createScopeLane: h.createScopeLane, nav: { routes }, settingsCallbacks: {},
       retentionController: () => undefined, replaceCollectionDirectory: replace,
       React: { createElement: (_type: unknown, props: Record<string, unknown>) => props }, SettingsPage: 'SettingsPage',
     })({ route });
@@ -264,7 +271,14 @@ describe('application stable display and replaceable operation owners (no engine
       '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata },
       './model': model, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
       './i18n': { t: (key: string) => key }, './projects-delete': { createProjectsDeletes }, './projects-attention': { projectsAttention: createProjectsAttention() },
-      './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry } };
+      './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry }, './settings-protocol': { createSettingsTransaction: () => ({ replaceLane: () => {} }) } };
+    const kitMods: Record<string, unknown> = {};
+    const kitReq = (id: string) => id in kitMods ? kitMods[id] : ports[id.startsWith('../') ? `./${id.slice(3)}` : id] ?? {};
+    for (const name of ['scope', 'store', 'primitives', 'query', 'form', 'index']) {
+      const out = {}; vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, `kit/${name}.ts`), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: out, require: kitReq, setTimeout, clearTimeout });
+      kitMods[`./${name}`] = out;
+    }
+    ports['./kit'] = kitMods['./index'];
     const source = ts.transpileModule(readFileSync(path.join(root, 'projects.tsx'), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
     const exports: Record<string, unknown> = {};
     vm.runInNewContext(source, { exports, require: (name: string) => ports[name] ?? {}, setTimeout, clearTimeout });

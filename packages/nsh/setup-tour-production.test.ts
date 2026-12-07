@@ -99,7 +99,17 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
   const exports: Record<string, unknown> = {};
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (read: () => unknown) => read, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => effects.push(work), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Image: 'Image', View: 'View', Scroll: 'Scroll', Text: 'Text', openUrl: () => { throw new Error('Unexpected URL open'); } },
+    nsh: { batch: <T>(work: () => T) => work(), signal, computed: (read: () => unknown) => read, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => effects.push(work), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Image: 'Image', View: 'View', Scroll: 'Scroll', Text: 'Text', openUrl: () => { throw new Error('Unexpected URL open'); } },
+    './kit': {
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+        const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+          if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+          else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+        };
+        return [entries, set];
+      },
+    },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Sheet: 'Sheet', TextView: 'TextView' },
     './navigation-page': { NavPage: 'NavPage' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },

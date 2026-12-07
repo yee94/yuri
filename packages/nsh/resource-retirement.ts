@@ -6,21 +6,16 @@ export function createResourceConnectionClear<R>(nav: { routes(): readonly R[]; 
   const owners = new Map<R, ResourceConnectionExit>();
   let generation = 0;
   return {
-    register(route: R, owner: ResourceConnectionExit) {
-      owners.set(route, owner);
-      return () => { if (owners.get(route) === owner) owners.delete(route); };
-    },
+    register(route: R, owner: ResourceConnectionExit) { owners.set(route, owner); return () => { if (owners.get(route) === owner) owners.delete(route); }; },
     clear() {
-      const exitGeneration = ++generation, captured = new Set(nav.routes().slice(1));
-      const gates = [...captured].flatMap(route => owners.has(route) ? [owners.get(route)!] : []);
+      const exitGen = ++generation, captured = new Set(nav.routes().slice(1)), gates = [...captured].flatMap(r => owners.has(r) ? [owners.get(r)!] : []);
       if (!gates.length) { nav.popToRoot(); return; }
       let flight: Promise<void> | undefined;
       const retry = () => {
-        if (generation !== exitGeneration || flight) return;
-        flight = Promise.all(gates.map(owner => owner.retireForConnection(retry))).then(() => {
-          if (generation === exitGeneration) nav.setRoutes(nav.routes().filter(route => !captured.has(route)));
-        }).catch(() => { /* Each captured page owns its visible error and retry. */ })
-          .finally(() => { flight = undefined; });
+        if (generation !== exitGen || flight) return;
+        flight = Promise.all(gates.map(o => o.retireForConnection(retry)))
+          .then(() => { if (generation === exitGen) nav.setRoutes(nav.routes().filter(r => !captured.has(r))); })
+          .catch(() => { /* Each captured page owns its visible error and retry. */ }).finally(() => { flight = undefined; });
       };
       retry();
     },
@@ -28,44 +23,23 @@ export function createResourceConnectionClear<R>(nav: { routes(): readonly R[]; 
 }
 
 /** Files routes keep their native page until the captured child has retired. */
-export function createResourceRouteExit(input: {
-  current(): boolean;
-  pop(): void;
-  changed(value: Readonly<{ pending: boolean; error: string }>): void;
-}) {
-  let owner: ResourceRetirementOwner | undefined, flight: Promise<void> | undefined;
-  let pending = false, error = '', displayLive = true;
-  let connectionRetry: (() => void) | undefined;
-  const state = () => Object.freeze({ pending, error });
-  const publish = () => { if (displayLive) input.changed(state()); };
+export function createResourceRouteExit(input: { current(): boolean; pop(): void; changed(value: Readonly<{ pending: boolean; error: string }>): void }) {
+  let owner: ResourceRetirementOwner | undefined, flight: Promise<void> | undefined, connectionRetry: (() => void) | undefined, pending = false, error = '', displayLive = true;
+  const state = () => Object.freeze({ pending, error }), publish = () => { if (displayLive) input.changed(state()); };
+  const requireOwner = () => { if (!owner) throw new Error('resource_retirement_owner_required'); return owner.retire(); };
+  function run(start: () => Promise<void>, after?: () => void): Promise<void> {
+    pending = true; error = '';
+    try { flight = start(); } catch (cause) { flight = Promise.reject(cause); }
+    flight = flight.then(() => { after?.(); }).catch(cause => { error = String(cause); throw cause; }).finally(() => { pending = false; flight = undefined; publish(); });
+    publish(); return flight;
+  }
   return {
-    state,
-    attach(value: ResourceRetirementOwner) { owner = value; },
-    retireForConnection(retry: () => void): Promise<void> {
-      connectionRetry = retry;
-      if (flight) return flight;
-      pending = true; error = '';
-      // Revoke the captured reader synchronously, before yielding to any completion.
-      try {
-        if (!owner) throw new Error('resource_retirement_owner_required');
-        flight = owner.retire();
-      } catch (cause) { flight = Promise.reject(cause); }
-      flight = flight.catch(cause => { error = String(cause); throw cause; })
-        .finally(() => { pending = false; flight = undefined; publish(); });
-      publish(); return flight;
-    },
+    state, attach(value: ResourceRetirementOwner) { owner = value; },
+    // Revoke the captured reader synchronously, before yielding to any completion.
+    retireForConnection(retry: () => void): Promise<void> { connectionRetry = retry; return flight ?? run(requireOwner); },
     back(): Promise<void> {
       if (connectionRetry) { connectionRetry(); return Promise.resolve(); }
-      if (flight) return flight;
-      if (!displayLive || !input.current()) return Promise.resolve();
-      pending = true; error = '';
-      flight = Promise.resolve().then(async () => {
-        if (!owner) throw new Error('resource_retirement_owner_required');
-        await owner.retire();
-        if (displayLive && input.current()) input.pop();
-      }).catch(cause => { error = String(cause); throw cause; })
-        .finally(() => { pending = false; flight = undefined; publish(); });
-      publish(); return flight;
+      return flight ?? (!displayLive || !input.current() ? Promise.resolve() : run(() => Promise.resolve().then(requireOwner), () => { if (displayLive && input.current()) input.pop(); }));
     },
     detachDisplay() {
       displayLive = false;

@@ -6,33 +6,41 @@ import type { HistoricalChange } from './chat-changes-model';
 /** `provisional` rows were displayed from the live stream or a local send and have no Host page authority yet. */
 type Snapshot = MessagePage & { revert: NativeRevert | null; provisional?: string[]; partial?: boolean };
 type TurnChanges = Map<string, readonly HistoricalChange[]>;
-const turnChangeStatuses = new Set(['added', 'deleted', 'modified', 'renamed']);
-/** Disk keeps the card summary only. File bodies are read lazily when the sheet opens. */
-function turnChangeSummary(file: HistoricalChange): HistoricalChange {
-  return { path: file.path, additions: file.additions ?? 0, deletions: file.deletions ?? 0, ...(file.status ? { status: file.status } : {}), ...(file.isBinary === true ? { isBinary: true } : {}) };
-}
-function parseTurnChanges(value: unknown): TurnChanges {
-  const result: TurnChanges = new Map();
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
-  for (const [turn, rows] of Object.entries(value)) {
-    if (!Array.isArray(rows)) continue;
-    const files = rows.map(row => {
-      const file = record(row);
-      return typeof file.path === 'string' && file.path && typeof file.additions === 'number' && Number.isFinite(file.additions) && typeof file.deletions === 'number' && Number.isFinite(file.deletions)
-        && (file.status === undefined || turnChangeStatuses.has(String(file.status))) ? turnChangeSummary(file as HistoricalChange) : undefined;
-    });
-    if (files.every(Boolean)) result.set(turn, files as HistoricalChange[]);
-  }
-  return result;
-}
 type Validation = { generation: number; at: number };
 type Storage = { getItem: (key: string) => Promise<string | null>; setItem: (key: string, value: string) => Promise<void>; removeItem: (key: string) => Promise<void> };
 type Entry = { key: string; slot: string; bytes: number };
 type Index = { version: 1; entries: Entry[]; garbage: string[]; pending?: string; retired?: string[]; owners?: Record<string, string | null> };
-const indexKey = 'nsh:history-cache:v1:index', prefix = 'nsh:history-cache:v1:record:';
-function authorizationOf(key: string): string | undefined {
-  try { const value: unknown = JSON.parse(key); if (Array.isArray(value) && typeof value[0] === 'string' && typeof value[1] === 'string') return JSON.stringify(value.slice(0, 2)); } catch { /* Legacy non-JSON keys have no authorization owner. */ }
+
+const indexKey = 'nsh:history-cache:v1:index', prefix = 'nsh:history-cache:v1:record:', turnChangeStatuses = new Set(['added', 'deleted', 'modified', 'renamed']);
+// Same tools and threshold as the Host's deferred tool output (session-turn-pages native-payload).
+const deferredOutputTools = new Set(['read', 'grep', 'glob', 'list', 'webfetch']), largeToolOutput = 16 * 1024;
+// NSH Storage refuses writes past 5 MiB for the whole app; history leaves room for drafts and settings.
+const durableHistoryBytes = 3 * 1024 * 1024;
+/** Native Storage accounts its shared quota in UTF-8 bytes of keys and values. */
+const utf8 = new TextEncoder();
+// Inputs are JSON text, which escapes lone surrogates, so the native count is exact; a per-character
+// JS loop over a megabyte record cost tens of milliseconds on every history page commit.
+const utf8Bytes = (text: string): number => utf8.encode(text).length;
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), isObjArr = (items: unknown) => Array.isArray(items) && items.every(isRec);
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v), isValidSlot = (v: unknown): v is string => typeof v === 'string' && v.startsWith(prefix);
+const uniq = <T,>(items: T[]) => [...new Set(items)], touch = <K, V>(map: Map<K, V>, k: K, v: V) => { map.delete(k); map.set(k, v); return v; };
+const trimMap = <K, V>(map: Map<K, V>, max: number, drop: (k: K) => void) => { for (const old of map.keys()) { if (map.size <= max) break; drop(old); } };
+const memo = <V,>(map: WeakMap<Message, V>, m: Message, fn: (m: Message) => V): V => map.get(m) ?? map.set(m, fn(m)).get(m)!;
+/** Disk keeps the card summary only. File bodies are read lazily when the sheet opens. */
+const turnChangeSummary = (f: HistoricalChange): HistoricalChange => ({ path: f.path, additions: f.additions ?? 0, deletions: f.deletions ?? 0, ...(f.status ? { status: f.status } : {}), ...(f.isBinary === true ? { isBinary: true } : {}) });
+const validPair = (p: unknown) => typeof p === 'string' && authorizationOf(p) === p;
+
+function parseTurnChanges(value: unknown): TurnChanges {
+  const result: TurnChanges = new Map();
+  if (!isRec(value)) return result;
+  for (const [turn, rows] of Object.entries(value)) {
+    if (!Array.isArray(rows)) continue;
+    const files = rows.map(row => { const f = record(row); return typeof f.path === 'string' && f.path && isFiniteNum(f.additions) && isFiniteNum(f.deletions) && (f.status === undefined || turnChangeStatuses.has(String(f.status))) ? turnChangeSummary(f as HistoricalChange) : undefined; });
+    if (files.every(Boolean)) result.set(turn, files as HistoricalChange[]);
+  }
+  return result;
 }
+const authorizationOf = (key: string): string | undefined => { try { const v: unknown = JSON.parse(key); return Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string' ? JSON.stringify(v.slice(0, 2)) : undefined; } catch { /* Legacy non-JSON keys have no authorization owner. */ return undefined; } };
 
 /**
  * Authorization generation, not endpoint or short-lived runtime lease, partitions disk data. A remote session reads
@@ -40,295 +48,144 @@ function authorizationOf(key: string): string | undefined {
  * transcript would collide with a local session sharing its directory and id. The first two entries stay the
  * authorization pair, which is what exact retirement matches on.
  */
-export function nativeHistoryCacheKey(connection: Connection | null, target: ChatTarget): string | null {
-  if (!connection?.authorizationID) return null;
-  const remote = target.remote;
-  return remote
-    ? JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id,
-      sessionDraftHost(connection, connection.id, remote), remote.scopeGeneration ?? null])
-    : JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id]);
-}
+export const nativeHistoryCacheKey = (connection: Connection | null, target: ChatTarget): string | null =>
+  !connection?.authorizationID ? null : JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id, ...(target.remote ? [sessionDraftHost(connection, connection.id, target.remote), target.remote.scopeGeneration ?? null] : [])]);
 
 /** Only a fully settled window may skip the Host read; unsettled rows are still displayed. */
-export function isSettledHistoryMessage(message: Message): boolean {
-  return message.contextLive !== true && (message.role === 'user' || message.role === 'compaction' || Number.isFinite(message.time?.completed));
-}
-
-export const isSettledHistorySnapshot = (snapshot: Pick<Snapshot, 'messages' | 'provisional'>): boolean =>
-  !snapshot.provisional?.length && snapshot.messages.every(isSettledHistoryMessage);
-
-/** Native Storage accounts its shared quota in UTF-8 bytes of keys and values. */
-const utf8 = new TextEncoder();
-// Inputs are JSON text, which escapes lone surrogates, so the native count is exact; a per-character
-// JS loop over a megabyte record cost tens of milliseconds on every history page commit.
-const utf8Bytes = (text: string): number => utf8.encode(text).length;
-
+export const isSettledHistoryMessage = (m: Message): boolean => m.contextLive !== true && (m.role === 'user' || m.role === 'compaction' || Number.isFinite(m.time?.completed));
+export const isSettledHistorySnapshot = (s: Pick<Snapshot, 'messages' | 'provisional'>): boolean => !s.provisional?.length && s.messages.every(isSettledHistoryMessage);
 /** A seed is never live: the reopened Chat restores no stream overlay from it. */
-function presentationRow(message: Message): Message {
-  if (message.contextLive !== true) return message;
-  const { contextLive: _live, ...row } = message;
-  return row;
-}
+const presentationRow = (m: Message): Message => { if (m.contextLive !== true) return m; const { contextLive: _, ...row } = m; return row; };
 
-// Same tools and threshold as the Host's deferred tool output (session-turn-pages native-payload).
-const deferredOutputTools = new Set(['read', 'grep', 'glob', 'list', 'webfetch']);
-const largeToolOutput = 16 * 1024;
 /** Disk only: settled bulky output (images included) is stored as the Host's slim part and materializes on demand. */
 function deferredToolPart(part: Row): Row {
   if (part.type !== 'tool' || part.slim === true || !deferredOutputTools.has(String(part.name ?? part.tool))) return part;
-  const state = record(part.state);
-  if (state.status !== 'completed') return part;
+  const state = record(part.state); if (state.status !== 'completed') return part;
   const { output, content, ...rest } = state;
-  if ((JSON.stringify(output) ?? '').length + (JSON.stringify(content) ?? '').length < largeToolOutput) return part;
-  return { ...part, slim: true, state: rest };
+  return (JSON.stringify(output) ?? '').length + (JSON.stringify(content) ?? '').length < largeToolOutput ? part : { ...part, slim: true, state: rest };
 }
 function durableMessage(message: Message): Message {
-  if (message.role !== 'assistant' || !(Number(message.time?.completed) > 0) || !message.content?.some(part => deferredToolPart(part) !== part)) return message;
-  const deferred = new Map<Row, Row>();
-  const parts = <T,>(items: T): T => Array.isArray(items) ? items.map(item => {
-    if (!item || typeof item !== 'object') return item;
-    let next = deferred.get(item as Row);
-    if (!next) { next = deferredToolPart(item as Row); deferred.set(item as Row, next); }
-    return next;
-  }) as T : items;
-  const raw = message.contextRaw && typeof message.contextRaw === 'object' ? record(message.contextRaw) : undefined;
-  const content = parts(message.content);
-  return { ...message, content, tools: parts(message.tools), files: parts(message.files),
-    contextContent: message.contextContent === message.content ? content : parts(message.contextContent),
-    ...(raw ? { contextRaw: { ...raw, ...(Array.isArray(raw.parts) ? { parts: parts(raw.parts) } : {}), ...(Array.isArray(raw.content) ? { content: parts(raw.content) } : {}) } } : {}) };
+  if (message.role !== 'assistant' || !(Number(message.time?.completed) > 0) || !message.content?.some(p => deferredToolPart(p) !== p)) return message;
+  const deferred = new Map<Row, Row>(), parts = <T,>(items: T): T => Array.isArray(items) ? items.map(item => item && typeof item === 'object' ? (deferred.get(item as Row) ?? deferred.set(item as Row, deferredToolPart(item as Row)).get(item as Row)!) : item) as T : items;
+  const raw = isRec(message.contextRaw) ? message.contextRaw : undefined, content = parts(message.content);
+  return { ...message, content, tools: parts(message.tools), files: parts(message.files), contextContent: message.contextContent === message.content ? content : parts(message.contextContent), ...(raw ? { contextRaw: { ...raw, ...(Array.isArray(raw.parts) ? { parts: parts(raw.parts) } : {}), ...(Array.isArray(raw.content) ? { content: parts(raw.content) } : {}) } } : {}) };
 }
 
 /** The record form writes contextContent that is the content array itself once. */
-const recordRow = (message: Message): Message => message.contextContent && message.contextContent === message.content ? { ...message, contextContent: undefined } : message;
+const recordRow = (m: Message): Message => m.contextContent && m.contextContent === m.content ? { ...m, contextContent: undefined } : m;
 // Unchanged rows keep their identity, so each row is measured and slimmed once instead of serializing the window per commit.
 const memoryRowSizes = new WeakMap<Message, number>(), durableRows = new WeakMap<Message, Message>(), durableRowSizes = new WeakMap<Message, number>();
 /** Approximate heap bytes. `tools`, `content`, `contextContent` and `contextRaw.parts` share part objects, so each object counts once. */
-function heapSize(value: unknown, seen: Set<object>): number {
-  if (typeof value === 'string') return value.length * 2 + 16;
-  if (!value || typeof value !== 'object') return 8;
-  if (seen.has(value)) return 8;
-  seen.add(value);
-  let size = 32;
-  if (Array.isArray(value)) for (const item of value) size += heapSize(item, seen);
-  else for (const [key, item] of Object.entries(value)) size += key.length * 2 + 8 + heapSize(item, seen);
-  return size;
-}
-function memoryRowSize(message: Message): number {
-  let bytes = memoryRowSizes.get(message);
-  if (bytes === undefined) { bytes = heapSize(message, new Set()); memoryRowSizes.set(message, bytes); }
-  return bytes;
-}
-function durableRow(message: Message): Message {
-  let row = durableRows.get(message);
-  if (!row) { row = durableMessage(message); durableRows.set(message, row); }
-  return row;
-}
+const heapSize = (value: unknown, seen: Set<object>): number => typeof value === 'string' ? value.length * 2 + 16 : !value || typeof value !== 'object' || seen.has(value) ? 8 : (seen.add(value), Array.isArray(value) ? value.reduce((s, item) => s + heapSize(item, seen), 32) : Object.entries(value).reduce((s, [k, item]) => s + k.length * 2 + 8 + heapSize(item, seen), 32));
+const memoryRowSize = (m: Message) => memo(memoryRowSizes, m, row => heapSize(row, new Set())), durableRow = (m: Message) => memo(durableRows, m, durableMessage);
 /** UTF-8 bytes a durable row adds to its record, including its originalContentIDs entry. */
-function durableRowSize(message: Message): number {
-  let bytes = durableRowSizes.get(message);
-  if (bytes === undefined) {
-    bytes = utf8Bytes(JSON.stringify(recordRow(message)) ?? '') + 1 + (message.contextContent && message.contextContent === message.content ? utf8Bytes(JSON.stringify(message.id)) + 1 : 0);
-    durableRowSizes.set(message, bytes);
-  }
-  return bytes;
-}
+const durableRowSize = (m: Message) => memo(durableRowSizes, m, row => utf8Bytes(JSON.stringify(recordRow(row)) ?? '') + 1 + (row.contextContent && row.contextContent === row.content ? utf8Bytes(JSON.stringify(row.id)) + 1 : 0));
+const sliceTail = (s: Snapshot, messages: Message[]): Snapshot => { const kept = new Set(messages.map(m => m.id)), provisional = s.provisional?.filter(id => kept.has(id)); return { ...s, messages, cursor: null, complete: false, partial: true, provisional: provisional?.length ? provisional : undefined }; };
+const isValidMessage = (item: unknown) => { const m = record(item); return typeof m.id === 'string' && !!m.id && ['user', 'assistant', 'compaction'].includes(String(m.role)) && typeof m.text === 'string' && typeof m.reasoning === 'string' && typeof m.error === 'string' && ['tools', 'cards', 'files'].every(f => isObjArr(m[f])) && (m.content === undefined || isObjArr(m.content)); };
 
 /** Presentation seeds only. createChat remains the sole message/stream/cursor authority. */
-// NSH Storage refuses writes past 5 MiB for the whole app; history leaves room for drafts and settings.
-const durableHistoryBytes = 3 * 1024 * 1024;
 export function createNativeHistoryCache(storage: Storage, limits: { sessions: number; bytes: number; durableSessions: number; durableBytes?: number } = { sessions: 12, bytes: 64 * 1024 * 1024, durableSessions: 150 }, options: { durableDelay?: number } = {}) {
   const durableBytes = limits.durableBytes ?? Math.min(limits.bytes, durableHistoryBytes), durableEntryBytes = Math.floor(durableBytes / 2);
-  const memory = new Map<string, { snapshot: Snapshot; bytes: number; validation?: Validation }>();
+  const memory = new Map<string, { snapshot: Snapshot; bytes: number; validation?: Validation }>(), revisions = new Map<string, number>(), retired = new Set<string>(), durableGates = new Map<string, (flushed: boolean) => void>();
   // Settled turn diffs are immutable for a turn-changes signature. They live beside the snapshot
   // so a cached transcript and its Changes cards present together.
-  const turnChanges = new Map<string, TurnChanges>();
-  const turnChangeFlushes = new Map<string, ReturnType<typeof setTimeout>>();
-  const turnChangeLimit = 200;
-  const revisions = new Map<string, number>();
-  const retired = new Set<string>();
+  const turnChanges = new Map<string, TurnChanges>(), turnChangeFlushes = new Map<string, ReturnType<typeof setTimeout>>();
   const isRetired = (key: string) => retired.has(authorizationOf(key) ?? '');
-  let tail: Promise<unknown> = Promise.resolve(), nextSlot = 0, nextRevision = 0;
-  let clearFlight: Promise<void> | undefined, clearVersion = 0;
-  function serialize<T>(work: () => Promise<T>): Promise<T> {
-    const result = tail.catch(() => {}).then(work); tail = result; return result;
-  }
+  let tail: Promise<unknown> = Promise.resolve(), nextSlot = 0, nextRevision = 0, clearFlight: Promise<void> | undefined, clearVersion = 0;
+
+  const serialize = <T,>(work: () => Promise<T>): Promise<T> => (tail = tail.catch(() => {}).then(work)) as Promise<T>;
+  const saveIndex = (index: Index) => storage.setItem(indexKey, JSON.stringify(index));
+  const garbageOwners = (index: Index, entries: Entry[]): Record<string, string | null> => ({ ...index.owners, ...Object.fromEntries(entries.map(e => [e.slot, authorizationOf(e.key) ?? null])) });
   // Disk writes of one session wait for a quiet period, so an opening fill or a burst of commits
   // serializes once after the transition instead of on every page. Memory is always immediate.
-  const durableGates = new Map<string, (flushed: boolean) => void>();
   function durableGate(key: string, current: () => boolean): Promise<() => boolean> {
     if (!options.durableDelay) return Promise.resolve(current);
     // The superseded write runs at once and drops itself on the per-key revision.
     durableGates.get(key)?.(false);
     return new Promise(resolve => {
-      const release = (flushed: boolean) => {
-        clearTimeout(timer);
-        if (durableGates.get(key) === release) durableGates.delete(key);
-        // A flush runs before the runtime suspends or the Chat closes: it keeps the currency it has now.
-        resolve(flushed && current() ? () => true : current);
-      };
-      const timer = setTimeout(() => release(false), options.durableDelay);
-      durableGates.set(key, release);
+      const release = (flushed: boolean) => { clearTimeout(timer); if (durableGates.get(key) === release) durableGates.delete(key); /* A flush runs before the runtime suspends or the Chat closes: it keeps the currency it has now. */ resolve(flushed && current() ? () => true : current); };
+      const timer = setTimeout(() => release(false), options.durableDelay); durableGates.set(key, release);
     });
   }
   async function readIndex(): Promise<Index> {
     const raw = await storage.getItem(indexKey);
     if (raw === null) return { version: 1, entries: [], garbage: [] };
-    const value = record(JSON.parse(raw));
-    const validEntry = (entry: unknown): entry is Entry => { const e = record(entry); return typeof e.key === 'string' && typeof e.slot === 'string' && e.slot.startsWith(prefix) && typeof e.bytes === 'number' && e.bytes >= 0; };
-    if (value.version !== 1 || !Array.isArray(value.entries) || !value.entries.every(validEntry) || !Array.isArray(value.garbage) || value.garbage.some(slot => typeof slot !== 'string' || !slot.startsWith(prefix)) || value.pending !== undefined && (typeof value.pending !== 'string' || !value.pending.startsWith(prefix))) throw Error('invalid-history-cache-index');
-    if (value.retired !== undefined && (!Array.isArray(value.retired) || value.retired.some(pair => typeof pair !== 'string' || authorizationOf(pair) !== pair))) throw Error('invalid-history-cache-retirements');
-    if (value.owners !== undefined && (!value.owners || typeof value.owners !== 'object' || Array.isArray(value.owners) || Object.entries(value.owners).some(([slot, pair]) => !slot.startsWith(prefix) || pair !== null && (typeof pair !== 'string' || authorizationOf(pair) !== pair)))) throw Error('invalid-history-cache-owners');
-    const index = value as Index;
-    for (const pair of index.retired ?? []) retired.add(pair);
+    const v = record(JSON.parse(raw)), validEntry = (e: unknown): e is Entry => { const r = record(e); return typeof r.key === 'string' && isValidSlot(r.slot) && typeof r.bytes === 'number' && r.bytes >= 0; };
+    if (v.version !== 1 || !Array.isArray(v.entries) || !v.entries.every(validEntry) || !Array.isArray(v.garbage) || v.garbage.some(s => !isValidSlot(s)) || v.pending !== undefined && !isValidSlot(v.pending)) throw Error('invalid-history-cache-index');
+    if (v.retired !== undefined && (!Array.isArray(v.retired) || v.retired.some(p => !validPair(p)))) throw Error('invalid-history-cache-retirements');
+    if (v.owners !== undefined && (!isRec(v.owners) || Object.entries(v.owners).some(([s, p]) => !isValidSlot(s) || p !== null && !validPair(p)))) throw Error('invalid-history-cache-owners');
+    const index = v as Index; for (const pair of index.retired ?? []) retired.add(pair);
     return index;
   }
   async function clean(index: Index) {
-    const garbage = [...new Set([...index.garbage, ...(index.pending ? [index.pending] : [])])];
-    const failed = new Map<string, unknown>(), owners: Record<string, string | null> = {};
+    const garbage = uniq([...index.garbage, ...(index.pending ? [index.pending] : [])]), failed = new Map<string, unknown>(), owners: Record<string, string | null> = {};
     for (const slot of garbage) {
       let owner = index.owners?.[slot];
       // Old v1 journals have no owner. Recover from the record before deleting;
       // unreadable/malformed records remain unknown, never proof of exact completion.
-      if (owner === undefined) {
-        try {
-          const raw = await storage.getItem(slot);
-          if (raw !== null) {
-            const value = record(JSON.parse(raw));
-            if (value.version === 1 && typeof value.key === 'string') owner = authorizationOf(value.key) ?? null;
-          }
-        } catch { /* Deletion may still succeed; only failed slots need an owner. */ }
-      }
-      try { await storage.removeItem(slot); }
-      catch (error) { failed.set(slot, error); if (owner !== undefined) owners[slot] = owner; }
+      if (owner === undefined) try { const raw = await storage.getItem(slot); if (raw !== null) { const v = record(JSON.parse(raw)); if (v.version === 1 && typeof v.key === 'string') owner = authorizationOf(v.key) ?? null; } } catch { /* Deletion may still succeed; only failed slots need an owner. */ }
+      try { await storage.removeItem(slot); } catch (error) { failed.set(slot, error); if (owner !== undefined) owners[slot] = owner; }
     }
-    if (garbage.length) {
-      index.garbage = [...failed.keys()]; index.owners = owners; delete index.pending;
-      // ACK depends on this journal write, including when every deletion succeeded.
-      await storage.setItem(indexKey, JSON.stringify(index));
-    }
+    // ACK depends on this journal write, including when every deletion succeeded.
+    if (garbage.length) { index.garbage = [...failed.keys()]; index.owners = owners; delete index.pending; await saveIndex(index); }
     return failed;
   }
-  function garbageOwners(index: Index, entries: Entry[]): Record<string, string | null> {
-    return { ...index.owners, ...Object.fromEntries(entries.map(entry => [entry.slot, authorizationOf(entry.key) ?? null])) };
-  }
-  /** The newest rows within `bytes`; a cut window has no known older cursor, like a partial durable record. */
-  function newestWithin(snapshot: Snapshot, bytes: number): { snapshot: Snapshot; bytes: number } {
-    let total = 256, start = snapshot.messages.length;
-    while (start > 0 && total + memoryRowSize(snapshot.messages[start - 1]) <= bytes) total += memoryRowSize(snapshot.messages[--start]);
-    if (start === 0) return { snapshot, bytes: total };
-    const messages = snapshot.messages.slice(start), kept = new Set(messages.map(message => message.id));
-    const provisional = snapshot.provisional?.filter(id => kept.has(id));
-    return { snapshot: { ...snapshot, messages, cursor: null, complete: false, partial: true, provisional: provisional?.length ? provisional : undefined }, bytes: total };
+  async function dropFromIndex(predicate: (entry: Entry) => boolean, extra?: (index: Index) => Partial<Index>) {
+    const index = await readIndex(), removed = index.entries.filter(predicate);
+    const next: Index = { ...index, ...extra?.(index), entries: index.entries.filter(e => !predicate(e)), garbage: uniq([...index.garbage, ...removed.map(e => e.slot)]), owners: garbageOwners(index, removed) };
+    // Tombstone and deletion journal must be durable before any physical deletion.
+    await saveIndex(next); return { next, failed: await clean(next) };
   }
   function retain(key: string, snapshot: Snapshot, bytes: number, validation?: Validation) {
     memory.delete(key);
     // Re-entering must not page a loaded window in again, so the latest entry stays whole and older sessions are
     // evicted first. Only a window past the whole budget keeps its newest rows.
     if (bytes > limits.bytes) {
-      ({ snapshot, bytes } = newestWithin(snapshot, limits.bytes)); validation = undefined;
+      let total = 256, start = snapshot.messages.length;
+      while (start > 0 && total + memoryRowSize(snapshot.messages[start - 1]) <= limits.bytes) total += memoryRowSize(snapshot.messages[--start]);
+      snapshot = start === 0 ? snapshot : sliceTail(snapshot, snapshot.messages.slice(start)); bytes = total; validation = undefined;
       if (!snapshot.messages.length) return;
     }
     memory.set(key, { snapshot, bytes, validation });
-    let total = [...memory.values()].reduce((sum, entry) => sum + entry.bytes, 0);
-    for (const [old, entry] of memory) {
-      if (memory.size <= limits.sessions && total <= limits.bytes) break;
-      total -= entry.bytes; memory.delete(old);
-    }
+    let total = [...memory.values()].reduce((s, e) => s + e.bytes, 0);
+    for (const [old, entry] of memory) { if (memory.size <= limits.sessions && total <= limits.bytes) break; total -= entry.bytes; memory.delete(old); }
   }
-  function turnChangesOf(key: string): TurnChanges {
-    let entry = turnChanges.get(key);
-    if (entry) turnChanges.delete(key);
-    else entry = new Map();
-    turnChanges.set(key, entry);
-    for (const old of turnChanges.keys()) {
-      if (turnChanges.size <= limits.sessions * 2) break;
-      if (old !== key) dropTurnChanges(old);
-    }
-    return entry;
-  }
-  function trimTurnChanges(entry: TurnChanges) {
-    for (const old of entry.keys()) { if (entry.size <= turnChangeLimit) break; entry.delete(old); }
-  }
-  function dropTurnChanges(key: string) {
-    turnChanges.delete(key);
-    const flush = turnChangeFlushes.get(key);
-    if (flush !== undefined) clearTimeout(flush);
-    turnChangeFlushes.delete(key);
-  }
-  function persistedTurnChanges(key: string) {
-    const entry = turnChanges.get(key);
-    return entry?.size ? Object.fromEntries([...entry].map(([turn, files]) => [turn, files.map(turnChangeSummary)])) : undefined;
-  }
+  const dropTurnChanges = (key: string) => { turnChanges.delete(key); clearTimeout(turnChangeFlushes.get(key)); turnChangeFlushes.delete(key); };
+  const turnChangesOf = (key: string): TurnChanges => { const e = touch(turnChanges, key, turnChanges.get(key) ?? new Map<string, readonly HistoricalChange[]>()); trimMap(turnChanges, limits.sessions * 2, old => { if (old !== key) dropTurnChanges(old); }); return e; };
   /** The durable record within its per-session share; an oversized window keeps its newest messages. */
   function durableRecord(data: Snapshot, serializeRecord: (value: Snapshot) => string): { raw: string; bytes: number } | undefined {
     const slotBytes = 64, rows = data.messages.map(durableRow);
     // Measure from the newest row and serialize only what is kept; the whole window is never serialized to be cut.
-    let budget = durableEntryBytes - slotBytes - 64 - utf8Bytes(serializeRecord({ ...data, messages: [], provisional: undefined })) - utf8Bytes(JSON.stringify(data.provisional ?? []));
-    let start = rows.length;
-    while (start > 0) {
-      const size = durableRowSize(rows[start - 1]);
-      if (size > budget) break;
-      budget -= size; start--;
-    }
+    let budget = durableEntryBytes - slotBytes - 64 - utf8Bytes(serializeRecord({ ...data, messages: [], provisional: undefined })) - utf8Bytes(JSON.stringify(data.provisional ?? [])), start = rows.length;
+    while (start > 0) { const size = durableRowSize(rows[start - 1]); if (size > budget) break; budget -= size; start--; }
     if (start === rows.length) return;
-    const messages = rows.slice(start), kept = new Set(messages.map(message => message.id));
-    const provisional = data.provisional?.filter(id => kept.has(id));
     // A suffix has no known older cursor; the next newest Host page supplies one.
-    const value = start === 0 ? { ...data, messages } : { ...data, messages, cursor: null, complete: false, partial: true, provisional: provisional?.length ? provisional : undefined };
-    const raw = serializeRecord(value);
+    const raw = serializeRecord(start === 0 ? { ...data, messages: rows } : sliceTail(data, rows.slice(start)));
     return { raw, bytes: utf8Bytes(raw) + slotBytes };
   }
   const api = {
     /** Capture before peek/read; recheck synchronously at the consumer's seed write. */
-    captureRead(key: string | null): () => boolean {
-      const version = clearVersion;
-      return () => !!key && version === clearVersion && !isRetired(key);
-    },
-    peek(key: string | null): Snapshot | undefined {
-      if (!key || isRetired(key)) return;
-      const entry = memory.get(key);
-      if (entry) { memory.delete(key); memory.set(key, entry); }
-      return entry?.snapshot;
-    },
-    validation(key: string | null): Validation | undefined { return key ? memory.get(key)?.validation : undefined; },
-    markValidated(key: string, snapshot: Snapshot, validation?: Validation) {
-      const entry = memory.get(key);
-      if (entry && entry.snapshot.cursor === snapshot.cursor && entry.snapshot.complete === snapshot.complete
-        && entry.snapshot.revert === snapshot.revert && entry.snapshot.messages.length === snapshot.messages.length
-        && entry.snapshot.messages.every((row, index) => row === snapshot.messages[index])) entry.validation = validation;
-    },
-    invalidateValidation(key: string | null) {
-      const entry = key ? memory.get(key) : undefined;
-      if (entry) entry.validation = undefined;
-    },
+    captureRead: (key: string | null): () => boolean => { const v = clearVersion; return () => !!key && v === clearVersion && !isRetired(key); },
+    peek(key: string | null): Snapshot | undefined { if (!key || isRetired(key)) return; const e = memory.get(key); return e ? touch(memory, key, e).snapshot : undefined; },
+    validation: (key: string | null): Validation | undefined => key ? memory.get(key)?.validation : undefined,
+    markValidated(key: string, s: Snapshot, validation?: Validation) { const e = memory.get(key); if (e && e.snapshot.cursor === s.cursor && e.snapshot.complete === s.complete && e.snapshot.revert === s.revert && e.snapshot.messages.length === s.messages.length && e.snapshot.messages.every((r, i) => r === s.messages[i])) e.validation = validation; },
+    invalidateValidation(key: string | null) { const e = key ? memory.get(key) : undefined; if (e) e.validation = undefined; },
     async read(key: string | null): Promise<Snapshot | undefined> {
       if (!key || isRetired(key)) return;
       const revision = revisions.get(key), version = clearVersion;
       return serialize(async () => {
         if (version !== clearVersion) return;
         const index = await readIndex(); await clean(index);
-        if (version !== clearVersion || isRetired(key)) return;
-        const entry = index.entries.find(entry => entry.key === key);
-        if (!entry) return;
-        const raw = await storage.getItem(entry.slot);
-        if (version !== clearVersion || raw === null || raw.length * 2 > limits.bytes || revisions.get(key) !== revision) return;
-        const value = record(JSON.parse(raw)), snapshot = record(value.snapshot);
-        const objectRows = (items: unknown) => Array.isArray(items) && items.every(item => item !== null && typeof item === 'object' && !Array.isArray(item));
-        const validMessage = (item: unknown) => { const m = record(item); return typeof m.id === 'string' && !!m.id && ['user', 'assistant', 'compaction'].includes(String(m.role)) && typeof m.text === 'string' && typeof m.reasoning === 'string' && typeof m.error === 'string' && ['tools', 'cards', 'files'].every(field => objectRows(m[field])) && (m.content === undefined || objectRows(m.content)); };
-        if (value.version !== 1 || value.key !== key || !Array.isArray(snapshot.messages) || !snapshot.messages.every(validMessage) || new Set(snapshot.messages.map(item => record(item).id)).size !== snapshot.messages.length || !(snapshot.cursor === null || typeof snapshot.cursor === 'string') || typeof snapshot.complete !== 'boolean' || snapshot.revert !== null && typeof record(snapshot.revert).messageID !== 'string') return;
-        if (snapshot.provisional !== undefined && (!Array.isArray(snapshot.provisional) || snapshot.provisional.some(id => typeof id !== 'string'))) return;
-        if (snapshot.partial !== undefined && snapshot.partial !== true) return;
-        const result = snapshot as Snapshot;
-        const originalContent = new Set(Array.isArray(value.originalContentIDs) ? value.originalContentIDs : []);
-        for (const message of result.messages) if (originalContent.has(message.id)) message.contextContent = message.content;
-        index.entries = [...index.entries.filter(e => e !== entry), entry]; await storage.setItem(indexKey, JSON.stringify(index));
+        const entry = version === clearVersion && !isRetired(key) ? index.entries.find(e => e.key === key) : undefined, raw = entry ? await storage.getItem(entry.slot) : null;
+        if (!entry || version !== clearVersion || raw === null || raw.length * 2 > limits.bytes || revisions.get(key) !== revision) return;
+        const value = record(JSON.parse(raw)), s = record(value.snapshot);
+        if (value.version !== 1 || value.key !== key || !Array.isArray(s.messages) || !s.messages.every(isValidMessage) || new Set(s.messages.map(i => record(i).id)).size !== s.messages.length || !(s.cursor === null || typeof s.cursor === 'string') || typeof s.complete !== 'boolean' || s.revert !== null && typeof record(s.revert).messageID !== 'string' || s.provisional !== undefined && (!Array.isArray(s.provisional) || s.provisional.some(id => typeof id !== 'string')) || s.partial !== undefined && s.partial !== true) return;
+        const result = s as Snapshot, orig = new Set(Array.isArray(value.originalContentIDs) ? value.originalContentIDs : []);
+        for (const m of result.messages) if (orig.has(m.id)) m.contextContent = m.content;
+        index.entries = [...index.entries.filter(e => e !== entry), entry]; await saveIndex(index);
         if (version !== clearVersion || isRetired(key) || revisions.get(key) !== revision) return;
         const restored = parseTurnChanges(value.turnChanges);
-        if (restored.size) {
-          const entry = turnChangesOf(key);
-          for (const [turn, files] of restored) if (!entry.has(turn)) entry.set(turn, files);
-          trimTurnChanges(entry);
-        }
+        if (restored.size) { const tc = turnChangesOf(key); for (const [t, f] of restored) if (!tc.has(t)) tc.set(t, f); trimMap(tc, 200, old => tc.delete(old)); }
         if (!memory.has(key) && result.messages.length) retain(key, result, raw.length * 2);
         return result;
       });
@@ -338,123 +195,61 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
       const revision = ++nextRevision, version = clearVersion; revisions.set(key, revision);
       // Serialization happens only after successful history/exact-fill commits, never per token/input.
       // Keep the whole displayed window, including a running tail, so a reopen shows what was left.
-      const messages = snapshot.messages.map(presentationRow);
-      const known = new Set(messages.map(message => message.id));
-      const provisional = snapshot.provisional?.filter(id => known.has(id));
-      const { provisional: _provisional, ...rest } = snapshot;
-      const data: Snapshot = { ...rest, messages, ...(provisional?.length ? { provisional } : {}) };
-      const turns = persistedTurnChanges(key);
+      const messages = snapshot.messages.map(presentationRow), known = new Set(messages.map(m => m.id)), provisional = snapshot.provisional?.filter(id => known.has(id)), { provisional: _p, ...rest } = snapshot;
+      const data: Snapshot = { ...rest, messages, ...(provisional?.length ? { provisional } : {}) }, tc = turnChanges.get(key), turns = tc?.size ? Object.fromEntries([...tc].map(([t, f]) => [t, f.map(turnChangeSummary)])) : undefined;
       // contextContent that is the content array itself is written once and restored on read.
-      const serializeRecord = (value: Snapshot) => JSON.stringify({ version: 1, key,
-        snapshot: { ...value, messages: value.messages.map(recordRow) },
-        originalContentIDs: value.messages.filter(message => message.contextContent && message.contextContent === message.content).map(message => message.id), turnChanges: turns });
-      const bytes = messages.reduce((sum, message) => sum + memoryRowSize(message), 256);
-      retain(key, data, bytes, isSettledHistorySnapshot(snapshot) ? validation : undefined);
-      const work = durableGate(key, current).then(writable => serialize(async () => {
-        if (version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision) return;
+      const serializeRecord = (v: Snapshot) => JSON.stringify({ version: 1, key, snapshot: { ...v, messages: v.messages.map(recordRow) }, originalContentIDs: v.messages.filter(m => m.contextContent && m.contextContent === m.content).map(m => m.id), turnChanges: turns });
+      retain(key, data, messages.reduce((s, m) => s + memoryRowSize(m), 256), isSettledHistorySnapshot(snapshot) ? validation : undefined);
+      const stale = (writable: () => boolean) => version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision;
+      return durableGate(key, current).then(writable => serialize(async () => {
+        if (stale(writable)) return;
         // Only the newest queued revision serializes; a burst of page commits writes once.
-        const durable = durableRecord(data, serializeRecord);
-        if (!durable) return;
-        const index = await readIndex(); await clean(index);
-        if (version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision) return;
-        const reserved = new Set([...index.entries.map(entry => entry.slot), ...index.garbage, ...(index.pending ? [index.pending] : [])]);
-        let slot: string;
-        do { slot = `${prefix}${Date.now().toString(36)}-${++nextSlot}-${Math.random().toString(36).slice(2)}`; } while (reserved.has(slot));
+        const durable = durableRecord(data, serializeRecord); if (!durable) return;
+        const index = await readIndex(); await clean(index); if (stale(writable)) return;
+        const reserved = new Set([...index.entries.map(e => e.slot), ...index.garbage, ...(index.pending ? [index.pending] : [])]);
+        let slot: string; do { slot = `${prefix}${Date.now().toString(36)}-${++nextSlot}-${Math.random().toString(36).slice(2)}`; } while (reserved.has(slot));
         // The shared Storage quota rejects a write before anything is evicted, so make room first.
         // The previous record of this session stays readable until the new one commits, unless only it can make room.
-        const kept = index.entries.filter(entry => entry.key !== key), evicted: Entry[] = [];
-        let previous = index.entries.filter(entry => entry.key === key);
-        let total = [...kept, ...previous].reduce((sum, entry) => sum + entry.bytes, durable.bytes);
-        while (kept.length && (kept.length + 1 > limits.durableSessions || total > durableBytes)) { const entry = kept.shift()!; total -= entry.bytes; evicted.push(entry); }
+        const kept = index.entries.filter(e => e.key !== key), evicted: Entry[] = [];
+        let previous = index.entries.filter(e => e.key === key), total = [...kept, ...previous].reduce((s, e) => s + e.bytes, durable.bytes);
+        while (kept.length && (kept.length + 1 > limits.durableSessions || total > durableBytes)) { const e = kept.shift()!; total -= e.bytes; evicted.push(e); }
         if (total > durableBytes) { evicted.push(...previous); previous = []; }
         // Journal the candidate before writing it. A crash or failed commit leaves only garbage to clean.
-        const candidate: Index = { ...index, entries: [...kept, ...previous], pending: slot, garbage: [...new Set([...index.garbage, ...evicted.map(entry => entry.slot)])],
-          owners: { ...garbageOwners(index, evicted), [slot]: authorizationOf(key) ?? null } };
-        await storage.setItem(indexKey, JSON.stringify(candidate));
-        let journal = candidate;
-        if (evicted.length) {
-          const failed: string[] = [];
-          for (const entry of evicted) { try { await storage.removeItem(entry.slot); } catch { failed.push(entry.slot); } }
-          journal = { ...candidate, garbage: [...new Set([...index.garbage, ...failed])] };
-          await storage.setItem(indexKey, JSON.stringify(journal));
-        }
-        await storage.setItem(slot, durable.raw);
-        if (version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision) { await clean(journal); return; }
-        const { pending: _pending, ...committed } = journal;
-        const next: Index = { ...committed, entries: [...kept, { key, slot, bytes: durable.bytes }],
-          garbage: [...new Set([...committed.garbage, ...previous.map(entry => entry.slot)])], owners: { ...committed.owners, ...garbageOwners(index, previous) } };
-        await storage.setItem(indexKey, JSON.stringify(next));
-        if (next.garbage.length) await clean(next);
-      }));
-      return work.finally(() => { if (revisions.get(key) === revision) revisions.delete(key); });
+        let journal: Index = { ...index, entries: [...kept, ...previous], pending: slot, garbage: uniq([...index.garbage, ...evicted.map(e => e.slot)]), owners: { ...garbageOwners(index, evicted), [slot]: authorizationOf(key) ?? null } };
+        await saveIndex(journal);
+        if (evicted.length) { const failed: string[] = []; for (const e of evicted) try { await storage.removeItem(e.slot); } catch { failed.push(e.slot); } await saveIndex(journal = { ...journal, garbage: uniq([...index.garbage, ...failed]) }); }
+        await storage.setItem(slot, durable.raw); if (stale(writable)) { await clean(journal); return; }
+        const { pending: _pending, ...committed } = journal, next: Index = { ...committed, entries: [...kept, { key, slot, bytes: durable.bytes }], garbage: uniq([...committed.garbage, ...previous.map(e => e.slot)]), owners: { ...committed.owners, ...garbageOwners(index, previous) } };
+        await saveIndex(next); if (next.garbage.length) await clean(next);
+      })).finally(() => { if (revisions.get(key) === revision) revisions.delete(key); });
     },
     /** Writes the pending disk record now: before the runtime suspends and when a Chat closes. */
-    flushDurable(key?: string | null) {
-      for (const [pending, release] of [...durableGates]) if (key === undefined || pending === key) release(true);
-    },
-    peekTurnChanges(key: string | null, turn: string): readonly HistoricalChange[] | undefined {
-      if (!key || isRetired(key)) return;
-      return turnChanges.get(key)?.get(turn);
-    },
+    flushDurable(key?: string | null) { for (const [p, release] of [...durableGates]) if (key === undefined || p === key) release(true); },
+    peekTurnChanges: (key: string | null, turn: string): readonly HistoricalChange[] | undefined => !key || isRetired(key) ? undefined : turnChanges.get(key)?.get(turn),
     /** Memory is immediate. Disk joins the retained snapshot record, coalesced per session. */
     rememberTurnChanges(key: string | null, turn: string, files: readonly HistoricalChange[]) {
       if (!key || isRetired(key)) return;
-      const entry = turnChangesOf(key);
-      entry.delete(turn); entry.set(turn, files); trimTurnChanges(entry);
+      const entry = turnChangesOf(key); touch(entry, turn, files); trimMap(entry, 200, old => entry.delete(old));
       if (turnChangeFlushes.has(key)) return;
       const version = clearVersion;
       turnChangeFlushes.set(key, setTimeout(() => {
-        turnChangeFlushes.delete(key);
-        const retained = memory.get(key);
+        turnChangeFlushes.delete(key); const retained = memory.get(key);
         // Without a retained snapshot, the next history write carries these entries.
-        if (!retained || version !== clearVersion || isRetired(key) || !turnChanges.has(key)) return;
         // A newer history write supersedes this one through the per-key revision.
-        void api.write(key, retained.snapshot, () => true, retained.validation).catch(() => {});
+        if (retained && version === clearVersion && !isRetired(key) && turnChanges.has(key)) void api.write(key, retained.snapshot, () => true, retained.validation).catch(() => {});
       }, 300));
     },
-    invalidate(key: string | null): Promise<void> {
-      if (!key) return Promise.resolve();
-      const revision = ++nextRevision; revisions.set(key, revision); memory.delete(key);
-      const work = serialize(async () => {
-        const index = await readIndex(); await clean(index);
-        const removed = index.entries.filter(entry => entry.key === key);
-        const next: Index = { ...index, entries: index.entries.filter(entry => entry.key !== key), garbage: [...new Set([...index.garbage, ...removed.map(entry => entry.slot)])], owners: garbageOwners(index, removed) };
-        await storage.setItem(indexKey, JSON.stringify(next)); await clean(next);
-      });
-      return work.finally(() => { if (revisions.get(key) === revision) revisions.delete(key); });
-    },
+    invalidate(key: string | null): Promise<void> { if (!key) return Promise.resolve(); const rev = ++nextRevision; revisions.set(key, rev); memory.delete(key); return serialize(async () => { await dropFromIndex(e => e.key === key); }).finally(() => { if (revisions.get(key) === rev) revisions.delete(key); }); },
     retireAuthorization(connectionID: string, authorizationID: string): Promise<void> {
       if (typeof connectionID !== 'string' || !connectionID || typeof authorizationID !== 'string' || !authorizationID) return Promise.reject(Error('invalid-history-cache-authorization'));
-      const pair = JSON.stringify([connectionID, authorizationID]);
-      retired.add(pair);
-      for (const key of memory.keys()) if (authorizationOf(key) === pair) memory.delete(key);
-      for (const key of [...turnChanges.keys()]) if (authorizationOf(key) === pair) dropTurnChanges(key);
-      return serialize(async () => {
-        const index = await readIndex();
-        const removed = index.entries.filter(entry => authorizationOf(entry.key) === pair);
-        const next: Index = { ...index, entries: index.entries.filter(entry => authorizationOf(entry.key) !== pair), retired: [...new Set([...(index.retired ?? []), pair])], garbage: [...new Set([...index.garbage, ...removed.map(entry => entry.slot)])], owners: garbageOwners(index, removed) };
-        // Tombstone and deletion journal must be durable before any physical deletion.
-        await storage.setItem(indexKey, JSON.stringify(next));
-        const failed = await clean(next);
-        for (const [slot, error] of failed) if (next.owners?.[slot] === undefined || next.owners[slot] === pair) throw error;
-      });
+      const pair = JSON.stringify([connectionID, authorizationID]); retired.add(pair);
+      for (const k of memory.keys()) if (authorizationOf(k) === pair) memory.delete(k);
+      for (const k of [...turnChanges.keys()]) if (authorizationOf(k) === pair) dropTurnChanges(k);
+      return serialize(async () => { const { next, failed } = await dropFromIndex(e => authorizationOf(e.key) === pair, index => ({ retired: uniq([...(index.retired ?? []), pair]) })); for (const [slot, error] of failed) if (next.owners?.[slot] === undefined || next.owners[slot] === pair) throw error; });
     },
     /** Explicit, confirmed local history cleanup; never an authorization retirement ACK. */
-    clear(): Promise<void> {
-      if (clearFlight) return clearFlight;
-      clearVersion++; memory.clear();
-      for (const key of [...turnChanges.keys()]) dropTurnChanges(key);
-      const work = serialize(async () => {
-        const index = await readIndex();
-        const next: Index = { ...index, entries: [], garbage: [...new Set([...index.garbage, ...index.entries.map(entry => entry.slot)])], owners: garbageOwners(index, index.entries) };
-        await storage.setItem(indexKey, JSON.stringify(next));
-        const failed = await clean(next);
-        if (failed.size) throw failed.values().next().value;
-      });
-      clearFlight = work.finally(() => { clearFlight = undefined; });
-      return clearFlight;
-    },
-    clearMemory() { memory.clear(); for (const key of [...turnChanges.keys()]) dropTurnChanges(key); },
+    clear(): Promise<void> { if (clearFlight) return clearFlight; clearVersion++; api.clearMemory(); return clearFlight = serialize(async () => { const { failed } = await dropFromIndex(() => true); if (failed.size) throw failed.values().next().value; }).finally(() => { clearFlight = undefined; }); },
+    clearMemory() { memory.clear(); for (const k of [...turnChanges.keys()]) dropTurnChanges(k); },
   };
   return api;
 }

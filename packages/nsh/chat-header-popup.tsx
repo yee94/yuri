@@ -3,37 +3,24 @@ import { Popover, type PopoverProps } from 'nsh/base';
 import { native } from './runtime';
 
 type Props = Pick<PopoverProps, 'open' | 'placement' | 'align' | 'offset' | 'margin' | 'popupClass' | 'popupStyle' | 'onOpenChange' | 'children'> & {
-  native?: boolean;
-  anchorID: string;
-  current: () => boolean;
-  trigger: (onPress?: () => void) => JSX.Element;
-  onError: (error: unknown) => void;
+  native?: boolean; anchorID: string; current: () => boolean; trigger: (onPress?: () => void) => JSX.Element; onError: (error: unknown) => void;
 };
 
 /** UIKit bar slots have their own layout root. Their authoritative surface bounds
  * come from UIKit, not NSH's slot-local layout coordinates. */
 export function ChatHeaderPopup(props: Props) {
-  const systemAnchor = props.native === true && platform.os !== 'android';
-  const anchor = signal<Bounds | null>(null);
-  let revision = 0;
-  cleanup(() => { revision++; });
+  const systemAnchor = props.native === true && platform.os !== 'android', anchor = signal<Bounds | null>(null);
+  let revision = 0; cleanup(() => { revision++; });
   effect(() => {
     if (!systemAnchor) return;
-    const open = props.open;
-    windowSize();
-    const operation = ++revision;
-    anchor.set(null);
+    const open = props.open; windowSize(); const op = ++revision; anchor.set(null);
     if (!open || !props.current()) return;
     untracked(() => {
       void native<Bounds | null>('navigation.anchor', { id: props.anchorID }).then(bounds => {
-        if (revision !== operation || !props.current()) return;
+        if (revision !== op || !props.current()) return;
         if (!bounds) throw new Error('Navigation anchor is not visible');
         anchor.set(bounds);
-      }).catch(error => {
-        if (revision !== operation || !props.current()) return;
-        props.onOpenChange?.({ open: false, reason: 'cancel' });
-        props.onError(error);
-      });
+      }).catch(err => { if (revision === op && props.current()) { props.onOpenChange?.({ open: false, reason: 'cancel' }); props.onError(err); } });
     });
   });
   const close = (reason: 'pressOutside' | 'cancel') => props.onOpenChange?.({ open: false, reason });

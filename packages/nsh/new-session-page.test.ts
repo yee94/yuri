@@ -121,6 +121,36 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     '../ui/src/lib/worktrees/worktreeNames': await import('../ui/src/lib/worktrees/worktreeNames'),
     '../ui/src/lib/workspacePaths': await import('../ui/src/lib/workspacePaths'),
     './confirm-dialog': { NativeConfirmDialogHost: 'NativeConfirmDialogHost', showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
+    './kit/store': {
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(key => [key, source(initial[key])])) as Record<string, ReturnType<typeof source>>;
+        const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+          if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+          else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+        };
+        return [entries, set];
+      },
+    },
+    './kit/scope': {
+      createActive: (activeFn: () => boolean = () => true, requireLifecycle = true) => {
+        const alive = source(true);
+        callbacks.push(() => alive.set(false));
+        return () => alive() && activeFn() && (!requireLifecycle || lifecycle() === 'active');
+      },
+    },
+  };
+  imports['./kit'] = {
+    ...(imports['./kit/store'] as object),
+    ...(imports['./kit/scope'] as object),
+    createTimeout: () => {
+      let handle: ReturnType<typeof setTimeout> | undefined;
+      const active = source(false);
+      const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } active.set(false); };
+      callbacks.push(clear);
+      return { active, clear, schedule: (fn: () => void, ms: number) => { clear(); active.set(true); handle = setTimeout(() => { handle = undefined; active.set(false); fn(); }, Math.max(0, ms)); } };
+    },
+    createRuntimeEvent: () => {},
+    createScopeLane: () => ({ lane: () => null, current: () => true, displayCurrent: () => true, active: () => true, capture: () => ({ current: () => true, request: uiRequest }), onRetire: () => () => {}, onLane: () => () => {} }),
   };
   const sourceFile = readFileSync(fileURLToPath(new URL('./new-session-page.tsx', import.meta.url)), 'utf8');
   // Observe the actual production expressions lazily, as NSH's signal-bound

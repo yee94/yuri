@@ -27,7 +27,20 @@ function componentClosures(file: string, name: string, observations: string, por
   const output = ts.transpileModule(`function ${name}(props) { ${body}; return { ${observations} }; }`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   return new Function(...Object.keys(ports), `${output}; return ${name};`)(...Object.values(ports));
 }
-const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null, connection: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key, stableCatalogScope: () => undefined, catalogHydrationRevision: signal(0), createPageOperations: () => ({ current: () => true, displayCurrent: () => true, operation: () => null, capture: () => ({ current: () => true, request: async () => ({}) }), onRetire: () => () => {} }) };
+const createStore = <T extends Record<string, unknown>>(initial: T) => {
+  const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+  const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+    if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+    else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+  };
+  return [entries, set];
+};
+const createTimeout = () => {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+  return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, ms); } };
+};
+const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null, connection: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key, stableCatalogScope: () => undefined, catalogHydrationRevision: signal(0), createStore, createActive: (active: () => boolean = () => true) => active, createTimeout, createScopeLane: () => ({ current: () => true, displayCurrent: () => true, lane: () => null, capture: () => ({ current: () => true, request: async () => ({}) }), onRetire: () => () => {} }), createPageOperations: () => ({ current: () => true, displayCurrent: () => true, operation: () => null, capture: () => ({ current: () => true, request: async () => ({}) }), onRetire: () => () => {} }) };
 const pickerPorts = { ...basePorts, epoch: () => 1, platform: { os: 'ios' }, rowClass: '', token: (name: string) => name,
   openModelVariantMemory: () => ({ read: async () => ({}) }), View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each', NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants', NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null };
 
@@ -48,7 +61,7 @@ function starters() {
     if (parsed.pathname === '/api/config/skills') return { skills: [{ name: 'plan', scope: 'project' }] };
     throw new Error('unexpected fixture request');
   });
-  const factory = componentClosures('new-session-page.tsx', 'NativeNewSessionStarters', 'load, persist, startDrag, moveDrag, finishDrag, cancelDrag, layoutChip, global, project, items, refs, drag, notice, loading, saving', { ...basePorts, captureHostRequest: () => request, newSessionText: (key: string) => key });
+  const factory = componentClosures('new-session-page.tsx', 'NativeNewSessionStarters', 'load, persist, startDrag, moveDrag, finishDrag, cancelDrag, layoutChip, global: state.global, project: state.project, items, refs, drag: state.drag, notice: state.notice, loading: state.loading, saving: state.saving', { ...basePorts, captureHostRequest: () => request, newSessionText: (key: string) => key });
   const api = factory({ owner: { project: { id: 'root', path: '/workspace/root' }, directory: '/workspace/root/worktree', current: () => sameHost, captureOperation: () => ({ request }) }, active: () => active, visible: () => true, onSubmit: vi.fn() });
   return { api, request, files, location, settings: () => settings, setActive: (next: boolean) => { active = next; }, switchHost: () => { sameHost = false; }, handle: (next: typeof handler) => { handler = next; } };
 }
@@ -130,7 +143,7 @@ describe('new-session composer selection notification (no native engine)', () =>
     const readSelection = vi.fn(() => selection);
     const untracked = vi.fn((work: () => void) => work());
     const factory = componentClosures('new-session-page.tsx', 'NewSessionBody', '', {
-      ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
+      ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createActive: (activeFn: () => boolean = () => true) => { const alive = signal(true); cleanups.push(() => alive.set(false)); return () => alive() && activeFn(); }, createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
       createNativeSendFlight: () => ({}), createNativeReplyStatusPresentation: () => ({}), createChatModeAdapter: () => ({}),
       createNewSessionVoice: () => ({ cancel: () => {}, touch: null, overlay: null }),
     });

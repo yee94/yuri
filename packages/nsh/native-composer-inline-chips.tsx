@@ -7,10 +7,8 @@ import { buildInlineChipConfig, referenceChipColors, type InlineChipColors, type
 const Registration = nativeComponent<{ config: NativeInlineChipConfig; foreground: string }>('yuri.composer.inlineChips', { props: ['config', 'foreground'] });
 
 function chipColors(): InlineChipColors {
-  const appearance = nativeAppearance.current();
   const dark = colorScheme() === 'dark';
-  const theme = appearance?.webTheme?.[dark ? 'dark' : 'light'];
-  return referenceChipColors(theme, dark);
+  return referenceChipColors(nativeAppearance.current()?.webTheme?.[dark ? 'dark' : 'light'], dark);
 }
 
 /**
@@ -21,13 +19,8 @@ function chipColors(): InlineChipColors {
  * a captured snapshot would freeze the references present at mount time.
  */
 export function NativeComposerInlineChips(props: {
-  ownerID: string;
-  inputID: string;
-  textLength: number;
-  text?: string;
-  attachments?: readonly Attachment[];
-  references: readonly NativeReference[];
-  active?: boolean;
+  ownerID: string; inputID: string; textLength: number; text?: string;
+  attachments?: readonly Attachment[]; references: readonly NativeReference[]; active?: boolean;
 }) {
   // Inactive clears decorations only. The native bridges reconcile against the
   // real editor length, so a zero-length plan would never reach the clear step.

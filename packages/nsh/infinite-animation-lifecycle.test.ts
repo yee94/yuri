@@ -93,6 +93,32 @@ function createRuntime(modules: Record<string, unknown>) {
       Each,
       require(id: string) {
         if (id in modules) return modules[id];
+        if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
+          const nshMod = modules.nsh as Record<string, unknown> | undefined;
+          const sig = (nshMod?.signal as typeof makeSignal) ?? makeSignal;
+          const lc = (nshMod?.lifecycle as (() => string) | undefined) ?? (() => 'active');
+          const createStore = <T extends Record<string, unknown>>(init: T) => {
+            const st: Record<string, ReturnType<typeof makeSignal>> = {};
+            for (const k of Object.keys(init)) st[k] = sig(init[k]);
+            const set = (k: string | Partial<T>, v?: unknown) => {
+              if (typeof k === 'string') { const cur = st[k](); st[k].set(typeof v === 'function' ? (v as (p: unknown) => unknown)(cur) : v); }
+              else if (k && typeof k === 'object') for (const [p, val] of Object.entries(k)) st[p]?.set(val);
+            };
+            return [st, Object.assign(set, { reset: () => {}, peek: () => init })] as const;
+          };
+          return {
+            createStore,
+            createKeySet: () => { const s = new Set<string>(); return { has: (k: string) => s.has(k), peekHas: (k: string) => s.has(k), values: () => [...s], size: () => s.size, add: (k: string) => s.add(k), delete: (k: string) => s.delete(k), toggle: (k: string) => (s.has(k) ? (s.delete(k), false) : (s.add(k), true)), clear: () => s.clear() }; },
+            createActive: (fn: () => boolean = () => true) => () => fn() && lc() === 'active',
+            createTimeout: () => ({ schedule: () => {}, clear: () => {}, active: () => false }),
+            createInterval: () => {},
+            createRuntimeEvent: () => {},
+            createPullToRefresh: () => ({ refreshing: () => false, trigger: async () => {}, onScrollDragEnd: () => {} }),
+            createToastSignal: (fn: () => unknown) => fn,
+            createScopeLane: () => ({ lane: () => null, current: () => false, displayCurrent: () => true, active: () => false, identityKey: '', capture: () => { throw new Error('stale'); }, onRetire: () => () => {}, onLane: () => () => {} }),
+            queryClient: { invalidateQueries: () => {}, subscribe: () => () => {} },
+          };
+        }
         throw new Error(`Unexpected import "${id}" in ${filename}`);
       },
     });
@@ -208,6 +234,8 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
           invalidate: () => {},
         }),
         scheduledRunTarget: () => null,
+        scheduledStatusLabel: (status: string) => status,
+        scheduleSummary: () => '',
         sortScheduledTasks: (v: unknown[]) => v,
         taskIdentity: () => ({}),
         taskKey: () => 'k',
@@ -471,6 +499,10 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
               rows: [{ id: 'w1', label: '5h', account: false, windows: [], remainingPercent: 50, usedPercent: 50, window: {}, stale: false }],
             }],
           }),
+          get store() {
+            const read = () => this.state();
+            return new Proxy({}, { get: (_t, key) => () => (read() as Record<string, unknown>)[String(key)] });
+          },
           seedFromCache: () => {},
           setCurrency: () => {},
           replaceLane: () => {},

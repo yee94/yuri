@@ -20,237 +20,121 @@ import { normalizeProjectionToolName, normalizeSessionProjectionMessage } from '
 import { assistantReplyExcerpts } from './assistants-presentation';
 import { sameContactLocalDay } from '../ui/src/components/assistants/contactMessageTime';
 
-export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord; contactReplies?: ReadonlyMap<string, string>;
-  contact?: { date?: number; joinedBefore: boolean; joinedAfter: boolean } };
+export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord; contactReplies?: ReadonlyMap<string, string>; contact?: { date?: number; joinedBefore: boolean; joinedAfter: boolean } };
 export type NativeBodyPart = { key: string; messageID: string; source: Row; projection: Part };
-export type NativeBodyNode = { kind: 'part'; key: string; part: NativeBodyPart } | { kind: 'process'; key: string; parts: NativeBodyPart[]; active: boolean; counts: ReturnType<typeof summarizeProcessTools>; diffs: ReturnType<typeof summarizeUsedToolDiffs> } | { kind: 'skill'; key: string; parts: NativeBodyPart[]; active: boolean; names: ReturnType<typeof summarizeSkillNames> }
+export type NativeBodyNode =
+  | { kind: 'part'; key: string; part: NativeBodyPart }
+  | { kind: 'process'; key: string; parts: NativeBodyPart[]; active: boolean; counts: ReturnType<typeof summarizeProcessTools>; diffs: ReturnType<typeof summarizeUsedToolDiffs> }
+  | { kind: 'skill'; key: string; parts: NativeBodyPart[]; active: boolean; names: ReturnType<typeof summarizeSkillNames> }
   /** Adjacent subagent calls (parallel delegation); a lone call stays a plain part. */
   | { kind: 'agents'; key: string; parts: NativeBodyPart[] };
 
 // Immutable Message identity owns adaptation; WeakMap entries leave with their source.
-const entries = new WeakMap<Message, ChatMessageEntry>();
+const entries = new WeakMap<Message, ChatMessageEntry>(), contactEntries = new WeakMap<Message, NativeBodyPart[]>();
+const reuseRows = (next: NativeBodyRow[], prev: NativeBodyRow[]) => next.length === prev.length && next.every((r, i) => r === prev[i]) ? prev : next;
+const contactDate = (m: Message) => { const ts = m.time?.created ?? m.contextRaw?.createdAt, d = typeof ts === 'number' ? new Date(ts) : undefined; return d && Number.isFinite(d.getTime()) ? d : undefined; };
+const sameContactSender = (l?: Message, r?: Message) => !!l && !!r && !l.error && !r.error && !!l.contextRaw?.turnID && l.contextRaw.turnID === r.contextRaw?.turnID && l.role === r.role && l.contextRaw.role === r.contextRaw?.role && l.contextRaw.fromAssistantID === r.contextRaw?.fromAssistantID;
+const isTaskPart = (p: NativeBodyPart) => p.projection.type === 'tool' && isTaskToolName(p.projection.tool);
+
 export function nativeMessageEntry(message: Message): ChatMessageEntry {
-  const cached = entries.get(message);
-  if (cached) return cached;
-  const raw = message.projectionInfo ?? {};
-  const nativeType = text(raw.nativeType) || text(raw.type);
-  const info = { ...raw, id: message.id, sessionID: text(raw.sessionID), role: message.role === 'compaction' ? 'assistant' : message.role,
-    metadata: message.role === 'assistant' ? undefined : raw.metadata,
-    ...(nativeType ? { nativeType } : {}), ...(message.role === 'compaction' ? { clientRole: 'compaction' } : {}),
-    modelID: message.modelID, providerID: message.providerID, agent: message.agent,
-    model: { modelID: message.modelID, providerID: message.providerID, variant: message.variant },
-    finish: message.finish, error: raw.error || (message.error ? { message: message.error } : undefined), time: message.time ?? {}, tokens: message.tokens };
-  let parts = sourceParts(message).map((source, index) => projectPart(message, source, index).projection);
-  if (nativeType === 'synthetic') parts = parts.map(part => ({ ...part, synthetic: true }));
-  if (nativeType === 'shell') parts = [{ id: `${message.id}:text:0`, sessionID: info.sessionID, messageID: message.id, type: 'text', text: text(raw.command), shellAction: { command: text(raw.command), output: text(record(raw.output).output), status: raw.status === 'running' ? 'running' : raw.exit === 0 ? 'completed' : 'error' } } as Part];
+  const cached = entries.get(message); if (cached) return cached;
+  const raw = message.projectionInfo ?? {}, nativeType = text(raw.nativeType) || text(raw.type), sessionID = text(raw.sessionID);
+  const info = { ...raw, id: message.id, sessionID, role: message.role === 'compaction' ? 'assistant' : message.role, metadata: message.role === 'assistant' ? undefined : raw.metadata, ...(nativeType ? { nativeType } : {}), ...(message.role === 'compaction' ? { clientRole: 'compaction' } : {}), modelID: message.modelID, providerID: message.providerID, agent: message.agent, model: { modelID: message.modelID, providerID: message.providerID, variant: message.variant }, finish: message.finish, error: raw.error || (message.error ? { message: message.error } : undefined), time: message.time ?? {}, tokens: message.tokens };
+  const baseParts = sourceParts(message).map((s, i) => projectPart(message, s, i).projection);
+  const parts = nativeType === 'shell' ? [{ id: `${message.id}:text:0`, sessionID, messageID: message.id, type: 'text', text: text(raw.command), shellAction: { command: text(raw.command), output: text(record(raw.output).output), status: raw.status === 'running' ? 'running' : raw.exit === 0 ? 'completed' : 'error' } } as Part] : nativeType === 'synthetic' ? baseParts.map(p => ({ ...p, synthetic: true })) : baseParts;
   const entry = getNormalizedMessageForDisplay({ info: info as ChatMessageEntry['info'], parts });
-  entries.set(message, entry);
-  return entry;
+  entries.set(message, entry); return entry;
 }
-export function nativeMessageRole(message: Message): string {
-  const info = nativeMessageEntry(message).info;
-  return info.clientRole ?? info.role;
-}
-export function nativeRowTurns(rows: readonly NativeBodyRow[]): TurnRecord[] {
-  const turns = new Set<TurnRecord>();
-  for (const row of rows) if (row.turn) turns.add(row.turn);
-  return [...turns];
-}
+export const nativeMessageRole = (message: Message): string => { const info = nativeMessageEntry(message).info; return info.clientRole ?? info.role; };
+export const nativeRowTurns = (rows: readonly NativeBodyRow[]): TurnRecord[] => [...new Set(rows.flatMap(r => r.turn ? [r.turn] : []))];
 /** Never fabricate a merged Message id. Header and actions retain real source records. */
 export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string, changes?: { sessionDirectory: string; workspaceDirectories: readonly string[]; retainSettledChanges?: boolean }): NativeBodyRow[] {
-  const rows: NativeBodyRow[] = [];
   if (assistantID) {
-    const previous = new Map(previousRows.map(row => [row.key, row]));
-    const visible = messages.filter(message => message.error || contactParts(message).length > 0);
-    const replies = assistantReplyExcerpts(visible, assistantID);
-    const dates = visible.map(contactDate);
-    const result = visible.map((message, index) => {
-      const prior = previous.get(message.id), excerpt = replies.get(message.id);
-      const day = dates[index];
-      const joinedBefore = sameContactSender(visible[index - 1], message) && (!day || !dates[index - 1] || sameContactLocalDay(day, dates[index - 1]!));
-      const joinedAfter = sameContactSender(message, visible[index + 1]) && (!day || !dates[index + 1] || sameContactLocalDay(day, dates[index + 1]!));
-      const date = day && (!dates[index - 1] || !sameContactLocalDay(day, dates[index - 1]!)) ? day.getTime() : undefined;
-      if (prior?.head === message && prior.contactReplies?.get(message.id) === excerpt && prior.contact?.date === date
-        && prior.contact?.joinedBefore === joinedBefore && prior.contact?.joinedAfter === joinedAfter) return prior;
-      return { key: message.id, head: message, tail: message, messages: [message], isLastTurn: false,
-        contact: { date, joinedBefore, joinedAfter },
-        ...(excerpt === undefined ? {} : { contactReplies: new Map([[message.id, excerpt]]) }) };
-    });
-    return result.length === previousRows.length && result.every((row, index) => row === previousRows[index]) ? previousRows : result;
+    const prev = new Map(previousRows.map(r => [r.key, r])), visible = messages.filter(m => m.error || contactParts(m).length > 0), replies = assistantReplyExcerpts(visible, assistantID), dates = visible.map(contactDate), sameDay = (a?: Date, b?: Date) => !a || !b || sameContactLocalDay(a, b);
+    return reuseRows(visible.map((m, i) => {
+      const prior = prev.get(m.id), ex = replies.get(m.id), day = dates[i], joinedBefore = sameContactSender(visible[i - 1], m) && sameDay(day, dates[i - 1]), joinedAfter = sameContactSender(m, visible[i + 1]) && sameDay(day, dates[i + 1]), date = day && (!dates[i - 1] || !sameContactLocalDay(day, dates[i - 1]!)) ? day.getTime() : undefined;
+      return prior?.head === m && prior.contactReplies?.get(m.id) === ex && prior.contact?.date === date && prior.contact?.joinedBefore === joinedBefore && prior.contact?.joinedAfter === joinedAfter ? prior : { key: m.id, head: m, tail: m, messages: [m], isLastTurn: false, contact: { date, joinedBefore, joinedAfter }, ...(ex === undefined ? {} : { contactReplies: new Map([[m.id, ex]]) }) };
+    }), previousRows);
   }
-  const entries = messages.map(nativeMessageEntry);
-  const previousProjection = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
-  const projection = projectTurnRecords(entries, { showTextJustificationActivity: true, showTurnChangedFiles: !!changes,
-    sessionDirectory: changes?.sessionDirectory, workspaceDirectories: changes?.workspaceDirectories, previousProjection });
-  const sourceByID = new Map<string, Message>();
-  for (const message of messages) sourceByID.set(message.id, message);
-  const timeline = splitTimelineRenderEntries({ messages: entries, turns: projection.turns,
-    ungroupedMessageIds: projection.ungroupedMessageIds ?? new Set(), streamingTurns: [], lastTurnId: projection.turns.at(-1)?.turnId ?? null });
-  for (const item of timeline.tail.length ? timeline.history.concat(timeline.tail) : timeline.history) {
-    if (item.kind === 'ungrouped') {
-      const message = sourceByID.get(item.message.info.id)!;
-      rows.push({ key: message.id, head: message, tail: message, messages: [message], isLastTurn: false });
-      continue;
-    }
-    const projected = item.turn;
-    const prior = changes?.retainSettledChanges && !projected.diffStats?.hasDiffs && !projected.turnIdleOutcome
-      ? previousProjection?.indexes.turnById.get(projected.turnId) : undefined;
+  const rows: NativeBodyRow[] = [], mapped = messages.map(nativeMessageEntry), sourceByID = new Map(messages.map(m => [m.id, m])), prevProj = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
+  const proj = projectTurnRecords(mapped, { showTextJustificationActivity: true, showTurnChangedFiles: !!changes, sessionDirectory: changes?.sessionDirectory, workspaceDirectories: changes?.workspaceDirectories, previousProjection: prevProj });
+  const tl = splitTimelineRenderEntries({ messages: mapped, turns: proj.turns, ungroupedMessageIds: proj.ungroupedMessageIds ?? new Set(), streamingTurns: [], lastTurnId: proj.turns.at(-1)?.turnId ?? null });
+  for (const item of tl.tail.length ? tl.history.concat(tl.tail) : tl.history) {
+    if (item.kind === 'ungrouped') { const m = sourceByID.get(item.message.info.id)!; rows.push({ key: m.id, head: m, tail: m, messages: [m], isLastTurn: false }); continue; }
+    const p = item.turn, prior = changes?.retainSettledChanges && !p.diffStats?.hasDiffs && !p.turnIdleOutcome ? prevProj?.indexes.turnById.get(p.turnId) : undefined;
     // An idle marker on a newly loaded older page can disable the legacy diff
     // fallback globally. Keep the settled diff for the exact same turn content.
-    const turn = prior?.turnDiffFromMessageId && !prior.turnIdleOutcome && prior.messages === projected.messages
-      && prior.completionDisposition === projected.completionDisposition && projected.completionDisposition === 'normal'
-      ? prior : projected;
-    for (const entry of turn.messages) {
-      const message = sourceByID.get(entry.messageId)!;
-      if (entry.message.info.nativeType === 'synthetic' && !isRestartNotice(entry.message.info) && normalizeUserDisplayParts(entry.message.parts).length === 0) continue;
-      const previous = rows.at(-1);
-      if (entry.role === 'assistant' && previous && nativeMessageRole(previous.head) === 'assistant' && previous.turn === turn) {
-        previous.messages.push(message); previous.tail = message;
-      } else rows.push({ key: message.id, head: message, tail: message, messages: [message], startedAt: turn.startedAt, isLastTurn: item.isLastTurn, turn });
+    const turn = prior?.turnDiffFromMessageId && !prior.turnIdleOutcome && prior.messages === p.messages && prior.completionDisposition === p.completionDisposition && p.completionDisposition === 'normal' ? prior : p;
+    for (const e of turn.messages) {
+      if (e.message.info.nativeType === 'synthetic' && !isRestartNotice(e.message.info) && !normalizeUserDisplayParts(e.message.parts).length) continue;
+      const m = sourceByID.get(e.messageId)!, prev = rows.at(-1);
+      if (e.role === 'assistant' && prev && nativeMessageRole(prev.head) === 'assistant' && prev.turn === turn) { prev.messages.push(m); prev.tail = m; }
+      else rows.push({ key: m.id, head: m, tail: m, messages: [m], startedAt: turn.startedAt, isLastTurn: item.isLastTurn, turn });
     }
   }
-  const previousByMessage = new Map<string, NativeBodyRow>();
-  for (const row of previousRows) {
-    for (const message of row.messages) previousByMessage.set(message.id, row);
-  }
-  const usedKeys = new Set<string>();
-  const stable = rows.map(row => {
-    const previous = previousByMessage.get(row.head.id) ?? row.messages.map(message => previousByMessage.get(message.id)).find(Boolean);
-    if (!previous || usedKeys.has(previous.key)) return row;
+  const prevByMsg = new Map(previousRows.flatMap(r => r.messages.map(m => [m.id, r] as const))), usedKeys = new Set<string>();
+  return reuseRows(rows.map(row => {
+    const prev = prevByMsg.get(row.head.id) ?? row.messages.map(m => prevByMsg.get(m.id)).find(Boolean);
     // A split keeps the old key only on the fragment containing its identity.
-    if (row.head.id !== previous.key && sourceByID.has(previous.key) && !row.messages.some(message => message.id === previous.key)) return row;
-    usedKeys.add(previous.key);
-    row.key = previous.key;
-    return row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
-  });
-  return stable.length === previousRows.length && stable.every((row, index) => row === previousRows[index]) ? previousRows : stable;
+    if (!prev || usedKeys.has(prev.key) || (row.head.id !== prev.key && sourceByID.has(prev.key) && !row.messages.some(m => m.id === prev.key))) return row;
+    usedKeys.add(prev.key); row.key = prev.key;
+    return row.turn === prev.turn && row.startedAt === prev.startedAt && row.isLastTurn === prev.isLastTurn && row.messages.length === prev.messages.length && row.messages.every((m, i) => m === prev.messages[i]) ? prev : row;
+  }), previousRows);
 }
-function sourceParts(message: Message): Row[] {
-  if (message.role === 'compaction') {
-    const checkpoint = getSessionCompactionCard(message.content);
-    if (checkpoint) return [checkpoint];
-    const raw = message.cards.find(card => card.type === 'compaction');
-    if (raw) return normalizeSessionProjectionMessage(text(message.projectionInfo?.sessionID), { ...raw, id: message.id })?.parts ?? [raw];
+function sourceParts(m: Message): Row[] {
+  if (m.role === 'compaction') {
+    const cp = getSessionCompactionCard(m.content), raw = !cp ? m.cards.find(c => c.type === 'compaction') : undefined;
+    if (cp) return [cp]; if (raw) return normalizeSessionProjectionMessage(text(m.projectionInfo?.sessionID), { ...raw, id: m.id })?.parts ?? [raw];
   }
-  const files = message.files.filter(part => !message.content?.includes(part)).map(part => ({ ...part, type: 'file' }));
-  if (message.content?.length) return [...message.content, ...message.cards.filter(part => !message.content!.includes(part)), ...files];
+  const files = m.files.filter(p => !m.content?.includes(p)).map(p => ({ ...p, type: 'file' }));
+  if (m.content?.length) return [...m.content, ...m.cards.filter(p => !m.content!.includes(p)), ...files];
   // Legacy/contact records have no raw content order. Never use this fallback when it exists.
-  return [...(message.text ? [{ type: 'text', text: message.text }] : []), ...(message.reasoning ? [{ type: 'reasoning', text: message.reasoning }] : []), ...message.tools, ...message.cards, ...files];
-}
-const contactEntries = new WeakMap<Message, NativeBodyPart[]>();
-function contactDate(message: Message) {
-  const timestamp = message.time?.created ?? message.contextRaw?.createdAt;
-  const date = typeof timestamp === 'number' ? new Date(timestamp) : undefined;
-  return date && Number.isFinite(date.getTime()) ? date : undefined;
-}
-function sameContactSender(left?: Message, right?: Message) {
-  if (!left || !right || left.error || right.error) return false;
-  const a = left.contextRaw, b = right.contextRaw;
-  return !!a?.turnID && a.turnID === b?.turnID && left.role === right.role && a.role === b?.role && a.fromAssistantID === b?.fromAssistantID;
+  return [...(m.text ? [{ type: 'text', text: m.text }] : []), ...(m.reasoning ? [{ type: 'reasoning', text: m.reasoning }] : []), ...m.tools, ...m.cards, ...files];
 }
 export function contactParts(message: Message): NativeBodyPart[] {
-  const cached = contactEntries.get(message);
-  if (cached) return cached;
-  const parts = sourceParts(message).flatMap((source, index) => {
-    if (source.type === 'card' && ['session', 'assistant', 'schedule'].includes(text(source.cardType)) || source.type === 'file') return [projectPart(message, source, index)];
-    const body = text(source.text).trim();
-    return source.type === 'text' && body && !/^(?:yuri|oc)\.settle\./.test(body) ? [projectPart(message, source, index)] : [];
-  });
-  contactEntries.set(message, parts);
-  return parts;
+  const cached = contactEntries.get(message); if (cached) return cached;
+  const parts = sourceParts(message).flatMap((s, i) => (s.type === 'card' && ['session', 'assistant', 'schedule'].includes(text(s.cardType)) || s.type === 'file' || s.type === 'text' && !!text(s.text).trim() && !/^(?:yuri|oc)\.settle\./.test(text(s.text).trim())) ? [projectPart(message, s, i)] : []);
+  contactEntries.set(message, parts); return parts;
 }
 function projectPart(message: Message, source: Row, index: number): NativeBodyPart {
-  const key = `${message.id}:${text(source.id) || `${text(source.type)}:${typeof source.ordinal === 'number' ? source.ordinal : index}`}`;
-  const base = { id: key, messageID: message.id, sessionID: '' };
+  const key = `${message.id}:${text(source.id) || `${text(source.type)}:${typeof source.ordinal === 'number' ? source.ordinal : index}`}`, base = { id: key, messageID: message.id, sessionID: '' };
   let projection: Part;
-  if (source.type === 'text') projection = { ...source, ...base, type: 'text', text: text(source.text) };
-  else if (source.type === 'reasoning') projection = { ...source, ...base, type: 'reasoning', text: text(source.text) };
-  else if (source.type === 'tool') {
-    const state = record(source.state);
-    const rawTool = text(source.name).trim() || text(source.tool).trim();
-    const toolName = normalizeContextToolName(rawTool) ? (normalizeProjectionToolName(rawTool) ?? rawTool) : 'tool';
-    projection = { ...source, ...base, type: 'tool', callID: text(source.callID) || key, tool: toolName, state: { ...state, status: text(state.status), input: state.input, ...(source.time !== undefined ? { time: projectionToolTime(source.time) } : {}) }, metadata: record(source.metadata) };
-  } else if (source.type === 'file') projection = { ...source, ...base, type: 'file', mime: text(source.mime), url: text(source.url) || text(source.uri) };
-  else projection = { ...source, ...base } as Part;
+  if (source.type === 'text' || source.type === 'reasoning') projection = { ...source, ...base, type: source.type, text: text(source.text) };
+  else if (source.type === 'tool') { const state = record(source.state), rawTool = text(source.name).trim() || text(source.tool).trim(), tool = normalizeContextToolName(rawTool) ? (normalizeProjectionToolName(rawTool) ?? rawTool) : 'tool'; projection = { ...source, ...base, type: 'tool', callID: text(source.callID) || key, tool, state: { ...state, status: text(state.status), input: state.input, ...(source.time !== undefined ? { time: projectionToolTime(source.time) } : {}) }, metadata: record(source.metadata) }; }
+  else projection = (source.type === 'file' ? { ...source, ...base, type: 'file', mime: text(source.mime), url: text(source.url) || text(source.uri) } : { ...source, ...base }) as Part;
   return { key, messageID: message.id, source, projection };
 }
-const isTaskPart = (part: NativeBodyPart) => part.projection.type === 'tool' && isTaskToolName(part.projection.tool);
 function nodes(parts: NativeBodyPart[], live: boolean): NativeBodyNode[] {
-  const result: NativeBodyNode[] = [];
-  const successor: boolean[] = [];
-  successor[parts.length] = false;
-  for (let index = parts.length - 1; index >= 0; index--) {
-    const part = parts[index]!.projection;
-    successor[index] = successor[index + 1]! || isProcessSuccessorPart({ type: part.type, toolName: part.type === 'tool' ? part.tool : undefined });
-  }
-  for (let index = 0; index < parts.length;) {
-    const part = parts[index]!;
-    if (part.projection.type === 'tool' && isProcessGroupTool(part.projection.tool)) {
-      const group = collectConsecutiveProcessTools(parts, index, entry => entry.projection.type === 'tool' ? entry.projection.tool : undefined);
-      const projected = group.items.map(part => part.projection);
-      const following = successor[group.end]!;
-      result.push({ kind: 'process', key: `process:${part.key}`, parts: group.items,
-        active: isProcessGroupActive({ parts: projected, hasFollowingOtherType: following, isTurnLive: live }),
-        counts: summarizeProcessTools(projected.map(part => part.type === 'tool' ? part.tool : '')), diffs: summarizeUsedToolDiffs(projected) });
-      index = group.end;
-    } else if (part.projection.type === 'tool' && isSkillGroupTool(part.projection.tool)) {
-      const group = collectConsecutiveSkillTools(parts, index, entry => entry.projection.type === 'tool' ? entry.projection.tool : undefined);
-      result.push({ kind: 'skill', key: `skill:${part.key}`, parts: group.items,
-        active: group.items.some(entry => isToolPartActive(entry.projection)), names: summarizeSkillNames(group.items.map(entry => getSkillNameFromToolPart(entry.projection))) });
-      index = group.end;
-    } else if (isTaskPart(part)) {
-      let end = index + 1;
-      while (end < parts.length && isTaskPart(parts[end]!)) end++;
-      if (end - index > 1) result.push({ kind: 'agents', key: `agents:${part.key}`, parts: parts.slice(index, end) });
-      else result.push({ kind: 'part', key: part.key, part });
-      index = end;
-    } else { result.push({ kind: 'part', key: part.key, part }); index++; }
+  const result: NativeBodyNode[] = [], successor: boolean[] = Array(parts.length + 1).fill(false), toolNameOf = (e: NativeBodyPart) => e.projection.type === 'tool' ? e.projection.tool : undefined;
+  for (let i = parts.length - 1; i >= 0; i--) { const p = parts[i]!.projection; successor[i] = successor[i + 1]! || isProcessSuccessorPart({ type: p.type, toolName: p.type === 'tool' ? p.tool : undefined }); }
+  for (let i = 0; i < parts.length;) {
+    const part = parts[i]!, tool = toolNameOf(part);
+    if (tool && isProcessGroupTool(tool)) { const g = collectConsecutiveProcessTools(parts, i, toolNameOf), proj = g.items.map(p => p.projection); result.push({ kind: 'process', key: `process:${part.key}`, parts: g.items, active: isProcessGroupActive({ parts: proj, hasFollowingOtherType: successor[g.end]!, isTurnLive: live }), counts: summarizeProcessTools(proj.map(p => p.type === 'tool' ? p.tool : '')), diffs: summarizeUsedToolDiffs(proj) }); i = g.end; }
+    else if (tool && isSkillGroupTool(tool)) { const g = collectConsecutiveSkillTools(parts, i, toolNameOf); result.push({ kind: 'skill', key: `skill:${part.key}`, parts: g.items, active: g.items.some(e => isToolPartActive(e.projection)), names: summarizeSkillNames(g.items.map(e => getSkillNameFromToolPart(e.projection))) }); i = g.end; }
+    else if (isTaskPart(part)) { let end = i + 1; while (end < parts.length && isTaskPart(parts[end]!)) end++; result.push(end - i > 1 ? { kind: 'agents', key: `agents:${part.key}`, parts: parts.slice(i, end) } : { kind: 'part', key: part.key, part }); i = end; }
+    else { result.push({ kind: 'part', key: part.key, part }); i++; }
   }
   return result;
 }
+
 export function nativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; showReasoning?: boolean; mode?: 'sorted' | 'live'; activityMode?: 'collapsed' | 'summary' } = {}) {
-  const all = row.messages.flatMap(message => {
-    const source = new Map(sourceParts(message).map((part, index) => { const projected = projectPart(message, part, index); return [projected.key, projected] as const; }));
-    const entry = nativeMessageEntry(message);
-    const parts = nativeMessageRole(message) === 'user' ? normalizeUserDisplayParts(entry.parts) : entry.parts;
-    return parts.map(projection => {
-      const original = source.get(projection.id);
-      const originalSource = original?.source ?? projection as unknown as Row;
-      return { key: projection.id, messageID: message.id, projection,
-        source: projection.type === 'text' && projection.text !== originalSource.text ? { ...originalSource, text: projection.text } : originalSource };
-    });
-  });
-  const visible = all.filter(part => {
-    if (part.source.type === 'text') return hasVisibleText(text(part.source.text));
-    if (part.source.type === 'reasoning') return options.showReasoning !== false && hasVisibleText(text(part.source.text));
-    return !['step-start', 'step-finish'].includes(text(part.source.type));
-  });
+  const visible = row.messages.flatMap(m => {
+    const source = new Map(sourceParts(m).map((p, i) => { const proj = projectPart(m, p, i); return [proj.key, proj] as const; })), entry = nativeMessageEntry(m), parts = nativeMessageRole(m) === 'user' ? normalizeUserDisplayParts(entry.parts) : entry.parts;
+    return parts.map(projection => { const orig = source.get(projection.id)?.source ?? projection as unknown as Row; return { key: projection.id, messageID: m.id, projection, source: projection.type === 'text' && projection.text !== orig.text ? { ...orig, text: projection.text } : orig }; });
+  }).filter(p => p.source.type === 'text' ? hasVisibleText(text(p.source.text)) : p.source.type === 'reasoning' ? options.showReasoning !== false && hasVisibleText(text(p.source.text)) : !['step-start', 'step-finish'].includes(text(p.source.type)));
   const turn = row.turn ?? projectTurnRecords(row.messages.map(nativeMessageEntry), { showTextJustificationActivity: true }).turns[0];
-  const activityIDs = new Set(turn?.activityParts.map(part => part.part.id));
-  const rowMessageIDs = new Set(row.messages.map(message => message.id));
-  const rowActivity = turn?.activityParts.filter(part => rowMessageIDs.has(part.messageId)) ?? [];
+  const activityIDs = new Set(turn?.activityParts.map(p => p.part.id)), rowIDs = new Set(row.messages.map(m => m.id)), rowActivity = turn?.activityParts.filter(p => rowIDs.has(p.messageId)) ?? [];
   const compaction = turn?.activityPresentationKind === 'compaction' && nativeMessageRole(row.head) !== 'compaction';
-  const hasCompactionPlaceholder = compaction && !turn.assistantMessages.length && (turn.completionDisposition !== 'active' || row.isLastTurn && options.live === true);
-  const hasActivity = options.mode !== 'live' && (hasCompactionPlaceholder || nativeMessageRole(row.head) === 'assistant' && !!(compaction || rowActivity.length));
-  const activityParts = hasActivity ? visible.filter(part => activityIDs.has(part.key)) : [];
-  const inline = hasActivity ? visible.filter(part => !activityIDs.has(part.key)) : visible;
-  const confirmed = turn?.hasConfirmedFinalBody ?? false;
-  const disposition = turn?.completionDisposition ?? 'abnormal';
-  const presentation = resolveTurnActivityPresentation({ completionDisposition: disposition, isLastTurn: row.isLastTurn, sessionIsWorking: options.live === true });
-  const live = presentation.completionDisposition === 'active';
+  const hasActivity = options.mode !== 'live' && (compaction && !turn.assistantMessages.length && (turn.completionDisposition !== 'active' || row.isLastTurn && options.live === true) || nativeMessageRole(row.head) === 'assistant' && !!(compaction || rowActivity.length));
+  const activityParts = hasActivity ? visible.filter(p => activityIDs.has(p.key)) : [], inline = hasActivity ? visible.filter(p => !activityIDs.has(p.key)) : visible;
+  const disposition = turn?.completionDisposition ?? 'abnormal', presentation = resolveTurnActivityPresentation({ completionDisposition: disposition, isLastTurn: row.isLastTurn, sessionIsWorking: options.live === true }), live = presentation.completionDisposition === 'active';
   const expansion = resolveActivityExpansionDisposition({ isLastTurn: row.isLastTurn, turnCompletionDisposition: disposition, headerPresentationDisposition: presentation.completionDisposition, hasAssistantMessages: (turn?.assistantMessages.length ?? 0) > 0 });
-  let inlineNodes: NativeBodyNode[];
-  if (options.mode === 'live') {
-    const byMessage = new Map<string, NativeBodyPart[]>();
-    for (const part of inline) {
-      const bucket = byMessage.get(part.messageID);
-      if (bucket) bucket.push(part); else byMessage.set(part.messageID, [part]);
-    }
-    inlineNodes = [...byMessage.values()].flatMap(parts => nodes(parts, live));
-  } else inlineNodes = nodes(inline, live);
-  return { activity: nodes(activityParts, live), inline: inlineNodes, hasActivity: hasActivity && (compaction || rowActivity.length > 0), compaction, active: live, foldInline: compaction && options.mode !== 'live',
-    header: { agents: activityTaskAvatarSeeds(rowActivity), diffs: summarizeUsedToolDiffs(rowActivity.filter(part => part.kind === 'tool').map(part => part.part)) },
-    materializationMessageIDs: slimActivityMessageIds(rowActivity),
-    locked: live, defaultExpanded: (row.isLastTurn && options.live === true) || resolveDefaultActivityExpanded(expansion, options.activityMode ?? 'collapsed', { isLastTurn: row.isLastTurn, hasConfirmedFinalBody: confirmed }),
-    durationMs: turn?.durationMs };
+  const byMessage = new Map<string, NativeBodyPart[]>(); if (options.mode === 'live') for (const p of inline) (byMessage.get(p.messageID) ?? byMessage.set(p.messageID, []).get(p.messageID)!).push(p);
+  return {
+    activity: nodes(activityParts, live), inline: options.mode === 'live' ? [...byMessage.values()].flatMap(p => nodes(p, live)) : nodes(inline, live),
+    hasActivity: hasActivity && (compaction || rowActivity.length > 0), compaction, active: live, foldInline: compaction && options.mode !== 'live',
+    header: { agents: activityTaskAvatarSeeds(rowActivity), diffs: summarizeUsedToolDiffs(rowActivity.filter(p => p.kind === 'tool').map(p => p.part)) },
+    materializationMessageIDs: slimActivityMessageIds(rowActivity), locked: live, durationMs: turn?.durationMs,
+    defaultExpanded: (row.isLastTurn && options.live === true) || resolveDefaultActivityExpanded(expansion, options.activityMode ?? 'collapsed', { isLastTurn: row.isLastTurn, hasConfirmedFinalBody: turn?.hasConfirmedFinalBody ?? false }),
+  };
 }

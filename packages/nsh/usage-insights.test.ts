@@ -2,6 +2,30 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { createTestNshRuntime } from './kit/test-signals';
+
+const testNsh = vi.hoisted(() => ({ rt: null as ReturnType<typeof createTestNshRuntime> | null }));
+const getRt = () => (testNsh.rt ??= createTestNshRuntime());
+
+vi.mock('nsh', () => ({
+  signal: (...args: unknown[]) => (getRt().signal as (...a: unknown[]) => unknown)(...args),
+  computed: (...args: unknown[]) => (getRt().computed as (...a: unknown[]) => unknown)(...args),
+  effect: (...args: unknown[]) => (getRt().effect as (...a: unknown[]) => unknown)(...args),
+  batch: (...args: unknown[]) => (getRt().batch as (...a: unknown[]) => unknown)(...args),
+  untracked: (...args: unknown[]) => (getRt().untracked as (...a: unknown[]) => unknown)(...args),
+  cleanup: (...args: unknown[]) => (getRt().cleanup as (...a: unknown[]) => unknown)(...args),
+  lifecycle: () => getRt().lifecycle(),
+  host: { on: (...args: unknown[]) => (getRt().host.on as (...a: unknown[]) => unknown)(...args) },
+  Storage: {
+    getItem: (key: string) => getRt().Storage.getItem(key),
+    setItem: (key: string, value: string) => getRt().Storage.setItem(key, value),
+    removeItem: (key: string) => getRt().Storage.removeItem(key),
+  },
+}));
+vi.mock('./state', () => ({ app: { connection: () => null, runtimeScope: () => null }, epoch: () => 0, captureHostOperation: () => ({ scope: null, generation: 0, current: () => false, request: async () => ({}) }) }));
+vi.mock('./confirm-dialog', () => ({ showNativeConfirm: async () => ({ action: 'cancel' }) }));
+vi.mock('./runtime', () => ({ observeRemoteEvents: () => () => {} }));
+
 import type { ProviderResult } from '../ui/src/types/quota';
 import type { UsageAnalyticsResponse } from '../ui/src/types/usageAnalytics';
 import {
@@ -103,8 +127,8 @@ function makeAnalytics(costUsd = 14.25): UsageAnalyticsResponse {
 describe('NSH usage-insights core & Settings entry', () => {
   it('places usage-insights directly below instances (切换实例) in SETTINGS_ENTRIES', () => {
     const source = readFileSync(path.join(root, 'settings.tsx'), 'utf8');
-    const entriesBlock = source.match(/export const SETTINGS_ENTRIES[\s\S]*?\];/)?.[0] ?? '';
-    const pages = [...entriesBlock.matchAll(/page:\s*'([^']+)'/g)].map((m) => m[1]);
+    const entriesBlock = source.match(/(?:const ENTRY_SPECS|export const SETTINGS_ENTRIES)[\s\S]*?\];/)?.[0] ?? '';
+    const pages = [...entriesBlock.matchAll(/(?:page:\s*|\[)'([^']+)'/g)].map((m) => m[1]);
     expect(pages[0]).toBe('instances');
     expect(pages[1]).toBe('usage-insights');
   });

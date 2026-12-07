@@ -12,34 +12,15 @@ import type { NativeReference } from './composer-references';
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
-  inputID: string;
-  attachID: string;
-  active: boolean;
-  decorate: boolean;
-  resized?: boolean;
-  value: string;
-  submittedPreview?: JSX.Element;
-  showingSubmittedPreview?: boolean;
-  decorationText: string;
-  references: readonly NativeReference[];
-  attachments?: readonly Attachment[];
-  label: string;
-  placeholder: string;
-  readonly: boolean;
+  inputID: string; attachID: string; active: boolean; decorate: boolean; resized?: boolean; value: string;
+  submittedPreview?: JSX.Element; showingSubmittedPreview?: boolean; decorationText: string;
+  references: readonly NativeReference[]; attachments?: readonly Attachment[]; label: string; placeholder: string; readonly: boolean;
   keyboard: ReturnType<typeof createNativeReferenceKeyboard>;
-  surfaceRef: (node: ViewRef | null) => void;
-  actionsRef?: (node: ViewRef | null) => void;
+  surfaceRef: (node: ViewRef | null) => void; actionsRef?: (node: ViewRef | null) => void;
   editorRef?: Extract<InputProps['ref'], (node: never) => void>;
-  onFocus?: () => void;
-  onBlur?: () => void;
-  onChange: NonNullable<InputProps['onChange']>;
-  onAttach: (kind: 'images' | 'files') => void;
-  attachDisabled: boolean;
-  accessories?: JSX.Element;
-  resizeHandle?: JSX.Element;
-  voiceTouch?: JSX.Element;
-  modeControl?: JSX.Element;
-  children?: JSX.Element;
+  onFocus?: () => void; onBlur?: () => void; onChange: NonNullable<InputProps['onChange']>;
+  onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
+  accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
   const glassReady = signal(false);
   let editorHeight: number | undefined;
@@ -57,9 +38,7 @@ export function NativeSessionComposer(props: {
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
-    <View testID={glassID} ref={props.surfaceRef}
-      class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'}
-      style={surfaceStyle()}>
+    <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={surfaceStyle()}>
       {props.resizeHandle}
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />

@@ -5,8 +5,7 @@ import { YuriMark } from './branding';
 
 /** Shared Web fallback palette (`carbonfox-light` / `cursor-dark`) before a Host overrides native tokens. */
 export function welcomePalette(override?: Readonly<Record<string, string>> | null): Record<string, string> {
-  if (override) return { ...override };
-  return nativeThemeTokens(getDefaultTheme(colorScheme() === 'dark'));
+  return override ? { ...override } : nativeThemeTokens(getDefaultTheme(colorScheme() === 'dark'));
 }
 
 // The four quarters are from image-loading.css; mobile-welcome.css sets
@@ -72,37 +71,13 @@ fn shade(uv: vec2f) -> vec4f {
 /** Rotated dot-field halo and centered brand mark matching Web `yuri-welcome-art`. */
 export function MobileWelcomeArt(props: { compact?: boolean; palette?: Record<string, string>; active: boolean }) {
   const colors = () => props.palette ?? welcomePalette();
-  const logoSize = () => props.compact ? 112 : 144;
-
+  const logoSize = () => (props.compact ? 112 : 144);
   return (
-    <View
-      testID="welcome-art"
-      accessible={false}
-      style={{
-        flexGrow: 1,
-        flexShrink: 1,
-        minHeight: props.compact ? 200 : 280,
-        maxHeight: 520,
-        alignItems: 'center',
-        justifyContent: 'center',
-        position: 'relative',
-      }}
-    >
-      <Shader
-        testID="welcome-dots"
-        source={welcomeDots}
-        paused={!props.active || lifecycle() !== 'active' || reduceMotion()}
+    <View testID="welcome-art" accessible={false}
+      style={{ flexGrow: 1, flexShrink: 1, minHeight: props.compact ? 200 : 280, maxHeight: 520, alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+      <Shader testID="welcome-dots" source={welcomeDots} paused={!props.active || lifecycle() !== 'active' || reduceMotion()}
         uniforms={{ foreground: colors().foreground || token('foreground'), logoSize: logoSize(), reduced: reduceMotion() ? 1 : 0 }}
-        accessible={false}
-        style={{
-          position: 'absolute',
-          left: -20,
-          right: -20,
-          top: 0,
-          bottom: 0,
-          pointerEvents: 'none',
-        }}
-      />
+        accessible={false} style={{ position: 'absolute', left: -20, right: -20, top: 0, bottom: 0, pointerEvents: 'none' }} />
       <YuriMark pixelSize={logoSize()} decorative testID="welcome-logo" />
     </View>
   );

@@ -1,583 +1,162 @@
-import { cleanup, Clipboard, colorScheme, computed, effect, platform, safeArea, Scroll, signal, Text, token, View, type TextStyle } from 'nsh';
-import { Button, Menu, MenuButton, MenuItem, TextView } from 'nsh/base';
-import { nativeAppearance, nativeChatTextStyle } from './appearance';
-import { chatPressFeedback } from './chat-haptics';
+import { computed, effect, signal, Text, token, View } from 'nsh';
+import { Button, TextView } from 'nsh/base';
+import { nativeChatTextStyle } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { NativeSheet } from './native-sheet';
-import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
-import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
-import type { Theme } from '../ui/src/types/theme';
-import {
-  describeShellEvent,
-  isShellErrorContextLine,
-  isShellErrorLine,
-  type ParsedShellOutput,
-  type ShellMixedSegment,
-} from '../ui/src/components/chat/message/parts/shellOutputModel';
+import { createKeySet } from './kit';
+import { createInspectorCopy, inspectorCodeTextStyle, inspectorMicroCodeStyle, inspectorPalette, InspectorSheet, type InspectorAction } from './output-inspector';
+import { describeShellEvent, isShellErrorContextLine, isShellErrorLine, type ParsedShellOutput, type ShellMixedSegment } from '../ui/src/components/chat/message/parts/shellOutputModel';
 
 type InspectorViewMode = 'fields' | 'tree' | 'events' | 'raw' | 'log';
-
-const shellPalette = computed(() => {
-  const variant = colorScheme();
-  const { status, syntax }: Theme['colors'] = (nativeAppearance.current()?.webTheme?.[variant]
-    ?? (variant === 'dark' ? yuriDark : yuriLight)).colors;
-  return {
-    error: status.error,
-    errorBg: status.errorBackground,
-    success: status.success,
-    successBg: status.successBackground,
-    warning: status.warning,
-    warningBg: status.warningBackground,
-    syntaxString: syntax.base.string,
-    syntaxNumber: syntax.base.number,
-    syntaxBoolean: syntax.tokens?.boolean ?? syntax.base.number,
-    syntaxNull: syntax.tokens?.null ?? syntax.base.number,
-    syntaxProperty: syntax.tokens?.variableProperty ?? syntax.base.variable,
-  };
-});
+type PathSet = ReturnType<typeof createKeySet<string>>;
 
 function nativeShellScalarStyle(key: string, value: unknown): { color: string; backgroundColor?: string; isStatusBadge?: boolean } {
-  const colors = shellPalette();
-  const str = value === null ? 'null' : String(value);
-  const lowerKey = key.toLowerCase();
-  if ((lowerKey === 'state' || lowerKey === 'status') && typeof value === 'string') {
-    const isRunning = /running|busy|pending|queued/i.test(str);
-    const isErr = /fail|error|stopped|aborted|timeout/i.test(str);
-    return {
-      color: isErr ? colors.error : isRunning ? colors.warning : colors.success,
-      backgroundColor: isErr ? colors.errorBg : isRunning ? colors.warningBg : colors.successBg,
-      isStatusBadge: true,
-    };
+  const c = inspectorPalette(), str = value === null ? 'null' : String(value), lower = key.toLowerCase();
+  if ((lower === 'state' || lower === 'status') && typeof value === 'string') {
+    const running = /running|busy|pending|queued/i.test(str), err = /fail|error|stopped|aborted|timeout/i.test(str);
+    return { color: err ? c.error : running ? c.warning : c.success, backgroundColor: err ? c.errorBg : running ? c.warningBg : c.successBg, isStatusBadge: true };
   }
-  if (typeof value === 'boolean') return { color: colors.syntaxBoolean };
-  if (typeof value === 'number') return { color: colors.syntaxNumber };
-  if (value === null) return { color: colors.syntaxNull };
-  return { color: token('foreground') };
+  return { color: typeof value === 'boolean' ? c.syntaxBoolean : typeof value === 'number' ? c.syntaxNumber : value === null ? c.syntaxNull : token('foreground') };
 }
 
-function codeTextStyle(): TextStyle {
-  const base = nativeChatTextStyle('code');
-  return { ...base, lineHeight: 20 * (base.fontSize ?? 13) / 13 };
-}
-
-function microCodeStyle(): TextStyle {
-  const base = nativeChatTextStyle('code');
-  return { fontFamily: base.fontFamily, fontSize: 11, lineHeight: 15 };
-}
-
-function resolveDefaultViewMode(parsed: ParsedShellOutput): InspectorViewMode {
-  if (parsed.isJson) return parsed.isFlatObject ? 'fields' : 'tree';
-  if (parsed.hasMixedJson) return 'events';
-  return 'log';
-}
+const resolveDefaultViewMode = (p: ParsedShellOutput): InspectorViewMode => p.isJson ? (p.isFlatObject ? 'fields' : 'tree') : p.hasMixedJson ? 'events' : 'log';
+const NoMatches = () => <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>;
 
 function NativeShellExitBadge(props: { code: number | null; showZero?: boolean; testID?: string }) {
-  const visible = () => props.code !== null && (props.code !== 0 || props.showZero === true);
-  const success = () => props.code === 0;
-  return <If when={visible()}>
-    <View
-      testID={props.testID}
-      accessibilityLabel={t('chat.toolPart.shell.exitCodeAria', { code: props.code ?? 0 })}
-      class={success() ? 'size-5 items-center justify-center rounded-md' : 'flex-row items-center gap-1 rounded-md px-1.5 py-0.5'}
-      style={{
-        flexShrink: 0,
-        backgroundColor: success() ? shellPalette().successBg : shellPalette().errorBg,
-      }}
-    >
-      <If when={success()} else={
-        <>
-          <Icon name="alert" size={11} color={shellPalette().error} />
-          <Text class="font-medium" style={{ ...microCodeStyle(), color: shellPalette().error }}>
-            {t('chat.toolPart.shell.exitCode', { code: props.code ?? 0 })}
-          </Text>
-        </>
-      }>
-        <Icon name="check" size={11} color={shellPalette().success} />
-      </If>
+  const ok = () => props.code === 0, p = () => inspectorPalette();
+  return <If when={props.code !== null && (props.code !== 0 || props.showZero === true)}>
+    <View testID={props.testID} accessibilityLabel={t('chat.toolPart.shell.exitCodeAria', { code: props.code ?? 0 })} class={ok() ? 'size-5 items-center justify-center rounded-md' : 'flex-row items-center gap-1 rounded-md px-1.5 py-0.5'} style={{ flexShrink: 0, backgroundColor: ok() ? p().successBg : p().errorBg }}>
+      <If when={ok()} else={<><Icon name="alert" size={11} color={p().error} /><Text class="font-medium" style={{ ...inspectorMicroCodeStyle(), color: p().error }}>{t('chat.toolPart.shell.exitCode', { code: props.code ?? 0 })}</Text></>}><Icon name="check" size={11} color={p().success} /></If>
     </View>
   </If>;
 }
 
-function NativeShellCommandCopy(props: { command: string; current: () => boolean; testID: string }) {
-  const copied = signal('');
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let alive = true;
-  cleanup(() => {
-    alive = false;
-    if (timer !== undefined) clearTimeout(timer);
-  });
-  const confirmed = () => !!copied() && copied() === props.command;
-
-  async function copy() {
-    const command = props.command;
-    if (!props.current() || !command.trim()) return;
-    chatPressFeedback();
-    try {
-      await Clipboard.writeText(command);
-      if (!alive || !props.current() || command !== props.command) return;
-      copied.set(command);
-      if (timer !== undefined) clearTimeout(timer);
-      timer = setTimeout(() => copied.set(''), 1400);
-    } catch { /* Native selection remains available as fallback. */ }
-  }
-
-  return <Button testID={props.testID} class="h-7 w-7 shrink-0 items-center justify-center rounded-lg active:bg-accent" hitSlop={6}
-    disabled={!props.current() || !props.command.trim()}
-    accessibilityLabel={t(confirmed() ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand')}
-    onPress={() => { void copy(); }}>
-    <Icon name={confirmed() ? 'check' : 'file-copy'} size={14} color={confirmed() ? shellPalette().success : token('muted-foreground')} />
-  </Button>;
-}
-
-function NativeJsonTreeNode(props: {
-  path: string;
-  keyName?: string;
-  value: unknown;
-  depth: number;
-  expandedPaths: () => Record<string, boolean>;
-  onTogglePath: (path: string, currentlyExpanded: boolean) => void;
-}) {
-  const isObject = () => props.value !== null && typeof props.value === 'object';
-  const isArray = () => Array.isArray(props.value);
-  const primitiveText = () => {
-    const val = props.value;
-    if (typeof val === 'string') return `"${val}"`;
-    if (val === null) return 'null';
-    return String(val);
-  };
-  const primitiveColor = () => {
-    const val = props.value;
-    const colors = shellPalette();
-    if (typeof val === 'string') return colors.syntaxString;
-    if (typeof val === 'number') return colors.syntaxNumber;
-    if (typeof val === 'boolean') return colors.syntaxBoolean;
-    return colors.syntaxNull;
-  };
-  const entries = computed<[string, unknown][]>(() => {
-    const val = props.value;
-    if (val === null || typeof val !== 'object') return [];
-    if (Array.isArray(val)) return val.map((item, idx) => [String(idx), item]);
-    return Object.entries(val as Record<string, unknown>);
-  });
-  const expanded = () => {
-    const explicit = props.expandedPaths()[props.path];
-    if (explicit !== undefined) return explicit;
-    return props.depth < 1;
-  };
-  const previewSummary = () => {
+function NativeJsonTreeNode(props: { path: string; keyName?: string; value: unknown; depth: number; toggled: PathSet }) {
+  const isObj = () => props.value !== null && typeof props.value === 'object', isArr = () => Array.isArray(props.value);
+  const primitiveText = () => typeof props.value === 'string' ? `"${props.value}"` : props.value === null ? 'null' : String(props.value);
+  const primitiveColor = () => { const v = props.value, c = inspectorPalette(); return typeof v === 'string' ? c.syntaxString : typeof v === 'number' ? c.syntaxNumber : typeof v === 'boolean' ? c.syntaxBoolean : c.syntaxNull; };
+  const entries = computed<[string, unknown][]>(() => !isObj() ? [] : Array.isArray(props.value) ? props.value.map((v, i) => [String(i), v]) : Object.entries(props.value as Record<string, unknown>));
+  const expanded = () => (props.depth < 1) !== props.toggled.has(props.path);
+  const preview = () => {
     const list = entries();
-    if (isArray()) {
-      const label = list.length === 1
-        ? t('chat.toolPart.shell.arraySummarySingle', { count: 1 })
-        : t('chat.toolPart.shell.arraySummaryPlural', { count: list.length });
-      return `[ ${label} ]`;
-    }
-    const keys = list.slice(0, 3).map(([k]) => k).join(', ');
-    return `{ ${keys}${list.length > 3 ? ', …' : ''} }`;
+    return isArr() ? `[ ${t(list.length === 1 ? 'chat.toolPart.shell.arraySummarySingle' : 'chat.toolPart.shell.arraySummaryPlural', { count: list.length })} ]` : `{ ${list.slice(0, 3).map(([k]) => k).join(', ')}${list.length > 3 ? ', …' : ''} }`;
   };
-  return <If when={isObject()} else={
+  const keyLabel = () => <If when={props.keyName !== undefined}><Text style={{ ...inspectorCodeTextStyle(), flexShrink: 0, color: inspectorPalette().syntaxProperty }}>{props.keyName}:</Text></If>;
+  return <If when={isObj()} else={
     <View class="flex-row items-start gap-1.5 rounded px-1 py-0.5" style={{ paddingLeft: props.depth * 14 + 4 }}>
-      <If when={props.keyName !== undefined}>
-        <Text style={{ ...codeTextStyle(), flexShrink: 0, color: shellPalette().syntaxProperty }}>
-          {props.keyName}:
-        </Text>
-      </If>
-      <View selectable class="flex-1 min-w-0">
-        <Text style={{ ...codeTextStyle(), color: primitiveColor() }}>
-          {primitiveText()}
-        </Text>
-      </View>
+      {keyLabel()}<View selectable class="flex-1 min-w-0"><Text style={{ ...inspectorCodeTextStyle(), color: primitiveColor() }}>{primitiveText()}</Text></View>
     </View>
   }>
     <View>
-      <View
-        class="flex-row items-center gap-1 rounded px-1 py-1 active:bg-accent"
-        style={{ paddingLeft: props.depth * 14 }}
-        role="button"
-        accessibilityState={{ expanded: expanded() }}
-        onPress={() => props.onTogglePath(props.path, expanded())}
-      >
+      <View class="flex-row items-center gap-1 rounded px-1 py-1 active:bg-accent" style={{ paddingLeft: props.depth * 14 }} role="button" accessibilityState={{ expanded: expanded() }} onPress={() => props.toggled.toggle(props.path)}>
         <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={token('muted-foreground')} />
-        <If when={props.keyName !== undefined}>
-          <Text style={{ ...codeTextStyle(), flexShrink: 0, color: shellPalette().syntaxProperty }}>
-            {props.keyName}:
-          </Text>
-        </If>
-        <Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1 }}>
-          {expanded() ? (isArray() ? `[ (${entries().length})` : '{') : previewSummary()}
-        </Text>
+        {keyLabel()}
+        <Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), numberOfLines: 1 }}>{expanded() ? (isArr() ? `[ (${entries().length})` : '{') : preview()}</Text>
       </View>
-      <If when={expanded()}>
-        <View>
-          <Each of={entries()} key={entry => entry[0]}>{entry => {
-            const childKey = () => entry()[0];
-            const childPath = () => isArray() ? `${props.path}[${childKey()}]` : `${props.path}.${childKey()}`;
-            return <NativeJsonTreeNode
-              path={childPath()}
-              keyName={isArray() ? `[${childKey()}]` : childKey()}
-              value={entry()[1]}
-              depth={props.depth + 1}
-              expandedPaths={props.expandedPaths}
-              onTogglePath={props.onTogglePath}
-            />;
-          }}</Each>
-          <Text class="text-muted-foreground" style={{ ...microCodeStyle(), paddingLeft: props.depth * 14 + 16 }}>
-            {isArray() ? ']' : '}'}
-          </Text>
-        </View>
-      </If>
+      <If when={expanded()}><View>
+        <Each of={entries()} key={e => e[0]}>{entry => { const k = () => entry()[0]; return <NativeJsonTreeNode path={isArr() ? `${props.path}[${k()}]` : `${props.path}.${k()}`} keyName={isArr() ? `[${k()}]` : k()} value={entry()[1]} depth={props.depth + 1} toggled={props.toggled} />; }}</Each>
+        <Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), paddingLeft: props.depth * 14 + 16 }}>{isArr() ? ']' : '}'}</Text>
+      </View></If>
     </View>
   </If>;
 }
 
-function NativeFlatFieldsView(props: {
-  data: () => Record<string, unknown>;
-}) {
+function NativeFlatFieldsView(props: { data: () => Record<string, unknown> }) {
   const entries = computed(() => Object.entries(props.data()));
-  return <If when={entries().length > 0} else={
-    <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>
-  }>
-    <View testID="tool-shell-inspector-view-fields">
-      <Each of={entries()} key={entry => entry[0]}>{(entry, index) => {
-        const key = () => entry()[0];
-        const val = () => entry()[1];
-        const display = () => val() === null ? 'null' : String(val());
-        const semantic = () => nativeShellScalarStyle(key(), val());
-        return <View
-          class={index() > 0 ? 'flex-row items-center gap-2.5 border-t border-foreground/6 px-1.5 py-2' : 'flex-row items-center gap-2.5 px-1.5 py-2'}
-        >
-          <View style={{ width: 92, flexShrink: 0 }}>
-            <Text class="text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1 }}>
-              {key()}
-            </Text>
-          </View>
-          <View selectable class="flex-1 min-w-0 flex-row items-center">
-            <If when={semantic().isStatusBadge === true} else={
-              <Text style={{ ...codeTextStyle(), color: semantic().color }}>
-                {display()}
-              </Text>
-            }>
-              <View class="flex-row items-center gap-1.5 rounded-md px-2 py-0.5" style={{ backgroundColor: semantic().backgroundColor }}>
-                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: semantic().color }} />
-                <Text class="font-medium" style={{ ...microCodeStyle(), color: semantic().color }}>{display()}</Text>
-              </View>
-            </If>
-          </View>
-        </View>;
-      }}</Each>
-    </View>
+  return <If when={entries().length > 0} else={<NoMatches />}>
+    <View testID="tool-shell-inspector-view-fields"><Each of={entries()} key={e => e[0]}>{(entry, i) => {
+      const k = () => entry()[0], v = () => entry()[1], display = () => v() === null ? 'null' : String(v()), sem = () => nativeShellScalarStyle(k(), v());
+      return <View class={`flex-row items-center gap-2.5 px-1.5 py-2${i() > 0 ? ' border-t border-foreground/6' : ''}`}>
+        <View style={{ width: 92, flexShrink: 0 }}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), numberOfLines: 1 }}>{k()}</Text></View>
+        <View selectable class="flex-1 min-w-0 flex-row items-center">
+          <If when={sem().isStatusBadge === true} else={<Text style={{ ...inspectorCodeTextStyle(), color: sem().color }}>{display()}</Text>}>
+            <View class="flex-row items-center gap-1.5 rounded-md px-2 py-0.5" style={{ backgroundColor: sem().backgroundColor }}><View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: sem().color }} /><Text class="font-medium" style={{ ...inspectorMicroCodeStyle(), color: sem().color }}>{display()}</Text></View>
+          </If>
+        </View>
+      </View>;
+    }}</Each></View>
   </If>;
 }
 
-function NativeMixedEventsView(props: {
-  segments: () => ShellMixedSegment[];
-  expandedPaths: () => Record<string, boolean>;
-  onTogglePath: (path: string, currentlyExpanded: boolean) => void;
-}) {
-  const visibleItems = computed(() => props.segments().map((segment, index) => ({
-    id: segment.type === 'text' ? `text:${index}` : `json:${index}`,
-    index,
-    segment,
-    filteredText: segment.type === 'text' ? segment.text : undefined,
-  })));
-
-  return <If when={visibleItems().length > 0} else={
-    <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>
-  }>
-    <View testID="tool-shell-inspector-view-events" class="gap-1.5">
-      <Each of={visibleItems()} key={item => item.id}>{item => {
-        const seg = () => item().segment;
-        const rowKey = () => `jsonl:${item().index}`;
-        const open = () => props.expandedPaths()[rowKey()] ?? false;
-        const jsonRecord = () => {
-          const segment = seg();
-          return segment.type === 'json' ? segment.value : {};
-        };
-        const summary = computed(() => describeShellEvent(jsonRecord()));
-        return <If when={seg().type === 'json'} else={
-          <View selectable class="px-1 py-0.5"><Text class="text-muted-foreground" style={codeTextStyle()}>{item().filteredText ?? ''}</Text></View>
-        }>
-          <View class={open() ? 'rounded-lg bg-foreground/5' : 'rounded-lg bg-foreground/3'}>
-            <View
-              testID={`tool-shell-event-${item().index}`}
-              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-accent"
-              role="button"
-              accessibilityState={{ expanded: open() }}
-              onPress={() => props.onTogglePath(rowKey(), open())}
-            >
-              <Icon name={open() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={token('muted-foreground')} />
-              <View style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: summary().warning ? shellPalette().warning : shellPalette().success }} />
-              <View class="flex-1 min-w-0">
-                <Text class="text-foreground font-medium" style={{ ...codeTextStyle(), numberOfLines: 1 }}>{summary().label ?? t('chat.toolPart.shell.eventFallback')}</Text>
-                <If when={!!summary().detail}>
-                  <Text class="text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1 }}>{summary().detail}</Text>
-                </If>
-              </View>
+function NativeMixedEventsView(props: { segments: () => ShellMixedSegment[]; toggled: PathSet }) {
+  const indexed = computed(() => props.segments().map((segment, index) => ({ segment, index })));
+  return <If when={indexed().length > 0} else={<NoMatches />}>
+    <View testID="tool-shell-inspector-view-events" class="gap-1.5"><Each of={indexed()} key={i => String(i.index)}>{item => {
+      const seg = () => item().segment, key = () => `jsonl:${item().index}`, open = () => props.toggled.has(key());
+      const jsonRecord = () => { const s = seg(); return s.type === 'json' ? s.value : {}; };
+      const summary = computed(() => describeShellEvent(jsonRecord()));
+      return <If when={seg().type === 'json'} else={<View selectable class="px-1 py-0.5"><Text class="text-muted-foreground" style={inspectorCodeTextStyle()}>{seg().type === 'text' ? (seg() as Extract<ShellMixedSegment, { type: 'text' }>).text : ''}</Text></View>}>
+        <View class={open() ? 'rounded-lg bg-foreground/5' : 'rounded-lg bg-foreground/3'}>
+          <View testID={`tool-shell-event-${item().index}`} class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-accent" role="button" accessibilityState={{ expanded: open() }} onPress={() => props.toggled.toggle(key())}>
+            <Icon name={open() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={token('muted-foreground')} />
+            <View style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: summary().warning ? inspectorPalette().warning : inspectorPalette().success }} />
+            <View class="flex-1 min-w-0">
+              <Text class="text-foreground font-medium" style={{ ...inspectorCodeTextStyle(), numberOfLines: 1 }}>{summary().label ?? t('chat.toolPart.shell.eventFallback')}</Text>
+              <If when={!!summary().detail}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), numberOfLines: 1 }}>{summary().detail}</Text></If>
             </View>
-            <If when={open()}>
-              <View class="border-t border-foreground/6 px-2.5 py-2">
-                <NativeJsonTreeNode
-                  path={`${rowKey()}:$`}
-                  value={jsonRecord()}
-                  depth={0}
-                  expandedPaths={props.expandedPaths}
-                  onTogglePath={props.onTogglePath}
-                />
-              </View>
-            </If>
           </View>
-        </If>;
-      }}</Each>
-    </View>
+          <If when={open()}><View class="border-t border-foreground/6 px-2.5 py-2"><NativeJsonTreeNode path={`${key()}:$`} value={jsonRecord()} depth={0} toggled={props.toggled} /></View></If>
+        </View>
+      </If>;
+    }}</Each></View>
   </If>;
 }
 
-function NativeLogLinesView(props: {
-  body: () => string;
-  onlyErrors: () => boolean;
-}) {
-  const filteredLines = computed(() => {
-    const errOnly = props.onlyErrors();
-    return props.body().split(/\r?\n/)
-      .map((line, index) => ({ line, num: index + 1 }))
-      .filter(({ line }) => !errOnly || isShellErrorContextLine(line));
-  });
-
-  return <If when={filteredLines().length > 0} else={
-    <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>
-  }>
-    <View testID="tool-shell-inspector-view-log" class="min-w-0 overflow-hidden">
-      <View selectable class="gap-0.5 px-1.5 py-1.5">
-        <Each of={filteredLines()} key={entry => String(entry.num)}>{entry => {
-          const line = () => entry().line;
-          const isErr = () => isShellErrorLine(line());
-          const isPass = () => /(✓|passed)/i.test(line()) && !isErr();
-          const isAdd = () => /^\s*\+\s+Received/.test(line());
-          const rowBg = () => isErr() ? shellPalette().errorBg : isAdd() ? shellPalette().warningBg : undefined;
-          const textColor = () => isErr() ? shellPalette().error : isPass() ? shellPalette().success : isAdd() ? shellPalette().warning : token('foreground');
-          return <View class="flex-row items-start gap-2 rounded px-1.5 py-0.5" style={{ backgroundColor: rowBg() }}>
-            <View class="items-end" style={{ width: 28, flexShrink: 0 }}>
-              <Text class="text-muted-foreground" style={{ ...microCodeStyle(), opacity: 0.65 }}>
-                {String(entry().num)}
-              </Text>
-            </View>
-            <Text class="flex-1 min-w-0" style={{ ...codeTextStyle(), color: textColor() }}>
-              {line() || ' '}
-            </Text>
-          </View>;
-        }}</Each>
-      </View>
-    </View>
+function NativeLogLinesView(props: { body: () => string; onlyErrors: () => boolean }) {
+  const lines = computed(() => { const errOnly = props.onlyErrors(); return props.body().split(/\r?\n/).map((line, i) => ({ line, num: i + 1 })).filter(({ line }) => !errOnly || isShellErrorContextLine(line)); });
+  return <If when={lines().length > 0} else={<NoMatches />}>
+    <View testID="tool-shell-inspector-view-log" class="min-w-0 overflow-hidden"><View selectable class="gap-0.5 px-1.5 py-1.5"><Each of={lines()} key={e => String(e.num)}>{entry => {
+      const line = () => entry().line, isErr = () => isShellErrorLine(line()), isPass = () => /(✓|passed)/i.test(line()) && !isErr(), isAdd = () => /^\s*\+\s+Received/.test(line()), p = () => inspectorPalette();
+      return <View class="flex-row items-start gap-2 rounded px-1.5 py-0.5" style={{ backgroundColor: isErr() ? p().errorBg : isAdd() ? p().warningBg : undefined }}>
+        <View class="items-end" style={{ width: 28, flexShrink: 0 }}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), opacity: 0.65 }}>{String(entry().num)}</Text></View>
+        <Text class="flex-1 min-w-0" style={{ ...inspectorCodeTextStyle(), color: isErr() ? p().error : isPass() ? p().success : isAdd() ? p().warning : token('foreground') }}>{line() || ' '}</Text>
+      </View>;
+    }}</Each></View></View>
   </If>;
 }
 
-export type NativeShellOutputInspectorProps = {
-  open: boolean;
-  mounted: boolean;
-  title: string;
-  command: string;
-  parsed: ParsedShellOutput;
-  duration?: string;
-  error?: string;
-  current: () => boolean;
-  onOpenChange: (open: boolean) => void;
-  onClosed: () => void;
-};
+export type NativeShellOutputInspectorProps = { open: boolean; mounted: boolean; title: string; command: string; parsed: ParsedShellOutput; duration?: string; error?: string; current: () => boolean; onOpenChange: (open: boolean) => void; onClosed: () => void };
 
 export function NativeShellOutputInspector(props: NativeShellOutputInspectorProps) {
-  const mode = signal<InspectorViewMode>(resolveDefaultViewMode(props.parsed));
-  const onlyErrors = signal(false);
-  const expandedPaths = signal<Record<string, boolean>>({});
-  const copied = signal<'command' | 'output' | null>(null);
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let alive = true;
-  cleanup(() => {
-    alive = false;
-    if (copyTimer !== undefined) clearTimeout(copyTimer);
-  });
-
-  let lastDefaultMode = resolveDefaultViewMode(props.parsed);
-  effect(() => {
-    if (!props.current() && props.open) props.onOpenChange(false);
-  });
+  const mode = signal<InspectorViewMode>(resolveDefaultViewMode(props.parsed)), onlyErrors = signal(false);
+  const toggled = createKeySet<string>(), copyState = createInspectorCopy<'command' | 'output'>(() => props.current() && props.open);
+  const inlineCopy = createInspectorCopy<string>(() => props.current());
+  let lastDefault = resolveDefaultViewMode(props.parsed);
+  effect(() => { if (!props.current() && props.open) props.onOpenChange(false); });
   effect(() => {
     const next = resolveDefaultViewMode(props.parsed);
-    if (!props.open) {
-      lastDefaultMode = next;
-      mode.set(next);
-      onlyErrors.set(false);
-      expandedPaths.set({});
-      copied.set(null);
-      if (copyTimer !== undefined) {
-        clearTimeout(copyTimer);
-        copyTimer = undefined;
-      }
-      return;
-    }
-    if (next !== lastDefaultMode) {
-      lastDefaultMode = next;
-      mode.set(next);
-      onlyErrors.set(false);
-    }
+    if (!props.open) { lastDefault = next; mode.set(next); onlyErrors.set(false); toggled.clear(); copyState.reset(); return; }
+    if (next !== lastDefault) { lastDefault = next; mode.set(next); onlyErrors.set(false); }
   });
-
-  const hasOutput = () => props.parsed.cleanBody.trim().length > 0;
-  const hasCommand = () => props.command.trim().length > 0;
-  const actionClass = 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
-  const systemMenu = platform.os === 'android' || (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0);
-  const optionsID = 'tool-shell-inspector-options';
-  const actions = computed(() => {
-    const items: { id: string; label: string; checked?: boolean; select: () => void }[] = [];
-    const addView = (view: Exclude<InspectorViewMode, 'log'>) => {
-      items.push({ id: view, label: t(`chat.toolPart.shell.view.${view}`), checked: mode() === view, select: () => mode.set(view) });
-    };
-    if (hasOutput() && props.parsed.isJson) {
-      if (props.parsed.isFlatObject) addView('fields');
-      addView('tree');
-      addView('raw');
-    } else if (hasOutput() && props.parsed.hasMixedJson) {
-      addView('events');
-      addView('raw');
-    } else if (hasOutput() && props.parsed.errorLineCount > 0) {
-      items.push({ id: 'only-errors', label: t('chat.toolPart.shell.onlyErrors', { count: props.parsed.errorLineCount }), checked: onlyErrors(), select: () => onlyErrors.set(!onlyErrors()) });
-    }
-    if (hasCommand()) {
-      items.push({ id: 'copy-command', label: t(copied() === 'command' ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand'), select: () => { void copy('command'); } });
-    }
+  const hasOutput = () => props.parsed.cleanBody.trim().length > 0, hasCommand = () => props.command.trim().length > 0;
+  const actions = computed<InspectorAction[]>(() => {
+    const items: InspectorAction[] = [];
+    const add = (view: Exclude<InspectorViewMode, 'log'>) => items.push({ id: view, label: t(`chat.toolPart.shell.view.${view}`), checked: mode() === view, select: () => mode.set(view) });
+    if (hasOutput() && props.parsed.isJson) { if (props.parsed.isFlatObject) add('fields'); add('tree'); add('raw'); }
+    else if (hasOutput() && props.parsed.hasMixedJson) { add('events'); add('raw'); }
+    else if (hasOutput() && props.parsed.errorLineCount > 0) items.push({ id: 'only-errors', label: t('chat.toolPart.shell.onlyErrors', { count: props.parsed.errorLineCount }), checked: onlyErrors(), select: () => onlyErrors.set(!onlyErrors()) });
+    if (hasCommand()) items.push({ id: 'copy-command', label: t(copyState.copied() === 'command' ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand'), select: () => { void copyState.copy('command', props.command); } });
     return items;
   });
-
-  function selectAction(id: string) {
-    if (!props.current() || !props.open) return;
-    actions().find(item => item.id === id)?.select();
-  }
-
-  const optionsIcon = () => <Icon name={copied() === 'command' ? 'check' : 'more-2'} size={18}
-    color={copied() === 'command' ? shellPalette().success : token('muted-foreground')} />;
-
-  function togglePath(path: string, currentlyExpanded: boolean) {
-    expandedPaths.update(prev => ({ ...prev, [path]: !currentlyExpanded }));
-  }
-
-  async function copy(kind: 'command' | 'output') {
-    const text = kind === 'command' ? props.command : props.parsed.cleanBody;
-    if (!props.current() || !props.open || !text.trim()) return;
-    chatPressFeedback();
-    try {
-      await Clipboard.writeText(text);
-      if (!alive || !props.current() || !props.open) return;
-      copied.set(kind);
-      if (copyTimer !== undefined) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copyTimer = undefined;
-        if (alive) copied.set(null);
-      }, 1400);
-    } catch { /* Native selection remains available as fallback. */ }
-  }
-
-  return <If when={props.mounted}>
-    <NativeSheet
-      testID="tool-shell-inspector-sheet"
-      open={props.open}
-      closeOnSwipe
-      closeOnBackdropPress
-      closeOnEscape
-      detents={[.72, .98]}
-      viewportDetents
-      popupClass="bg-background rounded-t-3xl"
-      onOpenChange={event => props.onOpenChange(event.open)}
-      onClose={props.onClosed}
-    >
-      <View testID="tool-shell-inspector-header" class="flex-row shrink-0 items-center gap-1.5 px-4 pb-1">
-        <Icon name="terminal" size={16} color={token('muted-foreground')} />
-        <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-          <Text class="text-foreground font-medium" style={{ flexShrink: 1, numberOfLines: 1 }}>{props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}</Text>
-          <If when={!!props.duration}>
-            <Text class="text-muted-foreground" style={{ ...microCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}>{props.duration}</Text>
-          </If>
-          <NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />
-        </View>
-        <If when={actions().length > 0}>
-          {systemMenu ? <MenuButton testID={optionsID} class={actionClass} disabled={!props.current()}
-              accessibilityLabel={t('mobile.projects.menu.label')}
-              items={actions().map(({ id, label, checked }) => ({ id, label, checked }))}
-              onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
-            : <Menu placement="bottom" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1"
-                trigger={<Button testID={optionsID} class={actionClass} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
-                <Each of={actions()} key={item => item.id}>{item => <MenuItem testID={`${optionsID}-${item().id}`} checked={item().checked}
-                  class="min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent" onSelect={() => selectAction(item().id)}>
-                  <Text class="text-sm text-card-foreground">{item().label}</Text>
-                  <If when={item().checked === true}><Icon name="check" size={14} /></If>
-                </MenuItem>}</Each>
-              </Menu>}
-        </If>
-        <Button testID="tool-shell-inspector-copy-output" class={actionClass} disabled={!props.current() || !hasOutput()}
-          accessibilityLabel={t(copied() === 'output' ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')}
-          onPress={() => { void copy('output'); }}>
-          <Icon name={copied() === 'output' ? 'check' : 'file-copy'} size={17} color={copied() === 'output' ? shellPalette().success : token('muted-foreground')} />
-        </Button>
-        <Button testID="tool-shell-inspector-close" class={actionClass}
-          accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}>
-          <Icon name="close" size={18} />
-        </Button>
+  const inlineCopied = () => inlineCopy.copied() === props.command && !!props.command;
+  return <InspectorSheet prefix="tool-shell-inspector" open={props.open} mounted={props.mounted} icon="terminal" title={props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}
+    headerExtra={<><If when={!!props.duration}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}>{props.duration}</Text></If><NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero /></>}
+    actions={actions()} optionsCopied={copyState.copied() === 'command'} outputCopied={copyState.copied() === 'output'} hasOutput={hasOutput()} error={props.error} current={props.current}
+    onCopyOutput={() => { void copyState.copy('output', props.parsed.cleanBody); }} onOpenChange={props.onOpenChange} onClose={props.onClosed}>
+    <If when={hasCommand()}>
+      <View testID="tool-shell-inspector-command" class="flex-row items-start gap-2 rounded-lg bg-foreground/4 px-3 py-2">
+        <Text class="text-muted-foreground font-semibold" style={{ ...inspectorCodeTextStyle(), flexShrink: 0 }}>$</Text>
+        <View selectable class="flex-1 min-w-0"><Text class="text-foreground" style={inspectorCodeTextStyle()}>{props.command}</Text></View>
+        <Button testID="tool-shell-inspector-copy-command-inline" class="h-7 w-7 shrink-0 items-center justify-center rounded-lg active:bg-accent" hitSlop={6} disabled={!props.current() || !hasCommand()} accessibilityLabel={t(inlineCopied() ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand')} onPress={() => { void inlineCopy.copy(props.command, props.command); }}><Icon name={inlineCopied() ? 'check' : 'file-copy'} size={14} color={inlineCopied() ? inspectorPalette().success : token('muted-foreground')} /></Button>
       </View>
-      <If when={props.open}>
-        <Scroll testID="tool-shell-inspector-scroll" class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">
-          <If when={hasCommand()}>
-            <View testID="tool-shell-inspector-command" class="flex-row items-start gap-2 rounded-lg bg-foreground/4 px-3 py-2">
-              <Text class="text-muted-foreground font-semibold" style={{ ...codeTextStyle(), flexShrink: 0 }}>$</Text>
-              <View selectable class="flex-1 min-w-0">
-                <Text class="text-foreground" style={codeTextStyle()}>{props.command}</Text>
-              </View>
-              <NativeShellCommandCopy testID="tool-shell-inspector-copy-command-inline" command={props.command} current={props.current} />
-            </View>
-          </If>
-
-          <If when={!!props.error}>
-            <View testID="tool-shell-inspector-error" class="rounded-xl px-3 py-2.5 flex-row items-start gap-2" style={{ backgroundColor: shellPalette().errorBg }}>
-              <View style={{ paddingTop: 2 }}><Icon name="alert" size={14} color={shellPalette().error} /></View>
-              <View selectable class="flex-1 min-w-0">
-                <Text style={{ ...nativeChatTextStyle('meta'), color: shellPalette().error }}>{props.error}</Text>
-              </View>
-            </View>
-          </If>
-
-          <View class="min-w-0 rounded-xl bg-foreground/3 p-2">
-            <If when={!hasOutput()}>
-              <View class="flex-row items-center justify-between px-1 py-2">
-                <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text>
-              </View>
-            </If>
-
-            <If when={hasOutput() && props.parsed.isJson && mode() === 'fields' && props.parsed.isFlatObject}>
-              <NativeFlatFieldsView data={() => props.parsed.parsedJson as Record<string, unknown>} />
-            </If>
-
-            <If when={hasOutput() && props.parsed.isJson && mode() === 'tree'}>
-              <View testID="tool-shell-inspector-view-tree" class="p-1">
-                <NativeJsonTreeNode path="$" value={props.parsed.parsedJson} depth={0}
-                  expandedPaths={expandedPaths} onTogglePath={togglePath} />
-              </View>
-            </If>
-
-            <If when={hasOutput() && props.parsed.hasMixedJson && mode() === 'events'}>
-              <NativeMixedEventsView segments={() => props.parsed.mixedSegments}
-                expandedPaths={expandedPaths} onTogglePath={togglePath} />
-            </If>
-
-            <If when={hasOutput() && mode() === 'raw'}>
-              <TextView testID="tool-shell-inspector-view-raw" selectable
-                document={{ blocks: [{ type: 'codeBlock', code: props.parsed.cleanBody, language: props.parsed.isJson ? 'json' : undefined, wrap: true }] }}
-                styles={{ codeBlockCode: { ...codeTextStyle(), padding: 12 } }} />
-            </If>
-
-            <If when={hasOutput() && !props.parsed.isJson && !props.parsed.hasMixedJson && mode() === 'log'}>
-              <NativeLogLinesView body={() => props.parsed.cleanBody} onlyErrors={onlyErrors} />
-            </If>
-          </View>
-        </Scroll>
-      </If>
-    </NativeSheet>
-  </If>;
+    </If>
+    <View class="min-w-0 rounded-xl bg-foreground/3 p-2">
+      <If when={!hasOutput()}><View class="flex-row items-center justify-between px-1 py-2"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text></View></If>
+      <If when={hasOutput() && props.parsed.isJson && mode() === 'fields' && props.parsed.isFlatObject}><NativeFlatFieldsView data={() => props.parsed.parsedJson as Record<string, unknown>} /></If>
+      <If when={hasOutput() && props.parsed.isJson && mode() === 'tree'}><View testID="tool-shell-inspector-view-tree" class="p-1"><NativeJsonTreeNode path="$" value={props.parsed.parsedJson} depth={0} toggled={toggled} /></View></If>
+      <If when={hasOutput() && props.parsed.hasMixedJson && mode() === 'events'}><NativeMixedEventsView segments={() => props.parsed.mixedSegments} toggled={toggled} /></If>
+      <If when={hasOutput() && mode() === 'raw'}><TextView testID="tool-shell-inspector-view-raw" selectable document={{ blocks: [{ type: 'codeBlock', code: props.parsed.cleanBody, language: props.parsed.isJson ? 'json' : undefined, wrap: true }] }} styles={{ codeBlockCode: { ...inspectorCodeTextStyle(), padding: 12 } }} /></If>
+      <If when={hasOutput() && !props.parsed.isJson && !props.parsed.hasMixedJson && mode() === 'log'}><NativeLogLinesView body={() => props.parsed.cleanBody} onlyErrors={onlyErrors} /></If>
+    </View>
+  </InspectorSheet>;
 }

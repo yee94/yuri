@@ -102,6 +102,16 @@ beforeEach(() => {
   imports['../ui/src/lib/worktrees/worktreeSourceBranchPreference'] = worktreeSourcePreference;
   vm.runInNewContext(ts.transpileModule(worktreeFormSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: worktreeFormExports, require: (id: string) => imports[id] });
   imports['./projects-worktree-form'] = worktreeFormExports;
+  const baseDir = path.dirname(fileURLToPath(import.meta.url));
+  const kitModules: Record<string, unknown> = {};
+  const kitRequire = (id: string) => id in kitModules ? kitModules[id] : imports[id.startsWith('../') ? `./${id.slice(3)}` : id];
+  for (const name of ['scope', 'store', 'primitives', 'query', 'form', 'index']) {
+    const out = {};
+    const src = readFileSync(path.join(baseDir, `kit/${name}.ts`), 'utf8');
+    vm.runInNewContext(ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: out, require: kitRequire, Date, setTimeout, clearTimeout, setInterval, clearInterval, console });
+    kitModules[`./${name}`] = out;
+  }
+  imports['./kit'] = kitModules['./index'];
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, Date, setTimeout, clearTimeout, console });
   module = exports as typeof module;
 });

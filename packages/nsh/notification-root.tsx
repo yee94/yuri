@@ -13,18 +13,14 @@ export function createNativeNotificationRoot<Destination>(input: Omit<Notificati
 }) {
   const unbind = bindNativeNotificationRoot(input);
   const state = signal<NotificationRootState>({ ready: false, refreshing: false, error: null, recovery: 'waitingReady' });
-  const controller = createNotificationRootController({ ...input, transport: nativeNotificationSettings,
-    authorizationID: input.authorizationID ?? nativeNotificationAuthorization,
-    lookup: input.lookup ?? ((id, directory, current) => notificationSessionLookup(notificationScopedRequest())(id, directory, current)),
+  const auth = input.authorizationID ?? nativeNotificationAuthorization;
+  const controller = createNotificationRootController({
+    ...input, transport: nativeNotificationSettings, authorizationID: auth,
+    lookup: input.lookup ?? ((id, dir, cur) => notificationSessionLookup(notificationScopedRequest())(id, dir, cur)),
     call: input.call ?? native, changed: next => state.set(next),
   });
-  effect(() => {
-    const scope = input.scope(), language = currentNotificationLanguage(), active = lifecycle() === 'active';
-    (input.authorizationID ?? nativeNotificationAuthorization)();
-    untracked(() => controller.bind(scope, language, active));
-  });
-  const stopRoutes = host.on('notification.route', value => { void controller.route(value); });
-  const stopLaunchHints = host.on('notification.launch.available', () => { void controller.recover(); });
-  cleanup(() => { stopRoutes(); stopLaunchHints(); controller.dispose(); unbind(); });
+  effect(() => { const scope = input.scope(), lang = currentNotificationLanguage(), active = lifecycle() === 'active'; auth(); untracked(() => controller.bind(scope, lang, active)); });
+  const off = [host.on('notification.route', value => { void controller.route(value); }), host.on('notification.launch.available', () => { void controller.recover(); })];
+  cleanup(() => { off.forEach(fn => fn()); controller.dispose(); unbind(); });
   return { onEvent: controller.onEvent, refresh: controller.refresh, recover: controller.recover, state };
 }

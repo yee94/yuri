@@ -1,77 +1,100 @@
+import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { PluginRuntimeInfo } from '../ui/src/lib/opencode/plugin-runtime-types';
-import { configEntryRuntimeTarget, pluginFileRuntimeTarget, type PluginRuntimeTarget } from '../ui/src/components/sections/plugins/pluginLoadState';
+import { configEntryRuntimeTarget, findRuntimeMatches, pluginFileRuntimeTarget, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag, type PluginRuntimeTarget } from '../ui/src/components/sections/plugins/pluginLoadState';
 import { splitPluginSpec } from '../ui/src/components/sections/plugins/pluginPresentation';
 import type { Row } from './model';
 import { scopedSettingsPath, settingsObject, settingsRows, type SettingsRequest } from './settings-protocol';
 
-export { findRuntimeMatches, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag } from '../ui/src/components/sections/plugins/pluginLoadState';
-export { splitPluginSpec };
+export { findRuntimeMatches, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag, splitPluginSpec };
 export type { PluginRuntimeInfo };
 const nativePluginLocation = (path: string, directory?: string) => directory?.trim() ? `${path}?location%5Bdirectory%5D=${encodeURIComponent(directory.trim())}` : path;
-export function nativePluginTarget(item: Row): PluginRuntimeTarget | null {
-  return item.file ? pluginFileRuntimeTarget(typeof item.absolutePath === 'string' ? item.absolutePath : undefined) : configEntryRuntimeTarget(String(item.spec || ''), typeof item.sourcePath === 'string' ? item.sourcePath : undefined);
-}
+export const nativePluginTarget = (item: Row): PluginRuntimeTarget | null =>
+  item.file ? pluginFileRuntimeTarget(typeof item.absolutePath === 'string' ? item.absolutePath : undefined)
+    : configEntryRuntimeTarget(String(item.spec || ''), typeof item.sourcePath === 'string' ? item.sourcePath : undefined);
 
 /** Validate the installed generated client's PluginInfo shape, then use Web's pure matching. */
 export function nativePluginInventory(payload: unknown): PluginRuntimeInfo[] {
   return settingsRows(settingsObject(payload).data).map(item => {
     const source = settingsObject(item.source), state = settingsObject(item.state);
-    let mapped: PluginRuntimeInfo['source'];
-    if (source.type === 'package' && typeof source.target === 'string' && (source.version == null || typeof source.version === 'string')) mapped = { kind: 'package', target: source.target, version: source.version as string | null ?? null, outdated: source.outdated === true, updating: source.updating === true };
-    else if (source.type === 'local' && typeof source.path === 'string') mapped = { kind: 'local', path: source.path };
-    else if (source.type === 'builtin' || source.type === 'sdk') mapped = { kind: 'builtin' };
-    else throw new Error('Invalid plugin source');
+    const mapped: PluginRuntimeInfo['source'] = source.type === 'package' && typeof source.target === 'string' && (source.version == null || typeof source.version === 'string')
+      ? { kind: 'package', target: source.target, version: source.version as string | null ?? null, outdated: source.outdated === true, updating: source.updating === true }
+      : source.type === 'local' && typeof source.path === 'string' ? { kind: 'local', path: source.path }
+      : source.type === 'builtin' || source.type === 'sdk' ? { kind: 'builtin' } : (() => { throw new Error('Invalid plugin source'); })();
     if (state.status === 'active') return { source: mapped, state: { kind: 'active' } };
     if (state.status === 'failed' && typeof state.error === 'string' && (state.ref == null || typeof state.ref === 'string')) return { source: mapped, state: { kind: 'failed', error: state.error, ref: state.ref as string | null ?? null } };
     throw new Error('Invalid plugin state');
   });
 }
 
-export async function readNativePluginInventory(send: SettingsRequest, directory?: string, check = false) {
-  return nativePluginInventory(await send(nativePluginLocation(check ? '/api/plugin/check' : '/api/plugin', directory), check ? 'POST' : 'GET', check ? {} : undefined));
-}
+export const readNativePluginInventory = async (send: SettingsRequest, directory?: string, check = false) =>
+  nativePluginInventory(await send(nativePluginLocation(check ? '/api/plugin/check' : '/api/plugin', directory), check ? 'POST' : 'GET', check ? {} : undefined));
+
 export async function reloadNativePlugins(send: SettingsRequest, current: () => boolean) {
   if (!current()) throw new Error('Runtime changed');
   const result = await send('/api/location/reload', 'POST');
   if (!current()) throw new Error('Runtime changed');
   if (result != null && result !== true) settingsObject(result);
 }
+
 export async function readNativePluginRegistry(send: SettingsRequest, spec: string, directory?: string, refresh = false): Promise<Row | null> {
-  const path = `/api/config/plugins/registry?specs=${encodeURIComponent(spec)}${refresh ? '&refresh=true' : ''}`;
-  const payload = settingsObject(await send(scopedSettingsPath(path, directory)));
+  const payload = settingsObject(await send(scopedSettingsPath(`/api/config/plugins/registry?specs=${encodeURIComponent(spec)}${refresh ? '&refresh=true' : ''}`, directory)));
   return settingsRows(payload.results).find(item => item.spec === spec) || null;
 }
+
 export async function readNativePluginRegistries(send: SettingsRequest, specs: readonly string[], directory?: string, refresh = false): Promise<Record<string, Row>> {
-  const unique = [...new Set(specs.map(spec => spec.trim()).filter(Boolean))];
+  const unique = [...new Set(specs.map(s => s.trim()).filter(Boolean))];
   if (!unique.length) return {};
-  const result: Record<string, Row> = {};
-  const chunks: string[][] = [];
+  const result: Record<string, Row> = {}, chunks: string[][] = [];
   let batch: string[] = [], length = 0;
   for (const spec of unique) {
-    const encoded = encodeURIComponent(spec);
-    const nextLength = batch.length ? length + 1 + encoded.length : encoded.length;
+    const encoded = encodeURIComponent(spec), nextLength = batch.length ? length + 1 + encoded.length : encoded.length;
     if (batch.length && nextLength > 1500) { chunks.push(batch); batch = [spec]; length = encoded.length; }
     else { batch.push(spec); length = nextLength; }
   }
   if (batch.length) chunks.push(batch);
   for (const chunk of chunks) {
-    const path = `/api/config/plugins/registry?specs=${chunk.map(encodeURIComponent).join(',')}${refresh ? '&refresh=true' : ''}`;
-    const payload = settingsObject(await send(scopedSettingsPath(path, directory)));
+    const payload = settingsObject(await send(scopedSettingsPath(`/api/config/plugins/registry?specs=${chunk.map(encodeURIComponent).join(',')}${refresh ? '&refresh=true' : ''}`, directory)));
     for (const item of settingsRows(payload.results)) if (typeof item.spec === 'string') result[item.spec] = item;
   }
   return result;
 }
-export function nativePluginRewrite(registry: Row | null): string | null {
-  return registry?.kind === 'npm-ok' && registry.hasUpdate === true && typeof registry.name === 'string' && typeof registry.latestVersion === 'string' && registry.latestVersion ? `${registry.name}@${registry.latestVersion}` : null;
-}
-export function nativePluginRegistryWarning(registry: Row | null): { tone: 'muted' | 'warning' | 'error'; kind: string } | null {
+
+export const nativePluginRewrite = (registry: Row | null): string | null =>
+  registry?.kind === 'npm-ok' && registry.hasUpdate === true && typeof registry.name === 'string' && typeof registry.latestVersion === 'string' && registry.latestVersion ? `${registry.name}@${registry.latestVersion}` : null;
+
+const WARNING_TONES: Record<string, 'muted' | 'warning' | 'error'> = {
+  'npm-network': 'muted', 'path-unreadable': 'warning', 'npm-missing-version': 'warning',
+  'npm-missing-package': 'error', 'npm-malformed': 'error', 'path-missing': 'error',
+};
+export const PLUGIN_WARNING_KEYS: Record<string, I18nKey> = {
+  'npm-network': 'settings.plugins.registry.badge.network.tooltip',
+  'npm-missing-version': 'settings.plugins.registry.banner.invalid.missingVersion',
+  'npm-missing-package': 'settings.plugins.registry.banner.invalid.missingPackage',
+  'npm-malformed': 'settings.plugins.registry.banner.invalid.malformed',
+  'path-missing': 'settings.plugins.registry.banner.invalid.pathMissing',
+  'path-unreadable': 'settings.plugins.registry.banner.invalid.pathUnreadable',
+};
+export const nativePluginRegistryWarning = (registry: Row | null) => {
   const kind = typeof registry?.kind === 'string' ? registry.kind : '';
-  if (!kind || kind === 'npm-ok' || kind === 'path-ok') return null;
-  if (kind === 'npm-network') return { tone: 'muted', kind };
-  if (kind === 'path-unreadable' || kind === 'npm-missing-version') return { tone: 'warning', kind };
-  if (kind === 'npm-missing-package' || kind === 'npm-malformed' || kind === 'path-missing') return { tone: 'error', kind };
-  return null;
+  return WARNING_TONES[kind] ? { tone: WARNING_TONES[kind], kind } : null;
+};
+
+/** Shared pure plugin presentation view-model used by both plugin list and detail views. */
+export function pluginItemInfo(item: Row, inventory: PluginRuntimeInfo[] | null, registry: Row | null) {
+  const isFile = !!item.file, target = nativePluginTarget(item), isPackage = target?.kind === 'package';
+  const spec = isFile
+    ? { name: String(item.fileName || item.filename || item.id || ''), version: null }
+    : splitPluginSpec(String(item.spec || ''), item.parsedKind === 'npm' || isPackage);
+  const matches = target && inventory ? findRuntimeMatches(target, inventory) : [];
+  const load = resolveLoadState(matches), update = resolveUpdateFlag(matches);
+  const version = inventory ? resolveEffectivePluginVersion(matches) : null;
+  const scopeKey: I18nKey = item.scope === 'project'
+    ? (isFile ? 'settings.plugins.sidebar.group.projectFiles' : 'settings.plugins.sidebar.group.projectEntries')
+    : (isFile ? 'settings.plugins.sidebar.group.userFiles' : 'settings.plugins.sidebar.group.userEntries');
+  const icon = isFile ? 'file-text' as const : isPackage ? 'plug' as const : 'folder' as const;
+  return { isFile, target, isPackage, spec, matches, load, update, version, registryWarning: nativePluginRegistryWarning(registry), rewrite: nativePluginRewrite(registry), scopeKey, icon };
 }
+
 /** A registry-selected new version rewrites only spec; mutable targets use plugin.update. */
 export async function updateNativePlugin(send: SettingsRequest, target: PluginRuntimeTarget, entryID: string, registry: Row | null, directory: string | undefined, current: () => boolean): Promise<{ warning?: string }> {
   if (!current() || target.kind !== 'package' || !target.target.trim()) throw new Error('Plugin package target required');

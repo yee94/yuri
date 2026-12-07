@@ -12,7 +12,7 @@ import { createNotificationPreferencesController, notificationEventFields } from
 
 /** Device permission never rewrites a Host preference. Only acknowledged writes + read-back configure native. */
 export function SettingsNotifications(props: { target?: string; active?: boolean; registerHeader?: SettingsHeaderRegistration }) {
-  const lifetime = settingsPageLifetime(() => props.active !== false), permissionBusy = signal(false);
+  const lifetime = settingsPageLifetime(() => props.active !== false), permissionBusy = signal(false), toast = signal<ToastMessage | null>(null);
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, undefined, androidNavigationHeaderTopInset);
   const current = () => lifetime.current() && nativeNotificationScope() !== null;
@@ -20,32 +20,21 @@ export function SettingsNotifications(props: { target?: string; active?: boolean
     read: nativeNotificationSettings.read, write: nativeNotificationSettings.write, synchronize: nativeNotificationSettings.synchronize,
     current, changed: next => state.set(next),
   });
-  const state = signal(controller.state());
-  const toast = signal<ToastMessage | null>(null);
-  async function update(action: () => Promise<void>) {
-    toast.set(null);
-    await action();
+  const state = signal(controller.state()), blocked = () => props.active === false || state().busy || state().pending !== null || state().snapshot === null;
+  const update = async (action: () => Promise<void>) => {
+    toast.set(null); await action();
     if (!current() || props.active === false) return;
-    if (state().error) toast.set({ kind: 'error', title: t(state().error === 'saveUnconfirmed'
-      ? 'filesView.toast.saveFailed' : 'settings.notifications.page.toast.notificationsApiUnavailable') });
+    if (state().error) toast.set({ kind: 'error', title: t(state().error === 'saveUnconfirmed' ? 'filesView.toast.saveFailed' : 'settings.notifications.page.toast.notificationsApiUnavailable') });
     else if (state().saved) toast.set({ kind: 'success', title: t('filesView.editor.saved') });
-  }
-  const blocked = () => props.active === false || state().busy || state().pending !== null || state().snapshot === null;
+  };
   const confirmed = nativeNotificationSettings.confirmed();
   if (confirmed && current()) controller.adopt(confirmed.preferences);
-  const stop = nativeNotificationSettings.onConfirmed(value => { if (current()) controller.adopt(value.preferences); });
-  cleanup(stop);
-  cleanup(lifetime.observeOperation(next => {
-    permissionBusy.set(false);
-    if (next && current() && controller.resume()) void controller.refresh();
-  }));
+  cleanup(nativeNotificationSettings.onConfirmed(v => { if (current()) controller.adopt(v.preferences); }));
+  cleanup(lifetime.observeOperation(next => { permissionBusy.set(false); if (next && current() && controller.resume()) void controller.refresh(); }));
   let initialLoadStarted = state().snapshot !== null;
   effect(() => {
-    const ready = current();
-    const active = props.active !== false && lifecycle() === 'active';
-    if (!active || !ready || initialLoadStarted || state().snapshot !== null || state().busy) return;
-    initialLoadStarted = true;
-    untracked(() => { void controller.refresh(); });
+    if (props.active === false || lifecycle() !== 'active' || !current() || initialLoadStarted || state().snapshot !== null || state().busy) return;
+    initialLoadStarted = true; untracked(() => { void controller.refresh(); });
   });
   return <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
     <SettingsPageActions register={props.registerHeader}>
@@ -55,12 +44,12 @@ export function SettingsNotifications(props: { target?: string; active?: boolean
     <NativeToast testID="notification-preferences-toast" active={props.active !== false && current()} message={toast()} />
     <If when={!!state().error}><Button testID="notification-preferences-retry" class={settingsAction} disabled={state().busy || permissionBusy() || props.active === false} onPress={() => { void update(controller.refresh); }}><Text class="text-sm font-medium text-foreground">{t('chat.history.retry')}</Text></Button></If>
     <SettingsTarget id="notifications.nativeNotificationsEnabled" target={props.target} onReveal={navigation.reveal}>
-      <SettingsNativeNotifications hostID={nativeNotificationScope()?.hostID ?? ''} enabled={state().snapshot ? controller.value('nativeNotificationsEnabled') : undefined} active={props.active} current={current} disabled={blocked()} onBusyChange={value => permissionBusy.set(value)} onEnabledChange={value => controller.edit('nativeNotificationsEnabled', value)} />
+      <SettingsNativeNotifications hostID={nativeNotificationScope()?.hostID ?? ''} enabled={state().snapshot ? controller.value('nativeNotificationsEnabled') : undefined} active={props.active} current={current} disabled={blocked()} onBusyChange={v => permissionBusy.set(v)} onEnabledChange={v => controller.edit('nativeNotificationsEnabled', v)} />
     </SettingsTarget>
     <SettingsTarget id="notifications.notificationMode" target={props.target} onReveal={navigation.reveal}><Text testID="notification-native-policy" class="text-xs text-muted-foreground">{t('settings.notifications.native.policy')}</Text></SettingsTarget>
     <If when={!!state().snapshot && controller.value('nativeNotificationsEnabled')}><SettingsGroup label={t('settings.notifications.page.events.title')}>
       <Each of={notificationEventFields}>{(field, index) => <SettingsTarget id={`notifications.${field().key}`} target={props.target} onReveal={navigation.reveal}>
-        <SettingsToggleRow separated={index() > 0} testID={`notification-event-${field().key}`} label={t(field().title)} checked={controller.value(field().key)} disabled={blocked() || permissionBusy()} onChange={value => controller.edit(field().key, value)} />
+        <SettingsToggleRow separated={index() > 0} testID={`notification-event-${field().key}`} label={t(field().title)} checked={controller.value(field().key)} disabled={blocked() || permissionBusy()} onChange={v => controller.edit(field().key, v)} />
       </SettingsTarget>}</Each>
     </SettingsGroup></If>
   </Scroll>;

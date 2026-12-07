@@ -4,87 +4,61 @@ type Touch = { identifier: number; pageX: number; pageY: number; touches: readon
 
 /** One geometry read per row at touch down; move frames never read layout or write order. */
 export function createProjectsOrderGesture(options: {
-  id: string;
-  ids(): string[];
-  geometry: ProjectsOrderGeometry;
-  current(): boolean;
-  generation(): number;
-  offset(value: number): void;
-  horizontal?(value: number): void;
-  claim(): (() => void) | null;
-  commit(over: string): void;
-  started?(): void;
-  audit?(phase: ProjectsOrderGesturePhase): void;
+  id: string; ids(): string[]; geometry: ProjectsOrderGeometry; current(): boolean; generation(): number;
+  offset(value: number): void; horizontal?(value: number): void; claim(): (() => void) | null;
+  commit(over: string): void; started?(): void; audit?(phase: ProjectsOrderGesturePhase): void;
 }) {
-  let serial = 0, disposed = false;
   type Gesture = { serial: number; generation: number; ids: string[]; finger: number; x: number; y: number; granted: boolean; activated: boolean; release(): void; measured: Promise<Array<{ id: string; center: number }> | null> };
-  let gesture: Gesture | undefined, settling: Gesture | undefined;
+  let serial = 0, disposed = false, gesture: Gesture | undefined, settling: Gesture | undefined;
   const reset = () => { gesture?.release(); gesture = undefined; options.offset(0); options.horizontal?.(0); };
   const cancel = () => { serial++; if (gesture || settling) options.audit?.('cancel'); settling = undefined; reset(); };
-  const valid = (value: Gesture) => !disposed && value.serial === serial && options.current() && value.generation === options.generation();
-  const member = (value: Gesture) => { const ids = options.ids(); return ids.length === value.ids.length && ids.every((id, i) => id === value.ids[i]); };
-  function start(event: Touch) {
+  const valid = (v: Gesture) => !disposed && v.serial === serial && options.current() && v.generation === options.generation();
+  const member = (v: Gesture) => { const ids = options.ids(); return ids.length === v.ids.length && ids.every((id, i) => id === v.ids[i]); };
+  const activeValid = () => !!gesture && valid(gesture);
+  function start(e: Touch) {
     cancel(); options.audit?.('start');
-    if (disposed || !options.current() || event.touches.length !== 1 || ![event.pageX, event.pageY].every(Number.isFinite)) return;
-    const ids = [...options.ids()];
-    if (ids.length < 2 || !ids.includes(options.id)) return;
-    const release = options.claim();
+    if (disposed || !options.current() || e.touches.length !== 1 || ![e.pageX, e.pageY].every(Number.isFinite)) return;
+    const ids = [...options.ids()], release = ids.length > 1 && ids.includes(options.id) ? options.claim() : null;
     if (!release) return;
     options.audit?.('claim');
     const measured = Promise.all(ids.map(async id => {
-      const frame = await options.geometry.get(id)?.measure();
-      if (!frame || !Number.isFinite(frame.pagePosition.y) || !Number.isFinite(frame.bounds.size.height) || frame.bounds.size.height <= 0) throw new Error('Unmeasured order row');
-      return { id, center: frame.pagePosition.y + frame.bounds.size.height / 2 };
+      const f = await options.geometry.get(id)?.measure();
+      if (!f || !Number.isFinite(f.pagePosition.y) || !Number.isFinite(f.bounds.size.height) || f.bounds.size.height <= 0) throw new Error('Unmeasured order row');
+      return { id, center: f.pagePosition.y + f.bounds.size.height / 2 };
     })).catch(() => null);
-    const value: Gesture = { serial, generation: options.generation(), ids, finger: event.identifier, x: event.pageX, y: event.pageY, granted: false, activated: false, release, measured };
-    gesture = value;
-    void measured.then(frames => { if (valid(value)) options.audit?.(frames ? 'measured' : 'unmeasured'); });
+    const v: Gesture = gesture = { serial, generation: options.generation(), ids, finger: e.identifier, x: e.pageX, y: e.pageY, granted: false, activated: false, release, measured };
+    void measured.then(frames => { if (valid(v)) options.audit?.(frames ? 'measured' : 'unmeasured'); });
   }
-  function move(event: Touch) {
-    const value = gesture;
-    if (!value) return;
-    if (!valid(value) || event.touches.length !== 1 || event.identifier !== value.finger || ![event.pageX, event.pageY].every(Number.isFinite)) { cancel(); return; }
+  function move(e: Touch) {
+    const v = gesture; if (!v) return;
+    if (!valid(v) || e.touches.length !== 1 || e.identifier !== v.finger || ![e.pageX, e.pageY].every(Number.isFinite)) return cancel();
     options.audit?.('move');
-    const dx = event.pageX - value.x, dy = event.pageY - value.y;
-    if (!value.activated && Math.hypot(dx, dy) > 8) { value.activated = true; options.started?.(); options.audit?.('activate'); }
-    if (value.activated) { options.offset(dy); options.horizontal?.(dx); }
+    const dx = e.pageX - v.x, dy = e.pageY - v.y;
+    if (!v.activated && Math.hypot(dx, dy) > 8) { v.activated = true; options.started?.(); options.audit?.('activate'); }
+    if (v.activated) { options.offset(dy); options.horizontal?.(dx); }
   }
-  function finish(event: Touch) {
-    const value = gesture;
-    if (!value) return;
-    if (event.identifier !== value.finger || event.touches.length !== 0 || !Number.isFinite(event.pageY)) { cancel(); return; }
+  function finish(e: Touch) {
+    const v = gesture; if (!v) return;
+    if (e.identifier !== v.finger || e.touches.length !== 0 || !Number.isFinite(e.pageY)) return cancel();
     options.audit?.('release');
-    const dy = event.pageY - value.y;
-    reset();
-    if (!value.granted || !value.activated) return;
-    settling = value;
-    void value.measured.then(frames => {
-      if (settling === value) settling = undefined;
-      if (!frames || !valid(value) || !member(value)) { options.audit?.('stale'); return; }
-      const origin = frames.find(frame => frame.id === options.id);
-      if (!origin) return;
-      const center = origin.center + dy;
-      let over = origin;
-      for (const frame of frames) if (Math.abs(frame.center - center) < Math.abs(over.center - center)) over = frame;
+    const dy = e.pageY - v.y; reset();
+    if (!v.granted || !v.activated) return;
+    settling = v;
+    void v.measured.then(frames => {
+      if (settling === v) settling = undefined;
+      if (!frames || !valid(v) || !member(v)) return options.audit?.('stale');
+      const origin = frames.find(f => f.id === options.id); if (!origin) return;
+      const center = origin.center + dy, over = frames.reduce((best, f) => Math.abs(f.center - center) < Math.abs(best.center - center) ? f : best, origin);
       if (over.id !== options.id) { options.audit?.('drop'); options.commit(over.id); }
     });
   }
   return {
-    cancel,
-    reconcile() { const value = gesture ?? settling; if (value && (!valid(value) || !member(value))) cancel(); },
-    dispose() { disposed = true; cancel(); },
+    cancel, reconcile() { const v = gesture ?? settling; if (v && (!valid(v) || !member(v))) cancel(); }, dispose() { disposed = true; cancel(); },
     handlers: {
-      onTouchStartCapture: start,
-      onTouchMoveCapture: move,
-      onTouchEndCapture: finish,
-      onTouchCancelCapture: cancel,
-      onStartShouldSetResponder: () => !!gesture && valid(gesture),
-      onMoveShouldSetResponderCapture: () => !!gesture && valid(gesture),
-      onResponderGrant: () => { if (!gesture || !valid(gesture)) return false; gesture.granted = true; options.audit?.('grant'); return true; },
-      onResponderMove: move,
-      onResponderRelease: finish,
-      onResponderTerminationRequest: () => !gesture || !valid(gesture),
-      onResponderTerminate: () => { options.audit?.('terminate'); cancel(); },
+      onTouchStartCapture: start, onTouchMoveCapture: move, onTouchEndCapture: finish, onTouchCancelCapture: cancel,
+      onStartShouldSetResponder: activeValid, onMoveShouldSetResponderCapture: activeValid, onResponderMove: move, onResponderRelease: finish,
+      onResponderGrant: () => { if (!activeValid()) return false; gesture!.granted = true; options.audit?.('grant'); return true; },
+      onResponderTerminationRequest: () => !activeValid(), onResponderTerminate: () => { options.audit?.('terminate'); cancel(); },
     },
   };
 }

@@ -24,7 +24,17 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
     return Object.assign(() => value, { set: (next: T) => { value = next; } });
   };
   const h = (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
+  const createStore = <T extends Record<string, unknown>>(initial: T) => {
+    const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+    const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+      if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+      else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+    };
+    return [entries, set];
+  };
+  const createActive = (active?: () => boolean) => { const alive = signal(true); cleanups.push(() => alive.set(false)); return () => alive() && (active ? active() : true); };
   const imports: Record<string, unknown> = {
+    './kit': { createActive, createStore },
     nsh: { cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(),
       windowSize: () => ({ width, height: 874 }), safeArea: () => ({ top: 59, bottom: 34, left: 0, right: 0 }), keyboardFrame: () => ({ height: keyboardHeight }),
       lifecycle: () => 'active', platform: { os }, host: { on: () => () => {} }, Keyboard: { dismiss: () => {} }, Clipboard: { writeText: vi.fn(async () => {}) },
@@ -288,7 +298,21 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
     };
     const reader = model.createChangesReader({ kind: 'workspace', directory: '/fixture' }, request);
     await reader.refresh();
+    const createStore = <T extends Record<string, unknown>>(initial: T) => {
+      const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+      const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+        if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+        else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+      };
+      return [entries, set];
+    };
+    const createKeySet = <K extends string = string>() => {
+      const members = new Set<K>();
+      return { has: (k: K) => members.has(k), add: (k: K) => { members.add(k); }, delete: (k: K) => { members.delete(k); }, toggle: (k: K) => { if (members.has(k)) { members.delete(k); return false; } members.add(k); return true; } };
+    };
+    const createActive = (active?: () => boolean) => { const alive = signal(true); cleanups.push(() => alive.set(false)); return () => alive() && (active ? active() : true); };
     const imports: Record<string, unknown> = {
+      './kit': { createActive, createKeySet, createStore },
       nsh: {
         cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read,
         lifecycle: () => 'active', reduceMotion: () => false,

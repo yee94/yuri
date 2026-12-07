@@ -60,6 +60,30 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
       effect: (fn: () => void) => { effects.push(fn); },
       cleanup: (fn: () => void) => { cleanups.push(fn); },
       untracked: (fn: () => unknown) => fn(),
+      batch: (fn: () => unknown) => fn(),
+    },
+    './kit/store': {
+      createActive: (active: () => boolean = () => true) => {
+        let alive = true;
+        cleanups.push(() => { alive = false; });
+        return () => alive && active();
+      },
+      createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+        cleanups.push(clear);
+        return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, ms)); }, active: () => handle !== undefined };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const values = { ...initial };
+        const state = Object.fromEntries(Object.keys(initial).map(k => [k, () => values[k]])) as Record<string, () => unknown>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') { values[keyOrPartial as keyof T] = (typeof val === 'function' ? (val as (p: unknown) => unknown)(values[keyOrPartial]) : val) as T[keyof T]; return; }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial({ ...values }) : keyOrPartial;
+          Object.assign(values, patch);
+        };
+        return [state, Object.assign(set, { peek: () => ({ ...values }), reset: (next?: Partial<T>) => Object.assign(values, initial, next) })];
+      },
     },
     'nsh/base': { Button: 'Button', Dialog: 'Dialog' },
     './Icon': { Icon: 'Icon' },

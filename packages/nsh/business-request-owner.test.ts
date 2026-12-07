@@ -52,7 +52,20 @@ function boundary(staleStatus?: number) {
     switchHost(hostID: string) { scope = { hostID, generation: scope.generation + 1 }; },
     respond(work: typeof respond) { respond = work; } };
 }
-const base = { signal, computed: (work: () => unknown) => work, cleanup: () => {}, effect: () => {}, untracked: (work: () => unknown) => work(), t: (key: string) => key };
+const createStore = <T extends Record<string, unknown>>(initial: T) => {
+  const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+  const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+    if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+    else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+  };
+  return [entries, set];
+};
+const createKeySet = <K extends string = string>() => {
+  const members = new Set<K>();
+  return { has: (k: K) => members.has(k), add: (k: K) => { members.add(k); }, delete: (k: K) => { members.delete(k); }, toggle: (k: K) => { if (members.has(k)) { members.delete(k); return false; } members.add(k); return true; } };
+};
+const createActive = (active?: () => boolean) => () => (active ? active() : true);
+const base = { signal, computed: (work: () => unknown) => work, cleanup: () => {}, effect: () => {}, untracked: (work: () => unknown) => work(), t: (key: string) => key, createStore, createKeySet, createActive };
 
 describe('business production request owners: immutable Host lease (pure, no native bridge)', () => {
   it('migrated production surfaces cannot import the unbound runtime sender as a value', () => {

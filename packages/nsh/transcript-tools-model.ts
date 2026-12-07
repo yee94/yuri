@@ -4,440 +4,169 @@ import { resourceKind, resourcePath } from './resources-model';
 import { projectionToolOutput, projectionToolTime } from '../ui/src/sync/session-tool-content';
 import { parseQuestionOutput } from '../ui/src/sync/recover-pending-questions';
 import { isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
-import {
-  isTaskToolName, normalizeTaskToolName, normalizeTaskSummaryEntries,
-  prepareTaskOutputForDisplay, readTaskSessionIdFromOutput, readTaskSessionIdFromRecord,
-  resolveTaskAgentName,
-} from '../ui/src/components/chat/message/parts/taskToolModel';
+import { isTaskToolName, normalizeTaskToolName, normalizeTaskSummaryEntries, prepareTaskOutputForDisplay, readTaskSessionIdFromOutput, readTaskSessionIdFromRecord, resolveTaskAgentName } from '../ui/src/components/chat/message/parts/taskToolModel';
 import { formatShellCommandFirstLinePreview, readMetadataExitCode } from '../ui/src/components/chat/message/parts/shellOutputModel';
 
 export type NativeToolFile = { path: string; patch: string; before?: string; after?: string; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type NativeToolField = { key: string; value: string };
 export type NativeSearchFileMatch = { key: string; path: string; displayPath: string; line?: number; preview?: string };
-export type NativeSearchFileGroup = {
-  path: string;
-  displayPath: string;
-  fileName: string;
-  dirPath: string;
-  matches: NativeSearchFileMatch[];
-};
-export type NativeSearchOutput = {
-  kind: 'content' | 'files';
-  pattern: string;
-  scopePath: string;
-  rawPath: string;
-  include: string;
-  flags: string[];
-  matches: NativeSearchFileMatch[];
-  groups: NativeSearchFileGroup[];
-  fileCount: number;
-  matchCount: number;
-  truncated: boolean;
-  truncationNote: string;
-  rawOutput: string;
-};
+export type NativeSearchFileGroup = { path: string; displayPath: string; fileName: string; dirPath: string; matches: NativeSearchFileMatch[] };
+export type NativeSearchOutput = { kind: 'content' | 'files'; pattern: string; scopePath: string; rawPath: string; include: string; flags: string[]; matches: NativeSearchFileMatch[]; groups: NativeSearchFileGroup[]; fileCount: number; matchCount: number; truncated: boolean; truncationNote: string; rawOutput: string };
+export type NativeQuestionBody = { kind: 'answers'; items: { question: string; answer: string }[] } | { kind: 'questions'; items: { header: string; question: string; options: string[] }[] } | { kind: 'awaiting' };
+export type NativeMultiFileEntry = { path: string; name: string; added: number | null; removed: number | null };
 
-const FILE_PATH_TOOL_NAMES = new Set(['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'read', 'view', 'file_read', 'cat', 'lsp', 'skill']);
-const DIFF_FILE_TOOL_NAMES = new Set(['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write']);
-const READ_TOOL_NAMES = new Set(['read', 'view', 'file_read', 'cat']);
-const WRITE_TOOL_NAMES = new Set(['write', 'create', 'file_write']);
-const SEARCH_TOOL_NAMES = new Set(['grep', 'glob', 'search', 'find', 'ripgrep']);
-const LIST_TOOL_NAMES = new Set(['list', 'ls', 'dir', 'list_files']);
-const WEB_TOOL_NAMES = new Set(['webfetch', 'websearch', 'web-search', 'search_web', 'codesearch', 'perplexity', 'fetch', 'curl', 'wget']);
+const set = (s: string) => new Set(s.split(' '));
+export const DIFF_FILE_TOOLS = set('edit multiedit apply_patch write create file_write'), SHELL_TOOLS = set('shell bash cmd terminal');
+export const READ_TOOLS = set('read view file_read cat'), DIRECT_FILE_TOOLS = set('read view file_read cat lsp'), TODO_TOOLS = set('todowrite todoread');
+const FILE_PATH_TOOLS = set('edit multiedit apply_patch write create file_write read view file_read cat lsp skill'), WRITE_TOOLS = set('write create file_write');
+const SEARCH_TOOLS = set('grep glob search find ripgrep'), LIST_TOOLS = set('list ls dir list_files'), WEB_TOOLS = set('webfetch websearch web-search search_web codesearch perplexity fetch curl wget');
+const INVALID_PATH_CHARS = /[\u0000-\u001f\u007f*?`"<>|]/, MATCH_SUMMARY_LINE = /^(?:Found \d+ match(?:es)?|No files found|No matches found|\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i, TRUNCATION_LINE = /^(?:\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i;
 
-export function isFileSearchToolName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return SEARCH_TOOL_NAMES.has(lower) || LIST_TOOL_NAMES.has(lower);
-}
-
-function positiveLine(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.trunc(value) : undefined;
-}
-
+export const isFileSearchToolName = (name: string) => { const l = name.toLowerCase(); return SEARCH_TOOLS.has(l) || LIST_TOOLS.has(l); }, isWebMarkdownToolName = (name: string) => WEB_TOOLS.has(name);
+const finiteNum = (v: unknown): number | undefined => typeof v === 'number' && Number.isFinite(v) ? v : undefined, positiveLine = (v: unknown): number | undefined => { const n = finiteNum(v); return n !== undefined && n >= 1 ? Math.trunc(n) : undefined; };
+const normSlash = (p: string) => p.replace(/\\/g, '/'), shortenPath = (path: string, directory: string) => { const n = normSlash(path), r = normSlash(directory).replace(/\/$/, ''); return n === r ? '.' : r && n.startsWith(r + '/') ? n.slice(r.length + 1) : n; };
 function firstChangedLineFromDiff(diffText: string | undefined): number | undefined {
   if (!diffText) return undefined;
-  let currentNewLine: number | undefined;
+  let current: number | undefined;
   for (const line of diffText.split('\n')) {
     const hunk = /^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
-    if (hunk) { currentNewLine = Number.parseInt(hunk[1]!, 10); continue; }
-    if (currentNewLine === undefined) continue;
-    if (line.startsWith('+') && !line.startsWith('+++')) return currentNewLine;
-    if (line.startsWith('-') && !line.startsWith('---')) return currentNewLine;
-    if (!line.startsWith('\\') && !line.startsWith('diff ')) currentNewLine += 1;
+    if (hunk) { current = Number.parseInt(hunk[1]!, 10); continue; }
+    if (current === undefined) continue;
+    if ((line.startsWith('+') && !line.startsWith('+++')) || (line.startsWith('-') && !line.startsWith('---'))) return current;
+    if (!line.startsWith('\\') && !line.startsWith('diff ')) current++;
   }
-  return undefined;
 }
-
-function shortenPath(path: string, directory: string): string {
-  const normalized = path.replace(/\\/g, '/'), root = directory.replace(/\\/g, '/').replace(/\/$/, '');
-  return normalized === root ? '.' : root && normalized.startsWith(root + '/') ? normalized.slice(root.length + 1) : normalized;
-}
-
 /** Same seconds/minutes display as Web ToolPart; absent terminal time is not fabricated. */
-export function nativeToolDuration(start: number | undefined, end: number | undefined, now?: number): string {
-  if (start === undefined || !Number.isFinite(start)) return '';
-  const finish = end ?? now;
-  if (finish === undefined || !Number.isFinite(finish)) return '';
-  const seconds = Math.max(0, finish - start) / 1000;
-  if (seconds >= 60) return `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`;
-  return `${(seconds < 0.05 && end !== undefined ? 0.1 : seconds).toFixed(1)}s`;
-}
-
+export const nativeToolDuration = (start: number | undefined, end: number | undefined, now?: number): string => {
+  const s = finiteNum(start), finish = finiteNum(end ?? now); if (s === undefined || finish === undefined) return '';
+  const sec = Math.max(0, finish - s) / 1000;
+  return sec >= 60 ? `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s` : `${(sec < 0.05 && end !== undefined ? 0.1 : sec).toFixed(1)}s`;
+};
 /** Typed leaves preserve unknown plugin inputs without replacing the tool UI with JSON. */
-function fields(value: unknown, prefix = ''): NativeToolField[] {
-  if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) return [{ key: prefix, value: String(value) }];
-  if (Array.isArray(value)) return value.flatMap((item, index) => fields(item, `${prefix}[${index}]`));
-  return Object.entries(record(value)).flatMap(([key, item]) => fields(item, prefix ? `${prefix}.${key}` : key));
-}
-function inputFrom(value: unknown): Row {
-  if (typeof value !== 'string') return record(value);
-  try { return record(JSON.parse(value)); } catch { return {}; }
-}
-function patchText(value: unknown) { return text(value) || text(record(value).patch); }
-function fileStatus(value: unknown): NativeToolFile['status'] {
-  return value === 'added' || value === 'deleted' || value === 'modified' || value === 'renamed' ? value : undefined;
-}
-
+const fields = (v: unknown, p = ''): NativeToolField[] => v === null || ['string', 'number', 'boolean'].includes(typeof v) ? [{ key: p, value: String(v) }] : Array.isArray(v) ? v.flatMap((x, i) => fields(x, `${p}[${i}]`)) : Object.entries(record(v)).flatMap(([k, x]) => fields(x, p ? `${p}.${k}` : k));
+const inputFrom = (v: unknown): Row => { if (typeof v !== 'string') return record(v); try { return record(JSON.parse(v)); } catch { return {}; } };
+const patchText = (v: unknown) => text(v) || text(record(v).patch), fileStatus = (v: unknown): NativeToolFile['status'] => v === 'added' || v === 'deleted' || v === 'modified' || v === 'renamed' ? v : undefined;
+const toToolFile = (path: string, patch: string, src: Row, before?: string, after?: string): NativeToolFile => {
+  const status = fileStatus(src.status), b = before ?? (typeof src.before === 'string' ? src.before : undefined), a = after ?? (typeof src.after === 'string' ? src.after : undefined);
+  return { path, patch, ...(status ? { status } : {}), ...(b !== undefined ? { before: b } : {}), ...(a !== undefined ? { after: a } : {}), ...(typeof src.additions === 'number' ? { additions: src.additions } : {}), ...(typeof src.deletions === 'number' ? { deletions: src.deletions } : {}) };
+};
 export function nativeReadImagePath(path: string, directory: string): string | undefined {
   if (!path || /[\\/]$|^[a-z][a-z\d+.-]*:|^[\\/]{2}|[\u0000-\u001f\u007f]/i.test(path)) return;
-  const kind = resourceKind(path.replace(/\\/g, '/'));
-  if (kind !== 'image' && kind !== 'svg') return;
-  if (!path.startsWith('/') && !directory.startsWith('/')) return;
-  return resourcePath(path.startsWith('/') ? path : `${directory}/${path}`);
+  const kind = resourceKind(normSlash(path));
+  return (kind === 'image' || kind === 'svg') && (path.startsWith('/') || directory.startsWith('/')) ? resourcePath(path.startsWith('/') ? path : `${directory}/${path}`) : undefined;
 }
-
 export function nativeReadImageResult(tool: Row, target: ChatTarget): string | undefined {
   const state = record(tool.state);
   for (const item of [...list(state.content), ...list(state.attachments)]) {
     if (item.type !== 'file' && item.type !== 'image') continue;
-    const uri = text(item.uri) || text(item.url);
-    if (uri && !/^data:image\//i.test(uri)) continue;
-    const mime = text(item.mime) || text(item.mimeType);
-    if (!uri && !/^image\//i.test(mime)) continue;
-    const source = nativeAttachmentSource({ uri, mime, data: item.data }, target, '');
-    if (source.kind === 'direct' && source.src.startsWith('data:image/')) return source.src;
+    const uri = text(item.uri) || text(item.url), mime = text(item.mime) || text(item.mimeType);
+    if ((uri && !/^data:image\//i.test(uri)) || (!uri && !/^image\//i.test(mime))) continue;
+    const src = nativeAttachmentSource({ uri, mime, data: item.data }, target, '');
+    if (src.kind === 'direct' && src.src.startsWith('data:image/')) return src.src;
   }
 }
-
 export function nativeToolDetails(tool: Row) {
-  const state = record(tool.state), metadata = record(state.metadata ?? tool.metadata);
-  const normalized = normalizeTaskToolName(tool.name || tool.tool);
-  const name = (normalized === 'patch' ? 'apply_patch' : normalized) || 'tool';
-  const input = inputFrom(state.input), output = projectionToolOutput(state) ?? '';
-  const clock = tool.time === undefined ? record(state.time) : projectionToolTime(tool.time);
-  const task = isTaskToolName(name);
+  const state = record(tool.state), metadata = record(state.metadata ?? tool.metadata), norm = normalizeTaskToolName(tool.name || tool.tool), name = (norm === 'patch' ? 'apply_patch' : norm) || 'tool';
+  const input = inputFrom(state.input), output = projectionToolOutput(state) ?? '', clock = tool.time === undefined ? record(state.time) : projectionToolTime(tool.time), task = isTaskToolName(name);
   const sessionID = task ? readTaskSessionIdFromRecord(metadata) ?? readTaskSessionIdFromRecord(state) ?? readTaskSessionIdFromRecord(input) ?? readTaskSessionIdFromRecord(tool.metadata) ?? readTaskSessionIdFromOutput(output) : undefined;
-  const fileDiff = record(metadata.filediff);
-  const rawPath = text(fileDiff.file) || text(input.path) || text(input.filePath) || text(input.file_path) || text(metadata.filePath) || text(metadata.file_path) || text(metadata.path);
-  const path = FILE_PATH_TOOL_NAMES.has(name) ? rawPath : '';
-  const files: NativeToolFile[] = list(metadata.files).flatMap(file => {
-    const path = text(file.movePath) || text(file.relativePath) || text(file.filePath) || text(file.file);
-    const status = fileStatus(file.status);
-    return path ? [{ path, patch: patchText(file.patch) || patchText(file.diff), ...(typeof file.before === 'string' ? { before: file.before } : {}), ...(typeof file.after === 'string' ? { after: file.after } : {}), ...(typeof file.additions === 'number' ? { additions: file.additions } : {}), ...(typeof file.deletions === 'number' ? { deletions: file.deletions } : {}), ...(status ? { status } : {}) }] : [];
-  });
-  if (path && !files.length && DIFF_FILE_TOOL_NAMES.has(name)) {
-    const diff = patchText(fileDiff.patch) || patchText(fileDiff.diff) || patchText(metadata.patch) || patchText(metadata.diff);
-    const status = fileStatus(fileDiff.status);
-    files.push({ path, patch: diff,
-      ...(status ? { status } : {}),
-      ...(typeof fileDiff.before === 'string' ? { before: fileDiff.before } : name === 'edit' && typeof input.oldString === 'string' ? { before: input.oldString } : {}),
-      ...(typeof fileDiff.after === 'string' ? { after: fileDiff.after } : name === 'edit' && typeof input.newString === 'string' ? { after: input.newString } : name === 'write' && typeof input.content === 'string' ? { after: input.content } : {}),
-      ...(typeof fileDiff.additions === 'number' ? { additions: fileDiff.additions } : {}), ...(typeof fileDiff.deletions === 'number' ? { deletions: fileDiff.deletions } : {}),
-    });
-  }
-  const line = READ_TOOL_NAMES.has(name) ? positiveLine(input.offset)
-    : name === 'lsp' ? positiveLine(input.line)
-    : WRITE_TOOL_NAMES.has(name) ? 1
-    : DIFF_FILE_TOOL_NAMES.has(name) ? firstChangedLineFromDiff(files[0]?.patch)
-    : undefined;
-  const todos = ['todowrite', 'todoread'].includes(name) ? list(input.todos ?? metadata.todos) : [];
-  const isShell = ['shell', 'bash', 'cmd', 'terminal'].includes(name);
+  const fileDiff = record(metadata.filediff), path = FILE_PATH_TOOLS.has(name) ? (text(fileDiff.file) || text(input.path) || text(input.filePath) || text(input.file_path) || text(metadata.filePath) || text(metadata.file_path) || text(metadata.path)) : '';
+  const files: NativeToolFile[] = list(metadata.files).flatMap(f => { const p = text(f.movePath) || text(f.relativePath) || text(f.filePath) || text(f.file); return p ? [toToolFile(p, patchText(f.patch) || patchText(f.diff), f)] : []; });
+  if (path && !files.length && DIFF_FILE_TOOLS.has(name)) files.push(toToolFile(path, patchText(fileDiff.patch) || patchText(fileDiff.diff) || patchText(metadata.patch) || patchText(metadata.diff), fileDiff, typeof fileDiff.before === 'string' ? fileDiff.before : name === 'edit' && typeof input.oldString === 'string' ? input.oldString : undefined, typeof fileDiff.after === 'string' ? fileDiff.after : name === 'edit' && typeof input.newString === 'string' ? input.newString : name === 'write' && typeof input.content === 'string' ? input.content : undefined));
+  const line = READ_TOOLS.has(name) ? positiveLine(input.offset) : name === 'lsp' ? positiveLine(input.line) : WRITE_TOOLS.has(name) ? 1 : DIFF_FILE_TOOLS.has(name) ? firstChangedLineFromDiff(files[0]?.patch) : undefined, isShell = SHELL_TOOLS.has(name);
   return {
-    name, task, slim: tool.slim === true, status: text(state.status), title: text(state.title), description: text(input.description) || text(metadata.description) || text(state.title), input, path, line,
-    active: isToolPartActive({ state: { status: state.status, time: clock } }),
+    name, task, slim: tool.slim === true, status: text(state.status), title: text(state.title), description: text(input.description) || text(metadata.description) || text(state.title),
+    input, path, line, active: isToolPartActive({ state: { status: state.status, time: clock } }),
     // Preserve raw incomplete streamed input rather than pretending it is parsed.
-    streamingInput: typeof state.input === 'string' && !Object.keys(input).length ? state.input : '',
-    command: isShell ? text(input.command) : '',
-    exitCode: isShell ? (readMetadataExitCode(metadata) ?? readMetadataExitCode(record(tool.metadata))) : null,
-    fields: fields(input), files, todos, sessionID,
-    agent: task ? resolveTaskAgentName(input, metadata, tool.metadata) : undefined,
-    summary: task ? normalizeTaskSummaryEntries(metadata.summary ?? metadata.entries ?? metadata.tools ?? metadata.calls) : [],
-    output: task ? prepareTaskOutputForDisplay(output) : output,
-    error: text(state.error) || text(record(state.error).message),
-    start: typeof clock.start === 'number' && Number.isFinite(clock.start) ? clock.start : undefined,
-    end: typeof clock.end === 'number' && Number.isFinite(clock.end) ? clock.end : undefined,
+    streamingInput: typeof state.input === 'string' && !Object.keys(input).length ? state.input : '', command: isShell ? text(input.command) : '',
+    exitCode: isShell ? (readMetadataExitCode(metadata) ?? readMetadataExitCode(record(tool.metadata))) : null, fields: fields(input), files,
+    todos: TODO_TOOLS.has(name) ? list(input.todos ?? metadata.todos) : [], sessionID, agent: task ? resolveTaskAgentName(input, metadata, tool.metadata) : undefined,
+    summary: task ? normalizeTaskSummaryEntries(metadata.summary ?? metadata.entries ?? metadata.tools ?? metadata.calls) : [], output: task ? prepareTaskOutputForDisplay(output) : output,
+    error: text(state.error) || text(record(state.error).message), start: finiteNum(clock.start), end: finiteNum(clock.end),
   };
 }
-
 /** Display-only shortening never changes the source path passed to navigation. */
-export function nativeToolDescription(details: ReturnType<typeof nativeToolDetails>, directory: string): string {
+export function nativeToolDescription(d: ReturnType<typeof nativeToolDetails>, directory: string): string {
   // Web ToolPart summary for the question tool; the wording is not localized there either.
-  if (details.name === 'question' && Array.isArray(details.input.questions)) {
-    const count = details.input.questions.length;
-    return `Asked ${count} question${count !== 1 ? 's' : ''}`;
+  if (d.name === 'question' && Array.isArray(d.input.questions)) return `Asked ${d.input.questions.length} question${d.input.questions.length !== 1 ? 's' : ''}`;
+  if (d.name === 'lsp') {
+    const op = text(d.input.operation) || 'lsp', dp = d.path ? shortenPath(d.path, directory) : '', line = positiveLine(d.input.line), char = finiteNum(d.input.character);
+    if (op === 'workspaceSymbol') { const q = text(d.input.query).trim(); return q ? `${op} "${q}"` : op; }
+    return !dp || op === 'documentSymbol' ? (dp ? `${op} ${dp}` : op) : `${op} ${dp}${line !== undefined && char !== undefined ? `:${line}:${Math.trunc(char)}` : ''}`;
   }
-  if (details.name === 'lsp') {
-    const operation = text(details.input.operation) || 'lsp';
-    if (operation === 'workspaceSymbol') {
-      const q = text(details.input.query).trim();
-      return q ? `${operation} "${q}"` : operation;
-    }
-    const displayPath = details.path ? shortenPath(details.path, directory) : '';
-    if (operation === 'documentSymbol') return displayPath ? `${operation} ${displayPath}` : operation;
-    const line = positiveLine(details.input.line);
-    const character = typeof details.input.character === 'number' && Number.isFinite(details.input.character) ? Math.trunc(details.input.character) : undefined;
-    const position = line !== undefined && character !== undefined ? `:${line}:${character}` : '';
-    return displayPath ? `${operation} ${displayPath}${position}` : operation;
-  }
-  const path = details.path || (details.files.length === 1 ? details.files[0].path : '');
+  const path = d.path || (d.files.length === 1 ? d.files[0].path : '');
   if (path) return shortenPath(path, directory);
-  if (details.command) return formatShellCommandFirstLinePreview(details.command, 100);
-  if (details.task) return details.description.slice(0, 80);
-  if (SEARCH_TOOL_NAMES.has(details.name)) return details.description || text(details.input.pattern) || text(details.input.query);
-  if (LIST_TOOL_NAMES.has(details.name)) {
-    const dir = text(details.input.path);
-    return details.description || (dir ? shortenPath(dir, directory) : '');
-  }
-  if (WEB_TOOL_NAMES.has(details.name)) {
-    return details.description || text(details.input.url) || text(details.input.URL) || text(details.input.query);
-  }
-  return details.description;
+  if (d.command) return formatShellCommandFirstLinePreview(d.command, 100);
+  if (d.task) return d.description.slice(0, 80);
+  if (SEARCH_TOOLS.has(d.name)) return d.description || text(d.input.pattern) || text(d.input.query);
+  if (LIST_TOOLS.has(d.name)) { const dir = text(d.input.path); return d.description || (dir ? shortenPath(dir, directory) : ''); }
+  return WEB_TOOLS.has(d.name) ? d.description || text(d.input.url) || text(d.input.URL) || text(d.input.query) : d.description;
 }
-
-const MATCH_SUMMARY_LINE = /^(?:Found \d+ match(?:es)?|No files found|No matches found|\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i;
-const TRUNCATION_LINE = /^(?:\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i;
-
-function looksLikeFilePath(candidate: string): boolean {
-  const value = candidate.trim();
-  if (!value || value.length > 512) return false;
-  if (/[\u0000-\u001f\u007f*?`"<>|]/.test(value)) return false;
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) return false;
-  if (value.endsWith('/') || value.endsWith('\\')) return false;
-  if (value.includes('/') || value.includes('\\')) return !/\s{2,}/.test(value);
-  return /^[A-Za-z0-9._-]+\.[A-Za-z0-9_-]{1,16}$/.test(value);
-}
-
-function looksLikeListLeafName(candidate: string): boolean {
-  const value = candidate.trim();
-  if (!value || value.length > 256) return false;
-  if (/[\u0000-\u001f\u007f*?`"<>|]/.test(value)) return false;
-  if (value.includes('  ')) return false;
-  if (value.endsWith('/') || value.endsWith('\\')) return false;
-  return /^[A-Za-z0-9._@+-][A-Za-z0-9._@+\- ]*$/.test(value) && !/\s{2,}/.test(value) && value.split(/\s+/).length <= 3;
-}
-
-function resolveSearchPath(raw: string, directory: string, inputPath: string): string {
-  const normalized = raw.replace(/\\/g, '/').trim();
-  if (normalized.startsWith('/')) return resourcePath(normalized);
-  const base = inputPath.startsWith('/') ? inputPath : directory;
-  if (!base) return normalized;
-  return resourcePath(`${base.replace(/\/+$/, '')}/${normalized}`);
-}
-
-function splitDisplayPath(displayPath: string): { fileName: string; dirPath: string } {
-  const normalized = displayPath.replace(/\\/g, '/');
-  const slash = normalized.lastIndexOf('/');
-  if (slash === -1) return { fileName: normalized, dirPath: '' };
-  return { fileName: normalized.slice(slash + 1) || normalized, dirPath: normalized.slice(0, slash) };
-}
-
-function parseListTreeMatches(lines: readonly string[], directory: string, inputPath: string): NativeSearchFileMatch[] {
-  const baseRoot = inputPath
-    ? resolveSearchPath(inputPath, directory, '')
-    : directory ? resourcePath(directory) : '';
-  const stack: Array<{ indent: number; dir: string }> = [];
-  const matches: NativeSearchFileMatch[] = [];
-  let unrecognized = 0;
-  for (let index = 0; index < lines.length; index++) {
-    const raw = lines[index]!;
-    const trimmed = raw.trim();
-    if (!trimmed || MATCH_SUMMARY_LINE.test(trimmed)) continue;
-    const indent = raw.length - raw.trimStart().length;
-    if (trimmed.endsWith('/') || trimmed.endsWith('\\')) {
-      const dirSegment = trimmed.replace(/[\\/]+$/, '');
-      if (!dirSegment || /[\u0000-\u001f\u007f*?`"<>|]/.test(dirSegment)) {
-        unrecognized += 1;
-        if (unrecognized > 2) return [];
-        continue;
-      }
-      while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop();
-      const parent = stack.length > 0 ? stack[stack.length - 1]!.dir : baseRoot;
-      const nextDir = dirSegment.startsWith('/')
-        ? resourcePath(dirSegment)
-        : parent ? resourcePath(`${parent.replace(/\/+$/, '')}/${dirSegment}`) : dirSegment;
-      stack.push({ indent, dir: nextDir });
-      continue;
-    }
-    while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop();
-    const parent = stack.length > 0 ? stack[stack.length - 1]!.dir : baseRoot;
-    if (looksLikeFilePath(trimmed) || (stack.length > 0 && looksLikeListLeafName(trimmed))) {
-      const resolved = trimmed.startsWith('/')
-        ? resourcePath(trimmed)
-        : parent ? resourcePath(`${parent.replace(/\/+$/, '')}/${trimmed}`) : resolveSearchPath(trimmed, directory, inputPath);
-      matches.push({ key: `${resolved}:${index}`, path: resolved, displayPath: shortenPath(resolved, directory) });
-      continue;
-    }
-    unrecognized += 1;
-    if (unrecognized > 2) return [];
-  }
-  return matches;
-}
-
+const isValidCandidate = (v: string, max: number) => !!v && v.length <= max && !INVALID_PATH_CHARS.test(v) && !/[\\/]$/.test(v);
+const looksLikeFilePath = (c: string) => { const v = c.trim(); return isValidCandidate(v, 512) && !/^[a-z][a-z\d+.-]*:\/\//i.test(v) && (/[\\/]/.test(v) ? !/\s{2,}/.test(v) : /^[A-Za-z0-9._-]+\.[A-Za-z0-9_-]{1,16}$/.test(v)); };
+const looksLikeListLeafName = (c: string) => { const v = c.trim(); return isValidCandidate(v, 256) && !/\s{2,}/.test(v) && /^[A-Za-z0-9._@+-][A-Za-z0-9._@+\- ]*$/.test(v) && v.split(/\s+/).length <= 3; };
+const joinSearchDir = (parent: string, seg: string) => seg.startsWith('/') ? resourcePath(seg) : parent ? resourcePath(`${parent.replace(/\/+$/, '')}/${seg}`) : seg;
+const resolveSearchPath = (raw: string, directory: string, inputPath: string) => joinSearchDir(inputPath.startsWith('/') ? inputPath : directory, normSlash(raw).trim());
 /** Parses structured file/line entries from grep/glob/list outputs so users can jump straight to file preview. */
 export function nativeSearchFileMatches(details: ReturnType<typeof nativeToolDetails>, directory: string): NativeSearchFileMatch[] {
   if (!isFileSearchToolName(details.name) || details.slim || !details.output.trim()) return [];
-  const inputPath = text(details.input.path).trim();
-  const lines = details.output.split(/\r?\n/);
-  if (LIST_TOOL_NAMES.has(details.name)) {
-    return parseListTreeMatches(lines, directory, inputPath);
-  }
-  const matches: NativeSearchFileMatch[] = [];
-  let currentFile = '';
-  let unrecognized = 0;
-  for (let index = 0; index < lines.length; index++) {
-    const raw = lines[index]!;
-    const trimmed = raw.trim();
-    if (!trimmed || MATCH_SUMMARY_LINE.test(trimmed)) continue;
-    // OpenCode grouped grep format:
-    // /path/to/file.ts:
-    //   Line 42: matched content
-    if (currentFile) {
-      const groupedLine = /^\s*Line\s+(\d+):\s*(.*)$/i.exec(raw);
-      if (groupedLine) {
-        const line = positiveLine(Number.parseInt(groupedLine[1]!, 10));
-        matches.push({ key: `${currentFile}:${line ?? index}:${index}`, path: currentFile, displayPath: shortenPath(currentFile, directory), line, preview: groupedLine[2]!.trim() || undefined });
-        continue;
-      }
+  const inputPath = text(details.input.path).trim(), lines = details.output.split(/\r?\n/), matches: NativeSearchFileMatch[] = [], isList = LIST_TOOLS.has(details.name);
+  const push = (resolved: string, i: number, line?: number, preview?: string) => matches.push({ key: line !== undefined ? `${resolved}:${line}:${i}` : `${resolved}:${i}`, path: resolved, displayPath: shortenPath(resolved, directory), ...(line !== undefined ? { line } : {}), ...(preview ? { preview } : {}) });
+  const baseRoot = isList ? (inputPath ? resolveSearchPath(inputPath, directory, '') : directory ? resourcePath(directory) : '') : '', stack: Array<{ indent: number; dir: string }> = [];
+  let unrecognized = 0, currentFile = '';
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!, trimmed = raw.trim(); if (!trimmed || MATCH_SUMMARY_LINE.test(trimmed)) continue;
+    if (isList) {
+      const indent = raw.length - raw.trimStart().length;
+      if (/[\\/]$/.test(trimmed)) { const seg = trimmed.replace(/[\\/]+$/, ''); if (!seg || INVALID_PATH_CHARS.test(seg)) { if (++unrecognized > 2) return []; continue; } while (stack.length && stack.at(-1)!.indent >= indent) stack.pop(); stack.push({ indent, dir: joinSearchDir(stack.at(-1)?.dir ?? baseRoot, seg) }); continue; }
+      while (stack.length && stack.at(-1)!.indent >= indent) stack.pop();
+      const parent = stack.at(-1)?.dir ?? baseRoot;
+      if (looksLikeFilePath(trimmed) || (stack.length > 0 && looksLikeListLeafName(trimmed))) { push(trimmed.startsWith('/') || parent ? joinSearchDir(parent, trimmed) : resolveSearchPath(trimmed, directory, inputPath), i); continue; }
+    } else {
+      // OpenCode grouped grep format: /path/to/file.ts: \n Line 42: matched content
+      const groupedLine = currentFile ? /^\s*Line\s+(\d+):\s*(.*)$/i.exec(raw) : null;
+      if (groupedLine) { push(currentFile, i, positiveLine(Number.parseInt(groupedLine[1]!, 10)), groupedLine[2]!.trim() || undefined); continue; }
+      if (!/^[ \t]/.test(raw) && trimmed.endsWith(':') && looksLikeFilePath(trimmed.slice(0, -1))) { currentFile = resolveSearchPath(trimmed.slice(0, -1), directory, inputPath); continue; }
+      currentFile = '';
+      // Standard ripgrep / grep format: path:line(:col)?:preview
+      const rg = /^([^:\s][^:]*?):(\d+)(?::\d+)?:\s*(.*)$/.exec(trimmed);
+      if (rg && looksLikeFilePath(rg[1]!)) { push(resolveSearchPath(rg[1]!, directory, inputPath), i, positiveLine(Number.parseInt(rg[2]!, 10)), rg[3]!.trim() || undefined); continue; }
+      // Glob / file-list format: one path per line
+      if (looksLikeFilePath(trimmed)) { push(resolveSearchPath(trimmed, directory, inputPath), i); continue; }
     }
-    if (!raw.startsWith(' ') && !raw.startsWith('\t') && trimmed.endsWith(':') && looksLikeFilePath(trimmed.slice(0, -1))) {
-      currentFile = resolveSearchPath(trimmed.slice(0, -1), directory, inputPath);
-      continue;
-    }
-    currentFile = '';
-    // Standard ripgrep / grep format: path:line(:col)?:preview
-    const rg = /^([^:\s][^:]*?):(\d+)(?::\d+)?:\s*(.*)$/.exec(trimmed);
-    if (rg && looksLikeFilePath(rg[1]!)) {
-      const resolved = resolveSearchPath(rg[1]!, directory, inputPath);
-      const line = positiveLine(Number.parseInt(rg[2]!, 10));
-      matches.push({ key: `${resolved}:${line ?? index}:${index}`, path: resolved, displayPath: shortenPath(resolved, directory), line, preview: rg[3]!.trim() || undefined });
-      continue;
-    }
-    // Glob / file-list format: one path per line
-    if (looksLikeFilePath(trimmed)) {
-      const resolved = resolveSearchPath(trimmed, directory, inputPath);
-      matches.push({ key: `${resolved}:${index}`, path: resolved, displayPath: shortenPath(resolved, directory) });
-      continue;
-    }
-    unrecognized += 1;
-    if (unrecognized > 2) return [];
+    if (++unrecognized > 2) return [];
   }
   return matches;
 }
-
 /** Structured projection for the search/find/list NativeSheet inspector. */
 export function nativeSearchOutput(details: ReturnType<typeof nativeToolDetails>, directory: string): NativeSearchOutput {
-  const matches = nativeSearchFileMatches(details, directory);
-  const byFile = new Map<string, NativeSearchFileGroup>();
-  for (const match of matches) {
-    const existing = byFile.get(match.path);
-    if (existing) {
-      existing.matches.push(match);
-      continue;
-    }
-    const { fileName, dirPath } = splitDisplayPath(match.displayPath);
-    byFile.set(match.path, {
-      path: match.path,
-      displayPath: match.displayPath,
-      fileName,
-      dirPath,
-      matches: [match],
-    });
+  const matches = nativeSearchFileMatches(details, directory), byFile = new Map<string, NativeSearchFileGroup>();
+  for (const m of matches) {
+    const existing = byFile.get(m.path); if (existing) { existing.matches.push(m); continue; }
+    const norm = normSlash(m.displayPath), slash = norm.lastIndexOf('/');
+    byFile.set(m.path, { path: m.path, displayPath: m.displayPath, fileName: slash === -1 ? norm : norm.slice(slash + 1) || norm, dirPath: slash === -1 ? '' : norm.slice(0, slash), matches: [m] });
   }
-  const groups = [...byFile.values()];
-  const hasLineMatches = matches.some(item => item.line !== undefined || item.preview !== undefined);
-  const rawPath = text(details.input.path).trim();
-  const scopePath = rawPath ? shortenPath(rawPath, directory) : '';
-  const pattern = text(details.input.pattern).trim() || text(details.input.query).trim();
-  const include = text(details.input.include).trim();
-  const flags: string[] = [];
-  if (details.input.literal === true) flags.push('literal');
-  if (details.input.caseSensitive === false) flags.push('ignore-case');
-  if (details.input.hidden === true) flags.push('hidden');
-  let truncationNote = '';
-  for (const line of details.output.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed && TRUNCATION_LINE.test(trimmed)) {
-      truncationNote = trimmed;
-      break;
-    }
-  }
-  return {
-    kind: hasLineMatches ? 'content' : 'files',
-    pattern,
-    scopePath,
-    rawPath,
-    include,
-    flags,
-    matches,
-    groups,
-    fileCount: groups.length,
-    matchCount: matches.length,
-    truncated: !!truncationNote,
-    truncationNote,
-    rawOutput: details.output,
-  };
+  const groups = [...byFile.values()], rawPath = text(details.input.path).trim(), flags = [details.input.literal === true && 'literal', details.input.caseSensitive === false && 'ignore-case', details.input.hidden === true && 'hidden'].filter(Boolean) as string[];
+  const truncationNote = details.output.split(/\r?\n/).map(l => l.trim()).find(l => !!l && TRUNCATION_LINE.test(l)) ?? '';
+  return { kind: matches.some(i => i.line !== undefined || i.preview !== undefined) ? 'content' : 'files', pattern: text(details.input.pattern).trim() || text(details.input.query).trim(), scopePath: rawPath ? shortenPath(rawPath, directory) : '', rawPath, include: text(details.input.include).trim(), flags, matches, groups, fileCount: groups.length, matchCount: matches.length, truncated: !!truncationNote, truncationNote, rawOutput: details.output };
 }
-
-export function isWebMarkdownToolName(name: string): boolean {
-  return WEB_TOOL_NAMES.has(name);
-}
-
-export type NativeQuestionBody =
-  | { kind: 'answers'; items: { question: string; answer: string }[] }
-  | { kind: 'questions'; items: { header: string; question: string; options: string[] }[] }
-  | { kind: 'awaiting' };
-
 /** Web ToolPart question-tool body: parsed Q&A, else the asked questions from input, else awaiting. Failed calls have no question body. */
 export function nativeQuestionBody(details: ReturnType<typeof nativeToolDetails>): NativeQuestionBody | null {
   if (details.name !== 'question') return null;
-  if (details.status === 'completed' && details.output) {
-    const parsed = parseQuestionOutput(details.output);
-    if (parsed?.length) return { kind: 'answers', items: parsed };
-  }
+  if (details.status === 'completed' && details.output) { const parsed = parseQuestionOutput(details.output); if (parsed?.length) return { kind: 'answers', items: parsed }; }
   if (details.status === 'error') return null;
-  const items = list(details.input.questions).map(item => ({
-    header: text(item.header), question: text(item.question),
-    options: list(item.options).map(option => text(option.label)).filter(Boolean),
-  }));
+  const items = list(details.input.questions).map(i => ({ header: text(i.header), question: text(i.question), options: list(i.options).map(o => text(o.label)).filter(Boolean) }));
   return items.length ? { kind: 'questions', items } : { kind: 'awaiting' };
 }
-
-export type NativeMultiFileEntry = { path: string; name: string; added: number | null; removed: number | null };
-
-function displayCount(value: number | undefined): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : null;
-}
-function combineCount(base: number | null, incoming: number | null): number | null {
-  if (base === null) return incoming;
-  if (incoming === null) return base;
-  return base + incoming;
-}
-
+const displayCount = (v: number | undefined): number | null => { const n = finiteNum(v); return n !== undefined ? Math.max(0, Math.trunc(n)) : null; }, combineCount = (a: number | null, b: number | null) => a === null ? b : b === null ? a : a + b;
 /** Same per-file basename row as Web `getMultiFileDescription`. Empty means the single-line description and total stay. */
 export function nativeMultiFileEntries(details: ReturnType<typeof nativeToolDetails>): NativeMultiFileEntry[] {
   if (details.name !== 'apply_patch' || details.files.length <= 1) return [];
   const entries = new Map<string, NativeMultiFileEntry>();
-  for (const file of details.files) {
-    if (!file.path) continue;
-    const added = displayCount(file.additions), removed = displayCount(file.deletions);
-    const existing = entries.get(file.path);
-    if (existing) {
-      existing.added = combineCount(existing.added, added);
-      existing.removed = combineCount(existing.removed, removed);
-      continue;
-    }
-    const name = file.path.replace(/\\/g, '/').split('/').pop();
-    entries.set(file.path, { path: file.path, name: name || file.path, added, removed });
+  for (const f of details.files) {
+    if (!f.path) continue;
+    const added = displayCount(f.additions), removed = displayCount(f.deletions), existing = entries.get(f.path);
+    if (existing) { existing.added = combineCount(existing.added, added); existing.removed = combineCount(existing.removed, removed); }
+    else entries.set(f.path, { path: f.path, name: normSlash(f.path).split('/').pop() || f.path, added, removed });
   }
   return [...entries.values()];
 }

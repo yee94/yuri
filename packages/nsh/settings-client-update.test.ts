@@ -87,6 +87,7 @@ function loadReactiveClientUpdate(options: {
   let sheetPropReader: (() => Record<string, unknown>) | null = null;
   const modules: Record<string, unknown> = {
     nsh: {
+      batch: (fn: () => void) => fn(),
       cleanup: reactive.cleanup,
       effect: reactive.effect,
       host,
@@ -128,6 +129,10 @@ function loadReactiveClientUpdate(options: {
       },
     },
   };
+  const kitOut = ts.transpileModule(readFileSync(path.join(root, 'kit/store.ts'), 'utf8'), { fileName: 'store.ts', compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+  const kitExports: Record<string, unknown> = {};
+  vm.runInNewContext(kitOut, { exports: kitExports, require: (id: string) => { if (id === 'nsh') return modules.nsh; throw new Error(`Unexpected kit dep: ${id}`); } });
+  modules['./kit'] = kitExports;
   const lazyJsxProps: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
       if (ts.isJsxAttribute(node) && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {

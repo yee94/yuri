@@ -1,180 +1,127 @@
-import { cleanup, Clipboard, effect, lifecycle, openUrl, signal, Text, View } from 'nsh';
-import { Button } from 'nsh/base';
-import { showNativeConfirm } from './confirm-dialog';
+import { cleanup, Clipboard, effect, lifecycle, openUrl, View } from 'nsh';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
-import { SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { confirmSettingsAction, createStore, createTimeout, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { integrationPayload, integrationSettingsPath, settingsAuthorizationCode, settingsRows } from './settings-protocol';
 import { integrationForm, type IntegrationFormDraft, type IntegrationFormValue } from './settings-integration-form';
 import { SettingsIntegrationFields } from './settings-integration-fields';
 
 /** Official integration transport. OAuth URLs and user-entered secrets live only in this page. */
 export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; onSaved?: () => void }) {
-  const state = settingsPageLifetime(), info = signal<Row>({}), key = signal(''), showKey = signal(false);
+  const state = settingsPageLifetime(), pollTimer = createTimeout(), expiryTimer = createTimeout();
+  const [s, setS] = createStore({ info: {} as Row, key: '', showKey: false, attempt: null as Row | null, code: '', answers: {} as Record<string, IntegrationFormDraft>, showErrors: {} as Record<string, boolean> });
+  let polling: SettingsOperation | null = null, attemptOp: SettingsOperation | null = null;
 
-  const attempt = signal<Row | null>(null), code = signal('');
-  const answers = signal<Record<string, IntegrationFormDraft>>({}), showErrors = signal<Record<string, boolean>>({});
-  let timer: ReturnType<typeof setTimeout> | undefined, expiry: ReturnType<typeof setTimeout> | undefined;
-  let polling: SettingsOperation | null = null, attemptOperation: SettingsOperation | null = null;
   const path = (suffix = '') => integrationSettingsPath(props.integrationID, suffix, props.directory);
-  const methods = () => Array.isArray(info().methods) ? settingsRows(info().methods) : [];
-  const keyMethod = () => methods().find(method => method.type === 'key' || method.type === 'api');
-  const methodID = (method: Row) => text(method.id) || text(method.type);
-  const fields = (method: Row) => method.form === undefined ? [] : settingsRows(method.form);
-  const disabled = () => state.busy() || !!props.disabled || !!attempt();
-  const attemptPath = (value: Row, suffix = '') => path(`/connect/${value.kind === 'command' ? 'command' : 'oauth'}/${encodeURIComponent(text(value.attemptID))}${suffix}`);
-  async function snapshot(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    const value = integrationPayload(await operation.request(path()));
-    if (operation.current()) { info.set(value); state.ready.set(true); }
+  const methods = () => Array.isArray(s.info().methods) ? settingsRows(s.info().methods) : [];
+  const keyMethod = () => methods().find(m => m.type === 'key' || m.type === 'api');
+  const methodID = (m: Row) => text(m.id) || text(m.type);
+  const fields = (m: Row) => m.form === undefined ? [] : settingsRows(m.form);
+  const disabled = () => state.busy() || !!props.disabled || !!s.attempt();
+  const attemptPath = (v: Row, suffix = '') => path(`/connect/${v.kind === 'command' ? 'command' : 'oauth'}/${encodeURIComponent(text(v.attemptID))}${suffix}`);
+  const clearTimers = () => { pollTimer.clear(); expiryTimer.clear(); };
+  const snapshot = async (op: SettingsOperation | null = state.operation()) => { if (!op?.current()) return; const val = integrationPayload(await op.request(path())); if (op.current()) { setS('info', val); state.ready.set(true); } };
+  const reload = (op: SettingsOperation | null = state.operation()) => op?.current() ? state.perform(snapshot, op) : Promise.resolve();
+
+  const formAnswer = (m: Row) => { const id = methodID(m), val = integrationForm(fields(m), s.answers()[id] || {}); setS('showErrors', { ...s.showErrors(), [id]: true }); if (val.invalid.length) throw new Error(t('chat.questionCard.inputNeeded')); return val.answer; };
+  const formFields = (m: Row) => { const id = methodID(m); return <SettingsIntegrationFields fields={fields(m)} draft={s.answers()[id] || {}} disabled={disabled()} showErrors={s.showErrors()[id] === true} onChange={(name: string, val: IntegrationFormValue) => setS('answers', { ...s.answers(), [id]: { ...s.answers()[id], [name]: val } })} onError={() => state.error.set(t('settings.providers.page.toast.oauthStartFailed'))} />; };
+
+  async function cancel(op: SettingsOperation | null = state.operation()) {
+    if (!op?.current()) return;
+    clearTimers(); const active = s.attempt(); setS({ attempt: null, code: '' });
+    if (active && op.current()) await op.request(attemptPath(active), 'DELETE');
   }
-  async function reload(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return; await state.perform(snapshot, operation); }
-  function formAnswer(method: Row) {
-    const id = methodID(method);
-    const value = integrationForm(fields(method), answers()[id] || {});
-    showErrors.set({ ...showErrors(), [id]: true });
-    if (value.invalid.length) throw new Error(t('chat.questionCard.inputNeeded'));
-    return value.answer;
-  }
-  function formFields(method: Row) {
-    const id = methodID(method);
-    return <SettingsIntegrationFields fields={fields(method)} draft={answers()[id] || {}} disabled={disabled()} showErrors={showErrors()[id] === true} onChange={(name: string, value: IntegrationFormValue) => answers.set({ ...answers(), [id]: { ...answers()[id], [name]: value } })} onError={() => state.error.set(t('settings.providers.page.toast.oauthStartFailed'))} />;
-  }
-  function clearTimers() { clearTimeout(timer); clearTimeout(expiry); }
-  async function cancel(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    clearTimers();
-    const active = attempt(); attempt.set(null); code.set('');
-    if (active && operation.current()) await operation.request(attemptPath(active), 'DELETE');
-  }
-  async function succeeded(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    clearTimers(); attempt.set(null); code.set(''); key.set(''); answers.set({}); showErrors.set({});
+  async function succeeded(op: SettingsOperation | null = state.operation()) {
+    if (!op?.current()) return;
+    clearTimers(); setS({ attempt: null, code: '', key: '', answers: {}, showErrors: {} });
     state.notice.set(t('settings.providers.page.toast.oauthCompleted'));
     // Commit is not repeated when a subsequent metadata read fails.
-    try { await snapshot(operation); } catch { if (operation.current()) state.error.set(t('settings.providers.page.toast.authMethodsLoadFailed')); }
-    if (operation.current()) props.onSaved?.();
+    try { await snapshot(op); } catch { if (op.current()) state.error.set(t('settings.providers.page.toast.authMethodsLoadFailed')); }
+    if (op.current()) props.onSaved?.();
   }
-  async function poll(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    const active = attempt();
-    if (!active || !operation.current() || lifecycle() !== 'active' || polling === operation) return;
-    polling = operation;
+  const failAttempt = (op: SettingsOperation) => { state.error.set(t('settings.providers.page.toast.oauthCompleteFailed')); if (attemptOp === op) void cancel(op).catch(() => undefined); };
+
+  async function poll(op: SettingsOperation | null = state.operation()) {
+    const active = s.attempt();
+    if (!op?.current() || !active || lifecycle() !== 'active' || polling === op) return;
+    polling = op;
     try {
       if (Number(record(active.time).expires) <= Date.now()) throw new Error('expired');
-      const result = integrationPayload(await operation.request(attemptPath(active)));
-      if (!operation.current() || attempt() !== active) return;
-      if (result.status === 'complete') { await succeeded(operation); return; }
-      if (result.status !== 'pending') throw new Error('failed');
-      if (typeof result.message === 'string') attempt.set({ ...active, instructions: result.message });
-      if (lifecycle() === 'active') timer = setTimeout(() => { void poll(operation); }, 1500);
-    } catch {
-      if (operation.current()) { state.error.set(t('settings.providers.page.toast.oauthCompleteFailed')); if (attemptOperation === operation) await cancel(operation).catch(() => undefined); }
-    } finally { if (polling === operation) polling = null; }
+      const res = integrationPayload(await op.request(attemptPath(active)));
+      if (!op.current() || s.attempt() !== active) return;
+      if (res.status === 'complete') { await succeeded(op); return; }
+      if (res.status !== 'pending') throw new Error('failed');
+      if (typeof res.message === 'string') setS('attempt', { ...active, instructions: res.message });
+      if (lifecycle() === 'active') pollTimer.schedule(() => { void poll(op); }, 1500);
+    } catch { if (op.current()) failAttempt(op); } finally { if (polling === op) polling = null; }
   }
+
   effect(() => {
-    const active = attempt(), phase = lifecycle(), operation = state.operation();
-    clearTimeout(timer); clearTimeout(expiry);
-    if (!active || !operation?.current() || phase !== 'active') return;
+    const active = s.attempt(), op = state.operation(); clearTimers();
+    if (!active || !op?.current() || lifecycle() !== 'active') return;
     const remaining = Math.min(10 * 60_000, Number(record(active.time).expires) - Date.now());
-    if (!(remaining > 0)) {
-      state.error.set(t('settings.providers.page.toast.oauthCompleteFailed'));
-      if (attemptOperation === operation) void cancel(operation).catch(() => undefined); return;
-    }
-    expiry = setTimeout(() => {
-      if (!operation.current()) return;
-      state.error.set(t('settings.providers.page.toast.oauthCompleteFailed'));
-      if (attemptOperation === operation) void cancel(operation).catch(() => undefined);
-    }, remaining);
-    if (phase === 'active' && (active.mode === 'auto' || active.kind === 'command')) timer = setTimeout(() => { void poll(operation); }, 0);
+    if (!(remaining > 0)) { failAttempt(op); return; }
+    expiryTimer.schedule(() => { if (op.current()) failAttempt(op); }, remaining);
+    if (active.mode === 'auto' || active.kind === 'command') pollTimer.schedule(() => { void poll(op); }, 0);
   });
-  cleanup(() => {
-    clearTimers(); key.set(''); code.set(''); answers.set({}); attempt.set(null);
-  });
-  async function start(method: Row, operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    if (disabled()) return;
-    await state.perform(async (operation) => {
+  cleanup(() => { clearTimers(); setS({ key: '', code: '', answers: {}, attempt: null }); });
+
+  const start = (method: Row, operation: SettingsOperation | null = state.operation()) => !operation?.current() || disabled() ? Promise.resolve() : state.perform(async op => {
+    const answer = formAnswer(method);
+    if (method.type === 'command' && !(await confirmSettingsAction({ title: text(method.label) || t('settings.providers.page.actions.connect'), description: Array.isArray(method.command) ? method.command.map(String).join(' ') : '', confirmLabel: t('settings.providers.page.actions.connect'), confirmId: 'connect', destructive: false, current: op.current }))) return;
+    const kind = method.type === 'command' ? 'command' : method.type === 'external' ? 'external' : 'oauth';
+    let response: Row;
+    try { response = await op.transaction(path(`/connect/${kind}`), 'POST', { methodID: method.id, ...(kind === 'command' ? {} : { answer }) }); }
+    catch { throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }
+    if (kind === 'external') { await succeeded(op); return; }
+    const result = integrationPayload(response);
+    if (!text(result.attemptID) || (kind === 'oauth' && !['auto', 'code'].includes(text(result.mode)))) throw new Error(t('settings.providers.page.toast.oauthStartFailed'));
+    attemptOp = op; setS('attempt', { ...result, kind });
+  }, operation);
+
+  const saveKey = (operation: SettingsOperation | null = state.operation()) => {
+    const method = keyMethod();
+    if (!operation?.current() || !method || disabled() || !s.key().trim()) return Promise.resolve();
+    return state.perform(async op => {
       const answer = formAnswer(method);
-      if (method.type === 'command') {
-        const command = Array.isArray(method.command) ? method.command.map(String).join(' ') : '';
-        const choice = await showNativeConfirm({ title: text(method.label) || t('settings.providers.page.actions.connect'), description: command, actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'connect', label: t('settings.providers.page.actions.connect') }] });
-        if (choice.action !== 'connect' || !operation.current()) return;
-      }
-      const kind = method.type === 'command' ? 'command' : method.type === 'external' ? 'external' : 'oauth';
-      let response: Row;
-      try { response = await operation.transaction(path(`/connect/${kind}`), 'POST', { methodID: method.id, ...(kind === 'command' ? {} : { answer }) }); }
-      catch { throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }
-      if (kind === 'external') { await succeeded(operation); return; }
-      const result = integrationPayload(response);
-      if (!text(result.attemptID) || (kind === 'oauth' && !['auto', 'code'].includes(text(result.mode)))) throw new Error(t('settings.providers.page.toast.oauthStartFailed'));
-      attemptOperation = operation; attempt.set({ ...result, kind });
+      try { await op.transaction(path('/connect/key'), 'POST', { key: s.key().trim(), answer }); } catch { throw new Error(t('settings.providers.page.toast.apiKeySaveFailed')); }
+      await succeeded(op); if (op.current()) state.notice.set(t('settings.providers.page.toast.apiKeySaved'));
     }, operation);
-  }
-  async function saveKey(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    const method = keyMethod(); if (!method || disabled() || !key().trim()) return;
-    await state.perform(async (operation) => {
-      const answer = formAnswer(method);
-      try { await operation.transaction(path('/connect/key'), 'POST', { key: key().trim(), answer }); }
-      catch { throw new Error(t('settings.providers.page.toast.apiKeySaveFailed')); }
-      await succeeded(operation); if (operation.current()) state.notice.set(t('settings.providers.page.toast.apiKeySaved'));
-    }, operation);
-  }
-  async function copy(value: string, operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
-    try { await Clipboard.writeText(value); } catch { if (operation.current()) state.error.set(t('settings.providers.page.toast.oauthLinkCopyFailed')); }
-  }
-  void reload();
-  state.observeOperation(operation => { clearTimers(); polling = null; if (operation) void reload(operation); });
-  const environmentMethods = () => methods().filter(method => method.type === 'env');
+  };
+  const copy = async (val: string, op: SettingsOperation | null = state.operation()) => { if (op?.current()) try { await Clipboard.writeText(val); } catch { if (op.current()) state.error.set(t('settings.providers.page.toast.oauthLinkCopyFailed')); } };
+  void reload(); state.observeOperation(op => { clearTimers(); polling = null; if (op) void reload(op); });
+  const envMethods = () => methods().filter(m => m.type === 'env');
+
   return <>
     <SettingsFeedback state={state} />
-    <If when={state.ready() && (!methods().length || environmentMethods().length > 0)}>
-      <SettingsGroup label={t('settings.providers.page.auth.title')}>
-        <If when={!methods().length}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
-        <Each of={environmentMethods()}>{(method, index) => <SettingsRow label={t('settings.providers.auth.environment')}
-          description={Array.isArray(method().names) ? (method().names as string[]).join('\n') : undefined} separated={index() > 0} />}</Each>
-      </SettingsGroup>
-    </If>
-    <If when={!!keyMethod()}>
-      <SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')}
-        actions={<Button testID="integration-save-key" class={settingsAction} disabled={disabled() || !key().trim()} onPress={() => { void saveKey(); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.saveKey')}</Text></Button>}>
-        <SettingsRow layout="stacked" footer={<Button class={settingsAction} disabled={disabled()} onPress={() => showKey.set(!showKey())}><Text class="text-sm font-medium text-foreground">{t('settings.providers.custom.toggleKey')}</Text></Button>}>
-          <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={key()} masked={!showKey()}
-            fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={next => key.set(next)} />
-        </SettingsRow>
-        {formFields(keyMethod() || {})}
-      </SettingsGroup>
-    </If>
-    <Each of={methods().filter(method => ['oauth', 'external', 'command'].includes(text(method.type)))} key={methodID}>{method => <SettingsGroup
-      label={text(method().label) || text(method().name) || text(method().id)} description={text(method().description) || text(method().help)}>
-      <SettingsRow><Button testID={`integration-start-${methodID(method())}`} class={settingsAction} disabled={disabled()} onPress={() => { void start(method()); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.connect')}</Text></Button></SettingsRow>
-      {formFields(method())}
+    <If when={state.ready() && (!methods().length || envMethods().length > 0)}><SettingsGroup label={t('settings.providers.page.auth.title')}>
+      <If when={!methods().length}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
+      <Each of={envMethods()}>{(m, i) => <SettingsRow label={t('settings.providers.auth.environment')} description={Array.isArray(m().names) ? (m().names as string[]).join('\n') : undefined} separated={i() > 0} />}</Each>
+    </SettingsGroup></If>
+    <If when={!!keyMethod()}><SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')} actions={<SettingsActionButton testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />}>
+      <SettingsRow layout="stacked" footer={<SettingsActionButton label={t('settings.providers.custom.toggleKey')} disabled={disabled()} onPress={() => setS('showKey', !s.showKey())} />}>
+        <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={s.key()} masked={!s.showKey()} fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={n => setS('key', n)} />
+      </SettingsRow>
+      {formFields(keyMethod() || {})}
+    </SettingsGroup></If>
+    <Each of={methods().filter(m => ['oauth', 'external', 'command'].includes(text(m.type)))} key={methodID}>{m => <SettingsGroup label={text(m().label) || text(m().name) || text(m().id)} description={text(m().description) || text(m().help)}>
+      <SettingsRow><SettingsActionButton testID={`integration-start-${methodID(m())}`} label={t('settings.providers.page.actions.connect')} disabled={disabled()} onPress={() => { void start(m()); }} /></SettingsRow>
+      {formFields(m())}
     </SettingsGroup>}</Each>
-    <If when={!!attempt()}><SettingsGroup label={t('settings.providers.page.auth.waiting')} description={text(attempt()?.instructions)}
-      actions={<Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(cancel); }}><Text class="text-sm font-medium text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
-      <If when={!!attempt()?.userCode}><SettingsRow label={t('settings.providers.page.actions.copyCode')}>
-        <SettingsValue>{text(attempt()?.userCode)}</SettingsValue>
-        <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.userCode)); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
+    <If when={!!s.attempt()}><SettingsGroup label={t('settings.providers.page.auth.waiting')} description={text(s.attempt()?.instructions)} actions={<SettingsActionButton label={t('settings.common.actions.cancel')} disabled={state.busy()} onPress={() => { void state.perform(cancel); }} />}>
+      <If when={!!s.attempt()?.userCode}><SettingsRow label={t('settings.providers.page.actions.copyCode')}><SettingsValue>{text(s.attempt()?.userCode)}</SettingsValue><SettingsActionButton label={t('settings.providers.page.actions.copy')} onPress={() => { void copy(text(s.attempt()?.userCode)); }} /></SettingsRow></If>
+      <If when={!!s.attempt()?.url}><SettingsRow layout="stacked" separated={!!s.attempt()?.userCode} description={text(s.attempt()?.url)}><View class="flex-row flex-wrap gap-2">
+        <SettingsActionButton label={t('settings.mcp.page.actions.openInBrowser')} onPress={() => { void state.perform(async () => { const url = text(s.attempt()?.url); if (!/^https?:\/\//i.test(url) || !(await openUrl(url)).opened) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }); }} />
+        <SettingsActionButton label={t('settings.providers.page.actions.copy')} onPress={() => { void copy(text(s.attempt()?.url)); }} />
+      </View></SettingsRow></If>
+      <If when={s.attempt()?.mode === 'code'}><SettingsRow layout="stacked" separated={!!s.attempt()?.userCode || !!s.attempt()?.url} label={t('settings.mcp.page.auth.callbackInputPlaceholder')}>
+        <SettingsTextInput testID="integration-oauth-code" accessibilityLabel={t('settings.mcp.page.auth.callbackInputPlaceholder')} value={s.code()} fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={state.busy()} onChange={n => setS('code', n)} />
+        <SettingsActionButton label={t('settings.mcp.page.actions.completeAuthorization')} disabled={state.busy() || !s.code().trim()} onPress={() => { void state.perform(async op => {
+          const active = s.attempt(); if (!active) return;
+          try { await op.transaction(attemptPath(active, '/complete'), 'POST', { code: settingsAuthorizationCode(s.code()) }); } catch { throw new Error(t('settings.providers.page.toast.oauthCompleteFailed')); }
+          await succeeded(op);
+        }); }} />
       </SettingsRow></If>
-      <If when={!!attempt()?.url}><SettingsRow layout="stacked" separated={!!attempt()?.userCode} description={text(attempt()?.url)}>
-        <View class="flex-row flex-wrap gap-2">
-          <Button class={settingsAction} onPress={() => { void state.perform(async (operation) => { const url = text(attempt()?.url); if (!/^https?:\/\//i.test(url)) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); const result = await openUrl(url); if (!result.opened) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }); }}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.actions.openInBrowser')}</Text></Button>
-          <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.url)); }}><Text class="text-sm font-medium text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
-        </View>
-      </SettingsRow></If>
-      <If when={attempt()?.mode === 'code'}><SettingsRow layout="stacked" separated={!!attempt()?.userCode || !!attempt()?.url}
-        label={t('settings.mcp.page.auth.callbackInputPlaceholder')}>
-        <SettingsTextInput testID="integration-oauth-code" accessibilityLabel={t('settings.mcp.page.auth.callbackInputPlaceholder')} value={code()}
-          fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={state.busy()} onChange={next => code.set(next)} />
-        <Button class={settingsAction} disabled={state.busy() || !code().trim()} onPress={() => { void state.perform(async (operation) => {
-        const active = attempt(); if (!active) return;
-        try { await operation.transaction(attemptPath(active, '/complete'), 'POST', { code: settingsAuthorizationCode(code()) }); }
-        catch { throw new Error(t('settings.providers.page.toast.oauthCompleteFailed')); }
-        await succeeded(operation);
-      }); }}><Text class="text-sm font-medium text-foreground">{t('settings.mcp.page.actions.completeAuthorization')}</Text></Button></SettingsRow></If>
     </SettingsGroup></If>
   </>;
 }

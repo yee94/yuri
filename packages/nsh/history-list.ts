@@ -3,51 +3,26 @@ import type { NativeBodyRow } from './transcript-body-model';
 
 /** The List tracks order; each mounted cell tracks only its own row payload. */
 export function createNativeHistoryList(rows: Accessor<readonly NativeBodyRow[]>) {
-  const keys = computed<string[]>(previous => {
-    const next = rows();
-    if (previous?.length === next.length && next.every((row, index) => row.key === previous[index])) return previous;
-    return next.map(row => row.key);
-  });
-  const indexes = computed(() => new Map(keys().map((key, index) => [key, index])));
-  const listeners = new Map<string, Set<Signal<NativeBodyRow | undefined>>>();
-  const read = (key: string) => {
-    const index = indexes().get(key);
-    return index === undefined ? undefined : rows()[index];
-  };
-  let previousRows: readonly NativeBodyRow[] = [];
-  let previousKeys: string[] | undefined;
+  const keys = computed<string[]>(prev => { const next = rows(); return prev?.length === next.length && next.every((r, i) => r.key === prev[i]) ? prev : next.map(r => r.key); });
+  const indexes = computed(() => new Map(keys().map((k, i) => [k, i]))), listeners = new Map<string, Set<Signal<NativeBodyRow | undefined>>>();
+  const read = (key: string) => { const i = indexes().get(key); return i === undefined ? undefined : rows()[i]; };
+  let previousRows: readonly NativeBodyRow[] = [], previousKeys: string[] | undefined;
   effect(() => {
     const next = rows(), nextKeys = keys();
-    if (nextKeys === previousKeys) {
-      for (let index = 0; index < next.length; index++) {
-        const row = next[index]!;
-        if (row === previousRows[index]) continue;
-        listeners.get(row.key)?.forEach(value => value.set(row));
-      }
-    } else {
-      for (const [key, subscribers] of listeners) {
-        const row = untracked(() => read(key));
-        subscribers.forEach(value => { if (untracked(value) !== row) value.set(row); });
-      }
-    }
-    previousRows = next;
-    previousKeys = nextKeys;
+    if (nextKeys === previousKeys) next.forEach((row, i) => { if (row !== previousRows[i]) listeners.get(row.key)?.forEach(v => v.set(row)); });
+    else for (const [key, subs] of listeners) { const row = untracked(() => read(key)); subs.forEach(v => { if (untracked(v) !== row) v.set(row); }); }
+    previousRows = next; previousKeys = nextKeys;
   });
-
-  function observe(key: Accessor<string>) {
-    const value = signal<NativeBodyRow | undefined>(untracked(() => read(key())));
-    effect(() => {
-      const id = key();
-      let subscribers = listeners.get(id);
-      if (!subscribers) listeners.set(id, subscribers = new Set());
-      subscribers.add(value);
-      value.set(untracked(() => read(id)));
-      return () => {
-        subscribers.delete(value);
-        if (!subscribers.size) listeners.delete(id);
-      };
-    });
-    return value;
-  }
-  return { keys, observe, indexOf: (key: string) => indexes().get(key) };
+  return {
+    keys, indexOf: (key: string) => indexes().get(key),
+    observe(key: Accessor<string>) {
+      const value = signal<NativeBodyRow | undefined>(untracked(() => read(key())));
+      effect(() => {
+        const id = key(), subs = listeners.get(id) ?? listeners.set(id, new Set()).get(id)!;
+        subs.add(value); value.set(untracked(() => read(id)));
+        return () => { subs.delete(value); if (!subs.size) listeners.delete(id); };
+      });
+      return value;
+    },
+  };
 }

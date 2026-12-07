@@ -28,7 +28,7 @@ export default {
   ],
   test: {
     name: "@yuriai/nsh",
-    include: ["packages/nsh/*.test.{ts,mjs}", "packages/nsh/tests/gui-network/gateway.test.ts"],
+    include: ["packages/nsh/*.test.{ts,mjs}", "packages/nsh/kit/*.test.ts", "packages/nsh/tests/gui-network/gateway.test.ts"],
     environment: "node",
     // NSH writes generated steps by entrypoint under .nsh/test. App-based
     // integration files must not overwrite each other's in-flight runner.

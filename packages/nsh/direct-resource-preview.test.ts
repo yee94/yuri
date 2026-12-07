@@ -78,8 +78,28 @@ function createDirectHarness() {
       untracked: (fn: () => unknown) => fn(),
       lifecycle: () => activeLifecycle,
       reduceMotion: () => false,
+      batch: (fn: () => unknown) => fn(),
       View: 'View',
       Image: 'Image',
+    },
+    './kit': {
+      createActive: (active: () => boolean = () => true, requireLifecycle = true) => {
+        const alive = makeSignal(true);
+        cleanups.push(() => alive.set(false));
+        return () => alive() && active() && (!requireLifecycle || activeLifecycle === 'active');
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(k => [k, makeSignal(initial[k])])) as Record<string, ReturnType<typeof makeSignal>>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') {
+            const sig = entries[keyOrPartial]; if (!sig) return;
+            sig.set(typeof val === 'function' ? (val as (p: unknown) => unknown)(sig()) : val); return;
+          }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial(Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])) as T) : keyOrPartial;
+          for (const [k, v] of Object.entries(patch ?? {})) entries[k]?.set(v);
+        };
+        return [entries, Object.assign(set, { peek: () => Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])), reset: (next?: Partial<T>) => set({ ...initial, ...next }) })];
+      },
     },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },

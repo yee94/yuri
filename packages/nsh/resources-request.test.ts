@@ -55,6 +55,31 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
     nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'ja', token: () => '#888888',
       host: { on: () => () => {} }, platform: { os }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
       View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() } },
+    './kit': {
+      createActive: (active: () => boolean = () => true, requireLifecycle = true) => {
+        const alive = signal(true);
+        cleanups.push(() => alive.set(false));
+        return () => Boolean(alive()) && active() && (!requireLifecycle || activeLifecycle === 'active');
+      },
+      createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+        cleanups.push(clear);
+        return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, ms)); }, active: () => handle !== undefined };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(k => [k, signal(initial[k])])) as Record<string, ReturnType<typeof signal>>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') {
+            const sig = entries[keyOrPartial]; if (!sig) return;
+            sig.set(typeof val === 'function' ? (val as (p: unknown) => unknown)(sig()) : val); return;
+          }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial(Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])) as T) : keyOrPartial;
+          for (const [k, v] of Object.entries(patch ?? {})) entries[k]?.set(v);
+        };
+        return [entries, Object.assign(set, { peek: () => Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])), reset: (next?: Partial<T>) => set({ ...initial, ...next }) })];
+      },
+    },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView' },
     '../ui/src/lib/formatFileSize': { formatFileSize: (size: number) => `${size} B` },
     '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter: (value: string) => value },
@@ -649,6 +674,31 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
       } },
       platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
       View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() },
+    },
+    './kit': {
+      createActive: (active: () => boolean = () => true, requireLifecycle = true) => {
+        const alive = makeSignal(true);
+        cleanup(() => alive.set(false));
+        return () => Boolean(alive()) && active() && (!requireLifecycle || appLifecycle() === 'active');
+      },
+      createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+        cleanup(clear);
+        return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, ms)); }, active: () => handle !== undefined };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(k => [k, makeSignal(initial[k])])) as Record<string, ReturnType<typeof makeSignal>>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') {
+            const sig = entries[keyOrPartial]; if (!sig) return;
+            sig.set(typeof val === 'function' ? (val as (p: unknown) => unknown)(sig()) : val); return;
+          }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial(Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])) as T) : keyOrPartial;
+          for (const [k, v] of Object.entries(patch ?? {})) entries[k]?.set(v);
+        };
+        return [entries, Object.assign(set, { peek: () => Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])), reset: (next?: Partial<T>) => set({ ...initial, ...next }) })];
+      },
     },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView' },
     '../ui/src/lib/formatFileSize': { formatFileSize: (size: number) => `${size} B` },

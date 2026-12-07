@@ -89,6 +89,14 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
     require(id: string) {
       if (id === 'nsh') return nshMock;
       if (id === 'nsh/base') return { Button: 'Button' };
+      if (id === './kit') return {
+        createActive: (active = () => true) => active,
+        createTimeout: () => {
+          let handle: { cleared: boolean } | undefined;
+          const clear = () => { clearTimeoutMock(handle); handle = undefined; };
+          return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeoutMock(() => { handle = undefined; fn(); }, ms); }, active: () => handle !== undefined };
+        },
+      };
       if (id === './error-feedback') return { feedbackErrorKey: () => 'native.feedback.operation' };
       if (id === './error-notice') return noticeExports;
       if (id === './i18n') return { t: (key: string) => key };
