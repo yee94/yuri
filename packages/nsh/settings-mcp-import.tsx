@@ -1,4 +1,4 @@
-import { Clipboard, Scroll, signal, Text } from 'nsh';
+import { Clipboard, platform, Scroll, signal, Text } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
@@ -30,7 +30,7 @@ export function SettingsMcpImport(props: { name: string; disabled: boolean; onOp
     <SettingsGroup><SettingsRow>
       <Button testID="mcp-import-open" class={settingsAction} disabled={props.disabled} onPress={begin}><Text class="text-foreground">{t('settings.mcp.page.server.importJson')}</Text></Button>
     </SettingsRow></SettingsGroup>
-    <Sheet open={open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open && state.current()) close(); }} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
+    <Sheet open={open()} detents={[.85]} viewportDetents closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open && state.current()) close(); }} popupClass={platform?.desktop === true ? 'bg-background rounded-xl' : 'bg-background rounded-t-3xl'} backdropClass="bg-background/50">
       <SettingsEditorSheetHeader title={t('settings.mcp.page.importDialog.title')} closeTestID="mcp-import-cancel" onClose={close}
         actions={<SettingsConfirmButton testID="mcp-import-apply" disabled={props.disabled} onPress={apply} label={t('settings.mcp.page.server.importJson')} />} />
       <Scroll testID="mcp-import-sheet" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always"><If when={open()}>

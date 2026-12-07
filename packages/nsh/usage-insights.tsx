@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, lifecycle, locale, reduceMotion, Scroll, signal, Text, token, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, lifecycle, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type ScrollRef } from 'nsh';
 import { Button, Progress } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeAppearance, nativeTimeFormat } from './appearance';
@@ -241,6 +241,9 @@ function NativeBarChart(props: {
 
 /** Standalone mobile Usage & Limits insights page in NSH (iOS-native, Android zero-blur safe). */
 export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean }) {
+  const isDesktop = () => platform?.desktop === true;
+  const cardSurface = () => isDesktop() ? 'rounded-xl border border-border bg-card p-3' : 'rounded-2xl border border-border bg-card p-4';
+  const emptyCardSurface = () => isDesktop() ? 'rounded-xl border border-border bg-card p-3' : 'rounded-2xl border border-border bg-card p-6';
   const lifetime = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active');
   const initialOp = lifetime.operation();
 
@@ -482,9 +485,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
           {/* Error Banner (preserves prior data) */}
           <If when={state().analyticsError}>
-            <View class="rounded-2xl border border-border bg-card p-3.5 flex-row items-center justify-between gap-2">
+            <View class={isDesktop() ? 'rounded-xl border border-border bg-card p-3 flex-row items-center justify-between gap-2' : 'rounded-2xl border border-border bg-card p-3.5 flex-row items-center justify-between gap-2'}>
               <Text class="flex-1 text-xs text-destructive">{t('usageInsights.error.analyticsFailed')}</Text>
-              <Button class="px-3 py-1.5 rounded-lg border border-border bg-background" onPress={() => { void owner.fetchAnalytics(true); }}>
+              <Button class="px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-accent" onPress={() => { void owner.fetchAnalytics(true); }}>
                 <Text class="text-xs font-medium text-foreground">{t('usageInsights.actions.retry')}</Text>
               </Button>
             </View>
@@ -495,7 +498,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           </If>
 
           <If when={state().analytics?.meta.emptyReason === 'no_opencode_db'}>
-            <View class="rounded-2xl border border-border bg-card p-6 items-center gap-2">
+            <View class={`${emptyCardSurface()} items-center gap-2`}>
               <Icon name="database-2" size={24} />
               <Text class="text-sm font-semibold text-foreground text-center">{t('usageInsights.empty.noDbTitle')}</Text>
               <Text class="text-xs text-muted-foreground text-center">{t('usageInsights.empty.noDbDescription')}</Text>
@@ -504,7 +507,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
           <If when={!!state().analytics && state().analytics!.meta.emptyReason !== 'no_opencode_db'}>
             {/* Hero Card 1: Spend & Tokens */}
-            <View class="rounded-2xl border border-border bg-card p-4 gap-3">
+            <View class={`${cardSurface()} gap-3`}>
               <View class="flex-row items-start justify-between gap-2">
                 <View class="gap-1 flex-1 min-w-0">
                   <View class="flex-row items-center gap-2">
@@ -573,7 +576,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </View>
 
             {/* Hero Card 2: Sessions, Turns & Efficiency */}
-            <View class="rounded-2xl border border-border bg-card p-4 gap-3">
+            <View class={`${cardSurface()} gap-3`}>
               <Text class="text-xs font-medium text-muted-foreground">{t('usageInsights.cards.sessionsAndTurns')}</Text>
               <View class="flex-row gap-2">
                 <View class="flex-1 rounded-xl bg-background p-3 gap-0.5">
@@ -644,7 +647,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
             </If>
 
             {/* Compact 18-Week Activity Heatmap */}
-            <View class="rounded-2xl border border-border bg-card p-4 gap-3">
+            <View class={`${cardSurface()} gap-3`}>
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-xs font-semibold text-foreground">{t('usageInsights.heatmap.title')}</Text>
                 <Text class="text-[11px] text-muted-foreground" style={{ fontVariant: ['tabular-nums'] }}>
@@ -701,7 +704,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           </If>
 
           <If when={!state().usage.refreshing && rankedCards().length === 0}>
-            <View class="rounded-2xl border border-border bg-card p-6 items-center gap-3">
+            <View class={`${emptyCardSurface()} items-center gap-3`}>
               <Icon name="pulse" size={24} />
               <Text class="text-sm font-semibold text-foreground text-center">{t('usageInsights.limits.emptyTitle')}</Text>
               <Text class="text-xs text-muted-foreground text-center">{t('usageInsights.limits.emptyDescription')}</Text>
@@ -715,7 +718,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           </If>
 
           <If when={rankedCards().length > 0 && visibleQuotaCards().length === 0}>
-            <View class="rounded-2xl border border-border bg-card p-6 items-center">
+            <View class={`${emptyCardSurface()} items-center`}>
               <Text class="text-xs text-muted-foreground">{t('usageInsights.limits.filterEmpty')}</Text>
             </View>
           </If>
@@ -728,7 +731,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
             return <View
               testID={`usage-insights-limit-card-${card().result.providerId}`}
-              class="rounded-2xl border border-border bg-card p-4 gap-3"
+              class={`${cardSurface()} gap-3`}
             >
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2.5 flex-1 min-w-0">

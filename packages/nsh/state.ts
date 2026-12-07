@@ -1,4 +1,14 @@
-import { batch, cleanup, effect, host, lifecycle, signal, Storage, untracked } from 'nsh';
+import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked } from 'nsh';
+const isDesktopLifecycle = () => {
+  if (host?.params?.desktop === true) return true;
+  try {
+    const os = platform?.os;
+    return os === 'macos' || os === 'windows' || os === 'linux';
+  } catch {
+    return false;
+  }
+};
+const runtimeForeground = () => (isDesktopLifecycle() ? true : lifecycle() === 'active');
 import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, connections, native, observeRemoteEvents, query, sessionDraftHost, sessionPath, type ConnectionSnapshot, type NativeMessageStreamTransport, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
@@ -26,11 +36,20 @@ import { createGoalController, createGoalTransport, planGoalSubmission, type Goa
 import { createTasksProjection, type NativeTask } from './chat-tasks-model';
 import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { createSessionWork, emptySessionWork } from './session-work';
-import { t } from './i18n';
+import { language, t } from './i18n';
+const contactLanguage = () => {
+  const selected = language();
+  if (selected && selected !== 'system') return selected;
+  try {
+    return (typeof locale === 'function' ? locale() : '') || 'en';
+  } catch {
+    return 'en';
+  }
+};
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -67,6 +86,65 @@ function acceptsRootStream(payload: unknown, scope: RuntimeScope | null) {
   try { return sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), scope); }
   catch { return false; }
 }
+type RuntimeEventSubscriber = (event: RuntimeEvent, envelope: Row) => void;
+const runtimeEventSubscribers = new Set<RuntimeEventSubscriber>();
+let stopRuntimeEventListener: (() => void) | undefined;
+let stopRuntimeEventsListener: (() => void) | undefined;
+
+function deliverRuntimeEvents(events: readonly RuntimeEvent[], envelope: Row) {
+  if (!events.length || !runtimeEventSubscribers.size) return;
+  batch(() => {
+    const snapshot = [...runtimeEventSubscribers];
+    for (let i = 0; i < events.length; i++) {
+      const event = events[i]!;
+      for (let j = 0; j < snapshot.length; j++) {
+        const subscriber = snapshot[j]!;
+        if (runtimeEventSubscribers.has(subscriber)) subscriber(event, envelope);
+      }
+    }
+  });
+}
+
+/** Single-parse runtime event dispatcher shared across root observer, lifecycle, and active chats. */
+export function subscribeRuntimeEvents(handler: RuntimeEventSubscriber): () => void {
+  runtimeEventSubscribers.add(handler);
+  if (runtimeEventSubscribers.size === 1) {
+    stopRuntimeEventListener = host.on('runtime.event', payload => {
+      const event = runtimeEventFrom(payload);
+      if (!event) return;
+      const envelope = record(payload);
+      batch(() => {
+        const snapshot = [...runtimeEventSubscribers];
+        for (let i = 0; i < snapshot.length; i++) {
+          const subscriber = snapshot[i]!;
+          if (runtimeEventSubscribers.has(subscriber)) subscriber(event, envelope);
+        }
+      });
+    });
+    stopRuntimeEventsListener = host.on('runtime.events', payload => {
+      const envelope = record(payload);
+      const key = envelope.key;
+      if ((key !== 'global' && key !== 'chat') || !Array.isArray(envelope.items) || !envelope.items.length) return;
+      const parsed: RuntimeEvent[] = [];
+      for (let i = 0; i < envelope.items.length; i++) {
+        const item = envelope.items[i];
+        if (typeof item !== 'string') continue;
+        const event = runtimeEventDataFrom(key, item);
+        if (event) parsed.push(event);
+      }
+      deliverRuntimeEvents(parsed, envelope);
+    });
+  }
+  return () => {
+    runtimeEventSubscribers.delete(handler);
+    if (runtimeEventSubscribers.size === 0) {
+      stopRuntimeEventListener?.();
+      stopRuntimeEventsListener?.();
+      stopRuntimeEventListener = undefined;
+      stopRuntimeEventsListener = undefined;
+    }
+  };
+}
 let refreshFlight: Promise<void> | undefined;
 type Domain = 'projects' | 'sessions' | 'bots' | 'tasks';
 export type NotificationCatalogScope = Readonly<{ hostID: string; generation: number }>;
@@ -87,8 +165,8 @@ export const captureHostRequest = () => bindRequest(app.runtimeScope());
 export function captureHostOperation(remote?: RemoteRuntimeTarget) {
   const scope = runtimeScopeFrom(app.runtimeScope()), captured = generation, connection = app.connection();
   const hostID = connection?.id, origin = connection?.url, authorizationID = connection?.authorizationID;
-  const admitted = runtimeReady() && !switching && lifecycle() === 'active' && !!connection;
-  const current = () => admitted && runtimeReady() && !switching && lifecycle() === 'active' && captured === generation
+  const admitted = runtimeReady() && !switching && runtimeForeground() && !!connection;
+  const current = () => admitted && runtimeReady() && !switching && runtimeForeground() && captured === generation
     && hostID === app.connection()?.id && origin === app.connection()?.url && authorizationID === app.connection()?.authorizationID && sameRuntimeScope(scope, app.runtimeScope());
   const send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
   return Object.freeze({ scope, generation: captured, current,
@@ -122,7 +200,7 @@ function invalidateCatalog(changed: readonly Domain[]) {
 export async function awaitNotificationCatalogReady(scope: NotificationCatalogScope | null, current: () => boolean): Promise<void> {
   const expected = scope && { ...scope };
   const captured = currentCatalogScope();
-  const valid = () => !!expected && !!captured && current() && runtimeReady() && !switching && lifecycle() === 'active'
+  const valid = () => !!expected && !!captured && current() && runtimeReady() && !switching && runtimeForeground()
     && expected.hostID === captured.hostID && expected.generation === captured.generation && sameCatalogScope(captured, currentCatalogScope());
   if (!valid()) throw new Error('notification_catalog_stale');
   if (!captured!.runtimeScope || !captured!.authorizationID || !/^[a-zA-Z0-9_-]{1,128}$/.test(captured!.authorizationID) || captured!.authorizationID === 'legacy') throw new Error('notification_catalog_unsupported');
@@ -145,13 +223,13 @@ export function registerFeedbackPageOwner(capture: () => () => boolean) {
 }
 function feedbackOwner() {
   const captured = generation, scope = app.runtimeScope(), connection = app.connection();
-  return () => captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && connection === app.connection() && lifecycle() === 'active';
+  return () => captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && connection === app.connection() && runtimeForeground();
 }
 export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => rootErrorActions.publish(t(feedbackErrorKey(error)), options.current ?? feedbackOwner(), options.retry);
 /** Cleanup survives its page; admission still belongs to the original native lease and exact retirement owner. */
 export function reportOwnedError(error: unknown, owner: Readonly<{ scope: RuntimeScope | null; current: () => boolean; retry?: () => Promise<unknown> }>, messageKey?: I18nKey) {
   const scope = runtimeScopeFrom(owner.scope);
-  const current = () => !!scope && sameRuntimeScope(scope, app.runtimeScope()) && lifecycle() === 'active' && owner.current();
+  const current = () => !!scope && sameRuntimeScope(scope, app.runtimeScope()) && runtimeForeground() && owner.current();
   rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), current, owner.retry);
 }
 export async function run(work: () => Promise<unknown>, options: { retry?: () => Promise<unknown>; current?: () => boolean } = {}) {
@@ -174,7 +252,7 @@ export async function loadConnections(options: { forceReconnect?: boolean } = {}
   }
   const read = ++connectionRead;
   const saved = await connections();
-  if (read !== connectionRead || lifecycle() !== 'active') return;
+  if (read !== connectionRead || !runtimeForeground()) return;
   adoptConnections(saved);
 }
 function resetHostDisplay() {
@@ -239,7 +317,7 @@ export async function switchConnection(connectionID: string) {
   try {
     // Native selection is atomic; failed selection preserves the previous view.
     const saved = connectionSnapshotFrom(await native('connection.select', { id: connectionID }));
-    if (read !== connectionRead || lifecycle() !== 'active') throw new Error('Connection changed');
+    if (read !== connectionRead || !runtimeForeground()) throw new Error('Connection changed');
     switching = false;
     adoptConnections(saved);
     await refresh();
@@ -249,7 +327,7 @@ export async function switchConnection(connectionID: string) {
     switching = false;
     // Re-read Native's actual lease; never synthesize one or clone the old
     // connection merely to make subscribers restart after a failed selection.
-    if (read === connectionRead && lifecycle() === 'active') await loadConnections().catch(() => {});
+    if (read === connectionRead && runtimeForeground()) await loadConnections().catch(() => {});
     throw failure;
   } finally { switching = false; }
 }
@@ -259,13 +337,13 @@ export async function disconnectConnection() {
   const read = ++connectionRead;
   try {
     const saved = connectionSnapshotFrom(await native('connection.disconnect'));
-    if (read !== connectionRead || lifecycle() !== 'active') return;
+    if (read !== connectionRead || !runtimeForeground()) return;
     switching = false;
     adoptConnections(saved);
   } finally { switching = false; }
 }
 export async function refresh() {
-  if (!runtimeReady() || lifecycle() !== 'active' || !app.connection()) return;
+  if (!runtimeReady() || !runtimeForeground() || !app.connection()) return;
   if (refreshFlight) return refreshFlight;
   const started = generation;
   const request = captureHostRequest();
@@ -372,7 +450,14 @@ export async function createSession(project: Project): Promise<ChatTarget> {
 }
 function catalogDomains(event: RuntimeEvent): Domain[] {
   if (event.key !== 'global') return [];
-  if (event.type === 'yuri:assistants-changed') return ['bots'];
+  if (
+    event.type === 'yuri:assistants-changed' ||
+    event.type === 'assistants-changed' ||
+    event.type === 'yuri:contact-turn-start' ||
+    event.type === 'contact-turn-start' ||
+    event.type === 'yuri:contact-turn-end' ||
+    event.type === 'contact-turn-end'
+  ) return ['bots'];
   if (event.type === 'yuri:session-index-changed') return ['sessions'];
   if (event.type === 'yuri:project-order-changed' || event.type === 'yuri:worktree-topology-changed') return ['projects'];
   return [];
@@ -384,7 +469,7 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
   const makeAttentionSource = () => createProjectsAttentionSource({ attention: projectsAttention, sessions: () => app.sessions(), request: captureHostRequest(), syncUnread: true,
     workSession: id => sessionWork().identities.get(id),
     onUnreadWriteFailure: failure => report(failure),
-    current: key => runtimeReady() && !switching && lifecycle() === 'active' && key === JSON.stringify([generation, app.connection()?.id]),
+    current: key => runtimeReady() && !switching && runtimeForeground() && key === JSON.stringify([generation, app.connection()?.id]),
   });
   let attentionSource = makeAttentionSource();
   function syncAttentionScope() {
@@ -396,10 +481,8 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
     }
     return key;
   }
-  const stop = host.on('runtime.event', payload => {
-    if (!runtimeReady() || switching || lifecycle() !== 'active' || !acceptsRootStream(payload, app.runtimeScope())) return;
-    const event = runtimeEventFrom(payload);
-    if (!event) return;
+  const stop = subscribeRuntimeEvents((event, payload) => {
+    if (!runtimeReady() || switching || !runtimeForeground() || !acceptsRootStream(payload, app.runtimeScope())) return;
     if (onEvent && !switching) {
       const hostID = app.connection()?.id;
       if (hostID) { try { onEvent(event, { hostID, generation }); } catch (error) { report(error); } }
@@ -415,14 +498,14 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
     changed.forEach(domain => dirtyDomains.add(domain));
     if (timer) return;
     const started = generation;
-    timer = setTimeout(() => { timer = undefined; if (started === generation && lifecycle() === 'active') onChange(); }, 120);
+    timer = setTimeout(() => { timer = undefined; if (started === generation && runtimeForeground()) onChange(); }, 120);
   });
-  effect(() => { app.connection(); runtimeReady(); const active = lifecycle() === 'active'; untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active && !switching); }); });
+  effect(() => { app.connection(); runtimeReady(); const active = runtimeForeground(); untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active && !switching); }); });
   cleanup(() => { stop(); if (timer) clearTimeout(timer); attentionSource.dispose(); if (attentionScope) projectsAttention.retire(attentionScope); });
 }
 export function runtimeLifecycle() {
   effect(() => {
-    const active = lifecycle() === 'active';
+    const active = runtimeForeground();
     untracked(() => {
       // Pending history disk writes commit before suspension retires their runtime currency.
       if (!active) { historyCache.flushDurable(); if (runtimeReady() || !reconnectPending) retireRuntimeAuthority('suspend'); return; }
@@ -430,7 +513,7 @@ export function runtimeLifecycle() {
         const resume = async () => {
           await loadConnections(); resumeChatOperations();
           // A superseded read returns without adopting; never leave the runtime fenced.
-          if (!runtimeReady() && lifecycle() === 'active') setTimeout(() => { if (!runtimeReady() && lifecycle() === 'active') void run(resume, { retry: resume, current: () => true }); }, 300);
+          if (!runtimeReady() && runtimeForeground()) setTimeout(() => { if (!runtimeReady() && runtimeForeground()) void run(resume, { retry: resume, current: () => true }); }, 300);
         };
         void run(resume, { retry: resume, current: () => true });
       }
@@ -439,17 +522,17 @@ export function runtimeLifecycle() {
   // Chat lanes suspended by a background retirement rebuild whenever the runtime
   // becomes ready again, regardless of which load adopted the connection.
   effect(() => {
-    const ready = runtimeReady(), active = lifecycle() === 'active';
+    const ready = runtimeReady(), active = runtimeForeground();
     if (ready && active) untracked(() => { resumeChatOperations(); });
   });
   effect(() => {
-    const active = lifecycle() === 'active';
+    const active = runtimeForeground();
     const connection = app.connection();
     const ready = runtimeReady(), scope = app.runtimeScope();
     if (!active || !ready || !connection) return;
     const captured = generation;
     let alive = true;
-    const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && !switching && lifecycle() === 'active';
+    const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && !switching && runtimeForeground();
     const work = createSessionWork({ current, request: bindRequest(scope), publish: value => sessionWork.set(value), previous: untracked(sessionWork) });
     effect(() => { const sessions = app.sessions(); untracked(() => work.setCatalog(sessions)); });
     void work.refresh();
@@ -471,10 +554,9 @@ export function runtimeLifecycle() {
         }
       });
     });
-    const reconnected = host.on('runtime.event', payload => {
+    const reconnected = subscribeRuntimeEvents((event, payload) => {
       if (!current() || !acceptsRootStream(payload, scope)) return;
-      const event = runtimeEventFrom(payload);
-      if (event?.key !== 'global') return;
+      if (event.key !== 'global') return;
       if (event.type === 'yuri:session-work') {
         work.enableLiveEvents();
         work.event(sessionWorkLifecycleEvent(event));
@@ -572,7 +654,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const historyKey = JSON.stringify([generation, scope?.lease ?? null, target.kind, target.directory, target.id, ...(remote ? [draftHost] : [])]);
     const lane: OperationLane = Object.freeze({ scope, generation, history: openNativeHistoryLane(historyKey), releaseRequest: send,
       request: remote ? async (path: string, method?: string, body?: unknown) => {
-        if (!laneCurrent(lane) || lifecycle() !== 'active') throw new Error('remote_chat_scope_stale');
+        if (!laneCurrent(lane) || !runtimeForeground()) throw new Error('remote_chat_scope_stale');
         let result: unknown;
         try { result = await send(path, method, body); }
         catch (failure) {
@@ -582,7 +664,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
           }
           throw failure;
         }
-        if (!laneCurrent(lane) || lifecycle() !== 'active') throw new Error('remote_chat_scope_stale');
+        if (!laneCurrent(lane) || !runtimeForeground()) throw new Error('remote_chat_scope_stale');
         return result;
       } : send });
     return lane;
@@ -817,7 +899,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   };
   const subagentPromptReadOnly = () => subagentPromptAdmission() !== 'allowed';
   const sendAdmission = () => {
-    if (!current() || !active() || lifecycle() !== 'active') return 'inactive';
+    if (!current() || !active() || !runtimeForeground()) return 'inactive';
     if (target.kind !== 'session') return 'allowed';
     if (!parentAuthority().fresh) return 'session-authority-unknown';
     return subagentPromptAdmission();
@@ -905,7 +987,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (expected && (!sameReferenceScope(expected.scope, durable.scope) || !durable.matchesDocument(expected.text, expected.references))) return false;
     durable.setDocument(next); return true;
   }
-  const foreground = () => current() && (active() || syncActive()) && lifecycle() === 'active' && chatOwners().at(-1) === owner;
+  const foreground = () => current() && (active() || syncActive()) && runtimeForeground() && chatOwners().at(-1) === owner;
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
   function captureOperation() {
     const lane = operationLane;
@@ -1033,7 +1115,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     }
   };
   function rebuildOperationLane() {
-    if (!alive || !suspendedOperations || !runtimeReady() || switching || lifecycle() !== 'active' || app.connection()?.id !== connectionID) return false;
+    if (!alive || !suspendedOperations || !runtimeReady() || switching || !runtimeForeground() || app.connection()?.id !== connectionID) return false;
     const next = makeOperationLane();
     if (next.scope && next.scope.hostID !== connectionID) return false;
     batch(() => {
@@ -2035,7 +2117,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         if (newInput && foreground()) {
           try { options.onContactDispatch?.(submission.id, sendText, draftAtStart, parts); } catch { /* Presentation cannot prevent a durably prepared send. */ }
         }
-        const result = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: 'zh-CN' }));
+        const result = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: contactLanguage() }));
         if (result.admitted !== true || result.messageID !== submission.id) throw new Error('Invalid assistant admission');
       } else {
         await writeAhead();
@@ -2177,11 +2259,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (envelope.key === 'global') return true;
     return !remote && envelope.key === 'chat' && target.kind === 'session' && !!streamOwnerID && envelope.ownerID === streamOwnerID;
   }
-  const unsubscribe = remote ? () => {} : host.on('runtime.event', payload => {
+  const unsubscribe = remote ? () => {} : subscribeRuntimeEvents((event, payload) => {
     if (!foreground()) return;
     if (!acceptsStream(payload)) return;
-    const event = runtimeEventFrom(payload);
-    if (!event) return;
     receiveEvent(event);
   });
   function receiveEvent(event: RuntimeEvent) {
@@ -2425,7 +2505,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   effect(() => {
     laneRevision();
     // Only the most recently mounted chat owns foreground safety polling.
-    const visible = runtimeReady() && syncDemand() && lifecycle() === 'active' && chatOwners().at(-1) === owner;
+    const visible = runtimeReady() && syncDemand() && runtimeForeground() && chatOwners().at(-1) === owner;
     const connection = app.connection();
     const mode = messageStreamMode();
     // Leaving keeps the latest displayed window, including rows that arrived over the live stream.

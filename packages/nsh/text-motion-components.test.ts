@@ -84,6 +84,47 @@ it('Android renders the live label as native text and pauses its pulse during na
   h.dispose();
 });
 
+it('macOS desktop renders always-visible base Text with paired sweeping spotlight mask animations and stops on reduced motion', () => {
+  const h = harness('macos');
+  const tree = h.exports.NativeShimmerText({ text: '运行中', active: true }) as {
+    type: string;
+    props: { onLayout?: (e: { bounds: { size: { width: number } } }) => void };
+    children: Array<{ type: string; children?: unknown[] }>;
+  };
+  expect(tree.type).toBe('View');
+  expect(tree.children[0]).toMatchObject({ type: 'Text', children: ['运行中'] });
+  // Before measurement, no sweep keyframes run yet; base Text is already visible.
+  expect(h.values[0].keyframes).not.toHaveBeenCalled();
+  expect(h.values[1].keyframes).not.toHaveBeenCalled();
+  // Once measured, paired opposite-direction linear sweeps start at SHIMMER_DURATION (1700ms).
+  tree.props.onLayout?.({ bounds: { size: { width: 100 } } });
+  expect(h.values[0].keyframes).toHaveBeenCalledWith([-56, 100], {
+    duration: model.SHIMMER_DURATION,
+    easing: 'linear',
+    iterations: 'infinite',
+  });
+  expect(h.values[1].keyframes).toHaveBeenCalledWith([56, -100], {
+    duration: model.SHIMMER_DURATION,
+    easing: 'linear',
+    iterations: 'infinite',
+  });
+  h.reduceMotion.set(true);
+  expect(h.values[0].stop).toHaveBeenCalled();
+  expect(h.values[1].stop).toHaveBeenCalled();
+  h.dispose();
+});
+
+it('Windows desktop renders live shimmer labels as native Text without ShaderEffect readback', () => {
+  const h = harness('windows');
+  const label = h.exports.NativeShimmerText({ text: '运行中', active: true });
+  expect(label).toMatchObject({ type: 'Text', children: ['运行中'] });
+  expect(h.values[0].keyframes).toHaveBeenCalledOnce();
+  h.reduceMotion.set(true);
+  expect(h.values[0].stop).toHaveBeenCalled();
+  expect(h.values[0].set).toHaveBeenLastCalledWith(1);
+  h.dispose();
+});
+
 it('moving flip layers stay stable through bursts, then play only the newest pending label', async () => {
   const h = harness(), text = h.signal('1');
   h.exports.NativeFlipUpText({ get text() { return text(); }, active: true });

@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, token, untracked, View, type ScrollRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { language, t } from './i18n';
 import { text, type Row } from './model';
@@ -542,10 +542,18 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
       if (operation.current()) props.onAppearanceChange?.(next);
     });
   }
+  const isDesktop = () => platform?.desktop === true;
   const groups: readonly PreferenceGroup[] = props.page === 'appearance' ? appearanceGroups : chatGroups;
   const visibleRows = (group: PreferenceGroup) => group.rows.map(row => `${props.page}.${row}`).filter(id => {
     if (group.searchOnly && props.target !== id) return false;
     if (id === 'chat.collapsible-thinking' && value('showReasoningTraces') !== true && props.target !== id) return false;
+    if (
+      isDesktop() &&
+      (id === 'appearance.theme-mode' ||
+        id === 'appearance.light-theme' ||
+        id === 'appearance.dark-theme' ||
+        id === 'appearance.language')
+    ) return true;
     const field = fields.find(field => field.id === id);
     return state.ready() || !!field && isIndependentDevicePreference(field.key);
   });
@@ -562,9 +570,12 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   };
   const previewVisible = signal(false);
   const previewVisibility = createPreferencePreviewVisibility(visible => previewVisible.set(visible));
+  const saveDisabled = () => preferenceSaveBusy() || codeSaveBusy() || !Object.keys(changes()).length || disabled() && (deviceDisabled() || !hasIndependentDraft());
   return <View class="flex-1"><Scroll ref={scroll} onLayout={previewVisibility.onViewportLayout} onScroll={event => { navigation.onScroll(event); previewVisibility.onScroll(event); }} class="flex-1" contentStyle={settingsPageContent()}
     onScrollDragEnd={settingsPullToRefresh(() => { if (!state.ready()) void load(); else if (props.page === 'appearance') void loadThemes(); })}>
-    <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-preferences-save" label={t('settings.plugins.page.action.save')} disabled={preferenceSaveBusy() || codeSaveBusy() || !Object.keys(changes()).length || disabled() && (deviceDisabled() || !hasIndependentDraft())} onPress={() => { void save(); }} /></SettingsPageActions>
+    <If when={!isDesktop() || !saveDisabled()}>
+      <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-preferences-save" label={t('settings.plugins.page.action.save')} disabled={saveDisabled()} onPress={() => { void save(); }} /></SettingsPageActions>
+    </If>
     <If when={!!state.error() || !!state.notice()}>
       <SettingsFeedback state={state} retry={pending() || !receiptReady() ? () => { void retryRefresh(); } : !state.ready() ? () => { void load(); } : undefined} />
     </If>
@@ -574,22 +585,54 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     {/* The preview anchor measures its position in Scroll content coordinates. */}
     <Each of={state.ready() ? fields.filter(field => field.id === 'chat.render-mode') : []}>{field =>
       <SettingsTarget id={field().id} target={props.target} onReveal={node => { void navigation.reveal(node); }} onLayout={previewVisibility.onFieldLayout}>
-        <SettingsGroup testID="settings-preferences-group-render" label={t(field().title)}>
-          <SettingsPreferenceChoiceField field={field()} value={value(field().key)} previewVisible={previewVisible()}
-            active={props.active !== false && state.current()} disabled={fieldUnavailable(field().key) || !state.current()}
-            onChange={next => { if (state.current() && !fieldUnavailable(field().key)) update(field().key, next); }} />
-        </SettingsGroup>
+        <If
+          when={isDesktop()}
+          else={
+            <SettingsGroup testID="settings-preferences-group-render" label={t(field().title)}>
+              <SettingsPreferenceChoiceField field={field()} value={value(field().key)} previewVisible={previewVisible()}
+                active={props.active !== false && state.current()} disabled={fieldUnavailable(field().key) || !state.current()}
+                onChange={next => { if (state.current() && !fieldUnavailable(field().key)) update(field().key, next); }} />
+            </SettingsGroup>
+          }
+        >
+          <View testID="settings-preferences-group-render" class="flex-col min-w-0" style={nativeDensity().settings.group}>
+            <Text class="text-xs text-muted-foreground" style={nativeDensity().settings.groupCaption}>{t(field().title)}</Text>
+            <SettingsPreferenceChoiceField field={field()} value={value(field().key)} previewVisible={previewVisible()}
+              active={props.active !== false && state.current()} disabled={fieldUnavailable(field().key) || !state.current()}
+              onChange={next => { if (state.current() && !fieldUnavailable(field().key)) update(field().key, next); }} />
+          </View>
+        </If>
       </SettingsTarget>}
     </Each>
     <Each of={groups} key={group => group.key}>{group => <If when={visibleRows(group()).length > 0}>
       <SettingsGroup testID={`settings-preferences-group-${group().key}`} label={group().label ? t(group().label!) : undefined} description={groupDescription(group())}
         actions={group().key === 'theme' ? <>
-          <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} class="size-9 items-center justify-center rounded-lg active:bg-accent"
+          <If when={isDesktop()}>
+            <Button
+              testID="settings-reload-themes"
+              disabled={themeBusy()}
+              class="h-6 px-1.5 rounded-md hover:bg-accent active:bg-accent disabled:opacity-40 flex-row items-center gap-1"
+              onPress={() => { void loadThemes(); }}
+            >
+              <Text
+                class="text-xs text-muted-foreground"
+                style={{ textDecorationLine: 'underline' }}
+              >
+                {t(themeBusy() ? 'settings.yuri.visual.actions.reloadingThemes' : 'settings.yuri.visual.actions.reloadThemes')}
+              </Text>
+            </Button>
+          </If>
+          <Button
+            accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')}
+            class={isDesktop() ? 'h-6 w-6 items-center justify-center rounded-md hover:bg-accent active:bg-accent' : 'size-9 items-center justify-center rounded-lg active:bg-accent'}
             onPress={() => { void AlertDialog.show({
               title: t('settings.yuri.visual.field.themeImportInfoAria'),
               description: t('settings.yuri.visual.field.themeImportInfoTooltip'),
               actions: [{ id: 'close', label: t('dialog.common.actions.close'), role: 'cancel' }],
-            }); }}><Icon name="information" size={14} /></Button>
+            }); }}
+          >
+            <Icon name="information" size={isDesktop() ? 13 : 14} color={isDesktop() ? token('muted-foreground') : undefined} />
+          </Button>
         </> : undefined}>
         <Each of={visibleRows(group())} key={id => id}>{(id, index) => <SettingsTarget id={id()} target={props.target} onReveal={node => { void navigation.reveal(node); }}>
           <If when={id() === 'appearance.theme-mode'}><SettingsRow label={t('settings.yuri.visual.field.themeMode')}>
@@ -625,17 +668,25 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                       disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
                   </If>
                   <If when={field().kind !== 'boolean' && !field().options && field().key !== 'monoFont' && (field().key !== 'sidebarBrandName' || !!brandPreference())}>
-                    <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={t(field().title)}
-                      accessibilityDescription={field().kind === 'number' ? `${field().min}–${field().max}` : undefined}
-                      keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined}
-                      autoCapitalize="none" autoCorrect={false} value={value(field().key) === undefined ? '' : String(value(field().key))}
-                      disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={t(field().title)}
+                        accessibilityDescription={field().kind === 'number' ? `${field().min}–${field().max}` : undefined}
+                        keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined}
+                        suffix={isDesktop() && (field().key === 'codeFontSize' || field().key === 'fontSize') ? '%' : undefined}
+                        inputStyle={isDesktop() && field().kind === 'number' ? { width: field().key === 'codeFontSize' || field().key === 'fontSize' ? 76 : 68 } : undefined}
+                        autoCapitalize="none" autoCorrect={false} value={value(field().key) === undefined ? '' : String(value(field().key))}
+                        disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
+                      <If when={!isDesktop() && (field().key === 'codeFontSize' || field().key === 'fontSize')}>
+                        <Text class="text-xs text-muted-foreground">%</Text>
+                      </If>
+                    </View>
                   </If>
                   <If when={field().kind !== 'boolean' && !!resetLabels[field().key]}>
                     <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')}
-                      class="size-9 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40" disabled={fieldUnavailable(field().key)}
+                      class={isDesktop() ? 'h-7 w-7 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-9 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40'}
+                      disabled={fieldUnavailable(field().key)}
                       onPress={() => update(field().key, field().key === 'monoFont' ? DEFAULT_MONO_FONT : field().initial)}>
-                      <Icon name="restart" size={14} />
+                      <Icon name="restart" size={isDesktop() ? 13 : 14} />
                     </Button>
                   </If>
                 </SettingsRow>

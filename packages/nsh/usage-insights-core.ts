@@ -90,17 +90,35 @@ export function formatInsightsShare(share: number): string {
 function collectProviderWindows(result: ProviderResult): NshRankedWindow[] {
   const raw = result.usage?.windows ?? {};
   const entries = Object.entries(raw);
+  const accounts = result.usage?.accounts ?? [];
   if (entries.length > 0) {
-    return entries.map(([key, win]) => ({
+    const mapped = entries.map(([key, win]) => ({
       key,
       label: win.label || key,
       window: win,
       remainingPercent: clampUsagePercent(win.remainingPercent),
       usedPercent: clampUsagePercent(win.usedPercent),
     }));
+    // For multi-account providers whose aggregated windows flatten duplicate labels across accounts,
+    // keep the tightest (lowest remaining %) window per label in the card summary; every account's
+    // full breakdown remains accessible under "Show N accounts".
+    if (accounts.length > 1) {
+      const byLabel = new Map<string, NshRankedWindow>();
+      for (const item of mapped) {
+        const prev = byLabel.get(item.label);
+        if (
+          !prev
+          || (item.remainingPercent !== null
+            && (prev.remainingPercent === null || item.remainingPercent < prev.remainingPercent))
+        ) {
+          byLabel.set(item.label, item);
+        }
+      }
+      return [...byLabel.values()];
+    }
+    return mapped;
   }
 
-  const accounts = result.usage?.accounts ?? [];
   if (accounts.length === 1) {
     return Object.entries(accounts[0].windows ?? {}).map(([key, win]) => ({
       key,
@@ -116,11 +134,12 @@ function collectProviderWindows(result: ProviderResult): NshRankedWindow[] {
     for (const acc of accounts) {
       for (const [key, win] of Object.entries(acc.windows ?? {})) {
         const rem = clampUsagePercent(win.remainingPercent);
-        const prev = tightest.get(key);
+        const label = win.label || key;
+        const prev = tightest.get(label);
         if (!prev || (rem !== null && (prev.remainingPercent === null || rem < prev.remainingPercent))) {
-          tightest.set(key, {
+          tightest.set(label, {
             key,
-            label: win.label || key,
+            label,
             window: win,
             remainingPercent: rem,
             usedPercent: clampUsagePercent(win.usedPercent),
@@ -239,6 +258,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   let disposed = false;
   let requestSeq = 0;
   let backfillTimer: ReturnType<typeof setTimeout> | undefined;
+  let limitsModeTouchedByUser = false;
 
   const usageOwner = createSettingsUsage({
     send: dependencies.send,
@@ -247,7 +267,10 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
     defaultsEnabled: false,
     displayClock: true,
     changed: (nextUsage) => {
-      const nextMode = nextUsage.settings?.usageDisplayMode === 'usage' ? 'usage' : state.limitsDisplayMode;
+      const serverMode = nextUsage.settings?.usageDisplayMode;
+      const nextMode = !limitsModeTouchedByUser && (serverMode === 'usage' || serverMode === 'remaining')
+        ? serverMode
+        : state.limitsDisplayMode;
       publish({ usage: nextUsage, limitsDisplayMode: nextMode });
     },
   });
@@ -435,6 +458,7 @@ export function createUsageInsightsController(dependencies: UsageInsightsDepende
   }
 
   function setLimitsDisplayMode(limitsDisplayMode: 'remaining' | 'usage') {
+    limitsModeTouchedByUser = true;
     if (state.limitsDisplayMode === limitsDisplayMode) return;
     publish({ limitsDisplayMode });
   }

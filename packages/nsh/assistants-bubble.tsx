@@ -8,7 +8,12 @@ import { language } from './i18n';
 
 export function assistantContactTextStyle(outgoing: boolean, seed: string) {
   const body = nativeChatTextStyle(outgoing ? 'user' : 'assistant');
-  return { ...body, lineHeight: (body.fontSize ?? 14) * 1.65, color: outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(seed).color).foreground : String(token('foreground')) };
+  const fontSize = body.fontSize ?? 14;
+  return {
+    ...body,
+    lineHeight: platform?.desktop ? Math.round(fontSize * 1.5) : fontSize * 1.65,
+    color: outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(seed).color).foreground : String(token('foreground')),
+  };
 }
 
 type AssistantBubbleShape = { outgoing?: boolean; joinedBefore?: boolean; joinedAfter?: boolean };
@@ -52,7 +57,9 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
     }).format(date);
   });
   const type = () => assistantContactTextStyle(props.outgoing, props.seed);
-  return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : 10, paddingTop: props.media ? 0 : 5, paddingBottom: props.media ? 0 : time() && props.plainText === undefined ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1, transform: props.flightTranslation }} onLayout={() => {
+  const desktop = platform?.desktop === true;
+  const inlinePlain = () => props.plainText !== undefined;
+  return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing || (desktop && inlinePlain()) ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : (desktop ? 12 : 10), paddingTop: props.media ? 0 : (desktop ? 6 : 5), paddingBottom: props.media ? 0 : time() && !inlinePlain() ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1, transform: props.flightTranslation }} onLayout={() => {
     if (view && props.hidden) props.onFlightLayout?.(view);
   }}>
     <If when={!props.media}><AssistantBubbleSurface outgoing={props.outgoing} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}
@@ -60,6 +67,6 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
     <If when={props.plainText !== undefined} else={props.children}>
       <View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}>{props.plainText}<If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View>
     </If>
-    <If when={!!time()}><Text testID="assistant-bubble-time" style={{ position: 'absolute', right: 10, bottom: props.plainText !== undefined ? 6 : 3, fontSize: 10, lineHeight: props.plainText !== undefined ? type().lineHeight : 16, opacity: .4, color: type().color }}>{time()}</Text></If>
+    <If when={!!time()}><Text testID="assistant-bubble-time" style={{ position: 'absolute', right: 10, bottom: inlinePlain() ? 6 : 3, fontSize: desktop ? 11 : 10, lineHeight: inlinePlain() ? type().lineHeight : 16, opacity: desktop ? 0.45 : 0.4, color: type().color }}>{time()}</Text></If>
   </View>;
 }

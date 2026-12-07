@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View } from 'nsh';
+import { computed, platform, Scroll, signal, Text, View } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -77,7 +77,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
         <SettingsGroup description={t('settings.yuri.archivedSessions.dialog.description')}>
           <Each of={projects()}>{(project, index) => {
             const count = () => archivedByProject().get(project())?.length ?? 0;
-            return <Button class="active:bg-accent" accessibilityLabel={projectLabel(project())} onPress={() => selectedProject.set(project())}>
+            return <Button class={platform?.desktop === true ? 'hover:bg-accent active:bg-accent' : 'active:bg-accent'} accessibilityLabel={projectLabel(project())} onPress={() => selectedProject.set(project())}>
               <SettingsRow separated={index() > 0} label={projectLabel(project())} description={project() || undefined}>
                 <If when={!cursor()}><SettingsValue numeric>{t(count() === 1 ? 'settings.yuri.archivedSessions.dialog.sessionCountSingle' : 'settings.yuri.archivedSessions.dialog.sessionCountPlural', { count: count() })}</SettingsValue></If>
                 <Icon name="arrow-right-s" size={16} />

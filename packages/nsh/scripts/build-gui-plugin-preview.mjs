@@ -41,7 +41,9 @@ body{background:var(--background);color:var(--foreground);font-family:var(--font
 .gui-toolbar{flex:none;min-height:3.5rem;box-sizing:border-box;padding:.25rem .75rem;border-bottom:1px solid var(--border);white-space:nowrap}
 .gui-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .gui-actions:empty{display:none}
-.gui-content,.gui-source{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.gui-content{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
+.gui-content>*{min-height:0}
+.gui-source{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .gui-source{margin:0;padding:.75rem;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono,monospace)}
 #gui-plugin-root>.gui-content[hidden],#gui-plugin-root>.gui-source[hidden],#gui-plugin-root>.gui-toolbar>button[hidden]{display:none!important}
 #gui-plugin-root>.gui-toolbar>button{flex:none;font:inherit;color:var(--foreground);background:var(--surface-muted);border:0;border-radius:var(--radius);padding:.5rem;min-height:36px;min-width:36px}
@@ -69,7 +71,7 @@ await writeFile(path.join(output, 'assets/fonts/OFL.txt'), license);
 await writeFile(path.join(output, 'assets/surface.css'), fontCSS + css);
 await writeFile(path.join(output, 'assets/file-types.svg'), await readFile(path.resolve(packageRoot, '../ui/src/assets/icons/file-types/sprite.svg')));
 // A real application entry invokes the actual host factory; no report/plugin data.
-const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/surface.css"></head><body><main id="gui-plugin-root"></main><script src="/assets/entry.js"></script><script>YuriGuiPluginPreview.startGuiPluginPreview({window:window,port:YuriGuiPluginPreview.nativeGuiPluginPort(window),storagePrompt:function(name,input){return window.prompt(name,input)}}).catch(function(){window.webkit.messageHandlers.guiPluginPreview.postMessage({name:'intent'}).then(function(intent){return window.webkit.messageHandlers.guiPluginPreview.postMessage({name:'state',expectedHost:intent.expectedHost,phase:'error'})}).catch(function(){})})</script></body></html>`;
+const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/surface.css"></head><body><main id="gui-plugin-root"></main><script src="/assets/entry.js"></script><script>(function(){var port=YuriGuiPluginPreview.nativeGuiPluginPort(window);var storagePrompt=YuriGuiPluginPreview.nshWebViewStoragePrompt(window);YuriGuiPluginPreview.startGuiPluginPreview({window:window,port:port,storagePrompt:storagePrompt}).catch(function(){port.postMessage({name:'intent'}).then(function(intent){return intent&&intent.expectedHost?port.postMessage({name:'state',expectedHost:intent.expectedHost,phase:'error'}):undefined}).catch(function(){})})})()</script></body></html>`;
 await writeFile(path.join(output, 'index.html'), html);
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 const assets = {};

@@ -67,6 +67,27 @@ bun run --cwd packages/nsh android:build
 `platforms/android-35` 与 build-tools；minSdk 28、targetSdk 35。宿主调用、unsupported
 清单、JVM 测试与未验证边界见 [`android/README.md`](./android/README.md)。
 
+## Desktop (macOS & Windows)
+
+桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.8.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
+
+```sh
+export NSH_BIN="/path/to/nsh/bin/nsh"
+# 如需使用本地 NSH 0.8.0 源码替代 Git 拉取，可选设置 NSH_SOURCE_DIR：
+# export NSH_SOURCE_DIR="/path/to/nsh"
+
+# 热更新开发（启动 nsh dev server 并拉起本地桌面宿主）
+bun run --cwd packages/nsh desktop:dev
+
+# 构建打包桌面产物（macOS: .nsh/out/desktop/YuriNative.app；Windows: .nsh/out/desktop/YuriNative-win/）
+bun run --cwd packages/nsh desktop:build
+
+# 桌面端 headless 引擎集成测试
+bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts packages/nsh/desktop-app.test.ts
+```
+
+验证边界：macOS ARM64 Rust 宿主构建、`YuriNative.app` 打包（含 `validateNativeApplicationBundle` 资源与路径中立性校验）及 headless NSH 引擎集成测试已在本地通过；Windows Win32 原生编译/开窗、真机多显示器/IME/实窗视觉像素对比需在对应目标平台完成。
+
 ## 生产 OTA
 
 「设置 → 关于」将客户端检查与 Feedback 放在同一行，Host 的检查入口位于 Yuri Service 版本旁。Beta 偏好保存在设备上，同时选择客户端与当前 Host 的检查渠道。客户端下载签名包后，退出并重新打开 App 即可应用。启动失败时，NSH 从最近健康包或内置包继续启动。没有配置更新源的开发构建在点按客户端检查时显示原因，仍可切换 Host 的检查渠道。

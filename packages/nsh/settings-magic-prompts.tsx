@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, token, View, type ScrollRef } from 'nsh';
+import { platform, Scroll, signal, Text, token, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { Icon } from './Icon';
@@ -15,7 +15,8 @@ import { SettingsTarget } from './settings-target';
 const blockTargets = { visible: 'magic-prompts.visible-prompt', instructions: 'magic-prompts.instructions' } as const;
 const resetTarget = 'magic-prompts.reset-overrides';
 
-export function SettingsMagicPrompts(props: SettingsCallbacks & SettingsRoute) {
+export function SettingsMagicPrompts(props: SettingsCallbacks & SettingsRoute & { selectedEntity?: string }) {
+  const isDesktop = () => platform?.desktop === true;
   const fromSearch = props.target === resetTarget || props.target === blockTargets.visible || props.target === blockTargets.instructions;
   const entity = props.entity ?? (fromSearch ? magicPromptGroups[0].entries[0].id : undefined);
   const entry = magicPromptGroups.flatMap(group => [...group.entries]).find(item => item.id === entity);
@@ -25,8 +26,8 @@ export function SettingsMagicPrompts(props: SettingsCallbacks & SettingsRoute) {
       <SettingsGroup label={t(`settings.magicPrompts.sidebar.group.${group().group}`)} testID={`magic-catalog-${group().group}`}>
         <Each of={group().entries as readonly MagicPromptEntry[]} key={item => item.id}>{(item, index) =>
           <SettingsRow layout="flush" separated={index() > 0}>
-            <Button testID={`magic-group-${item().id}`} class="flex-row items-center active:bg-accent"
-              style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}
+            <Button testID={`magic-group-${item().id}`} class={isDesktop() ? `h-8 px-2.5 flex-row items-center hover:bg-accent active:bg-accent ${props.selectedEntity === item().id ? 'bg-accent' : ''}` : 'flex-row items-center active:bg-accent'}
+              style={isDesktop() ? { gap: 8 } : { ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}
               accessibilityLabel={t(`settings.magicPrompts.sidebar.item.${item().label}`)}
               onPress={() => props.onOpen({ page: 'magic-prompts', entity: item().id })}>
               <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22, numberOfLines: 1 }}>{t(`settings.magicPrompts.sidebar.item.${item().label}`)}</Text>

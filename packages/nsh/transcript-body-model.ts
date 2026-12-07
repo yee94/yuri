@@ -53,6 +53,109 @@ export function nativeRowTurns(rows: readonly NativeBodyRow[]): TurnRecord[] {
   for (const row of rows) if (row.turn) turns.add(row.turn);
   return [...turns];
 }
+type TailProjectionState = {
+  messages: readonly Message[];
+  changesKey: string;
+  prefixMessageCount: number;
+  prefixRowCount: number;
+  lastTurn: TurnRecord;
+  previousTurnSettled: boolean;
+};
+
+const tailProjectionCache = new WeakMap<readonly NativeBodyRow[], TailProjectionState>();
+
+function changesSignature(changes?: { sessionDirectory: string; workspaceDirectories: readonly string[]; retainSettledChanges?: boolean }): string {
+  return changes ? `${changes.sessionDirectory}\0${changes.workspaceDirectories.join('\0')}` : '';
+}
+
+function appendTurnRows(rows: NativeBodyRow[], turn: TurnRecord, isLastTurn: boolean, sourceByID: ReadonlyMap<string, Message>) {
+  for (const entry of turn.messages) {
+    const message = sourceByID.get(entry.messageId)!;
+    if (entry.message.info.nativeType === 'synthetic' && !isRestartNotice(entry.message.info) && normalizeUserDisplayParts(entry.message.parts).length === 0) continue;
+    const previous = rows.at(-1);
+    if (entry.role === 'assistant' && previous && nativeMessageRole(previous.head) === 'assistant' && previous.turn === turn) {
+      previous.messages.push(message); previous.tail = message;
+    } else rows.push({ key: message.id, head: message, tail: message, messages: [message], startedAt: turn.startedAt, isLastTurn, turn });
+  }
+}
+
+function tryTailOnlyBodyRows(
+  messages: readonly Message[],
+  previousRows: NativeBodyRow[],
+  changes: { sessionDirectory: string; workspaceDirectories: readonly string[]; retainSettledChanges?: boolean } | undefined,
+  sig: string,
+): NativeBodyRow[] | null {
+  const prev = tailProjectionCache.get(previousRows);
+  if (!prev || prev.changesKey !== sig || !prev.previousTurnSettled) return null;
+  const count = messages.length;
+  if (count === 0 || count !== prev.messages.length) return null;
+  if (prev.prefixMessageCount < 0 || prev.prefixMessageCount >= count) return null;
+  const lastIdx = count - 1;
+  const prevTail = prev.messages[lastIdx]!, nextTail = messages[lastIdx]!;
+  if (nextTail === prevTail) {
+    // Check if the whole array is element-wise identical.
+    for (let i = 0; i < lastIdx; i++) if (messages[i] !== prev.messages[i]) return null;
+    return previousRows;
+  }
+  if (nextTail.id !== prevTail.id || nextTail.role !== 'assistant' || prevTail.role !== 'assistant') return null;
+  if (nextTail.projectionInfo !== prevTail.projectionInfo || nextTail.finish !== prevTail.finish) return null;
+  for (let i = 0; i < lastIdx; i++) if (messages[i] !== prev.messages[i]) return null;
+
+  const tailMessages = messages.slice(prev.prefixMessageCount);
+  const tailEntries = tailMessages.map(nativeMessageEntry);
+  const prevTailProjection = projectTurnIndexes([prev.lastTurn]);
+  const tailProjection = projectTurnRecords(tailEntries, {
+    showTextJustificationActivity: true,
+    showTurnChangedFiles: !!changes,
+    sessionDirectory: changes?.sessionDirectory,
+    workspaceDirectories: changes?.workspaceDirectories,
+    previousProjection: prevTailProjection,
+  });
+  if (tailProjection.turns.length !== 1 || (tailProjection.ungroupedMessageIds?.size ?? 0) > 0) return null;
+  const nextTurn = tailProjection.turns[0]!;
+  if (nextTurn.turnId !== prev.lastTurn.turnId) return null;
+  if (nextTurn.completionDisposition !== prev.lastTurn.completionDisposition) return null;
+  if (changes && (nextTurn.completionDisposition !== 'active' || !!nextTurn.turnIdleOutcome || !!nextTurn.diffStats?.hasDiffs)) return null;
+
+  const tailSourceByID = new Map<string, Message>();
+  for (let i = 0; i < tailMessages.length; i++) {
+    const m = tailMessages[i]!;
+    tailSourceByID.set(m.id, m);
+  }
+  const tailRows: NativeBodyRow[] = [];
+  appendTurnRows(tailRows, nextTurn, true, tailSourceByID);
+
+  const prevTailByMessage = new Map<string, NativeBodyRow>();
+  for (let i = prev.prefixRowCount; i < previousRows.length; i++) {
+    const row = previousRows[i]!;
+    for (const message of row.messages) prevTailByMessage.set(message.id, row);
+  }
+  const usedKeys = new Set<string>();
+  const stableTail = tailRows.map(row => {
+    const previous = prevTailByMessage.get(row.head.id) ?? row.messages.map(message => prevTailByMessage.get(message.id)).find(Boolean);
+    if (!previous || usedKeys.has(previous.key)) return row;
+    if (row.head.id !== previous.key && tailSourceByID.has(previous.key) && !row.messages.some(message => message.id === previous.key)) return row;
+    usedKeys.add(previous.key);
+    row.key = previous.key;
+    return row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
+  });
+
+  if (prev.prefixRowCount + stableTail.length === previousRows.length
+    && stableTail.every((row, index) => row === previousRows[prev.prefixRowCount + index])) {
+    return previousRows;
+  }
+  const result = prev.prefixRowCount > 0 ? previousRows.slice(0, prev.prefixRowCount).concat(stableTail) : stableTail;
+  tailProjectionCache.set(result, {
+    messages,
+    changesKey: sig,
+    prefixMessageCount: prev.prefixMessageCount,
+    prefixRowCount: prev.prefixRowCount,
+    lastTurn: nextTurn,
+    previousTurnSettled: prev.previousTurnSettled,
+  });
+  return result;
+}
+
 /** Never fabricate a merged Message id. Header and actions retain real source records. */
 export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string, changes?: { sessionDirectory: string; workspaceDirectories: readonly string[]; retainSettledChanges?: boolean }): NativeBodyRow[] {
   const rows: NativeBodyRow[] = [];
@@ -74,6 +177,11 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
         ...(excerpt === undefined ? {} : { contactReplies: new Map([[message.id, excerpt]]) }) };
     });
     return result.length === previousRows.length && result.every((row, index) => row === previousRows[index]) ? previousRows : result;
+  }
+  const sig = changesSignature(changes);
+  if (previousRows.length > 0) {
+    const fast = tryTailOnlyBodyRows(messages, previousRows, changes, sig);
+    if (fast) return fast;
   }
   const entries = messages.map(nativeMessageEntry);
   const previousProjection = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
@@ -97,14 +205,7 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
     const turn = prior?.turnDiffFromMessageId && !prior.turnIdleOutcome && prior.messages === projected.messages
       && prior.completionDisposition === projected.completionDisposition && projected.completionDisposition === 'normal'
       ? prior : projected;
-    for (const entry of turn.messages) {
-      const message = sourceByID.get(entry.messageId)!;
-      if (entry.message.info.nativeType === 'synthetic' && !isRestartNotice(entry.message.info) && normalizeUserDisplayParts(entry.message.parts).length === 0) continue;
-      const previous = rows.at(-1);
-      if (entry.role === 'assistant' && previous && nativeMessageRole(previous.head) === 'assistant' && previous.turn === turn) {
-        previous.messages.push(message); previous.tail = message;
-      } else rows.push({ key: message.id, head: message, tail: message, messages: [message], startedAt: turn.startedAt, isLastTurn: item.isLastTurn, turn });
-    }
+    appendTurnRows(rows, turn, item.isLastTurn, sourceByID);
   }
   const previousByMessage = new Map<string, NativeBodyRow>();
   for (const row of previousRows) {
@@ -120,7 +221,31 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
     row.key = previous.key;
     return row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
   });
-  return stable.length === previousRows.length && stable.every((row, index) => row === previousRows[index]) ? previousRows : stable;
+  const result = stable.length === previousRows.length && stable.every((row, index) => row === previousRows[index]) ? previousRows : stable;
+  const lastTurn = projection.turns.at(-1);
+  if (lastTurn && lastTurn.messages.length > 0 && result.length > 0) {
+    const prefixMessageCount = messages.length - lastTurn.messages.length;
+    if (prefixMessageCount >= 0 && lastTurn.messages.every((entry, idx) => entry.order === prefixMessageCount + idx)) {
+      let prefixRowCount = result.length;
+      while (prefixRowCount > 0 && result[prefixRowCount - 1]!.turn === lastTurn) prefixRowCount--;
+      const tailClean = prefixRowCount < result.length
+        && result.slice(0, prefixRowCount).every(row => row.turn !== lastTurn && !row.isLastTurn)
+        && result.slice(prefixRowCount).every(row => row.messages.some(m => m.id === row.key));
+      if (tailClean) {
+        const prevTurn = projection.turns.length >= 2 ? projection.turns[projection.turns.length - 2] : undefined;
+        const previousTurnSettled = !prevTurn || prevTurn.completionDisposition !== 'active' || lastTurn.assistantMessages.length > 0;
+        tailProjectionCache.set(result, {
+          messages,
+          changesKey: sig,
+          prefixMessageCount,
+          prefixRowCount,
+          lastTurn,
+          previousTurnSettled,
+        });
+      }
+    }
+  }
+  return result;
 }
 function sourceParts(message: Message): Row[] {
   if (message.role === 'compaction') {
@@ -196,18 +321,26 @@ function nodes(parts: NativeBodyPart[], live: boolean): NativeBodyNode[] {
   }
   return result;
 }
-export function nativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; showReasoning?: boolean; mode?: 'sorted' | 'live'; activityMode?: 'collapsed' | 'summary' } = {}) {
-  const all = row.messages.flatMap(message => {
-    const source = new Map(sourceParts(message).map((part, index) => { const projected = projectPart(message, part, index); return [projected.key, projected] as const; }));
-    const entry = nativeMessageEntry(message);
-    const parts = nativeMessageRole(message) === 'user' ? normalizeUserDisplayParts(entry.parts) : entry.parts;
-    return parts.map(projection => {
-      const original = source.get(projection.id);
-      const originalSource = original?.source ?? projection as unknown as Row;
-      return { key: projection.id, messageID: message.id, projection,
-        source: projection.type === 'text' && projection.text !== originalSource.text ? { ...originalSource, text: projection.text } : originalSource };
-    });
+const messagePartsCache = new WeakMap<Message, NativeBodyPart[]>();
+function messageBodyParts(message: Message): NativeBodyPart[] {
+  const cached = messagePartsCache.get(message);
+  if (cached) return cached;
+  const source = new Map(sourceParts(message).map((part, index) => { const projected = projectPart(message, part, index); return [projected.key, projected] as const; }));
+  const entry = nativeMessageEntry(message);
+  const parts = nativeMessageRole(message) === 'user' ? normalizeUserDisplayParts(entry.parts) : entry.parts;
+  const result = parts.map(projection => {
+    const original = source.get(projection.id);
+    const originalSource = original?.source ?? projection as unknown as Row;
+    return { key: projection.id, messageID: message.id, projection,
+      source: projection.type === 'text' && projection.text !== originalSource.text ? { ...originalSource, text: projection.text } : originalSource };
   });
+  messagePartsCache.set(message, result);
+  return result;
+}
+type NativeBodyPlanResult = ReturnType<typeof computeNativeBodyPlan>;
+const bodyPlanCache = new WeakMap<NativeBodyRow, Map<string, NativeBodyPlanResult>>();
+function computeNativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; showReasoning?: boolean; mode?: 'sorted' | 'live'; activityMode?: 'collapsed' | 'summary' }) {
+  const all = row.messages.length === 1 ? messageBodyParts(row.messages[0]!) : row.messages.flatMap(messageBodyParts);
   const visible = all.filter(part => {
     if (part.source.type === 'text') return hasVisibleText(text(part.source.text));
     if (part.source.type === 'reasoning') return options.showReasoning !== false && hasVisibleText(text(part.source.text));
@@ -241,4 +374,18 @@ export function nativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; sh
     materializationMessageIDs: slimActivityMessageIds(rowActivity),
     locked: live, defaultExpanded: (row.isLastTurn && options.live === true) || resolveDefaultActivityExpanded(expansion, options.activityMode ?? 'collapsed', { isLastTurn: row.isLastTurn, hasConfirmedFinalBody: confirmed }),
     durationMs: turn?.durationMs };
+}
+export function nativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; showReasoning?: boolean; mode?: 'sorted' | 'live'; activityMode?: 'collapsed' | 'summary' } = {}): NativeBodyPlanResult {
+  const key = `${options.live === true ? 1 : 0}:${options.showReasoning === false ? 0 : 1}:${options.mode ?? ''}:${options.activityMode ?? 'collapsed'}`;
+  let byKey = bodyPlanCache.get(row);
+  if (byKey) {
+    const cached = byKey.get(key);
+    if (cached) return cached;
+  } else {
+    byKey = new Map();
+    bodyPlanCache.set(row, byKey);
+  }
+  const result = computeNativeBodyPlan(row, options);
+  byKey.set(key, result);
+  return result;
 }

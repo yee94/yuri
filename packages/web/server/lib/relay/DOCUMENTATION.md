@@ -25,6 +25,8 @@ Traffic is modeled as three stacked layers. The relay understands only Layer 1; 
 
 ## Entrypoints and structure
 
+Desktop Relay hosting requires `YURI_RUNTIME=desktop` in the Electron main process (`process.type === 'browser'` with `process.versions.electron`). A Node launcher with the same environment and data directory — including the NSH desktop `packages/nsh/desktop/local-server.mjs` — has no Relay hosting authority and never claims `relay-host.lock`.
+
 The Host and pairing UI default to `wss://relay.useyuri.top/ws`. Host endpoint precedence is saved `privateRelay.relayUrl`, then `YURI_RELAY_URL` for an unconfigured Host, then the product default. Neither a changed environment nor a restart rewrites saved Host endpoints or client preferences. The default Workers Relay has no APNs Push service: set `YURI_PUSH_RELAY_URL` independently. Custom Relay endpoints retain same-origin Push derivation when that override is absent.
 
 Host side (`packages/web/server/lib/relay/`):

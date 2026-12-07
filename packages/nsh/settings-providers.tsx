@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, effect, platform, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
@@ -18,7 +18,8 @@ type ModelDraft = { id: string; name: string; context: string; output: string; t
 const newModel = (): ModelDraft => ({ id: '', name: '', context: '', output: '', tools: true, vision: false });
 const providerCatalogRevision = signal({ key: '', serial: 0 });
 const providerTokenFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
-export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean }) {
+export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; selectedEntity?: string }) {
+  const isDesktop = () => platform?.desktop === true;
   const state = settingsPageLifetime(), providers = signal<Row[]>([]);
 
   const providerName = signal(''), baseURL = signal(''), apiKey = signal('');
@@ -255,9 +256,9 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-provider-save" label={t(savedProvider() ? 'gitView.common.done' : 'settings.plugins.page.action.save')} disabled={state.busy()} onPress={() => { void saveProvider(); }} /></SettingsPageActions>
     </If>
     <If when={!!props.entity && !!currentProvider() && !edit()}>
-      <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
+      <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
         accessibilityLabel={t(removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')}
-        disabled={state.busy() || !removalSnapshot() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
+        disabled={state.busy() || !removalSnapshot() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} size={isDesktop() ? 15 : 20} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
     </If>
     <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
     <If when={!props.entity && !props.create}>
@@ -268,6 +269,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       <If when={state.ready()}><SettingsGroup label={t('settings.page.providers.title')}>
         <Each of={visibleProviders()} key={provider => text(provider.id)}>{(provider, index) => <SettingsRow separated={index() > 0}
           label={text(provider().name) || text(provider().id)} description={text(provider().id)}
+          labelPressed={isDesktop() && props.selectedEntity === text(provider().id)}
           onLabelPress={() => props.onOpen({ page: 'providers', entity: text(provider().id) })} />}</Each>
         <If when={!visibleProviders().length}>
           <SettingsRow description={t(providers().length ? 'settings.providers.page.connect.noProvidersFound' : 'settings.providers.sidebar.empty.description')} />
@@ -318,7 +320,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
         </View></SettingsRow>
         <Each of={visibleModels()} key={pair => pair[0]}>{pair => <SettingsRow separated layout="stacked">
           <View class="flex-row items-center gap-2">
-            <Button testID={`settings-provider-edit-${pair()[0]}`} class="flex-1 min-w-0 gap-1" disabled={modelLocked() || removalStarted()} onPress={() => openModel(pair())}>
+            <Button testID={`settings-provider-edit-${pair()[0]}`} class={isDesktop() ? 'flex-1 min-w-0 gap-1 rounded-md px-1.5 py-1 hover:bg-accent' : 'flex-1 min-w-0 gap-1'} disabled={modelLocked() || removalStarted()} onPress={() => openModel(pair())}>
               <Text class="text-foreground">{text(record(pair()[1]).name) || pair()[0]}</Text>
               <Text class="text-xs text-muted-foreground">{pair()[0]}</Text>
               <Text class="text-xs text-muted-foreground">{modelDetails(pair()[1])}</Text>

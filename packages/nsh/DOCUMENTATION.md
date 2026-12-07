@@ -10,7 +10,12 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | --- | --- |
 | `App.tsx` | 挂载原生应用 |
 | `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。会话目标与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局 |
-| `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；后续失败保持页面并提供显式重试 |
+| `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；桌面宿主（`host.params.desktop === true` 或 `nsh/desktop` 可用的 macOS/Windows/Linux）挂载 `YuriDesktopApp`，移动端继续挂载 `YuriNativeApp`；后续失败保持页面并提供显式重试 |
+| `desktop-application.tsx` / `desktop-state.ts` / `desktop-theme.ts` | PC 桌面端 Composition Root、Electron 主题/几何常量（`carbonfox-light` / `cursor-dark`）与持久化三栏+底栏布局状态；使用 NSH `ResizablePanelGroup`、原生应用菜单（`Menu.setApplicationMenu`）、隐藏式 48px 标题栏与 Electron 快捷键映射（`keymap.bind`） |
+| `desktop-titlebar.tsx` / `desktop-sidebar.tsx` / `desktop-new-session.tsx` | 对齐 Electron 的顶栏左控、Windows 窗口控制、48px 会话顶栏（Session Switcher / Context Ring / Open-in-App / Host 切换 / Terminal & Right Workbench 开关）、左侧项目与任务树（Tasks/Projects 分段、原生右键菜单、行内重命名、Settled 抽屉、`SidebarFooter`）与居中 New Session 欢迎页 |
+| `desktop-chat.tsx` / `desktop-workbench.tsx` / `desktop-terminal-dock.tsx` | 居中 800px 对话流（右对齐用户气泡 + 悬浮 Copy/Fork、齐左助理回复、折叠推理/工具行、24px 圆角桌面 Composer 含斜杠命令与 Agent/Model 弹窗）、右侧圆角内嵌工作台（多标签文档栏 + 原生 `<Editor />` 保存与 Markdown 预览 + 原生 `<DiffView />` + Files 树 + Git/Changes）以及底部 PTY 终端 Dock（原生 `<Terminal />` + 多标签） |
+| `desktop-views.tsx` / `desktop-usage.tsx` / `desktop-settings-window.tsx` / `desktop-command-palette.tsx` | 独占主视图（Assistants 悬浮双栏 + `AssistantWallpaper`、Schedules 任务/历史 + 右抽屉、液态玻璃双栏 Usage & Limits 含堆叠柱图/筛选弹层/排行榜/53 周热力图与分段刻度套餐额度卡片）、居中分组可搜索设置弹窗（复用 `SettingsPage`）、命令面板（`Mod+P`）、快捷键弹窗（`Mod+.`）、新增项目弹窗与本地 Host 发现 / 直连 / E2EE Relay 配对连接页 |
+| `desktop/`（`Cargo.toml`、`src/{main,bridge,store,relay,stream,os}.rs`） | 跨平台 NSH 0.8.0 Rust 桌面宿主（macOS `nsh-platform-macos` AppKit / Windows `nsh-platform-windows` Win32）；实现连接原子持久化、P-256/HKDF/AES-GCM E2EE Relay v1、SSE 事件流、认证 PTY WebSocket、草稿存储、外观字体投影、本地 Host 发现及系统文件/外链打开能力 |
 | `application.tsx` | Composition Root：四 Tab 根布局（`Home`/`ConnectedHomeTabs`/`ProjectsHomeSurface`）、全局生命周期、路由注册表与 `NativeRetentionRoot` |
 | `app-navigation.ts` | Layer 0 导航与跨页桥接：`Route`/`TourOwner` 类型、`nav` 栈、语义导航命令（`openChat`/`openResourceFile`/`openBotEditor`/`openTaskEditor`）及共享单例（`mountedChats`/`resourceConnectionClear`/`voiceSettingsBridge`/`projectChangesSource`） |
 | `workspace-surfaces.tsx` / `setup-tour-surface.tsx` / `connection-surface.tsx` | 独立业务路由页与状态机：文件/BTW/连接编辑器/设置操作壳、Setup Tour 单例与路由壳、Welcome/QR/Direct 连接状态机与 `ReauthorizeConnection`/`AddConnectionPage` |

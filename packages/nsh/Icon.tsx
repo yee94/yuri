@@ -1,4 +1,4 @@
-import { Image, token } from 'nsh';
+import { Image, platform, token } from 'nsh';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { nativeControlScale } from './native-density';
 
@@ -23,7 +23,7 @@ function cachedIconSource(key: string, build: () => string) {
 
 /** Native SVG image, using the same source paths and foreground token as Yuri UI. */
 export function Icon(props: { name: keyof typeof iconSpriteData | 'mcp'; size?: number; tone?: 'foreground' | 'background'; color?: string; opacity?: number; strokeWidth?: number; tintColor?: string }) {
-  const size = () => (props.size ?? 20) * nativeControlScale;
+  const size = () => (props.size ?? 20) * (platform.desktop ? 1 : nativeControlScale);
   const source = () => {
     const color = String(props.color ?? token(props.tone ?? 'foreground'));
     const name = props.name;

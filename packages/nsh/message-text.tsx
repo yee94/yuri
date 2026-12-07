@@ -17,6 +17,22 @@ import type { createNativeSpeechFollow, NativeSpeech } from './speech';
 
 const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'mermaid' };
 const mermaidExtensions = [mermaidExtension];
+const defaultMarkdownOptions: NonNullable<TextViewProps['options']> = { math: true };
+const mergedOptionsCache = new WeakMap<object, NonNullable<TextViewProps['options']>>();
+
+function sameMergedOptions(previous: Record<string, unknown>, incoming: Record<string, unknown>): boolean {
+  const prevKeys = Object.keys(previous);
+  const incomingKeys = Object.keys(incoming);
+  const hasMath = Object.prototype.hasOwnProperty.call(incoming, 'math');
+  const expectedCount = incomingKeys.length + (hasMath ? 0 : 1);
+  if (prevKeys.length !== expectedCount) return false;
+  if (previous.math !== (hasMath ? incoming.math : true)) return false;
+  for (let i = 0; i < incomingKeys.length; i++) {
+    const key = incomingKeys[i]!;
+    if (previous[key] !== incoming[key]) return false;
+  }
+  return true;
+}
 
 export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
   const imageReference = () => props.decoration.kind === 'image';
@@ -42,14 +58,42 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
 }) {
   let selectionView: TextViewRef | undefined;
   cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
-  const options = () => ({ math: true, ...props.options });
+  const options = computed<NonNullable<TextViewProps['options']>>(previous => {
+    const incoming = props.options;
+    if (!incoming) return defaultMarkdownOptions;
+    const cached = mergedOptionsCache.get(incoming);
+    if (cached) return cached;
+    if (previous && sameMergedOptions(previous as Record<string, unknown>, incoming as Record<string, unknown>)) return previous;
+    const next = { math: true, ...incoming };
+    mergedOptionsCache.set(incoming, next);
+    return next;
+  });
+  let prevStyles: { linkColor: string; primaryColor: string; incoming: TextViewProps['styles']; result: TextViewProps['styles'] } | undefined;
   const styles = computed(() => {
     const scheme = colorScheme();
     const { markdown, primary } = (nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')).colors;
+    const linkColor = markdown?.link || primary.base;
+    const primaryColor = primary.base;
+    const incoming = props.styles;
+    if (prevStyles && prevStyles.linkColor === linkColor && prevStyles.primaryColor === primaryColor && prevStyles.incoming === incoming) {
+      return prevStyles.result;
+    }
     // WebView paints `li::marker` in solid `primary.base`, ignoring the theme's translucent `listMarker`.
-    return { link: { color: markdown?.link || primary.base }, ...props.styles, listMarker: [{ color: primary.base }, props.styles?.listMarker] };
+    const result = { link: { color: linkColor }, ...incoming, listMarker: [{ color: primaryColor }, incoming?.listMarker] };
+    prevStyles = { linkColor, primaryColor, incoming, result };
+    return result;
   });
-  const extensions = computed(() => props.extensions ? [...props.extensions, mermaidExtension] : mermaidExtensions);
+  let prevExtensions: { incoming: TextViewProps['extensions']; result: MarkdownExtension[] } | undefined;
+  const extensions = computed(() => {
+    const incoming = props.extensions;
+    if (!incoming) return mermaidExtensions;
+    if (prevExtensions && (prevExtensions.incoming === incoming || (prevExtensions.incoming && prevExtensions.incoming.length === incoming.length && prevExtensions.incoming.every((ext, i) => ext === incoming[i])))) {
+      return prevExtensions.result;
+    }
+    const result = [...incoming, mermaidExtension];
+    prevExtensions = { incoming, result };
+    return result;
+  });
   const document = computed(() => {
     const source = props.markdown ?? '';
     if (!props.referenceContext || !buildMessageReferenceParts(source, props.referenceContext)) return undefined;

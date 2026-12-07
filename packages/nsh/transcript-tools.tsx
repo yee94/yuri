@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type Signal } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type Signal } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
@@ -72,6 +72,8 @@ export function nativeToolLabelStyle() {
 }
 
 export function NativeToolRow(props: NativeToolRowProps) {
+  const desktop = platform.desktop;
+  const fileActionClass = desktop ? 'h-7 px-2.5 rounded-md hover:bg-accent active:bg-accent disabled:opacity-40 items-center justify-center' : action;
   const request = props.target.remote ? undefined : captureHostRequest();
   const localExpanded = signal(false);
   const disclosure = computed(() => props.disclosure ?? localExpanded);
@@ -258,8 +260,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
     <View class="flex-row items-center gap-1">
       <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${String(props.tool.id || details().name)}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
         <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
-        <If when={taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : palette()?.title, flexShrink: 0 }} text={title()} current={current} />}>
-          <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: palette()?.title, flexShrink: 0 }} current={current} />
+        <If when={active() || taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : palette()?.title, flexShrink: 0 }} text={title()} current={current} />}>
+          <NativeShimmerText testID={details().task && details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: palette()?.title, flexShrink: 0 }} current={current} />
         </If>
         <If when={shell() && !!nativeToolDuration(details().start, details().end, active() ? now() : undefined)}><NativeAnimatedNumber testID={`tool-duration-${String(props.tool.id || details().name)}`} class="text-muted-foreground" style={{ ...rowStyle(), color: token('muted-foreground'), opacity: .8 }} text={nativeToolDuration(details().start, details().end, active() ? now() : undefined)} active={active()} current={current} /></If>
         <If when={multi().length > 0} else={<><If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If><NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: palette()?.description, numberOfLines: 1 }} text={skillName() || nativeToolDescription(details(), props.target.directory)} current={current} /></>}>
@@ -369,8 +371,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
     <Each of={details().files} key={file => file.path}>{file => <View class="gap-1">
       <View class="flex-row items-center gap-2"><NativeFileTypeIcon path={file().path} size={14} /><Text class="flex-1 min-w-0 text-sm text-foreground">{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text></View>
       <View class="flex-row flex-wrap gap-2">
-         <If when={!props.target.remote && !!props.onOpenFile}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target))}><Text class="text-foreground">{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
-         <If when={!props.target.remote && !!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file().path, props.target, details().files))}><Text class="text-foreground">{t('chat.toolPart.openFileDiff')}</Text></Button></If>
+         <If when={!props.target.remote && !!props.onOpenFile}><Button class={fileActionClass} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target))}><Text class={desktop ? 'text-xs text-foreground' : 'text-foreground'}>{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
+         <If when={!props.target.remote && !!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={fileActionClass} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file().path, props.target, details().files))}><Text class={desktop ? 'text-xs text-foreground' : 'text-foreground'}>{t('chat.toolPart.openFileDiff')}</Text></Button></If>
       </View>
     </View>}</Each>
       <Scroll style={{ maxHeight: Math.max(0, windowSize().height - safeArea().top - safeArea().bottom) * .4 }} contentClass="ml-2 pl-3 border-l py-1 gap-2" contentStyle={nativeToolRailStyle()}>
@@ -418,12 +420,12 @@ export function NativeToolRow(props: NativeToolRowProps) {
       />
     </If>
     <If when={!!skillPreview()}><NativeSheet testID="tool-skill-sheet" open={skillOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents
-      popupClass="bg-background rounded-t-3xl" onOpenChange={event => skillOpen.set(event.open)} onClose={() => skillPreview.set(null)}>
-      <View class="flex-row items-center gap-2 px-4">
-        <Text class="flex-1 text-foreground font-medium" style={{ numberOfLines: 1 }}>{skillPreview()?.title}</Text>
-        <Button testID="tool-skill-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => skillOpen.set(false)}><Icon name="close" size={18} /></Button>
+      popupClass={desktop ? 'bg-background rounded-xl' : 'bg-background rounded-t-3xl'} onOpenChange={event => skillOpen.set(event.open)} onClose={() => skillPreview.set(null)}>
+      <View class={desktop ? 'flex-row items-center gap-2 px-4 py-2.5 border-b border-border' : 'flex-row items-center gap-2 px-4'}>
+        <Text class={desktop ? 'flex-1 text-sm text-foreground font-medium' : 'flex-1 text-foreground font-medium'} style={{ numberOfLines: 1 }}>{skillPreview()?.title}</Text>
+        <Button testID="tool-skill-close" class={desktop ? 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent' : 'size-11 items-center justify-center'} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => skillOpen.set(false)}><Icon name="close" size={desktop ? 15 : 18} /></Button>
       </View>
-      <Scroll class="flex-1" contentClass="px-4" contentStyle={{ paddingBottom: 24 + safeArea().bottom }}>
+      <Scroll class="flex-1" contentClass={desktop ? 'px-4 pt-3' : 'px-4'} contentStyle={{ paddingBottom: (desktop ? 16 : 24) + safeArea().bottom }}>
         <TextView testID="tool-skill-markdown" markdown={skillPreview()?.markdown ?? ''} selectable links="report" options={nativeRemoteTranscriptMarkdownOptions}
           class="text-foreground" styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} codeBlockActions={[{ id: 'copy' }]} />
       </Scroll>

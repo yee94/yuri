@@ -126,6 +126,35 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(ranked[1].hasLowQuota).toBe(false);
   });
 
+  it('deduplicates multi-account summary windows by label keeping the tightest remaining %', () => {
+    const ranked = rankQuotaProviders([
+      {
+        providerId: 'magpie:antigravity',
+        providerName: 'Antigravity',
+        source: 'magpie',
+        ok: true,
+        configured: true,
+        fetchedAt: 1,
+        usage: {
+          windows: {
+            'a1:gemini': { label: 'Gemini · 7 days', usedPercent: 14, remainingPercent: 86, windowSeconds: 604800, resetAfterSeconds: 86400, resetAt: null, resetAtFormatted: null, resetAfterFormatted: '1d' },
+            'a2:gemini': { label: 'Gemini · 7 days', usedPercent: 100, remainingPercent: 0, windowSeconds: 604800, resetAfterSeconds: 86400, resetAt: null, resetAtFormatted: null, resetAfterFormatted: '1d' },
+            'a1:claude': { label: 'Claude · 5 hours', usedPercent: 20, remainingPercent: 80, windowSeconds: 18000, resetAfterSeconds: 3600, resetAt: null, resetAtFormatted: null, resetAfterFormatted: '1h' },
+          },
+          accounts: [
+            { id: 'a1', name: 'acct-1', windows: {} },
+            { id: 'a2', name: 'acct-2', windows: {} },
+          ],
+        },
+      },
+    ]);
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].primaryWindows.map((w) => [w.label, w.remainingPercent])).toEqual([
+      ['Gemini · 7 days', 0],
+      ['Claude · 5 hours', 80],
+    ]);
+  });
+
   it('fetches analytics with filters and preserves prior data when a refresh fails', async () => {
     let failAnalytics = false;
     const requestedPaths: string[] = [];
@@ -176,6 +205,13 @@ describe('NSH usage-insights core & Settings entry', () => {
       project: '/repo/app',
       tzOffsetMinutes: 0,
     })).toContain('provider=claude');
+
+    // Manual limits display-mode toggle must persist across subsequent quota updates
+    controller.setLimitsDisplayMode('usage');
+    expect(controller.state().limitsDisplayMode).toBe('usage');
+    controller.setLimitsDisplayMode('remaining');
+    await controller.refreshAll();
+    expect(controller.state().limitsDisplayMode).toBe('remaining');
 
     controller.dispose();
   });

@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
+import { cleanup, colorScheme, context, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
@@ -10,10 +10,52 @@ import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 
-export const settingsAction = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
-export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
+const isDesktop = () => platform?.desktop === true;
+const settingsCompactPane = typeof context === 'function' ? context<boolean>(false) : null;
+
+export function SettingsCompactPaneProvider(props: { value: boolean; children?: JSX.Element }): JSX.Element {
+  return settingsCompactPane
+    ? settingsCompactPane.Provider(props)
+    : (props.children ?? null) as JSX.Element;
+}
+
+export const settingsAction = isDesktop()
+  ? 'h-8 px-3 rounded-md bg-secondary hover:bg-accent text-xs font-medium disabled:opacity-40 items-center justify-center'
+  : 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+export const settingsField = isDesktop()
+  ? 'h-8 px-2.5 rounded-md bg-secondary text-sm text-foreground'
+  : 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean }) {
+  if (isDesktop()) {
+    const button = () => (
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.label}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        style={{
+          height: 28,
+          paddingHorizontal: 10,
+          borderRadius: 6,
+          backgroundColor: token('secondary'),
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 4,
+          opacity: props.disabled ? 0.4 : 1,
+        }}
+        hoverStyle={props.disabled ? undefined : { backgroundColor: token('accent') }}
+      >
+        <Icon name={props.icon ?? 'check'} size={14} />
+        <Text style={{ fontSize: 12, fontWeight: '500', color: token('foreground') }}>
+          {props.label}
+        </Text>
+      </Button>
+    );
+    if (props.inNavigationBar) return <If when={!props.disabled}>{button()}</If>;
+    return button();
+  }
   return <Button testID={props.testID} accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
     class={navigationIconActionClass(props.inNavigationBar ? 'navigation' : 'sheet')}>
     <Icon name={props.icon ?? 'check'} size={20} />
@@ -21,6 +63,37 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
 }
 
 export function SettingsEditorSheetHeader(props: { title: string; onClose: () => void; closeDisabled?: boolean; closeTestID?: string; actions?: JSX.Element }) {
+  if (isDesktop()) {
+    return (
+      <View
+        class="flex-row items-center justify-between border-b border-border"
+        style={{ paddingHorizontal: 18, paddingVertical: 12, gap: 10 }}
+      >
+        <Text class="flex-1 min-w-0 text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+          {props.title}
+        </Text>
+        <View class="flex-row items-center gap-2">
+          {props.actions}
+          <Button
+            testID={props.closeTestID}
+            accessibilityLabel={t('mobile.surface.closeAria')}
+            disabled={props.closeDisabled}
+            onPress={props.onClose}
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            hoverStyle={{ backgroundColor: token('accent') }}
+          >
+            <Icon name="close" size={16} color={token('muted-foreground')} />
+          </Button>
+        </View>
+      </View>
+    );
+  }
   return <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: 48 }}>
     <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
       class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
@@ -38,6 +111,7 @@ export function SettingsSheetLoading() {
 
 /** Read again after a pull without asking the scroll view to reserve a refresh inset. */
 export function settingsPullToRefresh(refresh: () => void) {
+  if (isDesktop()) return () => {};
   return (event: { offset: { y: number } }) => { if (event.offset.y < -56) refresh(); };
 }
 
@@ -62,6 +136,23 @@ export function SettingsPageActions(props: { register?: SettingsHeaderRegistrati
 export function settingsPageContent(bottomInset = 0) {
   const page = nativeDensity().settings.page;
   const headerTop = androidNavigationHeaderTopInset();
+  if (isDesktop()) {
+    if (settingsCompactPane?.() === true) {
+      return {
+        ...page,
+        paddingHorizontal: 12,
+        paddingTop: 12,
+        paddingBottom: 20 + bottomInset,
+        gap: 10,
+      };
+    }
+    return {
+      ...page,
+      paddingHorizontal: 32,
+      paddingTop: page.paddingTop + 18,
+      paddingBottom: page.paddingBottom + bottomInset,
+    };
+  }
   return { ...page, paddingTop: page.paddingTop + headerTop, paddingBottom: page.paddingBottom + bottomInset };
 }
 
@@ -109,11 +200,18 @@ export function SettingsActionHeader(props: { children?: JSX.Element; actions: J
 }
 
 export function SettingsGroup(props: SettingsGroupProps) {
-  if (props.title !== undefined) return <View testID={props.testID} class="gap-2" style={nativeDensity().settings.section}><Text class="text-xs text-muted-foreground px-1" style={nativeDensity().settings.label}>{props.title}</Text><View class="rounded-2xl bg-card p-4 gap-3" style={nativeDensity().settings.card}>{props.children}</View></View>;
+  if (props.title !== undefined) {
+    return (
+      <View testID={props.testID} class="gap-2" style={nativeDensity().settings.section}>
+        <Text class="text-xs text-muted-foreground px-1" style={nativeDensity().settings.label}>{props.title}</Text>
+        <View class={isDesktop() ? 'rounded-[10px] bg-card p-3 gap-2' : 'rounded-2xl bg-card p-4 gap-3'} style={isDesktop() ? { ...nativeDensity().settings.card, borderRadius: 10 } : nativeDensity().settings.card}>{props.children}</View>
+      </View>
+    );
+  }
   const label = () => <If when={!!props.label}><Text class="text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label) }}>{props.label}</Text></If>;
   return <View testID={props.testID} class="flex-col min-w-0" style={nativeDensity().settings.group}>
     <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.actions}>{label()}</SettingsActionHeader></If>
-    <View class="flex-col min-w-0 overflow-hidden" style={{ ...nativeDensity().settings.groupMaterial, borderColor: settingsBorder(), backgroundColor: settingsMix(token('muted'), .55, token('card')) }}>{props.children}</View>
+    <View class={isDesktop() ? 'flex-col min-w-0 overflow-hidden rounded-[10px]' : 'flex-col min-w-0 overflow-hidden'} style={{ ...nativeDensity().settings.groupMaterial, ...(isDesktop() ? { borderRadius: 10 } : {}), borderColor: settingsBorder(), backgroundColor: settingsMix(token('muted'), .55, token('card')) }}>{props.children}</View>
     <If when={!!props.description}><Text class="text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('helper') }}>{props.description}</Text></If>
   </View>;
 }
@@ -139,13 +237,33 @@ export function SettingsRow(props: SettingsRowProps & {
   const inline = () => !props.layout || props.layout === 'inline';
   const rowStyle = () => {
     const { row, dividerWidth } = nativeDensity().settings;
-    return { ...(flush() ? {} : row), ...(props.separated ? { borderTopWidth: dividerWidth, borderColor: settingsBorder(true) } : {}) };
+    return {
+      ...(flush() ? {} : row),
+      ...(props.separated ? { borderTopWidth: dividerWidth, borderColor: settingsBorder(true) } : {}),
+      ...(isDesktop() && props.onLabelPress && props.labelPressed ? { backgroundColor: settingsInteraction() } : {}),
+    };
   };
+  const compactMasterRow = () => isDesktop() && settingsCompactPane?.() === true;
   const copy = () => <View class="flex-col min-w-0" style={nativeDensity().settings.rowCopy}>
-    <If when={!!props.label}><Text class="text-foreground" style={settingsType('label')}>{props.label}</Text></If>
-    <If when={!!props.description}><Text class="text-muted-foreground" style={settingsType('helper')}>{props.description}</Text></If>
+    <If when={!!props.label}>
+      <Text
+        class="text-foreground"
+        style={compactMasterRow() ? { ...settingsType('label'), numberOfLines: 1, textOverflow: 'ellipsis' } : settingsType('label')}
+      >
+        {props.label}
+      </Text>
+    </If>
+    <If when={!!props.description}>
+      <Text
+        class="text-muted-foreground"
+        style={compactMasterRow() ? { ...settingsType('helper'), numberOfLines: 1, textOverflow: 'ellipsis' } : settingsType('helper')}
+      >
+        {props.description}
+      </Text>
+    </If>
   </View>;
-  return <View testID={props.testID} class="flex-col min-w-0" style={rowStyle()}>
+  return <View testID={props.testID} class="flex-col min-w-0" style={rowStyle()}
+    hoverStyle={isDesktop() && props.onLabelPress && !props.labelDisabled ? { backgroundColor: settingsInteraction() } : undefined}>
     <View class={inline() ? 'flex-row items-center min-w-0' : 'flex-col min-w-0'} style={inline() ? nativeDensity().settings.rowColumns : nativeDensity().settings.rowValue}>
       <If when={!!props.label || !!props.description}>
         <View class={inline() ? 'flex-1 min-w-0' : 'min-w-0'}>
@@ -180,7 +298,51 @@ export function SettingsValue(props: { children?: JSX.Element; numeric?: boolean
 }
 
 /** Controlled editor; no value coercion, write or document lifecycle here. */
-export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'onChange'> & { onChange: (value: string) => void; inputStyle?: TextStyle; bordered?: boolean; fullWidth?: boolean }) {
+export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'onChange'> & { onChange: (value: string) => void; inputStyle?: TextStyle; bordered?: boolean; fullWidth?: boolean; suffix?: string }) {
+  const isDesktopNumeric = () => isDesktop() && !props.multiline && (props.keyboardType === 'decimal-pad' || props.keyboardType === 'number-pad' || props.keyboardType === 'numeric');
+  if (isDesktopNumeric()) {
+    const hasSuffix = () => !!props.suffix;
+    const boxWidth = () => props.inputStyle?.width ?? (hasSuffix() ? 76 : 68);
+    return (
+      <View
+        class="shrink-0 flex-row items-center rounded-md bg-transparent"
+        style={{
+          height: 28,
+          width: boxWidth(),
+          paddingHorizontal: 8,
+          gap: 4,
+          borderWidth: 1,
+          borderColor: settingsBorder(),
+          opacity: props.disabled ? 0.5 : 1,
+        }}
+        hoverStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}
+      >
+        <Input
+          {...props}
+          class="flex-1 min-w-0 bg-transparent text-foreground"
+          style={{
+            ...settingsType('label'),
+            fontSize: 13,
+            lineHeight: 18,
+            height: 26,
+            paddingHorizontal: 0,
+            paddingVertical: 0,
+            borderWidth: 0,
+            textAlign: 'right',
+            fontVariant: ['tabular-nums'],
+            ...props.inputStyle,
+            width: undefined,
+          }}
+          onChange={event => props.onChange(event.value)}
+        />
+        <If when={hasSuffix()}>
+          <Text class="shrink-0 text-xs text-muted-foreground" style={{ lineHeight: 16 }}>
+            {props.suffix}
+          </Text>
+        </If>
+      </View>
+    );
+  }
   const appearance = () => ({
     ...settingsType('label'),
     ...(props.multiline ? nativeDensity().settings.multiline : nativeDensity().settings.control),
@@ -199,6 +361,10 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
     onChange={event => props.onChange(event.value)} />;
 }
 
+export function SettingsNumberInput(props: Omit<InputProps, 'class' | 'style' | 'onChange' | 'keyboardType' | 'multiline'> & { onChange: (value: string) => void; inputStyle?: TextStyle; bordered?: boolean; suffix?: string }) {
+  return <SettingsTextInput {...props} keyboardType="decimal-pad" />;
+}
+
 export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; testID?: string }) {
   const open = signal(false);
   const interaction = () => props.disabled ? undefined : { backgroundColor: settingsInteraction(), borderRadius: nativeDensity().settings.control.borderRadius };
@@ -209,8 +375,9 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
     onChange={event => { if (event.value != null) props.onChange(event.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{
       ...nativeDensity().settings.control, borderWidth: 1, borderColor: 'transparent',
+      gap: isDesktop() ? 4 : 0,
       backgroundColor: open() && !props.disabled ? settingsInteraction() : 'transparent',
-    }}><Text class="shrink min-w-0 text-foreground" style={{ ...settingsType('label'), numberOfLines: 1 }}>{props.items.find(item => item.value === props.value)?.title ?? (props.value || props.label)}</Text></View>} />;
+    }}><Text class="shrink min-w-0 text-foreground" style={{ ...settingsType('label'), numberOfLines: 1 }}>{props.items.find(item => item.value === props.value)?.title ?? (props.value || props.label)}</Text><If when={isDesktop()}><Icon name="arrow-down-s" size={14} color={token('muted-foreground')} opacity={0.5} /></If></View>} />;
 }
 
 type SettingsSwitchProps = { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; accessibilityLabel: string; testID?: string };
@@ -271,10 +438,51 @@ export function SettingsInput(props: { title: string; value: string; onChange: (
 }
 export function SettingsChoice(props: { title: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; testID?: string }) {
   // Select's component host is not the press target; the native select owns behavior on this trigger.
-  return <View class="gap-2" style={nativeDensity().settings.section}><Text class="text-sm text-foreground">{props.title}</Text><Select value={props.value} items={props.items} disabled={props.disabled} searchable accessibilityLabel={props.title} searchAccessibilityLabel={props.title} searchPlaceholder={props.title} popupClass="bg-card rounded-2xl p-3" popupStyle={nativeDensity().settings.popup} listClass="bg-card" itemClass="min-h-12 p-3 rounded-xl text-foreground selected:bg-accent" itemStyle={nativeDensity().settings.field} searchClass={settingsField} onChange={e => props.onChange(e.value ?? '')} trigger={<View testID={props.testID} class={settingsField} style={nativeDensity().settings.field}><Text class="text-foreground">{props.items.find(item => item.value === props.value)?.title || props.value || props.title}</Text></View>} /></View>;
+  return (
+    <View class="gap-2" style={nativeDensity().settings.section}>
+      <Text class="text-sm text-foreground">{props.title}</Text>
+      <Select
+        value={props.value}
+        items={props.items}
+        disabled={props.disabled}
+        searchable
+        accessibilityLabel={props.title}
+        searchAccessibilityLabel={props.title}
+        searchPlaceholder={props.title}
+        popupClass={isDesktop() ? 'bg-popover rounded-lg border border-border p-1.5' : 'bg-card rounded-2xl p-3'}
+        popupStyle={isDesktop() ? undefined : nativeDensity().settings.popup}
+        listClass={isDesktop() ? 'bg-popover' : 'bg-card'}
+        itemClass={isDesktop() ? 'min-h-8 px-2.5 py-1.5 rounded-md text-sm text-foreground selected:bg-accent hover:bg-accent' : 'min-h-12 p-3 rounded-xl text-foreground selected:bg-accent'}
+        itemStyle={isDesktop() ? undefined : nativeDensity().settings.field}
+        searchClass={settingsField}
+        onChange={e => props.onChange(e.value ?? '')}
+        trigger={
+          <View testID={props.testID} class={settingsField} style={nativeDensity().settings.field}>
+            <Text class={isDesktop() ? 'text-sm text-foreground' : 'text-foreground'}>
+              {props.items.find(item => item.value === props.value)?.title || props.value || props.title}
+            </Text>
+          </View>
+        }
+      />
+    </View>
+  );
 }
 export function SettingsToggle(props: { title: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean; testID?: string }) {
-  return <Switch testID={props.testID} class="min-h-12 flex-row-reverse items-center gap-3" style={nativeDensity().settings.toggle} checked={props.value} disabled={props.disabled} onChange={event => props.onChange(event.checked)} accessibilityLabel={props.title} trackClass="w-11 rounded-full bg-secondary p-0.5 checked:bg-foreground disabled:opacity-40" thumbClass="size-5 rounded-full bg-background checked:translate-x-5"><Text class="flex-1 text-sm text-foreground">{props.title}</Text></Switch>;
+  return (
+    <Switch
+      testID={props.testID}
+      class={isDesktop() ? 'min-h-9 flex-row-reverse items-center gap-2.5' : 'min-h-12 flex-row-reverse items-center gap-3'}
+      style={isDesktop() ? { minHeight: 36, gap: 10 } : nativeDensity().settings.toggle}
+      checked={props.value}
+      disabled={props.disabled}
+      onChange={event => props.onChange(event.checked)}
+      accessibilityLabel={props.title}
+      trackClass={isDesktop() ? 'w-9 rounded-full bg-secondary p-0.5 checked:bg-foreground disabled:opacity-40' : 'w-11 rounded-full bg-secondary p-0.5 checked:bg-foreground disabled:opacity-40'}
+      thumbClass={isDesktop() ? 'size-4 rounded-full bg-background checked:translate-x-4' : 'size-5 rounded-full bg-background checked:translate-x-5'}
+    >
+      <Text class="flex-1 text-sm text-foreground">{props.title}</Text>
+    </Switch>
+  );
 }
 export function settingsLifetime() {
   const generation = epoch(), connection = app.connection()?.id;
