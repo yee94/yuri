@@ -94,8 +94,13 @@ export function captureGuiPluginFactory(input: {
   const preferenceKey = guiPreferencesKey(input.runtimeKey);
   if (preferenceKey !== input.preferenceKey) throw new Error('GUI_INVALID_PREFERENCE_SCOPE');
   let disabled = readDisabledPlugins(input.storage, preferenceKey);
+  const desktopWide =
+    typeof window !== 'undefined' &&
+    typeof Reflect.get(window, 'nsh') === 'object' &&
+    Reflect.get(window, 'nsh') !== null &&
+    window.innerWidth >= 768;
   const host = new GuiPluginHost({ client, files, queryClient, storage: input.storage,
-    transport: input.runtimeKey, ...input.appearance, narrow: true, viewExport: input.viewExport, system: input.system, toasts: input.toasts, openPage: input.openPage });
+    transport: input.runtimeKey, ...input.appearance, narrow: !desktopWide, viewExport: input.viewExport, system: input.system, toasts: input.toasts, openPage: input.openPage });
   host.setMobilePageNetworkReady(input.networkReady === true);
   const root = document.documentElement, owner = Symbol('gui-appearance');
   const owners: AppearanceOwners = appearanceOwners.get(root) ?? { base: documentAppearance(root), layers: [] };

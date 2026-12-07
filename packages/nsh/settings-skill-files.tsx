@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, token } from 'nsh';
+import { cleanup, platform, Scroll, signal, Text, token } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
@@ -65,7 +65,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
     <SettingsGroup label={t('settings.skills.page.section.supportingFiles')} actions={props.readOnly ? undefined : add()}>
       <Each of={files()} key={file => text(file.path)}>{(file, index) => <SettingsRow label={text(file().path)} separated={index() > 0}
         labelDisabled={state.busy() || props.disabled} onLabelPress={() => open(file())}>
-        <If when={!props.readOnly}><Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+        <If when={!props.readOnly}><Button class={platform?.desktop === true ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40'}
           accessibilityLabel={t('settings.common.actions.delete')} disabled={state.busy() || props.disabled} onPress={() => { void state.perform(async (operation) => {
         if (props.readOnly || props.disabled) return;
         const filePath = text(file().path);
@@ -74,7 +74,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
         if (props.create) { const next = pending().filter(item => item.path !== filePath); pending.set(next); props.onDraft(next); }
         else await operation.transaction(endpoint(filePath), 'DELETE');
         files.set(files().filter(item => item.path !== filePath));
-      }); }}><Icon name="delete-bin" color={token('destructive')} /></Button></If></SettingsRow>}</Each>
+      }); }}><Icon name="delete-bin" size={platform?.desktop === true ? 15 : 20} color={token('destructive')} /></Button></If></SettingsRow>}</Each>
       <If when={!files().length}><SettingsRow description={t('settings.skills.page.supportingFiles.empty')} /></If>
     </SettingsGroup>
     <Sheet open={editor()} onOpen={() => { void load(); }} onOpenChange={event => { if (!event.open && !state.busy()) close(); }} closeOnSwipe={!state.busy()} closeOnEscape={!state.busy()} closeOnBackdropPress={!state.busy()} popupClass="bg-background" detents={[.8, 1]}>

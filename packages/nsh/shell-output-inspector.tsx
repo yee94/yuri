@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
+import { desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import type { Theme } from '../ui/src/types/theme';
@@ -468,11 +469,14 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
     }
   });
 
+  const desktop = platform.desktop;
   const normalizedQuery = () => query().trim().toLowerCase();
   const hasQuery = computed(() => query().length > 0);
   const hasOutput = () => props.parsed.cleanBody.trim().length > 0;
   const hasCommand = () => props.command.trim().length > 0;
-  const actionClass = 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
+  const actionClass = desktop
+    ? 'h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40'
+    : 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
   const systemMenu = platform.os === 'android' || (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0);
   const optionsID = 'tool-shell-inspector-options';
   const actions = computed(() => {
@@ -504,7 +508,7 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
     actions().find(item => item.id === id)?.select();
   }
 
-  const optionsIcon = () => <Icon name={copied() === 'command' ? 'check' : 'more-2'} size={18}
+  const optionsIcon = () => <Icon name={copied() === 'command' ? 'check' : 'more-2'} size={desktop ? 15 : 18}
     color={copied() === 'command' ? shellPalette().success : token('muted-foreground')} />;
 
   function togglePath(path: string, currentlyExpanded: boolean) {
@@ -536,14 +540,18 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
       closeOnEscape
       detents={[.72, .98]}
       viewportDetents
-      popupClass="bg-background rounded-t-3xl"
+      popupClass={desktop ? undefined : 'bg-background rounded-t-3xl'}
       onOpenChange={event => props.onOpenChange(event.open)}
       onClose={props.onClosed}
     >
-      <View testID="tool-shell-inspector-header" class="flex-row shrink-0 items-center gap-1 px-4 pb-1">
-        <Icon name="terminal" size={16} color={token('muted-foreground')} />
+      <View
+        testID="tool-shell-inspector-header"
+        class={desktop ? 'flex-row shrink-0 items-center gap-2 px-4 py-3' : 'flex-row shrink-0 items-center gap-1 px-4 pb-1'}
+        style={desktop ? { borderBottomWidth: 0.5, borderBottomColor: desktopGlassDividerColor() } : undefined}
+      >
+        <Icon name="terminal" size={desktop ? 15 : 16} color={token('muted-foreground')} />
         <View class="flex-1 min-w-0">
-          <Text class="text-foreground font-medium" style={{ numberOfLines: 1 }}>{props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}</Text>
+          <Text class={desktop ? 'text-sm text-foreground font-medium' : 'text-foreground font-medium'} style={{ numberOfLines: 1 }}>{props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}</Text>
           <If when={!!props.duration || props.parsed.exitCode !== null}>
             <View class="flex-row items-center gap-1.5">
               <If when={!!props.duration}><Text class="text-muted-foreground" style={microCodeStyle()}>{props.duration}</Text></If>
@@ -556,27 +564,31 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
               accessibilityLabel={t('mobile.projects.menu.label')}
               items={actions().map(({ id, label, checked }) => ({ id, label, checked }))}
               onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
-            : <Menu placement="bottom" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1"
+            : <Menu placement="bottom" align="end" offset={6}
+                popupClass={desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1'}
+                popupStyle={desktop ? desktopGlassPopoverStyle(12) : undefined}
                 trigger={<Button testID={optionsID} class={actionClass} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
                 <Each of={actions()} key={item => item.id}>{item => <MenuItem testID={`${optionsID}-${item().id}`} checked={item().checked}
-                  class="min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent" onSelect={() => selectAction(item().id)}>
-                  <Text class="text-sm text-card-foreground">{item().label}</Text>
-                  <If when={item().checked === true}><Icon name="check" size={14} /></If>
+                  class={desktop ? 'min-h-8 flex-row items-center gap-2 rounded-lg px-2.5' : 'min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent'}
+                  hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+                  onSelect={() => selectAction(item().id)}>
+                  <Text class={desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{item().label}</Text>
+                  <If when={item().checked === true}><Icon name="check" size={desktop ? 13 : 14} /></If>
                 </MenuItem>}</Each>
               </Menu>}
         </If>
         <Button testID="tool-shell-inspector-copy-output" class={actionClass} disabled={!props.current() || !hasOutput()}
           accessibilityLabel={t(copied() === 'output' ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')}
           onPress={() => { void copy('output'); }}>
-          <Icon name={copied() === 'output' ? 'check' : 'file-copy'} size={17} color={copied() === 'output' ? shellPalette().success : token('muted-foreground')} />
+          <Icon name={copied() === 'output' ? 'check' : 'file-copy'} size={desktop ? 14 : 17} color={copied() === 'output' ? shellPalette().success : token('muted-foreground')} />
         </Button>
         <Button testID="tool-shell-inspector-close" class={actionClass}
           accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}>
-          <Icon name="close" size={18} />
+          <Icon name="close" size={desktop ? 15 : 18} />
         </Button>
       </View>
       <If when={props.open}>
-        <Scroll testID="tool-shell-inspector-scroll" class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">
+        <Scroll testID="tool-shell-inspector-scroll" class="flex-1" contentClass={desktop ? 'px-4 pt-2.5 gap-2' : 'px-4 pt-1 gap-2.5'} contentStyle={{ paddingBottom: (desktop ? 16 : 24) + safeArea().bottom }} keyboardShouldPersistTaps="handled">
           <If when={hasOutput() && mode() !== 'raw'}>
             <NativeSheetSearch
               testID="tool-shell-inspector-search"

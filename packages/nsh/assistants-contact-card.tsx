@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, signal, Text, token, untracked, View, type JSX } from 'nsh';
+import { cleanup, computed, effect, host, platform, signal, Text, token, untracked, View, type JSX } from 'nsh';
 import { getScheduleCardPresentation, resolveScheduleCard } from '../ui/src/components/assistants/scheduleCardPresentation';
 import { readSessionChangeSummary, readSessionModelLabel } from '../ui/src/lib/sessionChangeSummary';
 import { nativeAgentPaletteTokens, nativeDensity } from './appearance';
@@ -119,10 +119,20 @@ export function AssistantContactCard(props: { card: Row; disabled: boolean; onOp
   const aria = () => kind() === 'session' ? t('assistants.contact.card.session.aria', { title: title() }) : t(`assistants.contact.card.${kind() === 'assistant' ? 'assistant' : 'schedule'}.aria`, { name: title() });
   const scale = () => nativeDensity().scale;
   const arrow = (): JSX.Element => <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />;
+  const desktop = platform?.desktop === true;
   return <View testID={`assistant-contact-card-${kind()}`} role="button" accessible focusable={!props.disabled} disabled={props.disabled}
     accessibilityLabel={aria()} accessibilityState={{ disabled: props.disabled }} onPress={props.onOpen}
-    activeStyle={{ opacity: .94 }} style={{ overflow: 'visible',
-      width: 304, maxWidth: '100%', height: 148 * scale(), paddingHorizontal: 16 * scale(), paddingVertical: 10 * scale() }}>
+    hoverStyle={desktop && !props.disabled ? { opacity: 0.92, transform: [{ translateY: -1 }] } : undefined}
+    activeStyle={desktop ? { opacity: 0.86, transform: [{ scale: 0.99 }] } : { opacity: .94 }}
+    style={{ overflow: 'visible',
+      width: 304, maxWidth: '100%', height: 148 * scale(), paddingHorizontal: 16 * scale(), paddingVertical: 10 * scale(),
+      ...(desktop ? {
+        cursor: props.disabled ? 'default' : 'pointer',
+        transitionProperty: 'opacity, transform',
+        transitionDuration: '150ms',
+        transitionTimingFunction: 'ease-out',
+      } : {}),
+    }}>
     <AssistantBubbleSurface variant="card" />
     <View class="flex-row items-center gap-2" style={{ height: 32 * scale(), marginBottom: 8 * scale() }}>
       <If when={kind() === 'assistant'} else={<Icon name={kind() === 'session' ? 'chat-thread' : 'calendar'} size={16} color={token('muted-foreground')} />}>

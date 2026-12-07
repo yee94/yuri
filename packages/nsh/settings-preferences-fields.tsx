@@ -1,4 +1,4 @@
-import { effect, lifecycle, reduceMotion, signal, Text, token, View } from 'nsh';
+import { effect, lifecycle, platform, reduceMotion, signal, Text, token, View } from 'nsh';
 import { Button, Radio, RadioGroup } from 'nsh/base';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -46,6 +46,7 @@ export function SettingsPreferenceChoiceField(props: {
   separated?: boolean;
   onChange: (value: string) => void;
 }) {
+  const isDesktop = () => platform?.desktop === true;
   const previewTick = signal(0);
   const animatePreview = () => props.field.key === 'chatRenderMode' && props.active === true && props.previewVisible !== false && lifecycle() === 'active' && !reduceMotion();
   effect(() => {
@@ -88,13 +89,16 @@ export function SettingsPreferenceChoiceField(props: {
       </SettingsRow>
     </If>
     <If when={props.field.key === 'chatRenderMode'}>
-      <View accessible={false} role="radiogroup" accessibilityLabel={t('settings.yuri.visual.section.chatRenderModeAria')} class="gap-3" style={nativeDensity().settings.options}>
+      <View accessible={false} role="radiogroup" accessibilityLabel={t('settings.yuri.visual.section.chatRenderModeAria')}
+        class={isDesktop() ? 'flex-row gap-3' : 'gap-3'} style={isDesktop() ? undefined : nativeDensity().settings.options}>
         <Each of={props.field.options ?? []}>{option => <Button
           testID={`settings-preference-chatRenderMode-${option().value}`}
           role="radio" selected={props.value === option().value}
           accessibilityLabel={t(option().title)} disabled={props.disabled}
-          class="gap-1 rounded-lg border border-border p-3 selected:border-primary selected:bg-accent active:bg-accent focus:bg-accent disabled:opacity-40"
-          style={nativeDensity().settings.option}
+          class={isDesktop()
+            ? 'flex-1 min-w-0 flex-col items-start gap-1 rounded-[10px] border border-border p-3 selected:border-primary selected:bg-accent hover:bg-accent/50 active:bg-accent focus:bg-accent disabled:opacity-40'
+            : 'gap-1 rounded-lg border border-border p-3 selected:border-primary selected:bg-accent active:bg-accent focus:bg-accent disabled:opacity-40'}
+          style={isDesktop() ? { borderRadius: 10 } : nativeDensity().settings.option}
           onPress={() => choose(option().value)}>
           <Text class={props.value === option().value ? 'text-sm font-semibold text-foreground' : 'text-sm font-semibold text-muted-foreground'}>{t(option().title)}</Text>
            <PreferenceRenderPreview mode={option().value} phase={reduceMotion() ? 9 : previewTick() % 12} animate={animatePreview()} />
@@ -103,15 +107,34 @@ export function SettingsPreferenceChoiceField(props: {
     </If>
     <If when={props.field.key === 'messageStreamTransport'}>
       <SettingsRow layout="stacked">
-        <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)} class="flex-row flex-wrap" style={nativeDensity().settings.chips}>
-          <Each of={props.field.options ?? []}>{option => <Button
-            testID={`settings-preference-messageStreamTransport-${option().value}`}
-            role="radio" selected={props.value === option().value}
-            accessibilityLabel={t(option().title)} disabled={props.disabled}
-            class="min-h-9 px-2 rounded-lg items-center justify-center selected:bg-accent active:bg-accent focus:bg-accent disabled:opacity-40"
-            style={nativeDensity().settings.chip}
-            onPress={() => choose(option().value)}><Text class="text-sm text-foreground">{t(option().title)}</Text></Button>}</Each>
-        </View>
+        <If
+          when={isDesktop()}
+          else={
+            <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)} class="flex-row flex-wrap" style={nativeDensity().settings.chips}>
+              <Each of={props.field.options ?? []}>{option => <Button
+                testID={`settings-preference-messageStreamTransport-${option().value}`}
+                role="radio" selected={props.value === option().value}
+                accessibilityLabel={t(option().title)} disabled={props.disabled}
+                class="min-h-9 px-2 rounded-lg items-center justify-center selected:bg-accent active:bg-accent focus:bg-accent disabled:opacity-40"
+                style={nativeDensity().settings.chip}
+                onPress={() => choose(option().value)}><Text class="text-sm text-foreground">{t(option().title)}</Text></Button>}</Each>
+            </View>
+          }
+        >
+          <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)}
+            class="self-start flex-row items-center rounded-lg bg-muted p-0.5 gap-0.5">
+            <Each of={props.field.options ?? []}>{option => <Button
+              testID={`settings-preference-messageStreamTransport-${option().value}`}
+              role="radio" selected={props.value === option().value}
+              accessibilityLabel={t(option().title)} disabled={props.disabled}
+              class={props.value === option().value
+                ? 'h-7 px-2.5 rounded-md items-center justify-center bg-card disabled:opacity-40'
+                : 'h-7 px-2.5 rounded-md items-center justify-center hover:bg-accent active:bg-accent focus:bg-accent disabled:opacity-40'}
+              onPress={() => choose(option().value)}>
+              <Text class={props.value === option().value ? 'text-xs font-medium text-foreground' : 'text-xs text-muted-foreground'}>{t(option().title)}</Text>
+            </Button>}</Each>
+          </View>
+        </If>
         <If when={!!description()}><Text testID="settings-preference-messageStreamTransport-description" class="text-xs text-muted-foreground">{description()}</Text></If>
       </SettingsRow>
     </If>
@@ -143,7 +166,7 @@ function PreferenceRenderPreview(props: { mode: string; phase: number; animate: 
     return elapsed <= 0 ? 0 : elapsed === 1 ? 42 : elapsed === 2 ? 68 : 92;
   };
   const visible = (index: number) => props.mode === 'live' ? progress(index) > 0 : props.phase >= (index + 1) * 3;
-  return <View testID={`settings-preference-preview-${props.mode}`} accessible={false} class="mt-2 rounded-md border border-border bg-muted p-2 gap-1.5" style={nativeDensity().settings.preview}>
+  return <View testID={`settings-preference-preview-${props.mode}`} accessible={false} class={platform?.desktop === true ? 'mt-2 w-full rounded-md border border-border bg-muted p-2 gap-1.5' : 'mt-2 rounded-md border border-border bg-muted p-2 gap-1.5'} style={nativeDensity().settings.preview}>
     <Each of={[0, 1, 2]}>{index => <View testID={`settings-preference-preview-${props.mode}-row-${index()}`} class="flex-row items-center gap-1.5" style={{ height: 8, opacity: visible(index()) ? 1 : 0, transform: [{ translateY: visible(index()) ? 0 : 4 }], transitionProperty: 'opacity, transform', transitionDuration: props.animate ? 300 : 0, transitionTimingFunction: 'ease' }}>
       <View class="size-2 rounded-full bg-muted-foreground opacity-55" />
       <View class="flex-1"><View testID={`settings-preference-preview-${props.mode}-line-${index()}`} class="h-1.5 rounded bg-muted-foreground opacity-30" style={{ width: `${progress(index())}%`, transitionProperty: 'width', transitionDuration: props.animate ? 300 : 0, transitionTimingFunction: 'ease' }} /></View>

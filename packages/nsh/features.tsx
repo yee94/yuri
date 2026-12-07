@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, lifecycle, locale, Scroll, signal, Text, View, type JSX } from "nsh";
+import { cleanup, computed, effect, lifecycle, locale, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import {
   AlertDialog,
   Button,
@@ -28,20 +28,29 @@ import { openFeatureReceipt, type FeatureOperation } from './features-receipt';
 import { nativeAppearance, nativeDensity } from './appearance';
 import { editorCalendarPreferences, editorDateLabel, editorWeekPreference, localEditorDate, type EditorWeekPreference } from './features-calendar';
 import { FeaturesTaskHistory } from './features-history';
+import { desktopGlassInsetFill, desktopGlassPopoverStyle } from './desktop-theme';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
 import { SettingsConfirmButton, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, settingsPageContent } from './settings-controls';
 
-const action =
-  "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
-const field = "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70";
+const isDesktop = () => platform?.desktop === true;
+const action = () =>
+  isDesktop()
+    ? "h-8 px-3 rounded-md bg-secondary hover:bg-accent active:bg-accent text-xs font-medium disabled:opacity-40 items-center justify-center"
+    : "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
+const field = () =>
+  isDesktop()
+    ? "h-8 px-2.5 rounded-md bg-secondary text-xs text-foreground"
+    : "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70";
+const actionStyle = () => (isDesktop() ? undefined : nativeDensity().forms.action);
+const fieldStyle = () => (isDesktop() ? undefined : nativeDensity().settings.field);
 
 function Group(props: { title: string; children?: JSX.Element }) {
   return (
     <View class="gap-2" style={nativeDensity().forms.group}>
       <Text class="px-1 text-xs text-muted-foreground" style={nativeDensity().forms.groupLabel}>{props.title}</Text>
-      <View class="rounded-2xl bg-card p-4 gap-3" style={nativeDensity().settings.card}>{props.children}</View>
+      <View class={isDesktop() ? "rounded-xl bg-card p-3 gap-2.5" : "rounded-2xl bg-card p-4 gap-3"} style={isDesktop() ? undefined : nativeDensity().settings.card}>{props.children}</View>
     </View>
   );
 }
@@ -62,16 +71,18 @@ function Choice(props: {
       accessibilityLabel={props.title}
       searchAccessibilityLabel={props.title}
       searchPlaceholder={props.title}
-      popupClass="bg-card rounded-2xl p-3"
-      popupStyle={nativeDensity().settings.popup}
-      listClass="bg-card"
-      itemClass="min-h-12 p-3 rounded-xl text-foreground selected:bg-accent focus:bg-accent"
-      itemStyle={nativeDensity().settings.field}
-      searchClass={field}
+      popupClass={isDesktop() ? "p-1.5" : "bg-card rounded-2xl p-3"}
+      popupStyle={isDesktop() ? { ...desktopGlassPopoverStyle(14), minWidth: 200, maxWidth: 360, maxHeight: 380 } : nativeDensity().settings.popup}
+      listClass={isDesktop() ? undefined : "bg-card"}
+      listStyle={isDesktop() ? { backgroundColor: 'transparent' } : undefined}
+      itemClass={isDesktop() ? "min-h-8 px-2.5 py-1.5 rounded-lg text-xs text-foreground selected:bg-accent hover:bg-accent focus:bg-accent" : "min-h-12 p-3 rounded-xl text-foreground selected:bg-accent focus:bg-accent"}
+      itemStyle={fieldStyle()}
+      searchClass={isDesktop() ? "h-8 px-2.5 mb-1 rounded-lg text-xs text-foreground placeholder:text-muted-foreground" : field()}
+      searchStyle={isDesktop() ? { borderWidth: 0, borderRadius: 8, backgroundColor: desktopGlassInsetFill() } : undefined}
       onChange={(event) => props.onChange(event.value ?? "")}
       trigger={
-        <View class={field} style={nativeDensity().settings.field}>
-          <Text class="text-foreground">
+        <View class={field()} style={fieldStyle()}>
+          <Text class={isDesktop() ? "text-xs text-foreground" : "text-foreground"}>
             {props.items.find((item) => item.value === props.value)?.title ||
               props.value ||
               props.title}
@@ -236,12 +247,12 @@ function Feedback(props: { state: EditorState; botSettings?: boolean }) {
       <If when={!!props.state.error()}>
         <Text class={feedbackClass()}>{props.state.error()}</Text>
       </If>
-      <If when={!props.botSettings && props.state.restoring() && !!props.state.error()}><Button testID="features-restore-retry" class={action} style={nativeDensity().forms.action} disabled={props.state.busy()} onPress={() => { void props.state.retryRestore(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+      <If when={!props.botSettings && props.state.restoring() && !!props.state.error()}><Button testID="features-restore-retry" class={action()} style={actionStyle()} disabled={props.state.busy()} onPress={() => { void props.state.retryRestore(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={props.state.uncertain() && !props.state.busy()}><Text testID="features-write-uncertain" class={feedbackClass()}>{t('chat.questionDelegate.uncertain')}</Text></If>
       <If when={props.state.committed()}>
         <Button
-          class={action}
-          style={nativeDensity().forms.action}
+          class={action()}
+          style={actionStyle()}
           disabled={props.state.busy()}
           onPress={() => {
             // A committed write is never replayed: Done retries only the read.
@@ -397,8 +408,8 @@ function CatalogFields(props: {
         onChange={(value) => c.agent.set(value)}
       />
       <Button
-        class={action}
-        style={nativeDensity().forms.action}
+        class={action()}
+        style={actionStyle()}
         disabled={props.disabled || c.loading()}
         onPress={props.reload}
       >
@@ -429,7 +440,7 @@ async function confirmDelete(title: string, description: string) {
   return result.action === "delete";
 }
 
-export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX.Element; defaultContext?: { directory?: string; selection?: BotDefaultSelection }; active?: boolean }) {
+export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX.Element; defaultContext?: { directory?: string; selection?: BotDefaultSelection }; active?: boolean; headerBackVisible?: boolean }) {
   const state = editorState(props.onDone, `bot:${text(props.bot?.id) || 'new'}`, () => props.active !== false),
     request = state.request,
     original = props.bot ?? {};
@@ -643,10 +654,11 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
   return (
     <NavPage
       headerBackTitle=""
+      headerBackVisible={props.headerBackVisible}
       overlayContent
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
-      onBackPress={navigation.back}
+      onBackPress={() => { if (isDesktop()) { void navigation.cancel(); } else { navigation.back(); } }}
       headerRight={<SettingsConfirmButton inNavigationBar testID="features-bot-save" disabled={(state.restoring() && !restoringFailed()) || state.busy() || state.committed() || defaultsLoading()}
         label={t(recovering() ? 'chat.questionDelegate.refreshStatus' : 'assistants.settings.save')} icon={recovering() ? 'refresh' : 'check'} onPress={() => { void save(); }} />}
       title={
@@ -701,14 +713,14 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
         <If when={!state.committed()}>
           <Button
             testID="features-bot-cancel"
-            class={action}
-            style={nativeDensity().forms.action}
+            class={action()}
+            style={actionStyle()}
             disabled={state.busy()}
             onPress={() => {
               void navigation.cancel();
             }}
           >
-            <Text class="text-foreground">
+            <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
               {t("settings.common.actions.cancel")}
             </Text>
           </Button>
@@ -716,27 +728,27 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
         <If when={!!botID() && !state.committed()}>
           <If when={!!state.error() && !state.uncertain()}>
             <Button
-              class={action}
-              style={nativeDensity().forms.action}
+              class={action()}
+              style={actionStyle()}
               disabled={state.busy()}
               onPress={() => {
                 void reloadRevision();
               }}
             >
-              <Text class="text-foreground">
+              <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
                 {t("chat.questionDelegate.refreshStatus")}
               </Text>
             </Button>
           </If>
           <Button
-            class={action}
-            style={nativeDensity().forms.action}
+            class={action()}
+            style={actionStyle()}
             disabled={state.busy() || state.uncertain()}
             onPress={() => {
               void remove();
             }}
           >
-            <Text class="text-foreground">
+            <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
               {t("assistants.settings.delete")}
             </Text>
           </Button>
@@ -1063,7 +1075,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   async function menu() {
     if (disabled() || props.active === false || !taskID()) return;
     let choice = '';
-    await state.perform(async () => { const answer = await AlertDialog.show({ title: text(taskAuthority().name), presentation: 'actionSheet', actions: [
+    await state.perform(async () => { const answer = await AlertDialog.show({ title: text(taskAuthority().name), presentation: platform.desktop ? 'alert' : 'actionSheet', actions: [
       { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow') },
       { id: 'history', label: t('sessions.scheduledTasks.workspace.views.history') },
       { id: 'toggle', label: t(taskAuthority().enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume') },
@@ -1085,9 +1097,9 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
       overlayContent
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
-      onBackPress={navigation.back}
+      onBackPress={() => { if (isDesktop()) { void navigation.cancel(); } else { navigation.back(); } }}
       headerRight={<View class="flex-row items-center gap-1">
-        <If when={!!taskID()}><Button testID="features-task-more" class={navigationIconActionClass('group')} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: name() })} onPress={() => { void menu(); }}><Icon name="more" size={20} /></Button></If>
+        <If when={!!taskID()}><Button testID="features-task-more" class={isDesktop() ? "size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40" : navigationIconActionClass('group')} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: name() })} onPress={() => { void menu(); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></Button></If>
         <SettingsConfirmButton inNavigationBar testID="features-task-save" disabled={state.restoring() || state.busy() || state.committed()}
           label={t(state.busy() ? 'sessions.scheduledTasks.editor.actions.saving' : state.uncertain() ? 'chat.questionDelegate.refreshStatus' : 'sessions.scheduledTasks.editor.actions.save')}
           icon={state.uncertain() ? 'refresh' : 'check'} onPress={() => { void save(); }} />
@@ -1099,7 +1111,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
       )}
       class="flex-1 bg-background"
     >
-      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={{ ...nativeDensity().pages.editor, paddingTop: nativeDensity().pages.editor.paddingTop + androidNavigationHeaderTopInset() }}>
+      <Scroll class="flex-1" contentClass={isDesktop() ? "p-4 gap-3 pb-8" : "p-5 gap-5 pb-10"} contentStyle={isDesktop() ? undefined : { ...nativeDensity().pages.editor, paddingTop: nativeDensity().pages.editor.paddingTop + androidNavigationHeaderTopInset() }}>
         <Group title={t("mobile.tabs.projects")}>
           <Choice
             title={t("mobile.tabs.projects")}
@@ -1117,8 +1129,8 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
         <Group title={t("sessions.scheduledTasks.editor.taskName.label")}>
           <Input
             testID="features-task-name"
-            class={field}
-            style={nativeDensity().settings.field}
+            class={field()}
+            style={fieldStyle()}
             value={name()}
             disabled={disabled()}
             onChange={(event) => name.set(event.value)}
@@ -1131,7 +1143,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
           />
         </Group>
         <Group title={t("sessions.scheduledTasks.editor.scheduleType.label")}>
-          <If when={!!calendarError()}><Text testID="features-calendar-error" class="text-destructive">{calendarError()}</Text><Button class={action} style={nativeDensity().forms.action} onPress={() => { void loadCalendarPreferences(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+          <If when={!!calendarError()}><Text testID="features-calendar-error" class="text-destructive">{calendarError()}</Text><Button class={action()} style={actionStyle()} onPress={() => { void loadCalendarPreferences(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
           <Choice
             title={t("sessions.scheduledTasks.editor.scheduleType.label")}
             value={kind()}
@@ -1161,8 +1173,8 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
           </Text>
           <Input
             testID="features-timezone"
-            class={field}
-            style={nativeDensity().settings.field}
+            class={field()}
+            style={fieldStyle()}
             value={timezone()}
             disabled={disabled()}
             onChange={(event) => timezone.set(event.value)}
@@ -1175,8 +1187,8 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
           <If when={kind() === "cron"}>
             <Input
               testID="features-cron"
-              class={field}
-              style={nativeDensity().settings.field}
+              class={field()}
+              style={fieldStyle()}
               value={cron()}
               disabled={disabled()}
               onChange={(event) => cron.set(event.value)}
@@ -1200,7 +1212,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
               <Text testID="features-cron-preview-error" class="text-sm text-destructive">{previewError()}</Text>
             </If>
             <Text class="text-xs text-muted-foreground">{t("sessions.scheduledTasks.editor.cronExpression.examples")}</Text>
-            <Each of={CRON_EXAMPLES}>{example => <Button class={action} style={nativeDensity().forms.action} selected={cron().trim() === example().expression} disabled={disabled()} onPress={() => cron.set(example().expression)}><Text class="text-foreground">{t(example().labelKey as Parameters<typeof t>[0])}</Text><Text class="text-xs text-muted-foreground">{example().expression}</Text></Button>}</Each>
+            <Each of={CRON_EXAMPLES}>{example => <Button class={action()} style={actionStyle()} selected={cron().trim() === example().expression} disabled={disabled()} onPress={() => cron.set(example().expression)}><Text class="text-foreground">{t(example().labelKey as Parameters<typeof t>[0])}</Text><Text class="text-xs text-muted-foreground">{example().expression}</Text></Button>}</Each>
           </If>
           <If when={kind() === "once"}>
             <Text class="text-xs text-muted-foreground">
@@ -1213,27 +1225,28 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
               disabledMatcher={{ before: localEditorDate(today) }}
               disabled={disabled()}
               onChange={(event) => { if (typeof event.value === "string" && event.value >= localEditorDate(today)) date.set(event.value); }}
-              popupClass="bg-card rounded-2xl p-3"
+              popupClass={isDesktop() ? "p-2.5" : "bg-card rounded-2xl p-3"}
+              popupStyle={isDesktop() ? desktopGlassPopoverStyle(16) : undefined}
               calendarClass="gap-2"
-              headerClass="flex-row items-center justify-between min-h-11"
+              headerClass={isDesktop() ? "flex-row items-center justify-between h-8" : "flex-row items-center justify-between min-h-11"}
               bodyClass="gap-1"
               rowClass="flex-row gap-1"
-              itemClass="min-h-11 min-w-9 items-center justify-center rounded-lg text-foreground selected:bg-accent disabled:opacity-40"
-              trigger={<View class={field} style={nativeDensity().settings.field}><Text class="text-foreground">{editorDateLabel(date(), calendarLocale())}</Text></View>}
+              itemClass={isDesktop() ? "h-8 min-w-8 items-center justify-center rounded-md text-xs text-foreground selected:bg-accent hover:bg-accent disabled:opacity-40" : "min-h-11 min-w-9 items-center justify-center rounded-lg text-foreground selected:bg-accent disabled:opacity-40"}
+              trigger={<View class={field()} style={fieldStyle()}><Text class={isDesktop() ? "text-xs text-foreground" : "text-foreground"}>{editorDateLabel(date(), calendarLocale())}</Text></View>}
               accessibilityLabel={t(
                 "sessions.scheduledTasks.editor.date.label",
               )}
             />
             <TimeField
               testID="features-once-time"
-              class={field}
-              style={nativeDensity().settings.field}
+              class={field()}
+              style={fieldStyle()}
               value={time()}
               disabled={disabled()}
               onChange={(event) => time.set(event.value)}
               precision="minute"
               hourCycle={calendarPreferences().hourCycle}
-              segmentClass="min-h-11 min-w-9 text-foreground focus:bg-accent"
+              segmentClass={isDesktop() ? "h-7 min-w-7 text-xs text-foreground focus:bg-accent" : "min-h-11 min-w-9 text-foreground focus:bg-accent"}
               separatorClass="text-foreground"
               accessibilityLabel={t(
                 "sessions.scheduledTasks.editor.time.label",
@@ -1249,8 +1262,8 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
                 <View class="flex-row gap-2 items-center" style={nativeDensity().forms.inline}>
                   <TimeField
                     testID="features-daily-time"
-                    class={field + " flex-1"}
-                    style={nativeDensity().settings.field}
+                    class={field() + " flex-1"}
+                    style={fieldStyle()}
                     value={times()[index()] || ""}
                     disabled={disabled()}
                     onChange={(event) =>
@@ -1262,7 +1275,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
                     }
                     precision="minute"
                     hourCycle={calendarPreferences().hourCycle}
-                    segmentClass="min-h-11 min-w-9 text-foreground focus:bg-accent"
+                    segmentClass={isDesktop() ? "h-7 min-w-7 text-xs text-foreground focus:bg-accent" : "min-h-11 min-w-9 text-foreground focus:bg-accent"}
                     separatorClass="text-foreground"
                     accessibilityLabel={t(
                       "sessions.scheduledTasks.editor.time.label",
@@ -1270,8 +1283,8 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
                   />
                   <Button
                     testID="features-time-remove"
-                    class={action}
-                    style={nativeDensity().forms.action}
+                    class={action()}
+                    style={actionStyle()}
                     disabled={disabled()}
                     accessibilityLabel={t(
                       "sessions.scheduledTasks.editor.times.removeAria",
@@ -1287,12 +1300,12 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
             </Each>
             <Button
               testID="features-time-add"
-              class={action}
-              style={nativeDensity().forms.action}
+              class={action()}
+              style={actionStyle()}
               disabled={disabled()}
               onPress={() => times.set([...times(), "12:00"])}
             >
-              <Text class="text-foreground">
+              <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
                 {t("sessions.scheduledTasks.editor.times.add")}
               </Text>
             </Button>
@@ -1305,8 +1318,8 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
               <Each of={weekdayItems()}>
                 {(item) => (
                   <Button
-                    class={action}
-                    style={nativeDensity().forms.action}
+                    class={action()}
+                    style={actionStyle()}
                     selected={weekdays().includes(item().day)}
                     disabled={disabled()}
                     onPress={() =>
@@ -1317,7 +1330,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
                       )
                     }
                   >
-                    <Text class="text-foreground">
+                    <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
                       {weekdays().includes(item().day) ? "✓ " : ""}
                       {item().title}
                     </Text>
@@ -1337,7 +1350,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
         />
         <Group title={t("sessions.scheduledTasks.editor.prompt.label")}>
           <TaskEditorPrompt
-            fieldClass={field}
+            fieldClass={field()}
             value={prompt()}
             disabled={disabled()}
             onChange={(value) => prompt.set(value)}
@@ -1353,21 +1366,21 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
             checked={goalEnabled()}
             disabled={disabled()}
             accessibilityLabel={t("sessions.scheduledTasks.editor.goal.aria")}
-            class="min-h-11 flex-row items-center gap-3"
-            style={{ minHeight: 44, gap: 12 * nativeDensity().scale }}
-            trackClass="w-11 h-6 rounded-full bg-secondary checked:bg-foreground"
-            thumbClass="w-5 h-5 rounded-full bg-background checked:translate-x-5"
+            class={isDesktop() ? "min-h-8 flex-row items-center gap-2.5" : "min-h-11 flex-row items-center gap-3"}
+            style={isDesktop() ? { minHeight: 32, gap: 10 } : { minHeight: 44, gap: 12 * nativeDensity().scale }}
+            trackClass={isDesktop() ? "w-9 h-5 rounded-full bg-secondary checked:bg-foreground" : "w-11 h-6 rounded-full bg-secondary checked:bg-foreground"}
+            thumbClass={isDesktop() ? "w-4 h-4 rounded-full bg-background checked:translate-x-4" : "w-5 h-5 rounded-full bg-background checked:translate-x-5"}
             onChange={event => goalEnabled.set(event.checked)}
-          ><Text class="text-foreground">{t("sessions.scheduledTasks.editor.goal.label")}</Text></Switch>
+          ><Text class={isDesktop() ? "text-xs text-foreground" : "text-foreground"}>{t("sessions.scheduledTasks.editor.goal.label")}</Text></Switch>
         </Group>
         <Button
-          class={action}
-          style={nativeDensity().forms.action}
+          class={action()}
+          style={actionStyle()}
           selected={enabled()}
           disabled={disabled()}
           onPress={() => enabled.set(!enabled())}
         >
-          <Text class="text-foreground">
+          <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
             {t("sessions.scheduledTasks.editor.enabled.label")} ·{" "}
             {t(
               enabled()
@@ -1380,28 +1393,28 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
         <If when={!state.committed()}>
           <Button
             testID="features-task-cancel"
-            class={action}
-            style={nativeDensity().forms.action}
+            class={action()}
+            style={actionStyle()}
             disabled={state.busy()}
             onPress={() => {
               void navigation.cancel();
             }}
           >
-            <Text class="text-foreground">
+            <Text class={isDesktop() ? "text-xs font-medium text-foreground" : "text-foreground"}>
               {t("settings.common.actions.cancel")}
             </Text>
           </Button>
         </If>
         <If when={!!taskID() && !state.committed()}>
           <Button
-            class={action}
-            style={nativeDensity().forms.action}
+            class={action()}
+            style={actionStyle()}
             disabled={state.busy() || state.uncertain()}
             onPress={() => {
               void remove();
             }}
           >
-            <Text class="text-destructive">
+            <Text class={isDesktop() ? "text-xs font-medium text-destructive" : "text-destructive"}>
               {t("settings.common.actions.delete")}
             </Text>
           </Button>

@@ -1,0 +1,762 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+
+pub const APP_ID: &str = "com.yee94.yuri.nsh";
+
+pub fn platform_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "linux"
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("YURI_NSH_DATA_DIR")
+        && !custom.trim().is_empty()
+    {
+        return PathBuf::from(custom);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join(APP_ID);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join(APP_ID);
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            return PathBuf::from(xdg).join(APP_ID);
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join(APP_ID);
+        }
+    }
+
+    std::env::temp_dir().join(APP_ID)
+}
+
+pub fn random_uuid() -> String {
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 16];
+    let _ = rng.fill(&mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_failed: {e}"))?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", random_uuid()));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write_failed: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename_failed: {e}")
+    })
+}
+
+pub fn reveal_in_file_manager(target: &str) -> Result<(), String> {
+    let path = Path::new(target);
+    if !path.exists() {
+        return Err("path_not_found".to_owned());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let status = if path.is_dir() {
+            Command::new("open").arg(path).status()
+        } else {
+            Command::new("open").arg("-R").arg(path).status()
+        }
+        .map_err(|e| format!("open_failed: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("open_failed".to_owned())
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new("explorer");
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if path.is_dir() {
+            cmd.arg(path);
+        } else {
+            cmd.arg(format!("/select,{}", path.display()));
+        }
+        // Explorer routinely returns exit code 1 even when opening succeeds.
+        cmd.spawn().map_err(|e| format!("explorer_failed: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .status()
+            .map_err(|e| format!("xdg_open_failed: {e}"))?;
+        Ok(())
+    }
+}
+
+pub fn open_in_external_app(
+    directory: &str,
+    app: Option<&str>,
+    app_id: Option<&str>,
+) -> Result<(), String> {
+    let path = Path::new(directory);
+    if !path.exists() {
+        return Err("path_not_found".to_owned());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let normalized_id = app_id.unwrap_or("").trim().to_ascii_lowercase();
+        let app_name = app.unwrap_or("").trim();
+        let mut cmd = Command::new("open");
+        if normalized_id == "finder" || app_name.eq_ignore_ascii_case("finder") {
+            cmd.arg(path);
+        } else if !app_name.is_empty() {
+            cmd.arg("-a").arg(app_name).arg(path);
+        } else {
+            cmd.arg(path);
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("open_app_failed: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("open_app_failed".to_owned())
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let normalized_id = app_id.unwrap_or("").trim().to_ascii_lowercase();
+        let target_app = if !normalized_id.is_empty() {
+            normalized_id
+        } else {
+            app.unwrap_or("").trim().to_ascii_lowercase()
+        };
+        let mut cmd = match target_app.as_str() {
+            "" | "finder" | "explorer" | "file explorer" => {
+                let mut c = Command::new("explorer");
+                c.arg(path);
+                c
+            }
+            "vscode" | "code" | "visual studio code" => {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "code"]).arg(path);
+                c
+            }
+            "vscode-insiders" | "code-insiders" | "visual studio code - insiders" => {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "code-insiders"]).arg(path);
+                c
+            }
+            "cursor" => {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "cursor"]).arg(path);
+                c
+            }
+            "windsurf" => {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "windsurf"]).arg(path);
+                c
+            }
+            "zed" => {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "zed"]).arg(path);
+                c
+            }
+            "terminal" | "wt" => {
+                let mut c = Command::new("wt");
+                c.args(["-d"]).arg(path);
+                c
+            }
+            other => {
+                let mut c = Command::new(other);
+                c.arg(path);
+                c
+            }
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| format!("open_app_failed: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, app_id);
+        Command::new("xdg-open")
+            .arg(path)
+            .status()
+            .map_err(|e| format!("xdg_open_failed: {e}"))?;
+        Ok(())
+    }
+}
+
+const INSTALLED_APPS_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledAppsCache {
+    updated_at: u64,
+    apps: Vec<InstalledAppInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppsResponse {
+    pub apps: Vec<InstalledAppInfo>,
+    pub has_cache: bool,
+    pub is_cache_stale: bool,
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_app_bundle(app_name: &str) -> Option<PathBuf> {
+    if app_name.eq_ignore_ascii_case("Finder") {
+        let p = PathBuf::from("/System/Library/CoreServices/Finder.app");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if app_name.eq_ignore_ascii_case("Terminal") {
+        let p = PathBuf::from("/System/Applications/Utilities/Terminal.app");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let bundle_name = if app_name.ends_with(".app") {
+        app_name.to_owned()
+    } else {
+        format!("{app_name}.app")
+    };
+    let mut dirs = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(PathBuf::from(home).join("Applications"));
+    }
+    for dir in dirs {
+        let candidate = dir.join(&bundle_name);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_app_icon_icns(bundle_path: &Path) -> Option<PathBuf> {
+    let plist_path = bundle_path.join("Contents/Info.plist");
+    let resources_dir = bundle_path.join("Contents/Resources");
+    for key in ["CFBundleIconFile", "CFBundleIconName"] {
+        if let Ok(output) = Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", &format!("Print :{key}")])
+            .arg(&plist_path)
+            .output()
+            && output.status.success()
+        {
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !raw.is_empty() {
+                let candidate = if raw.ends_with(".icns") {
+                    resources_dir.join(&raw)
+                } else {
+                    resources_dir.join(format!("{raw}.icns"))
+                };
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let stem = bundle_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut icons: Vec<PathBuf> = std::fs::read_dir(&resources_dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("icns"))
+        })
+        .collect();
+    if icons.is_empty() {
+        return None;
+    }
+    icons.sort();
+    if let Some(exact) = icons.iter().find(|p| {
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case(&stem))
+    }) {
+        return Some(exact.clone());
+    }
+    if let Some(non_doc) = icons.iter().find(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .is_none_or(|s| !s.eq_ignore_ascii_case("document.icns"))
+    }) {
+        return Some(non_doc.clone());
+    }
+    icons.into_iter().next()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_icns_to_data_url(icns_path: &Path) -> Option<String> {
+    let tmp_png = std::env::temp_dir().join(format!("yuri-app-icon-{}.png", random_uuid()));
+    let status = Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "-Z", "32"])
+        .arg(icns_path)
+        .arg("--out")
+        .arg(&tmp_png)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    let bytes = if status.success() {
+        std::fs::read(&tmp_png).ok()
+    } else {
+        None
+    };
+    let _ = std::fs::remove_file(&tmp_png);
+    let data = bytes?;
+    if data.is_empty() {
+        return None;
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    Some(format!("data:image/png;base64,{encoded}"))
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_default_terminal() -> Option<(String, String)> {
+    let script = r#"
+      ObjC.import('AppKit');
+      const url = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath('/bin/zsh'));
+      const bundle = $.NSBundle.bundleWithURL(url);
+      JSON.stringify({
+        appName: ObjC.unwrap(url.path),
+        label: ObjC.unwrap(bundle.objectForInfoDictionaryKey('CFBundleDisplayName'))
+          || ObjC.unwrap(bundle.objectForInfoDictionaryKey('CFBundleName'))
+      });
+    "#;
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let app_path = parsed.get("appName").and_then(|v| v.as_str())?.trim();
+    if !app_path.starts_with('/') || !app_path.ends_with(".app") || !Path::new(app_path).exists() {
+        return None;
+    }
+    let label = parsed
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            Path::new(app_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Terminal")
+                .to_owned()
+        });
+    Some((app_path.to_owned(), label))
+}
+
+#[cfg(target_os = "macos")]
+fn with_macos_default_terminal(mut apps: Vec<InstalledAppInfo>) -> Vec<InstalledAppInfo> {
+    let Some((term_path, term_label)) = resolve_macos_default_terminal() else {
+        return apps;
+    };
+    let prev = apps.iter().find(|a| a.name == "Terminal");
+    let icon_data_url = prev
+        .filter(|p| p.app_name.as_deref() == Some(term_path.as_str()))
+        .and_then(|p| p.icon_data_url.clone())
+        .or_else(|| {
+            resolve_macos_app_icon_icns(Path::new(&term_path))
+                .and_then(|icns| macos_icns_to_data_url(&icns))
+        });
+    let replacement = InstalledAppInfo {
+        name: "Terminal".to_owned(),
+        app_name: Some(term_path),
+        label: Some(term_label),
+        icon_data_url,
+    };
+    if let Some(slot) = apps.iter_mut().find(|a| a.name == "Terminal") {
+        *slot = replacement;
+    } else {
+        apps.push(replacement);
+    }
+    apps
+}
+
+#[cfg(target_os = "macos")]
+fn scan_installed_apps_native(app_names: &[String]) -> Vec<InstalledAppInfo> {
+    let mut found = Vec::new();
+    for name in app_names {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(bundle_path) = resolve_macos_app_bundle(trimmed) else {
+            continue;
+        };
+        let icon_data_url = resolve_macos_app_icon_icns(&bundle_path)
+            .and_then(|icns| macos_icns_to_data_url(&icns));
+        found.push(InstalledAppInfo {
+            name: trimmed.to_owned(),
+            app_name: None,
+            label: None,
+            icon_data_url,
+        });
+    }
+    with_macos_default_terminal(found)
+}
+
+#[cfg(target_os = "windows")]
+fn scan_installed_apps_native(app_names: &[String]) -> Vec<InstalledAppInfo> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let has_cmd = |bin: &str| -> bool {
+        Command::new("where")
+            .arg(bin)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    let mut found = Vec::new();
+    for name in app_names {
+        let trimmed = name.trim();
+        let installed = match trimmed.to_ascii_lowercase().as_str() {
+            "finder" | "file explorer" | "terminal" => true,
+            "visual studio code" => has_cmd("code"),
+            "visual studio code - insiders" => has_cmd("code-insiders"),
+            "cursor" => has_cmd("cursor"),
+            "windsurf" => has_cmd("windsurf"),
+            "zed" => has_cmd("zed"),
+            "sublime text" => has_cmd("subl"),
+            _ => false,
+        };
+        if installed {
+            found.push(InstalledAppInfo {
+                name: trimmed.to_owned(),
+                app_name: None,
+                label: None,
+                icon_data_url: None,
+            });
+        }
+    }
+    found
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn scan_installed_apps_native(_app_names: &[String]) -> Vec<InstalledAppInfo> {
+    Vec::new()
+}
+
+pub fn get_installed_apps(app_names: &[String], force: bool) -> InstalledAppsResponse {
+    let cache_path = app_data_dir().join("installed-apps-cache.json");
+    let now = unix_now_secs();
+    let cached = std::fs::read_to_string(&cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<InstalledAppsCache>(&raw).ok());
+
+    if !force
+        && let Some(cache) = cached.as_ref()
+    {
+        let stale = now.saturating_sub(cache.updated_at) > INSTALLED_APPS_CACHE_TTL_SECS;
+        if !stale && !cache.apps.is_empty() {
+            #[cfg(target_os = "macos")]
+            let apps = with_macos_default_terminal(cache.apps.clone());
+            #[cfg(not(target_os = "macos"))]
+            let apps = cache.apps.clone();
+            return InstalledAppsResponse {
+                apps,
+                has_cache: true,
+                is_cache_stale: false,
+            };
+        }
+    }
+
+    let scanned = scan_installed_apps_native(app_names);
+    let cache_payload = InstalledAppsCache {
+        updated_at: now,
+        apps: scanned.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&cache_payload) {
+        let _ = write_atomic_private(&cache_path, &bytes);
+    }
+
+    InstalledAppsResponse {
+        apps: scanned,
+        has_cache: true,
+        is_cache_stale: false,
+    }
+}
+
+pub fn pick_local_files(images_only: bool) -> Result<Vec<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = if images_only {
+            "set chosen to choose file of type {\"public.image\"} with multiple selections allowed\nset out to \"\"\nrepeat with f in chosen\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
+        } else {
+            "set chosen to choose file with multiple selections allowed\nset out to \"\"\nrepeat with f in chosen\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
+        };
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .map_err(|e| format!("picker_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let filter = if images_only {
+            "Images|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp"
+        } else {
+            "All Files|*.*"
+        };
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Filter = '{filter}'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileNames -join \"`n\" }}"
+        );
+        let output = Command::new("powershell")
+            .args(["-STA", "-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("picker_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = images_only;
+        Ok(Vec::new())
+    }
+}
+
+pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBuf>, String> {
+    let safe_name = default_name
+        .trim()
+        .trim_matches(|c| c == '/' || c == '\\')
+        .replace(['/', '\\', '\0'], "-");
+    let file_name = if safe_name.is_empty() {
+        "session.md".to_owned()
+    } else {
+        safe_name
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = "on run argv\nset chosen to choose file name default name (item 1 of argv)\nreturn POSIX path of chosen\nend run";
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .arg("--")
+            .arg(&file_name)
+            .output()
+            .map_err(|e| format!("save_dialog_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(chosen);
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("save_write_failed: {e}"))?;
+        Ok(Some(path))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped_name = file_name.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.FileName = '{escaped_name}'; $d.Filter = 'Markdown (*.md)|*.md|All Files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}"
+        );
+        let output = Command::new("powershell")
+            .args(["-STA", "-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("save_dialog_failed: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(chosen);
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("save_write_failed: {e}"))?;
+        Ok(Some(path))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (file_name, content);
+        Err("save_dialog_unsupported".to_owned())
+    }
+}
+
+pub fn guess_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("json") => "application/json",
+        Some("md" | "markdown") => "text/markdown",
+        Some("ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "swift" | "go" | "txt" | "css" | "html") => {
+            "text/plain"
+        }
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn local_timezone_name() -> String {
+    if let Ok(tz) = std::env::var("TZ")
+        && !tz.trim().is_empty()
+    {
+        return tz;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(target) = std::fs::read_link("/etc/localtime") {
+            let text = target.to_string_lossy();
+            if let Some(pos) = text.find("zoneinfo/") {
+                return text[pos + "zoneinfo/".len()..].to_owned();
+            }
+        }
+    }
+
+    "UTC".to_owned()
+}

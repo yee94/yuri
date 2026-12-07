@@ -1,9 +1,10 @@
-import { cleanup, colorScheme, effect, keymap, nativeComponent, platform, reduceMotion, signal, token, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, createMotion, effect, keymap, nativeComponent, platform, reduceMotion, signal, token, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
 import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
+import { desktopGlassModalStyle, stripDesktopSurfaceClasses } from './desktop-theme';
 import { t } from './i18n';
 
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
@@ -43,8 +44,11 @@ function stripRoundedClasses(value?: string | null) {
   return value.split(/\s+/).filter(name => name && !/^rounded(?:-|$)/.test(name)).join(' ');
 }
 
-/** iOS uses a presented system sheet, never a View backdrop or app-owned pan. */
+/** iOS uses a presented system sheet; desktop uses a centered Dialog modal (never a mobile half-sheet). */
 export function NativeSheet(props: NativeSheetProps) {
+  if (platform.desktop) {
+    return <DesktopDialogSheet {...props} />;
+  }
   if (platform.os !== 'ios') {
     return <NativeBaseSheet {...props} />;
   }
@@ -98,6 +102,124 @@ export function NativeSheet(props: NativeSheetProps) {
         style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}>{props.children}</View>
     </Dialog>;
   }}</Each>;
+}
+
+function DesktopDialogSheet(props: NativeSheetProps) {
+  const local = signal(props.defaultOpen ?? false);
+  const open = () => props.open ?? local();
+  const dark = () => colorScheme() === 'dark';
+  const cardMotion = createMotion({ initial: { opacity: 0, scale: 0.98 } });
+  const maxFraction = () => {
+    const detents = props.detents;
+    if (!detents || detents.length === 0) return 0.72;
+    return Math.max(...detents);
+  };
+  const isCompactDialog = () => maxFraction() <= 0.6;
+  const dialogMaxWidth = () => {
+    const frac = maxFraction();
+    if (frac >= 0.95) return 860;
+    if (frac <= 0.6) return 520;
+    return 660;
+  };
+  const dialogHeight = () => {
+    const winH = windowSize().height || 820;
+    const rawFrac = maxFraction();
+    const frac = Math.min(0.86, Math.max(0.54, rawFrac));
+    const cap = rawFrac >= 0.95 ? 780 : 720;
+    return Math.round(Math.min(cap, Math.max(380, winH * frac)));
+  };
+
+  effect(() => {
+    if (open()) {
+      if (reduceMotion()) {
+        cardMotion.reset();
+        return;
+      }
+      cardMotion.stop();
+      cardMotion.opacity.set(0);
+      cardMotion.scale.set(0.98);
+      void cardMotion.play(
+        { keyframes: [{ opacity: 0, scale: 0.98 }, { opacity: 1, scale: 1 }] },
+        { duration: 150, easing: 'easeOut' },
+      );
+    } else {
+      cardMotion.stop();
+      if (reduceMotion()) {
+        cardMotion.reset();
+      } else {
+        cardMotion.opacity.set(0);
+        cardMotion.scale.set(0.98);
+      }
+    }
+  });
+  cleanup(() => cardMotion.stop());
+
+  function handleOpenChange(event: { open: boolean; reason: 'cancel' | 'backdropPress' | 'swipe' }) {
+    if (event.open) {
+      local.set(true);
+      props.onOpenChange?.({ open: true, reason: 'triggerPress' });
+      return;
+    }
+    local.set(false);
+    props.onOpenChange?.({ open: false, reason: event.reason });
+  }
+
+  return (
+    <Dialog
+      open={open()}
+      animation={reduceMotion() ? 'none' : 'fade'}
+      accessibilityLabel={props.accessibilityLabel ?? undefined}
+      closeOnEscape={props.closeOnEscape !== false}
+      closeOnBackdropPress={props.closeOnBackdropPress !== false}
+      onOpen={props.onOpen}
+      onClose={props.onClose}
+      onCancel={props.onCancel}
+      onOpenChange={handleOpenChange}
+      backdropStyle={{
+        backgroundColor: dark() ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
+      }}
+      style={{
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 28,
+        pointerEvents: 'box-none',
+      }}
+    >
+      <View
+        style={{
+          ...cardMotion.style,
+          width: '100%',
+          maxWidth: dialogMaxWidth(),
+          ...(isCompactDialog() ? {} : { height: dialogHeight() }),
+          maxHeight: dialogHeight(),
+        }}
+      >
+        <View
+          testID={props.testID}
+          class={`w-full overflow-hidden ${stripDesktopSurfaceClasses(props.popupClass) ?? ''}`}
+          style={[
+            {
+              width: '100%',
+              ...(isCompactDialog() ? {} : { flex: 1 }),
+              maxHeight: dialogHeight(),
+              ...desktopGlassModalStyle(20),
+            },
+            props.popupStyle,
+            {
+              ...desktopGlassModalStyle(20),
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              borderBottomLeftRadius: 20,
+              borderBottomRightRadius: 20,
+            },
+          ]}
+        >
+          {props.children}
+        </View>
+      </View>
+    </Dialog>
+  );
 }
 
 function NativeBaseSheet(props: NativeSheetProps) {

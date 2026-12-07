@@ -5,6 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { nativeComposerSurface } from './composer-surface';
 import { androidMenuSurface } from './glass-surface';
+import { desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
 
 const choices = [
   { id: 'images', label: 'chat.chatInput.actions.attachPhotos', icon: 'photo.on.rectangle' },
@@ -46,8 +47,8 @@ export function NativeComposerAttachmentMenu(props: {
     props.onSelect(kind);
   }
   return <Popover open={open() && !props.disabled} placement="top" align="start" offset={6} margin={8}
-    popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'}
-    popupStyle={androidMenuSurface()}
+    popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : platform.desktop ? 'min-w-44 max-w-64 p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'}
+    popupStyle={platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(12) : undefined}
     onOpenChange={event => {
       if (event.open && !props.disabled) chatPressFeedback();
       open.set(event.open && !props.disabled);
@@ -58,11 +59,17 @@ export function NativeComposerAttachmentMenu(props: {
       <Icon name="attachment-2" size={props.iconSize ?? (platform.os === 'android' && (props.expanded || props.compact) ? 18 : 20)} />
     </View>}>
     <View testID={`${props.testID}-options`} role="menu">
-      <Button testID={`${props.testID}-photos`} role="menuitem" class="min-h-11 justify-center rounded-lg px-3 active:bg-accent" onPress={() => select('images')}>
-        <Text class="text-sm text-card-foreground">{t('chat.chatInput.actions.attachPhotos')}</Text>
+      <Button testID={`${props.testID}-photos`} role="menuitem"
+        class={platform.desktop ? 'min-h-8 justify-center rounded-lg px-2.5' : 'min-h-11 justify-center rounded-lg px-3 active:bg-accent'}
+        hoverStyle={platform.desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+        onPress={() => select('images')}>
+        <Text class={platform.desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{t('chat.chatInput.actions.attachPhotos')}</Text>
       </Button>
-      <Button testID={`${props.testID}-files`} role="menuitem" class="min-h-11 justify-center rounded-lg px-3 active:bg-accent" onPress={() => select('files')}>
-        <Text class="text-sm text-card-foreground">{t('chat.chatInput.actions.attachFiles')}</Text>
+      <Button testID={`${props.testID}-files`} role="menuitem"
+        class={platform.desktop ? 'min-h-8 justify-center rounded-lg px-2.5' : 'min-h-11 justify-center rounded-lg px-3 active:bg-accent'}
+        hoverStyle={platform.desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+        onPress={() => select('files')}>
+        <Text class={platform.desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{t('chat.chatInput.actions.attachFiles')}</Text>
       </Button>
     </View>
   </Popover>;

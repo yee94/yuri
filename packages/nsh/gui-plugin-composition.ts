@@ -62,7 +62,8 @@ export function createGuiPluginComposition(input: {
     source: browser.source,
     setAppearance(appearance: CapturedBrowser['appearance'], themeCSS: string) {
       if (closed || !input.sender.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
-      style.textContent = themeCSS; dependencies.host.setAppearance({ ...appearance, narrow: true });
+      const desktopWide = typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768;
+      style.textContent = themeCSS; dependencies.host.setAppearance({ ...appearance, narrow: !desktopWide });
     },
     close() { try { browser.close(); } finally { release(); } },
   };

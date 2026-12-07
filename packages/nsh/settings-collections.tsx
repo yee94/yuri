@@ -1,4 +1,4 @@
-import { effect, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef, type ScrollRef } from 'nsh';
+import { effect, platform, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef, type ScrollRef } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
@@ -35,10 +35,11 @@ export type SettingsCollectionCallbacks = {
   onCollectionDirectory?: (directory: string | undefined, route: SettingsCollectionRoute) => void;
   onCollectionNavigation?: (navigation: SettingsCollectionNavigation) => void;
 };
-type Props = SettingsCallbacks & SettingsCollectionRoute & SettingsCollectionCallbacks & { directory?: string; active?: boolean };
+type Props = SettingsCallbacks & SettingsCollectionRoute & SettingsCollectionCallbacks & { directory?: string; active?: boolean; selectedEntity?: string };
 const collectionRevision = signal({ key: '', revision: 0 });
 export function SettingsCollection(props: Props) {
   if (props.page === 'providers') return <SettingsProviders {...props} />;
+  const isDesktop = () => platform?.desktop === true;
   const domain = props.page as SettingsDomain;
   const directory = props.directory;
   const state = settingsPageLifetime(() => props.active !== false), rows = signal<Row[]>([]), draft = signal<Row>({ scope: 'user', name: '', type: 'local', enabled: true, mode: 'primary' });
@@ -255,7 +256,7 @@ export function SettingsCollection(props: Props) {
   async function menu(item: Row) {
     if (!current() || state.busy() || !['agents', 'commands', 'skills.installed'].includes(domain)) return;
     const operation = state.operation(); if (!operation?.current()) return;
-    const answer = await AlertDialog.show({ presentation: 'actionSheet', title: text(item.name), actions: [
+    const answer = await AlertDialog.show({ presentation: platform.desktop ? 'alert' : 'actionSheet', title: text(item.name), actions: [
       ...(!settingsSkillReadOnly(item) ? [{ id: 'rename', label: t('settings.common.actions.rename') }] : []),
       { id: 'copy', label: t('settings.common.actions.duplicate') },
       { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
@@ -310,7 +311,7 @@ export function SettingsCollection(props: Props) {
   }
   const entityAction = (reload?: JSX.Element) => <>
     <If when={!creating && !committed() && !readOnly()}>
-      <Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40" accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button>
+      <Button class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40'} accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" size={isDesktop() ? 15 : 20} color={token('destructive')} /></Button>
     </If>
     {reload}
     <If when={writePending()}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.voice.volcengine.retry')} icon="refresh" disabled={state.busy() || !current()} onPress={() => { void save(); }} /></If>
@@ -367,9 +368,10 @@ export function SettingsCollection(props: Props) {
           <Each of={group().items} key={item => text(item.id) || text(item.name)}>{(item, index) => <SettingsRow separated={index() > 0}
             label={text(item().name) || text(item().spec) || text(item().filename) || text(item().id)}
             description={text(item().description) || text(item().scope)}
+            labelPressed={isDesktop() && props.selectedEntity === (text(item().id) || text(item().name))}
             onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
-            <If when={canManageRows}><Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
-              disabled={state.busy()} onPress={() => { void menu(item()); }} accessibilityLabel={text(item().name)}><Icon name="more" /></Button></If>
+            <If when={canManageRows}><Button class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40'}
+              disabled={state.busy()} onPress={() => { void menu(item()); }} accessibilityLabel={text(item().name)}><Icon name="more" size={isDesktop() ? 15 : 20} /></Button></If>
           </SettingsRow>}</Each>
         </SettingsGroup>}</Each>
         <If when={state.ready() && !rows().length}><SettingsField label={t(emptyLabel)} /></If>

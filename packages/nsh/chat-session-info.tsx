@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, platform, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { mergeWorkStatusSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
@@ -11,6 +11,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { nameOf, record, text, unwrap, type ChatTarget, type Message, type Project } from './model';
 import { NativeSheet } from './native-sheet';
+import { desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill } from './desktop-theme';
 import type { PageOperation } from './page-operations';
 import { sessionWork } from './state';
 
@@ -160,6 +161,7 @@ export function ChatSessionInfoSheet(props: {
   const tasks = computed(() => (props.presented ?? props.open) ? summarizeTasks(props.tasks?.() ?? [], !!props.busy).rows() : []);
   function close() { interactive.set(false); props.onRequestClose(); }
 
+  const desktop = platform.desktop;
   return <NativeSheet testID="chat-metadata-panel" open={props.open} detents={[.52, 1]} viewportDetents closeOnSwipe
     onOpen={() => { interactive.set(true); if (props.open && props.current()) props.header.opened(); }} onOpenChange={event => { if (!event.open) close(); }}
     onClose={() => {
@@ -167,16 +169,22 @@ export function ChatSessionInfoSheet(props: {
       const child = selected;
       selected = undefined;
       props.onClosed?.(child?.operation.current() ? child.target : null);
-    }} popupClass="bg-background rounded-t-3xl">
-    <View class="flex-row items-center gap-2 px-5 pb-3">
+    }} popupClass={desktop ? undefined : 'bg-background rounded-t-3xl'}>
+    <View
+      class={desktop ? 'flex-row items-center gap-2 px-5 py-3.5' : 'flex-row items-center gap-2 px-5 pb-3'}
+      style={desktop ? { borderBottomWidth: 0.5, borderBottomColor: desktopGlassDividerColor() } : undefined}
+    >
       <View class="flex-1 min-w-0 gap-0.5">
-        <Text role="header" class="text-lg font-semibold text-foreground" style={{ numberOfLines: 2 }}>{props.title}</Text>
+        <Text role="header" class={desktop ? 'text-sm font-semibold text-foreground' : 'text-lg font-semibold text-foreground'} style={{ numberOfLines: 2 }}>{props.title}</Text>
         <Text class="text-xs text-muted-foreground">{t('chat.workStatus.ariaLabel')}</Text>
       </View>
-      <Button testID="chat-metadata-close" class="size-10 items-center justify-center rounded-full bg-secondary active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={close}><Icon name="close" size={18} /></Button>
+      <Button testID="chat-metadata-close"
+        class={desktop ? 'h-7 w-7 items-center justify-center rounded-md' : 'size-10 items-center justify-center rounded-full bg-secondary active:bg-accent'}
+        hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+        accessibilityLabel={t('mobile.surface.closeAria')} onPress={close}><Icon name="close" size={desktop ? 15 : 18} /></Button>
     </View>
-    <Scroll class="flex-1" contentStyle={{ paddingHorizontal: 20, paddingBottom: 20 + safeArea().bottom }}>
-      <View class="rounded-2xl bg-muted px-3">
+    <Scroll class="flex-1" contentStyle={{ paddingHorizontal: 20, paddingTop: desktop ? 14 : 0, paddingBottom: 20 + safeArea().bottom }}>
+      <View class={desktop ? 'rounded-xl px-3' : 'rounded-2xl bg-muted px-3'} style={desktop ? { backgroundColor: desktopGlassInsetFill() } : undefined}>
         <InfoRow icon="folder" label={t('chat.workStatus.section.project')} value={props.project?.name || nameOf(normalizeDirectoryKey(props.target.directory))} detail={props.project?.path ?? props.target.directory} />
         <If when={!!props.target.remote}><InfoRow icon="computer" label={t('layout.services.instance')} value={props.target.remoteProject?.hostLabel || props.target.remote?.hostId || t('common.unavailable')} /></If>
         <InfoRow icon="git-branch" label={t('mobile.header.metadata.branch')} value={metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : metadata().loading ? 'common.loading' : 'common.unavailable')} />

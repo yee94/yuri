@@ -1,4 +1,4 @@
-import { colorScheme, computed, lifecycle, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { colorScheme, computed, lifecycle, platform, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
@@ -15,6 +15,7 @@ import { Icon } from './Icon';
 type Chat = ReturnType<typeof createChat>;
 type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+const desktopAction = 'h-7 px-2.5 rounded-md text-xs bg-secondary hover:bg-accent disabled:opacity-40 items-center justify-center self-start';
 const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const;
 const composerOverlap = 16;
 const previewStyle = { numberOfLines: 1, lineHeight: 20 } as const;
@@ -136,8 +137,9 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
 
 export function NativeQueueEditRecovery(props: { chat: Chat; onEdited?: () => void }) {
   const chat = props.chat;
+  const desktop = platform?.desktop === true;
   return <If when={!!chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2">
       <Text role="alert" class="text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationStatusUnknown')}</Text>
-      <Button testID="queue-edit-retry" class={action} disabled={!!chat.queueBusy() || chat.sending() || !chat.active()} onPress={async () => { const edit = chat.queueEdit(); if (edit && await chat.editInbox(edit.id)) props.onEdited?.(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
+      <Button testID="queue-edit-retry" class={desktop ? desktopAction : action} disabled={!!chat.queueBusy() || chat.sending() || !chat.active()} onPress={async () => { const edit = chat.queueEdit(); if (edit && await chat.editInbox(edit.id)) props.onEdited?.(); }}><Text class={desktop ? 'text-xs text-foreground' : 'text-foreground'}>{t('chat.questionDelegate.retry')}</Text></Button>
     </View></If>;
 }

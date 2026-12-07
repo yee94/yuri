@@ -202,7 +202,7 @@ export function nativeChatTextStyle(role: SemanticTypographyKey | 'user' | 'assi
   const style: Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } = nativeTypographyStyle(value, semantic);
   if (role === 'assistant' && value) style.fontFamily = value.assistantFontFamilies[colorScheme()];
   // mobile.css's iOS input zoom floor wins over semantic percentages for composer input.
-  if (role === 'composer') { style.fontSize = 16; style.lineHeight = 24; }
+  if (role === 'composer' && platform?.desktop !== true) { style.fontSize = 16; style.lineHeight = 24; }
   if (value && (role === 'user' || role === 'assistant')) style.color = value.cssVars[colorScheme()][`chat-${role}-foreground`];
   return style;
 }

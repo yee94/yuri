@@ -34,6 +34,7 @@ export function NativeTurnChangesCard(props: {
   disclosure?: Signal<boolean>;
 }) {
   const android = platform.os === 'android';
+  const desktop = platform?.desktop === true;
   const actionLabel = android ? { fontSize: 11, numberOfLines: 1 } : undefined;
   const fallbackExpanded = signal(false);
   const disclosure = computed(() => props.disclosure ?? fallbackExpanded);
@@ -105,8 +106,8 @@ export function NativeTurnChangesCard(props: {
     finally { if (alive && revertingKey() === key) revertingKey.set(null); }
   }
   return <If when={count() > 0}>
-    <View testID={`turn-changes-${props.turn.turnId}`} class="rounded-2xl p-1.5 android:p-1" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 5.5%, ${token('background')})` }}>
-      <View class="flex-row items-center gap-2 px-2 py-1.5 android:flex-wrap">
+    <View testID={`turn-changes-${props.turn.turnId}`} class={desktop ? 'rounded-xl p-1' : 'rounded-2xl p-1.5 android:p-1'} style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 5.5%, ${token('background')})` }}>
+      <View class={desktop ? 'flex-row items-center gap-2 px-2 py-1' : 'flex-row items-center gap-2 px-2 py-1.5 android:flex-wrap'}>
         <View class="flex-row items-center flex-1 min-w-0 gap-2" style={android ? { flexBasis: 112 } : undefined}>
           <View class="h-7 w-7 android:h-6 android:w-6 shrink-0 rounded-lg bg-secondary items-center justify-center"><Icon name="file-edit" size={android ? 14 : 15} /></View>
           <View class="flex-1 min-w-0 gap-0.5">
@@ -117,21 +118,21 @@ export function NativeTurnChangesCard(props: {
           </View>
         </View>
         <View class="flex-row items-center gap-2 android:gap-1.5 shrink-0" style={android ? { marginLeft: 'auto', maxWidth: '100%' } : undefined}>
-          <If when={!!props.onRevert}><Button testID="turn-changes-undo" class="min-h-9 android:min-h-7 px-1.5 flex-row gap-1 items-center active:bg-accent rounded-lg disabled:opacity-40" disabled={props.revertDisabled || reverting() || !props.operation()?.current()} onPress={() => { void revert(); }}><Text class="text-xs text-muted-foreground" style={actionLabel}>{t('chat.changedFiles.actions.revert')}</Text><Icon name="arrow-go-back" size={13} /></Button></If>
-          <Button testID="turn-changes-open" class="min-h-9 android:min-h-7 min-w-0 px-2.5 items-center justify-center rounded-lg bg-secondary active:bg-accent disabled:opacity-40" disabled={!canOpen() || !props.operation()?.current()} onPress={() => open()}><Text class="text-xs font-semibold text-foreground" style={actionLabel}>{t('chat.changedFiles.actions.viewChanges')}</Text></Button>
+          <If when={!!props.onRevert}><Button testID="turn-changes-undo" class={desktop ? 'h-7 px-2 flex-row gap-1 items-center rounded-md hover:bg-accent disabled:opacity-40' : 'min-h-9 android:min-h-7 px-1.5 flex-row gap-1 items-center active:bg-accent rounded-lg disabled:opacity-40'} disabled={props.revertDisabled || reverting() || !props.operation()?.current()} onPress={() => { void revert(); }}><Text class="text-xs text-muted-foreground" style={actionLabel}>{t('chat.changedFiles.actions.revert')}</Text><Icon name="arrow-go-back" size={13} /></Button></If>
+          <Button testID="turn-changes-open" class={desktop ? 'h-7 min-w-0 px-2.5 items-center justify-center rounded-md bg-secondary hover:bg-accent disabled:opacity-40' : 'min-h-9 android:min-h-7 min-w-0 px-2.5 items-center justify-center rounded-lg bg-secondary active:bg-accent disabled:opacity-40'} disabled={!canOpen() || !props.operation()?.current()} onPress={() => open()}><Text class="text-xs font-semibold text-foreground" style={actionLabel}>{t('chat.changedFiles.actions.viewChanges')}</Text></Button>
         </View>
       </View>
-      <If when={files().length > 0}><View class="rounded-xl overflow-hidden" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 2%, ${token('background')})` }}>
-        <NativeVirtualRows each={expanded() ? files() : files().slice(0, previewLimit)} rowKey={file => file.path} estimatedHeight={android ? 32 : 36}>{file => {
+      <If when={files().length > 0}><View class={desktop ? 'rounded-lg overflow-hidden' : 'rounded-xl overflow-hidden'} style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 2%, ${token('background')})` }}>
+        <NativeVirtualRows each={expanded() ? files() : files().slice(0, previewLimit)} rowKey={file => file.path} estimatedHeight={desktop ? 28 : android ? 32 : 36}>{file => {
           const separator = () => file().path.lastIndexOf('/') + 1;
-          return <Button testID={`turn-change-file-${file().path}`} class="min-h-9 android:min-h-8 px-2.5 flex-row items-center gap-2 active:bg-accent" disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}>
+          return <Button testID={`turn-change-file-${file().path}`} class={desktop ? 'min-h-7 px-2 flex-row items-center gap-2 hover:bg-accent' : 'min-h-9 android:min-h-8 px-2.5 flex-row items-center gap-2 active:bg-accent'} disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}>
             <NativeFileTypeIcon path={file().path} size={14} />
-            <Text class="flex-1 min-w-0 text-sm android:text-xs text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text class="text-muted-foreground">{file().path.slice(0, separator())}</Text><Text class="font-medium">{file().path.slice(separator())}</Text></Text>
+            <Text class={desktop ? 'flex-1 min-w-0 text-xs text-foreground' : 'flex-1 min-w-0 text-sm android:text-xs text-foreground'} style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text class="text-muted-foreground">{file().path.slice(0, separator())}</Text><Text class="font-medium">{file().path.slice(separator())}</Text></Text>
             <ChangeCounts additions={file().additions} deletions={file().deletions} />
           </Button>;
         }}</NativeVirtualRows>
       </View></If>
-      <If when={hidden() > 0}><Button testID="turn-changes-expand" class="min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5" onPress={() => setExpanded(!expanded())}><Text class="text-xs font-medium text-muted-foreground" style={actionLabel}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
+      <If when={hidden() > 0}><Button testID="turn-changes-expand" class={desktop ? 'h-7 px-2 flex-row items-center gap-1.5 rounded-md hover:bg-accent' : 'min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5'} onPress={() => setExpanded(!expanded())}><Text class="text-xs font-medium text-muted-foreground" style={actionLabel}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
     </View>
   </If>;
 }

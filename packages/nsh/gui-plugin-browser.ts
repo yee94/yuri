@@ -40,7 +40,8 @@ export function createGuiPluginBrowser(input: {
   if (!expectedHost) throw new Error('scope_required');
   if (!input.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
   const client = input.captureClient(expectedHost);
-  input.host.setAppearance({ ...input.appearance, narrow: true });
+  const isNarrow = () => !(typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768);
+  input.host.setAppearance({ ...input.appearance, narrow: isNarrow() });
   const preview = createGuiPluginPreview({
     ...input, scope: expectedHost,
     list: async signal => guiResponseData(await client.plugin.list(undefined, { signal })),

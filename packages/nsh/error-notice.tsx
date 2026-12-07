@@ -2,6 +2,7 @@ import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, plat
 import { Button } from 'nsh/base';
 import { feedbackGeometry } from './error-feedback';
 import { androidMenuSurface } from './glass-surface';
+import { desktopGlassPillStyle } from './desktop-theme';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { native } from './runtime';
@@ -67,10 +68,14 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
   return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), pointerEvents: actionable() ? 'box-none' : 'none' }}>
     <View testID={props.testID} role={status() === 'error' ? 'alert' : status() ? 'summary' : undefined} class="flex-row items-center" style={{
       borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, gap: 10, minHeight: actionable() ? 48 : undefined,
-      ...(platform.os === 'android' ? androidMenuSurface() : {
-        backgroundColor: token('toast-fill'), backdropFilter: 'blur(20px)',
-        boxShadow: theme.cssVars[colorScheme() === 'dark' ? 'dark' : 'light']['toast-shadow'],
-      }),
+      ...(platform.os === 'android'
+        ? androidMenuSurface()
+        : platform.desktop
+          ? desktopGlassPillStyle(14)
+          : {
+              backgroundColor: token('toast-fill'), backdropFilter: 'blur(20px)',
+              boxShadow: theme.cssVars[colorScheme() === 'dark' ? 'dark' : 'light']['toast-shadow'],
+            }),
     }}>
       <If when={status()}><Icon name={status() === 'error' ? 'close-circle' : 'checkbox-circle'} size={20} color={token(status() === 'error' ? 'destructive' : 'success')} /></If>
       <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: actionable() ? 1 : undefined }}>{message().title}</Text>
