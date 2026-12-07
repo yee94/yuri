@@ -7,12 +7,9 @@ import { t } from './i18n';
 /** The native lease owns decoding; this leaf only presents its loading/retry state. */
 export function ResourceRasterPresentation(props: { config: { lease: string; expectedHost: RuntimeScope | null; active: boolean }; thumbnail?: string }) {
   const status = signal('loading');
-  const fallback = () => props.config.active && status() !== 'expired' ? props.thumbnail : undefined;
+  const fallback = () => (props.config.active && status() !== 'expired' ? props.thumbnail : undefined);
   let image: { command(name: string): void } | undefined;
-  effect(() => {
-    props.config.lease; props.config.expectedHost; props.config.active;
-    untracked(() => status.set('loading'));
-  });
+  effect(() => { props.config.lease; props.config.expectedHost; props.config.active; untracked(() => status.set('loading')); });
   return <View class="w-full h-full">
     <ResourceRasterImage style={{ width: '100%', height: '100%' }} config={props.config} ref={value => { image = value; }}
       onLoad={() => status.set('ready')} onError={event => status.set(event.code === 'expired' ? 'expired' : 'failed')} />

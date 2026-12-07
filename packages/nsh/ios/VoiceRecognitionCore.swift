@@ -11,12 +11,20 @@ struct VoiceRecognitionRequest {
     let revision: Int
     let provider: String?
     let expectedHost: RuntimeHostScope?
+    let streaming: Bool
     init(_ input: Any?, start: Bool) throws {
-        guard let object = input as? [String: Any], Set(object.keys) == (start ? ["owner", "revision", "provider", "expectedHost"] : ["owner", "revision"]),
+        guard let object = input as? [String: Any],
               let owner = object["owner"] as? String, !owner.isEmpty, owner.utf8.count <= 128,
               let number = object["revision"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               number.doubleValue.isFinite, number.doubleValue > 0, number.doubleValue <= 9007199254740991, number.doubleValue.rounded() == number.doubleValue else { throw VoiceRecognitionFailure.invalid }
         let provider = object["provider"] as? String
+        var keys: Set<String> = start ? ["owner", "revision", "provider", "expectedHost"] : ["owner", "revision"]
+        streaming = start && object["streaming"] != nil
+        if streaming {
+            guard let requested = object["streaming"] as? NSNumber, CFGetTypeID(requested) == CFBooleanGetTypeID(), requested.boolValue else { throw VoiceRecognitionFailure.invalid }
+            keys.insert("streaming")
+        }
+        guard Set(object.keys) == keys else { throw VoiceRecognitionFailure.invalid }
         if start && !["local", "openai-compatible", "volcengine"].contains(provider ?? "") { throw VoiceRecognitionFailure.invalid }
         self.owner = owner; revision = number.intValue; self.provider = provider
         expectedHost = start ? try RuntimeHostScope(object["expectedHost"]) : nil
@@ -216,7 +224,6 @@ enum VolcengineASRWire {
 }
 
 struct VoiceRecognitionSettings {
-    let provider: String
     let authority: Data
     init(_ response: VoiceRecognitionResponse, expected: String) throws {
         guard (200..<300).contains(response.status), response.mime.lowercased().hasPrefix("application/json"),
@@ -227,7 +234,6 @@ struct VoiceRecognitionSettings {
         guard provider == expected else { throw VoiceRecognitionFailure.settingsChanged }
         if provider == "volcengine", object["configured"] as? Bool != true { throw VoiceRecognitionFailure.unavailable }
         if provider == "openai-compatible", (object["sttServerUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { throw VoiceRecognitionFailure.unavailable }
-        self.provider = provider
         // Kept only in Swift. This detects saved non-secret ASR setting changes;
         // the existing Host API does not expose a secret/config revision token.
         let keys = ["sttProvider", "configured", "sttApiKeyConfigured", "sttServerUrl", "sttModel", "sttLocalModel", "sttLanguage", "asrResourceId", "asrContext"]
@@ -375,14 +381,17 @@ enum VoiceRecognitionPCM {
     private final class Lease {
         let owner: String, revision: Int, expected: String
         let transport: VoiceRecognitionTransport, audio: VoiceRecognitionAudio
+        let streaming: Bool
+        var usesFileUpload: Bool { expected == "openai-compatible" && !streaming }
         var settings: VoiceRecognitionSettings?, stream: RecognitionStream?
         var usedDirectSpeech = false
         var pcm = Data(), recording = false, cancelled = false
         var failure: Error?, result: String?, pumping: Task<Void, Never>?, watchdog: Task<Void, Never>?
         var recordingDeadline: TimeInterval?
         var processing: Task<String, Error>?, starting: Task<Void, Error>?
-        init(owner: String, revision: Int, expected: String, transport: VoiceRecognitionTransport, audio: VoiceRecognitionAudio) {
+        init(owner: String, revision: Int, expected: String, transport: VoiceRecognitionTransport, audio: VoiceRecognitionAudio, streaming: Bool) {
             self.owner = owner; self.revision = revision; self.expected = expected; self.transport = transport; self.audio = audio
+            self.streaming = streaming
         }
     }
     private let capture: (RuntimeHostScope) throws -> VoiceRecognitionTransport
@@ -402,9 +411,9 @@ enum VoiceRecognitionPCM {
     func start(_ input: Any?) async throws -> [String: Any] {
         try Task.checkCancellation()
         let request = try VoiceRecognitionRequest(input, start: true)
-        return try await start(owner: request.owner, revision: request.revision, provider: request.provider!, expectedHost: request.expectedHost!)
+        return try await start(owner: request.owner, revision: request.revision, provider: request.provider!, expectedHost: request.expectedHost!, streaming: request.streaming)
     }
-    func start(owner: String, revision: Int, provider: String, expectedHost: RuntimeHostScope) async throws -> [String: Any] {
+    func start(owner: String, revision: Int, provider: String, expectedHost: RuntimeHostScope, streaming: Bool = false) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard !owner.isEmpty, owner.utf8.count <= 128, revision > 0, ["local", "openai-compatible", "volcengine"].contains(provider), foreground() else { throw VoiceRecognitionFailure.invalid }
         // A page must cancel its exact prior lease before opening another one.
@@ -417,7 +426,8 @@ enum VoiceRecognitionPCM {
         beforeCapture()
         try Task.checkCancellation()
         guard transport.isCurrent() else { throw CancellationError() }
-        let value = Lease(owner: owner, revision: revision, expected: provider, transport: transport, audio: makeAudio()); lease = value
+        let value = Lease(owner: owner, revision: revision, expected: provider, transport: transport, audio: makeAudio(), streaming: streaming)
+        lease = value
         value.watchdog = Task { [weak self, weak value] in
             guard let self, let value else { return }
             while !Task.isCancelled {
@@ -447,12 +457,20 @@ enum VoiceRecognitionPCM {
         let settings = try VoiceRecognitionSettings(try await value.transport.settings(), expected: value.expected)
         try check(value); value.settings = settings
         guard await value.audio.permission() else { throw VoiceRecognitionFailure.permissionDenied }; try check(value)
-        if settings.provider != "openai-compatible" { value.stream = try await openStream(value) }
+        if !value.streaming && !value.usesFileUpload { _ = try await openStream(value) }
         try check(value); try value.audio.start(); value.recording = true
         let deadline = now() + VoiceRecognitionPCM.maximumSeconds
         value.recordingDeadline = deadline
         value.pumping = Task { [weak self, weak value] in
             guard let self, let value else { return }
+            do {
+                // The recorder retains the first samples while the recognizer connects.
+                if value.streaming { _ = try await self.openStream(value) }
+            } catch {
+                guard self.current(value) else { return }
+                if value.recording { self.invalidate() } else { value.failure = error }
+                return
+            }
             do {
                 while value.recording {
                     try await Task.sleep(nanoseconds: 200_000_000); try self.check(value)
@@ -483,7 +501,7 @@ enum VoiceRecognitionPCM {
         if value.recording {
             value.recording = false
             // Stop the microphone synchronously, before waiting for a slow socket.
-            // Join the sole incremental reader before reading the flushed tail.
+            // Join the connection and sole incremental reader before reading the flushed tail.
             try value.audio.stop()
             await value.pumping?.value; value.pumping = nil; try check(value)
             let tail = try await value.audio.readPCM(); try check(value); try append(tail, value)
@@ -499,7 +517,7 @@ enum VoiceRecognitionPCM {
             guard saved.authority == value.settings?.authority else { throw VoiceRecognitionFailure.settingsChanged }
         }
         let text: String
-        if value.expected == "openai-compatible" {
+        if value.usesFileUpload {
             text = try VoiceRecognitionPCM.transcript(try await value.transport.transcribe(VoiceRecognitionPCM.wav(value.pcm)))
         } else {
             if value.stream == nil {
@@ -513,6 +531,7 @@ enum VoiceRecognitionPCM {
         try check(value); value.result = text; value.pcm.removeAll(); try value.audio.cancel(); return text
     }
     private func openStream(_ value: Lease) async throws -> RecognitionStream {
+        try check(value)
         let isCurrent = { [weak self, weak value] in
             guard let self, let value else { return false }; return self.current(value)
         }

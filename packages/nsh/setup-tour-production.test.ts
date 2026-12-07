@@ -99,14 +99,24 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
   const exports: Record<string, unknown> = {};
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (read: () => unknown) => read, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => effects.push(work), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Image: 'Image', View: 'View', Scroll: 'Scroll', Text: 'Text', openUrl: () => { throw new Error('Unexpected URL open'); } },
+    nsh: { batch: <T>(work: () => T) => work(), signal, computed: (read: () => unknown) => read, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => effects.push(work), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Image: 'Image', View: 'View', Scroll: 'Scroll', Text: 'Text', openUrl: () => { throw new Error('Unexpected URL open'); } },
+    './kit': {
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+        const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+          if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+          else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+        };
+        return [entries, set];
+      },
+    },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Sheet: 'Sheet', TextView: 'TextView' },
     './navigation-page': { NavPage: 'NavPage' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './native-sheet': { NativeSheet: 'Sheet' },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
     './appearance': { nativeCodeTextViewStyles: () => ({}) },
-    './settings-controls': { SettingsGroup: 'SettingsGroup', settingsAction: 'neutral-action' }, './setup-tour-core': core,
+    './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', settingsAction: 'neutral-action', settingsCanvasStyle: () => ({}), settingsPageContent: () => ({}), settingsPalette: () => ({}) }, './setup-tour-core': core,
     './state': stateBoundary ?? { app: { connection: () => ({ id: 'fixture' }), runtimeScope: () => null }, epoch: () => 1, captureHostRequest: () => { throw new Error('Unexpected native factory construction in injected callback test'); } },
     './runtime-scope': runtimeScope,
   };
@@ -119,8 +129,8 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
   } });
   (exports.NativeSetupTourPage as (props: unknown) => unknown)({ controller, active: true, onOpenDetail: (detail: unknown) => details.push(detail) });
   for (let index = 0; index < nodes.length; index++) if (nodes[index].type === 'Each') {
-    const render = nodes[index].children[0] as (read: () => unknown) => unknown;
-    for (const item of nodes[index].props.of as unknown[]) render(() => item);
+    const render = nodes[index].children[0] as (read: () => unknown, position: () => number) => unknown;
+    (nodes[index].props.of as unknown[]).forEach((item, position) => render(() => item, () => position));
   }
   const press = (id: string) => {
     const node = nodes.find(item => item.props.testID === id);
@@ -202,7 +212,8 @@ it('production Tour modules type-check with the generated native declarations, w
   const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
   const program = ts.createProgram(['.nsh/types/nsh/globals.d.ts', '.nsh/types/nsh/assets.d.ts', '.nsh/types/nsh/tokens.d.ts', 'setup-tour-core.ts', 'setup-tour-voice.ts', 'setup-tour.tsx', 'setup-tour-details.tsx', 'setup-tour-test-host.ts', 'setup-tour-core.test.ts', 'setup-tour-production.test.ts'].map(file => path.join(root, file)), { ...parsed.options, types: ['node'] });
-  const diagnostics = ts.getPreEmitDiagnostics(program).map(diagnostic => {
+  // Shared Web imports are checked in their own React project, where JSX and browser globals are configured.
+  const diagnostics = ts.getPreEmitDiagnostics(program).filter(diagnostic => !diagnostic.file || !path.relative(root, diagnostic.file.fileName).startsWith('../ui/')).map(diagnostic => {
     const position = diagnostic.file?.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
     return `${diagnostic.file ? path.relative(root, diagnostic.file.fileName) : 'compiler'}:${(position?.line ?? 0) + 1}:${(position?.character ?? 0) + 1}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`;
   });
@@ -211,8 +222,8 @@ it('production Tour modules type-check with the generated native declarations, w
 
 it('tracks the current mobile/Web Tour and retains the actual Host default-field writer rather than duplicating it', () => {
   const web = readFileSync(path.join(root, '../ui/src/components/onboarding/SetupTourDialog.tsx'), 'utf8');
-  expect(web).toContain("['tour.models', 'tour.plugins', 'tour.import', 'tour.voice']");
-  expect(readFileSync(path.join(root, '../ui/src/apps/MobileApp.tsx'), 'utf8')).toContain('<SetupTourHost autoStart={false}');
+  expect(web).toMatch(/step === 1 && \([\s\S]*?tour\.modelsHeading[\s\S]*?step === 2 && \([\s\S]*?tour\.pluginsHeading[\s\S]*?tour\.voiceCardTitle[\s\S]*?step === 3 && \([\s\S]*?<TourConnectView[\s\S]*?step === 4 && \([\s\S]*?tour\.readyHeading/);
+  expect(readFileSync(path.join(root, '../ui/src/apps/MobileApp.tsx'), 'utf8')).toContain('<SetupTourHost autoStart={false} showConnectionStep={false}');
   const server = readFileSync(path.join(root, '../web/server/lib/opencode/plugins.js'), 'utf8');
   expect(server).toContain("config = { $schema: 'https://opencode.ai/config.json', lsp: true, ...getConfigForPath(layers, targetPath) }");
   const native = readFileSync(path.join(root, 'setup-tour-core.ts'), 'utf8');

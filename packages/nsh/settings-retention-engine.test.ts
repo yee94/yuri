@@ -13,8 +13,11 @@ test.skipIf(process.env.NSH_RETENTION_ENGINE !== '1')('production retention sect
   try {
     const fixture = prepareRetentionFixture(root, temporary);
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: temporary, encoding: 'utf8', timeout: 75_000, input: [
+      'await app.waitFor("id:retention-refresh"); await app.waitUntil(() => app.enabled("id:retention-refresh"));',
+      'await app.press("id:retention-fixture-audit"); await app.waitUntil(() => app.texts().some(text => text.includes("\\\"catalogReads\\\":0")));',
+      'expect(app.shows("id:retention-error")).toBe(false); await app.press("id:retention-refresh");',
       'await app.waitFor("text:Eligible for archiving right now: 2");',
-      'await app.waitFor("id:retention-error"); expect(app.enabled("id:retention-run")).toBe(false);',
+      'expect(app.shows("id:retention-error")).toBe(false); expect(app.enabled("id:retention-run")).toBe(false);',
       'expect(app.shows("id:retention-result-expired-a")).toBe(false);',
       'await app.clear("id:retention-days"); await app.type("id:retention-days", "60"); expect(app.value("id:retention-days")).toBe("60");',
       'await app.press("id:retention-save"); await app.waitUntil(() => app.enabled("id:retention-refresh"));',

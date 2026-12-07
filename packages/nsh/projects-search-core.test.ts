@@ -58,6 +58,15 @@ describe('strict search authorities', () => {
     expect(() => searchFilesFrom({ data: [null] }, '/focus')).toThrow();
     expect(searchSessionsFrom({ data: [] })).toEqual([]); expect(searchMessagesFrom({ hits: [] })).toEqual([]); expect(searchFilesFrom({ data: [] }, '/focus')).toEqual([]);
   });
+  it('drops title hits the Web session list never shows: child, background-tagged and system-owned sessions', () => {
+    const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: `needle ${id}`, location: { directory: '/p' }, time: { updated: 1 }, ...extra });
+    const data = [
+      row('ok'), row('child', { parentID: 'ok' }), row('tagged', { title: '[Scheduled] needle' }), row('assistant', { title: '[Assistant] needle' }),
+      row('secondary', { title: 'smartfetch-secondary' }), row('task', { metadata: { yuri: { scheduledTask: { taskID: 't' } } } }),
+      row('bot', { metadata: { yuri: { assistant: { assistantID: 'a' } } } }), row('contact', { metadata: { yuri: { assigned: { from: 'contact' }, assistant: { assistantID: 'a' } } } }),
+    ];
+    expect(searchSessionsFrom({ data }).map(item => item.id)).toEqual(['ok', 'contact']);
+  });
   it('deduplicates file identities inside one Focus without widening their scope', () => {
     expect(searchFilesFrom({ data: ['src/a.ts', { path: 'src/a.ts' }, { path: 'b.ts' }] }, '/focus')).toEqual([{ path: 'src/a.ts', directory: '/focus' }, { path: 'b.ts', directory: '/focus' }]);
   });

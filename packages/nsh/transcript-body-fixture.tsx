@@ -4,11 +4,12 @@ import { Button } from 'nsh/base';
 import { messageFrom, type Row } from './model';
 import { nativeBodyRows } from './transcript-body-model';
 import { NativeTranscriptBody } from './transcript-body';
+import { nativeDensity } from './appearance';
 
 function messages(status = 'completed', suffix = '') {
   const part = (id: string, value: string): Row => ({ id, type: 'text', text: value + suffix });
   return [
-    messageFrom({ id: 'step', type: 'assistant', finish: 'tool-calls', content: [part('one', 'FIRST TEXT'), part('two', 'SECOND TEXT'), { id: 'call', type: 'tool', name: 'bash', state: { status, input: { command: `printf INPUT${suffix}` }, output: `OUTPUT${suffix}`, time: { start: 1000, end: 12400 }, ...(status === 'error' ? { error: `FAILURE${suffix}` } : {}) } }] })!,
+    messageFrom({ id: 'step', type: 'assistant', finish: 'tool-calls', content: [part('one', 'FIRST TEXT'), part('two', 'SECOND TEXT'), { id: 'call', type: 'tool', name: 'bash', state: { status, input: { command: `printf INPUT${suffix}` }, output: status === 'error' ? '' : `OUTPUT${suffix}`, time: { start: 1000, end: 12400 }, ...(status === 'error' ? { error: `FAILURE${suffix}`, metadata: { exitCode: 2 } } : {}) } }] })!,
     messageFrom({ id: 'final', type: 'assistant', finish: 'stop', content: [part('last', 'FINAL TEXT')] })!,
   ];
 }
@@ -28,10 +29,13 @@ function App() {
       <Button testID="user-short" onPress={() => source.set([messageFrom({ id: 'short-user', type: 'user', content: [{ id: 'short-text', type: 'text', text: 'Short original' }] })!])}><Text>Short user</Text></Button>
       <Button testID="user-replace" onPress={() => source.set([messageFrom({ id: 'long-user', type: 'user', content: [{ id: 'replacement-text', type: 'text', text: 'Replacement short original' }, { id: 'file', type: 'file', filename: 'replacement.txt', mime: 'text/plain' }] })!])}><Text>Replace user</Text></Button>
       <Button testID="preference" onPress={() => collapse.set(!collapse())}><Text>Preference</Text></Button>
-      <Button testID="numbered" onPress={() => source.set([messageFrom({ id: 'numbered', type: 'assistant', content: [{ id: 'numbered-text', type: 'text', text: Array.from({ length: 8 }, (_, index) => `${index + 9}. Integer ${index + 9}`).join('\n') }] })!])}><Text>Numbered</Text></Button>
+      <Button testID="numbered" onPress={() => {
+        const numbered = Array.from({ length: 8 }, (_, index) => `${index + 9}. Integer ${index + 9}`).join('\n');
+        source.set([messageFrom({ id: 'numbered', type: 'assistant', content: [{ id: 'numbered-text', type: 'text', text: `${numbered}\n\nPlain text\n\n- Bulleted text` }] })!]);
+      }}><Text>Numbered</Text></Button>
     </View>
     <Text testID="body-measure">{`BODY_HEIGHT:${bodyHeight().toFixed(1)}`}</Text>
-    <List class="flex-1" testID="body-list" each={rows()} keyExtractor={row => row.key} ref={node => { list = node; }}>
+    <List class="flex-1" testID="body-list" contentStyle={nativeDensity().chat.transcript} each={rows()} keyExtractor={row => row.key} ref={node => { list = node; }}>
       {row => <View onLayout={event => bodyHeight.set(event.bounds.size.height)}><NativeTranscriptBody row={row()} collapsibleUserMessages={collapse()} target={{ kind: 'session', id: 'fixture', directory: '/workspace/project', title: 'Fixture' }} current={() => true} renderCard={card => <Text>{String(card.id)}</Text>} /></View>}
     </List>
   </View>;

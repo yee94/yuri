@@ -13,9 +13,8 @@ export async function readNativeSavedPermissions(send: SettingsRequest, director
   if (typeof projectID !== 'string' || !projectID) throw new Error('Saved permission project required');
   const payload = await send(`/api/permission/saved?projectID=${encodeURIComponent(projectID)}`);
   if (!current()) throw new Error('Runtime changed');
-  const rows = settingsRows(Array.isArray(payload) ? payload : settingsObject(payload).data);
-  const items = rows.map((row: Row): NativeSavedPermission => {
-    if (['id', 'projectID', 'action', 'resource'].some(key => typeof row[key] !== 'string' || !row[key]) || row.projectID !== projectID) throw new Error('Invalid saved permission scope or rule');
+  const items = settingsRows(Array.isArray(payload) ? payload : settingsObject(payload).data).map((row: Row): NativeSavedPermission => {
+    if (['id', 'projectID', 'action', 'resource'].some(k => typeof row[k] !== 'string' || !row[k]) || row.projectID !== projectID) throw new Error('Invalid saved permission scope or rule');
     return { id: String(row.id), projectID, action: String(row.action), resource: String(row.resource) };
   });
   return { directory, projectID, items };
@@ -23,9 +22,9 @@ export async function readNativeSavedPermissions(send: SettingsRequest, director
 
 /** No optimistic removal; failed DELETE retains the exact visible snapshot. */
 export async function deleteNativeSavedPermission(send: SettingsRequest, snapshot: NativeSavedPermissionSnapshot, id: string, current: () => boolean): Promise<NativeSavedPermissionSnapshot> {
-  if (!current() || !snapshot.directory || !snapshot.projectID || !snapshot.items.some(item => item.id === id && item.projectID === snapshot.projectID)) throw new Error('Saved permission is outside the captured scope');
+  if (!current() || !snapshot.directory || !snapshot.projectID || !snapshot.items.some(i => i.id === id && i.projectID === snapshot.projectID)) throw new Error('Saved permission is outside the captured scope');
   const result = await send(`/api/permission/saved/${encodeURIComponent(id)}`, 'DELETE');
   if (!current()) throw new Error('Runtime changed');
   if (result != null && result !== true) settingsObject(result);
-  return { ...snapshot, items: snapshot.items.filter(item => item.id !== id) };
+  return { ...snapshot, items: snapshot.items.filter(i => i.id !== id) };
 }

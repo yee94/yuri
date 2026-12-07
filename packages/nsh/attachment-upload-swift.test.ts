@@ -108,7 +108,9 @@ it('executes production contact resource admission/integrity and typechecks the 
   const temp = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'contact-preview-sdk-'));
   try {
     const binary = path.join(temp, 'preview');
-    run(['swiftc', '-swift-version', '5', '-parse-as-library', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), path.join(root, 'tests/attachment-upload/resource.swift'), '-o', binary]);
+    const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8'), transport = path.join(temp, 'ResourceTransport.swift');
+    writeFileSync(transport, 'import Foundation\n' + runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('@MainActor struct NativeIOSPushTransport')));
+    run(['swiftc', '-swift-version', '5', '-parse-as-library', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), transport, path.join(root, 'tests/attachment-upload/resource.swift'), '-o', binary]);
     const result = spawnSync(binary, [], { encoding: 'utf8', timeout: 10_000 });
     expect(result.status, result.stdout + result.stderr).toBe(0); expect(result.stdout).toContain('Contact preview contract passed');
     const sdk = run(['--sdk', 'iphonesimulator', '--show-sdk-path']);
@@ -116,8 +118,6 @@ it('executes production contact resource admission/integrity and typechecks the 
     writeFileSync(stub, '@MainActor public final class NshAppView { public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {} }');
     const flags = ['-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios15.0-simulator'];
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temp, 'NativeShell.swiftmodule')]);
-    const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8'), transport = path.join(temp, 'ResourceTransport.swift');
-    writeFileSync(transport, 'import Foundation\n' + runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('private actor ResourceBytesBuffer')));
     run(['swiftc', ...flags, '-I', temp, '-typecheck', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), transport]);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }, 150_000);

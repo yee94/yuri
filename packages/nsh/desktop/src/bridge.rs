@@ -14,8 +14,9 @@ use url::Url;
 
 use crate::local_server::LocalServerManager;
 use crate::os::{
-    app_data_dir, guess_mime, local_timezone_name, open_in_external_app, pick_local_files,
-    platform_name, random_uuid, reveal_in_file_manager, write_atomic_private,
+    app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
+    pick_local_files, platform_name, random_uuid, reveal_in_file_manager, save_text_file,
+    write_atomic_private,
 };
 use crate::relay::RelayTunnel;
 use crate::store::{ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection};
@@ -368,7 +369,7 @@ async fn probe_local_yuri_hosts() -> Vec<Value> {
     found.into_iter().map(|(_, v)| v).collect()
 }
 
-fn handle_async<F, Fut>(host: &HostChannel, name: &str, rt: Handle, f: F)
+pub(crate) fn handle_async<F, Fut>(host: &HostChannel, name: &str, rt: Handle, f: F)
 where
     F: Fn(HostCall) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -2189,23 +2190,9 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
         host.handle(name, |call| call.resolve(Value::Null));
     }
 
-    host.handle("speech.voices", |call| call.resolve(json!([])));
-    host.handle("systemSpeech.available", |call| call.resolve(json!(false)));
-    host.handle("voiceRecognition.capabilities", |call| {
-        call.resolve(json!({ "supported": false, "device": false, "host": false }));
-    });
+    crate::voice::register(host, rt.clone(), Arc::clone(&state));
+
     for name in [
-        "speech.prepare",
-        "speech.segment",
-        "speech.stop",
-        "speech.release",
-        "speech.awake",
-        "systemSpeech.start",
-        "systemSpeech.stop",
-        "systemSpeech.abort",
-        "voiceRecognition.start",
-        "voiceRecognition.finish",
-        "voiceRecognition.cancel",
         "navigation.anchor",
         "navigation.back",
         "navigation.keyboard-handoff",
@@ -2559,11 +2546,58 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
             .unwrap_or("")
             .to_owned();
         let app = data.get("app").and_then(Value::as_str).map(str::to_owned);
-        match tokio::task::spawn_blocking(move || open_in_external_app(&path, app.as_deref())).await
+        let app_id = data.get("appId").and_then(Value::as_str).map(str::to_owned);
+        match tokio::task::spawn_blocking(move || {
+            open_in_external_app(&path, app.as_deref(), app_id.as_deref())
+        })
+        .await
         {
             Ok(Ok(())) => call.resolve(json!(true)),
             Ok(Err(e)) => call.reject(e),
             Err(e) => call.reject(format!("open_app_join: {e}")),
+        }
+    });
+    handle_async(host, "desktop.getInstalledApps", rt.clone(), |call| async move {
+        let data = call.data().clone();
+        let apps: Vec<String> = data
+            .get("apps")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let force = data.get("force").and_then(Value::as_bool).unwrap_or(false);
+        match tokio::task::spawn_blocking(move || get_installed_apps(&apps, force)).await {
+            Ok(resp) => call.resolve(serde_json::to_value(resp).unwrap_or_else(|_| json!({ "apps": [], "hasCache": false, "isCacheStale": false }))),
+            Err(e) => call.reject(format!("installed_apps_join: {e}")),
+        }
+    });
+    handle_async(host, "desktop.saveFile", rt.clone(), |call| async move {
+        let data = call.data().clone();
+        let filename = data
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("session.md")
+            .to_owned();
+        let content = data
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        match tokio::task::spawn_blocking(move || save_text_file(&filename, &content)).await {
+            Ok(Ok(Some(path))) => call.resolve(json!({
+                "saved": true,
+                "path": path.to_string_lossy().to_string(),
+            })),
+            Ok(Ok(None)) => call.resolve(json!({
+                "saved": false,
+                "cancelled": true,
+            })),
+            Ok(Err(e)) => call.reject(e),
+            Err(e) => call.reject(format!("save_file_join: {e}")),
         }
     });
 }

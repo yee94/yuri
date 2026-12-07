@@ -14,7 +14,6 @@ export function inNativeSessionActionStorageLane<T>(key: string, work: () => Pro
 /** Stable across leases/remounts, isolated across Host edits and session scopes. */
 export function nativeSessionActionStorageKey(connection: Pick<Connection, 'id' | 'url' | 'authorizationID'> | null, target: ChatTarget) {
   if (!connection?.id || !connection.url) throw new Error('Session action storage scope unavailable');
-  const remote = target.remote;
-  return encodeURIComponent(JSON.stringify([connection.id, connection.url, connection.authorizationID ?? null, target.kind, target.directory, target.id,
-    ...(remote ? [remote.hubId, remote.hostId, remote.instanceId] : [])]));
+  const r = target.remote;
+  return encodeURIComponent(JSON.stringify([connection.id, connection.url, connection.authorizationID ?? null, target.kind, target.directory, target.id, ...(r ? [r.hubId, r.hostId, r.instanceId] : [])]));
 }

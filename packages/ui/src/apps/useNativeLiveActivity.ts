@@ -23,16 +23,17 @@ import {
   type NativeLiveActivityTokenState,
 } from '@/lib/native-ios-live-activity';
 import { getRuntimeTransportIdentity, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { isVisibleGlobalSession } from '@/stores/globalSessions';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useGlobalSessionStatusStore } from '@/sync/global-session-status';
 import { useAllSessionStatuses } from '@/sync/sync-context';
 
 const EMPTY_STATUS_BY_ID = new Map<string, { status: 'busy' | 'retry'; directory: string }>();
-const EMPTY_SESSIONS: readonly { id: string; title?: string | null; parentID?: string | null }[] = [];
+const EMPTY_SESSIONS = [] as const;
 
 /**
- * Drives the Capacitor iOS Live Activity for every live working session.
+ * Drives the Capacitor iOS Live Activity for live working sessions visible in the sidebar.
  * Plugin calls are no-ops on web / Electron / VS Code / Android.
  */
 export function useNativeLiveActivity(): void {
@@ -57,36 +58,26 @@ export function useNativeLiveActivity(): void {
     }) : []),
     [available, liveStatuses, runningIds, sessions],
   );
-  const sessionTitles = useMemo(() => {
-    if (!available) return {};
+  const { sessionTitles, rootSessionIds } = useMemo(() => {
     const titles: Record<string, string> = {};
+    const ids = new Set<string>();
     for (const session of sessions) {
-      const parentID = (session as { parentID?: string | null }).parentID;
-      if (typeof parentID === 'string' && parentID.length > 0) continue;
+      if (!isVisibleGlobalSession(session)) continue;
+      ids.add(session.id);
       const title = typeof session.title === 'string' ? session.title.trim() : '';
       if (!title) continue;
       titles[session.id] = title.length <= NATIVE_LIVE_ACTIVITY_TITLE_MAX
         ? title
         : `${title.slice(0, NATIVE_LIVE_ACTIVITY_TITLE_MAX - 1)}…`;
     }
-    return titles;
-  }, [available, sessions]);
-  const rootSessionIds = useMemo(() => {
-    if (!available) return new Set<string>();
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      const parentID = (session as { parentID?: string | null }).parentID;
-      if (typeof parentID === 'string' && parentID.length > 0) continue;
-      ids.add(session.id);
-    }
-    return ids;
-  }, [available, sessions]);
+    return { sessionTitles: titles, rootSessionIds: ids };
+  }, [sessions]);
   const catalogSignature = useMemo(
     () => [
       catalog.map((item) => `${item.sessionId}\0${item.title}\0${item.statusType ?? ''}`).join('\n'),
-      Object.entries(sessionTitles).map(([id, title]) => `${id}\0${title}`).join('\n'),
+      Array.from(rootSessionIds, (id) => `${id}\0${sessionTitles[id] ?? ''}`).join('\n'),
     ].join('\n---\n'),
-    [catalog, sessionTitles],
+    [catalog, rootSessionIds, sessionTitles],
   );
   const stateRef = useRef<NativeLiveActivityState>(createInitialNativeLiveActivityState());
   const tokenStateRef = useRef<NativeLiveActivityTokenState>(createInitialNativeLiveActivityTokenState());

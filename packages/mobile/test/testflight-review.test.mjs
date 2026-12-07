@@ -22,7 +22,10 @@ function runReview({ alreadySubmitted = false, rejectReview = false, submissionL
       calls.push([init.method ?? 'GET', pathname]);
       let status = 200;
       let body;
-      if (pathname === '/v1/apps') body = { data: [{ id: 'app' }] };
+      if (pathname === '/v1/apps') body = { data: [
+        { id: 'native', attributes: { bundleId: 'com.example.app.nsh' } },
+        { id: 'app', attributes: { bundleId: 'com.example.app' } },
+      ] };
       else if (pathname === '/v1/apps/app/betaGroups') body = { data: [{ id: 'internal', attributes: { isInternalGroup: true } }] };
       else if (pathname === '/v1/builds') body = { data: [
         { id: 'other-train', attributes: { processingState: 'VALID' } },

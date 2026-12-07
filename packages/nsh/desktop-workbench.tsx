@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, List, Scroll, signal, Text, untracked, View, windowSize, type Signal } from 'nsh';
+import { cleanup, computed, effect, keymap, List, openUrl, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Signal } from 'nsh';
 import {
   Button,
   DiffView,
@@ -1324,6 +1324,173 @@ function DesktopFallbackContextTabContent(props: { tab: Extract<DesktopContextTa
   );
 }
 
+function normalizeBrowserUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  return `https://${trimmed}`;
+}
+
+function DesktopBrowserTabContent(props: {
+  tab: Extract<DesktopContextTab, { kind: 'browser' }>;
+}) {
+  const p = () => desktopPalette();
+  const initialUrl = props.tab.url ? normalizeBrowserUrl(props.tab.url) : '';
+  const addressInput = signal(initialUrl);
+  const currentUrl = signal(initialUrl);
+  const reloadNonce = signal(0);
+  const loadError = signal('');
+
+  const navigate = (raw?: string) => {
+    const target = normalizeBrowserUrl(raw ?? addressInput());
+    loadError.set('');
+    addressInput.set(target);
+    currentUrl.set(target);
+    reloadNonce.set(reloadNonce() + 1);
+  };
+
+  return (
+    <View testID="desktop-browser-pane" style={{ flex: 1, flexDirection: 'column' }}>
+      <View
+        style={{
+          height: 36,
+          paddingHorizontal: 8,
+          borderBottomWidth: 1,
+          borderBottomColor: p().divider,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+        }}
+      >
+        <Button
+          accessibilityLabel={t('contextPanel.preview.actions.reload')}
+          style={{
+            width: 24,
+            height: 24,
+            borderRadius: 6,
+            alignItems: 'center',
+            justifyContent: 'center',
+            ...DESKTOP_BTN_TRANSITION,
+          }}
+          hoverStyle={{ backgroundColor: p().hover }}
+          activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+          onPress={() => {
+            if (currentUrl()) {
+              loadError.set('');
+              reloadNonce.set(reloadNonce() + 1);
+            }
+          }}
+        >
+          <Icon name="refresh" size={13} color={p().mutedForeground} />
+        </Button>
+        <Input
+          testID="desktop-browser-address-input"
+          value={addressInput()}
+          onChange={e => addressInput.set(e.value)}
+          onSubmit={() => navigate()}
+          placeholder="http://localhost:3000"
+          accessibilityLabel={t('contextPanel.browser.addressAria')}
+          style={{
+            flex: 1,
+            height: 26,
+            paddingHorizontal: 10,
+            borderRadius: 6,
+            borderWidth: 1,
+            borderColor: p().border,
+            backgroundColor: p().muted,
+            color: p().foreground,
+            fontSize: 12,
+          }}
+        />
+        <If when={!!currentUrl()}>
+          <Button
+            accessibilityLabel={t('contextPanel.preview.actions.openExternal')}
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ backgroundColor: p().hover }}
+            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            onPress={() => {
+              const url = currentUrl();
+              if (url) void openUrl(url).catch(() => {});
+            }}
+          >
+            <Icon name="external-link" size={13} color={p().mutedForeground} />
+          </Button>
+        </If>
+      </View>
+
+      <If
+        when={!!currentUrl()}
+        else={() => (
+          <View
+            style={{
+              flex: 1,
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 24,
+              gap: 8,
+            }}
+          >
+            <Icon name="global" size={28} color={p().mutedForeground} />
+            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground }}>
+              {t('contextPanel.browser.empty')}
+            </Text>
+            <Text
+              style={{
+                fontSize: 12,
+                color: p().mutedForeground,
+                maxWidth: 320,
+                textAlign: 'center',
+              }}
+            >
+              {t('contextPanel.browser.emptyHint')}
+            </Text>
+          </View>
+        )}
+      >
+        <View style={{ flex: 1, position: 'relative' }}>
+          <Each of={[`${currentUrl()}#${reloadNonce()}`]} key={item => item}>
+            {() => (
+              <WebView
+                src={currentUrl()}
+                style={{ flex: 1, width: '100%', height: '100%' }}
+                onError={() => loadError.set(t('common.unavailable'))}
+              />
+            )}
+          </Each>
+          <If when={!!loadError()}>
+            <View
+              style={{
+                position: 'absolute',
+                left: 12,
+                right: 12,
+                bottom: 12,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: 8,
+                backgroundColor: p().elevated,
+                borderWidth: 1,
+                borderColor: p().border,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: p().error }}>{loadError()}</Text>
+            </View>
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 export function DesktopWorkbench() {
   const p = () => desktopPalette();
   const directory = computed(() => desktopCurrentDirectory(app.projects()));
@@ -1357,7 +1524,9 @@ export function DesktopWorkbench() {
           backgroundColor: p().workspaceSurface,
           overflow: 'hidden',
           flexDirection: 'column',
-          boxShadow: p().dark ? undefined : '0 1px 3px rgba(0, 0, 0, 0.06)',
+          ...(platform.os === 'android'
+            ? {}
+            : { boxShadow: p().dark ? undefined : '0 1px 3px rgba(0, 0, 0, 0.06)' }),
         }}
       >
         <View
@@ -1410,9 +1579,11 @@ export function DesktopWorkbench() {
                                   ? 'git-branch'
                                   : tab().kind === 'context'
                                     ? 'bar-chart-2'
-                                    : tab().kind === 'btw'
-                                      ? 'chat-thread'
-                                      : 'chat-3'
+                                    : tab().kind === 'browser'
+                                      ? 'global'
+                                      : tab().kind === 'btw'
+                                        ? 'chat-thread'
+                                        : 'chat-3'
                               }
                               size={12}
                               color={selected() ? p().foreground : p().mutedForeground}
@@ -1585,6 +1756,9 @@ export function DesktopWorkbench() {
                         </If>
                         <If when={tab().kind === 'context'}>
                           <DesktopContextTabContent tab={tab() as Extract<DesktopContextTab, { kind: 'context' }>} />
+                        </If>
+                        <If when={tab().kind === 'browser'}>
+                          <DesktopBrowserTabContent tab={tab() as Extract<DesktopContextTab, { kind: 'browser' }>} />
                         </If>
                         <If when={tab().kind === 'btw' || tab().kind === 'chat'}>
                           <DesktopFallbackContextTabContent

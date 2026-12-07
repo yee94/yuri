@@ -112,15 +112,14 @@ public final class RemoteDesktopBridge {
             open(data);
             return true;
         }, reply));
-        view.handle("remoteDesktop.close", (data, reply) -> dispatch(() -> {
+        view.handle("remoteDesktop.close", (data, reply) -> {
             Object owner = data instanceof Map ? ((Map<?, ?>) data).get("owner") : null;
-            Session value;
-            synchronized (lock) {
-                value = session;
-            }
-            if (value != null && owner instanceof String && owner.equals(value.owner)) stopSession();
-            return true;
-        }, reply));
+            Session detached = detachSession(owner);
+            dispatch(() -> {
+                if (detached != null) stopDetachedSession(detached);
+                return true;
+            }, reply);
+        });
         view.handle("remoteDesktop.input", (data, reply) -> dispatch(() -> {
             Session value = owned(data);
             boolean live;
@@ -202,8 +201,19 @@ public final class RemoteDesktopBridge {
     }
 
     public void invalidate() {
+        Session value;
+        synchronized (lock) {
+            value = session;
+        }
+        if (value == null) return;
+        state(value, "closed", "runtime_changed");
+        stopSession();
+    }
+
+    public void shutdown() {
         destroyed = true;
-        ConnectivityManager manager = (ConnectivityManager) activity.getSystemService(Activity.CONNECTIVITY_SERVICE);
+        ConnectivityManager manager = activity == null ? null
+                : (ConnectivityManager) activity.getSystemService(Activity.CONNECTIVITY_SERVICE);
         ConnectivityManager.NetworkCallback registered = network;
         network = null;
         if (manager != null && registered != null) {
@@ -213,13 +223,9 @@ public final class RemoteDesktopBridge {
                 // The callback may already be gone with the process.
             }
         }
-        Session value;
-        synchronized (lock) {
-            value = session;
-        }
-        if (value == null) return;
-        state(value, "closed", "runtime_changed");
-        stopSession();
+        invalidate();
+        io.shutdownNow();
+        scheduler.shutdownNow();
     }
 
     private void open(Object data) throws RemoteDesktopFailure {
@@ -330,13 +336,17 @@ public final class RemoteDesktopBridge {
         if (socket != null) socket.close();
     }
 
-    private void stopSession() {
-        Session value;
+    private Session detachSession(Object owner) {
+        if (!(owner instanceof String)) return null;
         synchronized (lock) {
-            value = session;
+            if (session == null || !owner.equals(session.owner)) return null;
+            Session value = session;
             session = null;
+            return value;
         }
-        if (value == null) return;
+    }
+
+    private void stopDetachedSession(Session value) {
         Thread task;
         synchronized (lock) {
             task = value.task;
@@ -344,6 +354,16 @@ public final class RemoteDesktopBridge {
         }
         if (task != null) task.interrupt();
         stopAttempt(value);
+    }
+
+    private void stopSession() {
+        Session value;
+        synchronized (lock) {
+            value = session;
+            session = null;
+        }
+        if (value == null) return;
+        stopDetachedSession(value);
     }
 
     private void background() {

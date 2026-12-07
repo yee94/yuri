@@ -328,7 +328,7 @@ export const ChatViewport = React.memo(({
                                 renderedMessages.length > 0
                                     ? (
                                         <div className="mb-1">
-                                            {transcriptStatusRow ?? <StatusRowContainer />}
+                                            {transcriptStatusRow ?? <StatusRowContainer viewKey={virtualizerKey} />}
                                         </div>
                                     )
                                     : null

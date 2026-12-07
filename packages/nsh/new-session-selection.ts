@@ -1,74 +1,110 @@
-import { signal } from 'nsh';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
+import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
+import { persistCatalogAgents, persistCatalogOpencode, persistCatalogPreferences, persistCatalogProviders } from './catalog-persistence';
 import { pickerPreferences, preferenceUpdate, type ModelRef } from './chat-models-helpers';
-import { query, type request } from './runtime';
+import { t } from './i18n';
+import { createStore } from './kit/store';
 import { list, record, text, unwrap, type Row } from './model';
 import { projectDraftAgent } from './new-session-ui-helpers';
-import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
-import { t } from './i18n';
+import { query, type request } from './runtime';
+
+type Providers = { providers: Row[]; partial: boolean; complete: boolean };
+const catalogKey = (scope: string | undefined, directory: string, domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
+
+/** Providers a scoped picker already confirmed for this directory; never reads the Host. */
+export const peekNewSessionProviders = (directory: string, scope: string | undefined): Row[] =>
+  scope ? nativeCatalogCache.peek<Providers>(catalogKey(scope, directory, 'providers'))?.providers ?? [] : [];
+
+/** Publishes a complete catalog another reader already fetched; partial or invalid bodies never enter the picker cache. */
+export function rememberNewSessionProviders(directory: string, scope: string | undefined, body: Row) {
+  if (!scope || body.schemaVersion !== 1 || body.ok === false || body.failed === true || body.partial === true || body.complete === false || !Array.isArray(body.providers)) return;
+  const providers = list(body.providers);
+  nativeCatalogCache.write<Providers>(catalogKey(scope, directory, 'providers'), { providers, partial: false, complete: true });
+  persistCatalogProviders(scope, directory, providers);
+}
 
 /** One present picker owns its reads. No session reads or selection mutations. */
 export function createNewSessionCatalog(directory: string, current: () => boolean, send: typeof request, scope?: string, remote = false) {
-  type Providers = { providers: Row[]; partial: boolean; complete: boolean };
   const cache = scope ? nativeCatalogCache : createNativeCatalogCache();
-  const key = (domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
+  const key = (domain: string) => catalogKey(scope, directory, domain);
   const seed = cache.peek<Providers>(key('providers')), saved = cache.peek<Row>(key('preferences')), agentSeed = cache.peek<Row[]>(key('agents'));
-  const providers = signal<Row[]>(seed?.providers ?? []), agents = signal<Row[]>(agentSeed ?? []), preferences = signal<Row>(saved ?? {});
   const populated = (rows: Row[]) => rows.some(provider => Object.keys(record(provider.models)).length > 0);
-  const providersReady = signal(!!seed && (seed.complete || populated(seed.providers))), preferencesReady = signal(!!saved), agentsReady = signal(!!agentSeed);
-  const opencode = signal<{ defaultAgent?: string; defaultModel?: string }>(cache.peek(key('opencode')) ?? {});
-  const busy = signal(false), refreshing = signal(false), error = signal(''), partial = signal(seed?.partial ?? false), resolved = signal(false);
+  const pickPreferences = (value: Row): Row => Object.fromEntries(['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder', 'defaultVariant', 'defaultModel', 'defaultAgent'].filter(k => value[k] !== undefined).map(k => [k, value[k]]));
+  const [state, setState] = createStore({
+    providers: (seed?.providers ?? []) as Row[], agents: (agentSeed ?? []) as Row[], preferences: (saved ?? {}) as Row,
+    providersReady: !!seed && (seed.complete || populated(seed.providers)), preferencesReady: !!saved, agentsReady: !!agentSeed,
+    opencode: (cache.peek<{ defaultAgent?: string; defaultModel?: string }>(key('opencode')) ?? {}),
+    busy: false, refreshing: false, error: '', partial: seed?.partial ?? false, resolved: false,
+  });
   let alive = true, serial = 0;
-  const ready = (mode: 'model' | 'agent') => mode === 'model' ? providersReady() && preferencesReady() : agentsReady();
+  const ready = (mode: 'model' | 'agent') => mode === 'model' ? state.providersReady() && state.preferencesReady() : state.agentsReady();
+
+  function syncFromCache() {
+    if (!alive) return;
+    const patch: Partial<ReturnType<typeof setState.peek>> = {};
+    const nextSeed = !state.providersReady() ? cache.peek<Providers>(key('providers')) : undefined;
+    if (nextSeed && (nextSeed.complete || populated(nextSeed.providers))) Object.assign(patch, { providers: nextSeed.providers, partial: nextSeed.partial, providersReady: true });
+    const nextSaved = !state.preferencesReady() ? cache.peek<Row>(key('preferences')) : undefined;
+    if (nextSaved) Object.assign(patch, { preferences: nextSaved, preferencesReady: true });
+    const nextAgents = !state.agentsReady() ? cache.peek<Row[]>(key('agents')) : undefined;
+    if (nextAgents) Object.assign(patch, { agents: nextAgents, agentsReady: true });
+    const nextOpencode = !state.opencode().defaultAgent && !state.opencode().defaultModel ? cache.peek<{ defaultAgent?: string; defaultModel?: string }>(key('opencode')) : undefined;
+    if (nextOpencode) patch.opencode = nextOpencode;
+    if (Object.keys(patch).length) setState(patch);
+  }
   function setPreferences(value: Row) {
     // Never retain the full settings response (it can contain unrelated secrets).
-    const picked: Row = {};
-    for (const name of ['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder', 'defaultVariant', 'defaultModel', 'defaultAgent']) if (value[name] !== undefined) picked[name] = value[name];
-    cache.write(key('preferences'), picked); preferences.set(picked); preferencesReady.set(true);
+    const picked = pickPreferences(value);
+    cache.write<Row>(key('preferences'), picked); persistCatalogPreferences(scope, picked);
+    setState({ preferences: picked, preferencesReady: true });
   }
-  async function persistPreference(action: 'favorite' | 'recent', entry: ModelRef, valid = current, request = send) {
-    if (remote && action === 'recent') return;
-    const path = remote ? '/model-favorites' : '/api/config/settings';
-    const latest = pickerPreferences(await request(path));
+  async function persistPreference(kind: 'favorite' | 'recent', model: ModelRef, validOverride?: () => boolean, sendOverride?: typeof send) {
+    const check = validOverride ?? current, req = sendOverride ?? send;
+    if ((!validOverride && !alive) || !check()) return;
+    const ticket = serial, valid = () => (validOverride ? check() : alive && ticket === serial && check()), path = remote ? '/model-favorites' : '/api/config/settings';
+    const latest = pickerPreferences(await req(path));
     if (!valid()) return;
-    if (!latest) throw new Error(t('assistants.state.invalidConfiguration'));
-    const patch = preferenceUpdate(latest, action, entry);
-    const response = record(await request(path, 'PUT', patch));
+    if (!latest || latest.failed === true || latest.partial === true || latest.complete === false) throw new Error('new-session-invalid-settings');
+    const patch = preferenceUpdate(latest, kind, model), response = record(await req(path, 'PUT', patch));
     if (!valid()) return;
     if (response.ok === false || response.success === false) throw new Error(t('assistants.composer.selectionSaveFailed'));
     setPreferences({ ...latest, ...patch });
   }
   async function load(mode: 'model' | 'agent') {
     if (!alive || !current()) return;
-    const ticket = ++serial, valid = () => alive && ticket === serial && current();
-    resolved.set(ready(mode)); busy.set(!ready(mode)); refreshing.set(true); error.set('');
-    const failures: string[] = [];
+    syncFromCache();
+    const ticket = ++serial, valid = () => alive && ticket === serial && current(), isReady = ready(mode), failures: string[] = [];
+    setState({ resolved: isReady, busy: !isReady, refreshing: true, error: '' });
     const apply = async <T>(domain: string, read: (previous: T | undefined) => Promise<T>, publish: (value: T) => void) => {
-      try {
-        const value = await cache.refresh(key(domain), read);
-        if (valid()) { publish(value); resolved.set(ready(mode)); busy.set(!ready(mode)); }
-      } catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); error.set([...new Set(failures)].join('\n')); } }
+      try { const value = await cache.refresh(key(domain), read); if (valid()) { publish(value); const done = ready(mode); setState({ resolved: done, busy: !done }); } }
+      catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', [...new Set(failures)].join('\n')); } }
     };
-    if (mode === 'agent') await apply<Row[]>('agents', async () => {
-      const value = await send(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`), envelope = record(value), response = unwrap(value);
-      if (!Array.isArray(response) || envelope.ok === false || envelope.failed === true || envelope.partial === true || envelope.complete === false) throw new Error('new-session-invalid-agent-catalog');
-      return list(response).filter(agent => agent.hidden !== true && text(agent.name) && isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined)).map(projectDraftAgent);
-    }, value => { agents.set(value); agentsReady.set(true); });
-    else await Promise.all([
-      apply<Providers>('providers', async previous => {
-        const body = record(await send(`/api/config/catalog/providers?${query(directory)}`));
-        if (body.schemaVersion !== 1 || body.ok === false || body.failed === true || !Array.isArray(body.providers)) throw new Error('new-session-invalid-model-catalog');
-        const partial = body.partial === true || body.complete === false;
-        const retainComplete = partial && previous?.complete && populated(previous.providers);
-        return { providers: retainComplete ? previous.providers : list(body.providers), partial, complete: !partial || retainComplete === true };
-       }, value => { providers.set(value.providers); partial.set(value.partial); providersReady.set(value.complete || populated(value.providers)); }),
-      apply<Row>('preferences', async () => {
-        const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));
-        if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
-        return Object.fromEntries(['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder', 'defaultVariant', 'defaultModel', 'defaultAgent'].filter(name => value[name] !== undefined).map(name => [name, value[name]]));
-      }, value => { preferences.set(value); preferencesReady.set(true); }),
-    ]);
-    if (valid()) { busy.set(false); refreshing.set(false); }
+    try {
+      if (mode === 'agent') await apply<Row[]>('agents', async () => {
+        const value = await send(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`), envelope = record(value), response = unwrap(value);
+        if (!Array.isArray(response) || envelope.ok === false || envelope.failed === true || envelope.partial === true || envelope.complete === false) throw new Error('new-session-invalid-agent-catalog');
+        const next = list(response).filter(a => a.hidden !== true && text(a.name) && isPrimaryMode(typeof a.mode === 'string' ? a.mode : undefined)).map(projectDraftAgent);
+        persistCatalogAgents(scope, directory, next); return next;
+      }, value => setState({ agents: value, agentsReady: true }));
+      else await Promise.all([
+        apply<Providers>('providers', async previous => {
+          const body = record(await send(`/api/config/catalog/providers?${query(directory)}`));
+          if (body.schemaVersion !== 1 || body.ok === false || body.failed === true || !Array.isArray(body.providers)) throw new Error('new-session-invalid-model-catalog');
+          const partial = body.partial === true || body.complete === false, retainComplete = partial && previous?.complete && populated(previous.providers);
+          const next: Providers = { providers: retainComplete ? previous.providers : list(body.providers), partial, complete: !partial || retainComplete === true };
+          if (!partial) persistCatalogProviders(scope, directory, next.providers);
+          return next;
+        }, value => setState({ providers: value.providers, partial: value.partial, providersReady: value.complete || populated(value.providers) })),
+        apply<Row>('preferences', async () => {
+          const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));
+          if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
+          const picked = pickPreferences(value); persistCatalogPreferences(scope, picked); return picked;
+        }, value => setState({ preferences: value, preferencesReady: true })),
+      ]);
+    } finally {
+      // Never leave `busy` or `refreshing` stuck when a background transition retires `current()` mid-flight.
+      if (alive && ticket === serial) setState({ busy: false, refreshing: false });
+    }
   }
   /** Optional OpenCode default agent/model (Web's synced config). Only default resolution calls this;
    *  absence or failure never blocks or errors the picker. */
@@ -77,12 +113,12 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     try {
       const value = await cache.refresh(key('opencode'), async () => {
         const entries = unwrap(await send(`/api/config?${query(directory)}`));
-        const merged: Row = Array.isArray(entries) ? Object.assign({}, ...list(entries).map(entry => entry.type === 'document' ? record(entry.info) : {})) : record(entries);
-        return { ...(text(merged.default_agent) ? { defaultAgent: text(merged.default_agent) } : {}), ...(text(merged.model) ? { defaultModel: text(merged.model) } : {}) };
+        const merged: Row = Array.isArray(entries) ? Object.assign({}, ...list(entries).map(e => e.type === 'document' ? record(e.info) : {})) : record(entries);
+        const next = { ...(text(merged.default_agent) ? { defaultAgent: text(merged.default_agent) } : {}), ...(text(merged.model) ? { defaultModel: text(merged.model) } : {}) };
+        persistCatalogOpencode(scope, directory, next); return next;
       });
-      if (alive && current()) opencode.set(value);
+      if (alive && current()) setState('opencode', value);
     } catch { /* optional layer */ }
   }
-  const dispose = () => { alive = false; serial++; };
-  return { providers, agents, preferences, opencode, loadOpencode, providersReady, preferencesReady, agentsReady, setPreferences, persistPreference, busy, refreshing, error, partial, resolved, load, dispose };
+  return { ...state, loadOpencode, syncFromCache, setPreferences, persistPreference, load, dispose: () => { alive = false; serial++; } };
 }

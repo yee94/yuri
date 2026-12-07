@@ -1,179 +1,85 @@
-import { cleanup, effect, resource, signal, untracked } from 'nsh';
+import { cleanup, effect, resource, untracked } from 'nsh';
+import { createStore } from './kit/store';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
-
-export type GuiAppsOwner = {
-  list(signal: AbortSignal): Promise<{ apps: readonly GuiApp[]; enabledPluginCount: number }>;
-  open(key: string): Promise<void>;
-  close(): Promise<void>;
-};
-
+type CatalogPayload = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] };
+export type GuiAppsOwner = { list(signal: AbortSignal): Promise<CatalogPayload>; open(key: string): Promise<void>; close(): Promise<void> };
 export type GuiAppsSource = {
-  enabledPluginCount(scope: RuntimeScope): number | undefined;
-  createOwner(scope: RuntimeScope): GuiAppsOwner;
-  /** Inputs besides the Host lease that change registered page titles, such as the locale. */
-  catalogVariant?(): string;
+  enabledPluginCount(scope: RuntimeScope): number | undefined; createOwner(scope: RuntimeScope): GuiAppsOwner;
+  catalogVariant?(): string; cachedApps?(scope: RuntimeScope, variant: string): readonly GuiApp[] | undefined;
+  remember?(scope: RuntimeScope, variant: string, catalog: CatalogPayload): void; forget?(scope: RuntimeScope): void;
 };
-
-type Catalog = {
-  scope: RuntimeScope;
-  owner?: GuiAppsOwner;
-  selected?: string;
-  presenting?: boolean;
-  sheetDismissed?: boolean;
-  cancelled?: boolean;
-  closeFailed?: boolean;
-  closing?: Promise<void>;
-};
+type Catalog = { scope: RuntimeScope; hostKey?: string | null; owner?: GuiAppsOwner; selected?: string; presenting?: boolean; sheetDismissed?: boolean; cancelled?: boolean; closeFailed?: boolean; closing?: Promise<void> };
 type CatalogState = { phase: 'loading' | 'error' } | { phase: 'ready'; apps: readonly GuiApp[] };
-
 export type GuiAppsController = ReturnType<typeof createGuiAppsController>;
+const isStaleError = (c: unknown) => ['stale', 'runtime_host_scope_stale', 'runtime_background'].includes(c instanceof Error ? c.message : typeof c === 'string' ? c : '');
 
-export function createGuiAppsController(input: {
-  source: GuiAppsSource;
-  scope: () => RuntimeScope | null;
-  active: () => boolean;
-}) {
-  const catalog = signal<Catalog | null>(null);
-  const sheetOpen = signal(false);
-  const state = signal<CatalogState>({ phase: 'loading' });
-  const request = signal<{ catalog: Catalog } | null>(null);
-  // Like the Web GUI host, a confirmed catalog lives for its Host lease; reopening the sheet reuses it.
-  const known = signal<{ scope: RuntimeScope; variant: string; apps: readonly GuiApp[] } | null>(null);
-  const variant = () => input.source.catalogVariant?.() ?? '';
-  const cached = (scope: RuntimeScope) => {
-    const value = known();
-    return value && sameRuntimeScope(value.scope, scope) && value.variant === variant() ? value.apps : undefined;
-  };
-  let disposed = false;
+export function createGuiAppsController(input: { source: GuiAppsSource; scope: () => RuntimeScope | null; active: () => boolean; hostKey?: () => string | null }) {
+  const [store, setStore] = createStore({ catalog: null as Catalog | null, sheetOpen: false, state: { phase: 'loading' } as CatalogState, request: null as { catalog: Catalog } | null, known: null as { scope: RuntimeScope; variant: string; apps: readonly GuiApp[] } | null });
+  let alive = true, resumablePage: { hostKey: string; key: string; suspendedScope?: RuntimeScope } | null = null;
+  const variant = () => input.source.catalogVariant?.() ?? '', hostKeyNow = () => untracked(() => input.hostKey?.() ?? null);
+  const cached = (scope: RuntimeScope) => { const k = store.known(), v = variant(); return k && sameRuntimeScope(k.scope, scope) && k.variant === v ? k.apps : input.source.cachedApps?.(scope, v); };
+  const current = (t: Catalog) => alive && !t.cancelled && store.catalog() === t && input.active() && sameRuntimeScope(input.scope(), t.scope);
+  const entryVisible = () => { const s = input.scope(); return !!s && (input.source.enabledPluginCount(s) ?? 0) > 0; };
+  const saveResumable = (t: Catalog, withScope = false) => (!t.selected || !t.hostKey || hostKeyNow() !== t.hostKey ? false : (resumablePage = { hostKey: t.hostKey, key: t.selected, ...(withScope && current(t) ? { suspendedScope: t.scope } : {}) }, true));
 
-  const current = (target: Catalog) => !disposed && !target.cancelled && catalog() === target
-    && input.active() && sameRuntimeScope(input.scope(), target.scope);
-  const entryVisible = () => {
-    const scope = input.scope();
-    return !!scope && (input.source.enabledPluginCount(scope) ?? 0) > 0;
-  };
-
-  resource(request, async (ticket, { signal }) => {
-    const canPublish = () => !signal.aborted && request() === ticket && current(ticket.catalog);
+  resource(store.request, async (ticket, { signal }) => {
+    const ok = () => !signal.aborted && store.request() === ticket && current(ticket.catalog);
     try {
-      if (!canPublish()) return;
-      const captured = untracked(variant);
-      const owner = ticket.catalog.owner ??= input.source.createOwner(ticket.catalog.scope);
-      const result = await owner.list(signal);
-      if (!canPublish()) return;
-      if (untracked(variant) === captured) known.set({ scope: ticket.catalog.scope, variant: captured, apps: result.apps });
-      state.set({ phase: 'ready', apps: result.apps });
-    } catch {
-      if (canPublish()) state.set({ phase: 'error' });
-    }
+      if (!ok()) return;
+      const v = untracked(variant), res = await (ticket.catalog.owner ??= input.source.createOwner(ticket.catalog.scope)).list(signal);
+      if (!ok()) return;
+      if (untracked(variant) === v) { setStore('known', { scope: ticket.catalog.scope, variant: v, apps: res.apps }); input.source.remember?.(ticket.catalog.scope, v, res); }
+      setStore('state', { phase: 'ready', apps: res.apps });
+    } catch { if (ok()) setStore('state', { phase: 'error' }); }
   });
 
-  const load = (target: Catalog) => {
-    const apps = cached(target.scope);
-    if (apps) { request.set(null); state.set({ phase: 'ready', apps }); return; }
-    state.set({ phase: 'loading' });
-    request.set({ catalog: target });
-  };
-
-  function dismiss(target: Catalog) {
-    if (catalog() !== target) return;
-    request.set(null);
-    sheetOpen.set(false);
-  }
-
-  function retire(target: Catalog, next: 'dismiss' | 'error' | 'reload' = 'dismiss') {
-    if (target.closing) return target.closing;
-    target.presenting = false;
-    target.selected = undefined;
-    return target.closing = Promise.resolve().then(() => target.owner?.close()).then(() => {
-      target.closeFailed = false;
-      if (catalog() !== target || disposed) return;
-      if (!current(target) || next === 'dismiss' || (next === 'reload' && !sheetOpen())) {
-        if (target.sheetDismissed) catalog.set(null);
-      } else if (next === 'reload') load(target);
-      else { target.sheetDismissed = false; state.set({ phase: 'error' }); sheetOpen.set(true); }
-    }, () => {
-      target.closeFailed = true;
-      if (current(target) && (next !== 'reload' || sheetOpen())) {
-        target.sheetDismissed = false;
-        state.set({ phase: 'error' });
-        sheetOpen.set(true);
-      }
-    }).finally(() => { target.closing = undefined; });
-  }
+  const load = (t: Catalog) => { const apps = cached(t.scope); setStore(apps ? { request: null, state: { phase: 'ready', apps } } : { state: { phase: 'loading' }, request: { catalog: t } }); };
+  const dismiss = (t: Catalog) => { if (store.catalog() === t) setStore({ request: null, sheetOpen: false }); }, reopenError = (t: Catalog) => { t.sheetDismissed = false; setStore({ state: { phase: 'error' }, sheetOpen: true }); };
+  const retire = (t: Catalog, next: 'dismiss' | 'error' | 'reload' = 'dismiss') => t.closing ?? (t.presenting = false, t.selected = undefined, t.closing = Promise.resolve().then(() => t.owner?.close()).then(() => {
+    t.closeFailed = false;
+    if (store.catalog() !== t || !alive) return;
+    if (!current(t) || next === 'dismiss' || (next === 'reload' && !store.sheetOpen())) { if (t.sheetDismissed) setStore('catalog', null); }
+    else if (next === 'reload') load(t); else reopenError(t);
+  }, () => { t.closeFailed = true; if (current(t) && (next !== 'reload' || store.sheetOpen())) reopenError(t); }).finally(() => { t.closing = undefined; }));
 
   function show() {
-    const scope = input.scope();
-    if (!scope || !input.active() || !entryVisible()) return;
-    const previous = catalog();
-    if (previous?.closeFailed && !sheetOpen() && !previous.closing) {
-      void retire(previous).then(() => { if (!catalog()) show(); });
-      return;
-    }
-    if (previous) return;
-    const target = { scope };
-    const apps = cached(scope);
-    state.set(apps ? { phase: 'ready', apps } : { phase: 'loading' });
-    catalog.set(target);
-    sheetOpen.set(true);
+    const scope = input.scope(); if (!scope || !input.active() || !entryVisible()) return;
+    resumablePage = null; const prev = store.catalog();
+    if (prev?.closeFailed && !store.sheetOpen() && !prev.closing) { void retire(prev).then(() => { if (!store.catalog()) show(); }); return; }
+    if (prev) return;
+    const apps = cached(scope); setStore({ state: apps ? { phase: 'ready', apps } : { phase: 'loading' }, catalog: { scope, hostKey: hostKeyNow() }, sheetOpen: true });
   }
-
-  async function onSheetClosed(target: Catalog) {
-    if (catalog() !== target) return;
-    target.sheetDismissed = true;
-    if (!target.selected || !current(target)) {
-      if (!target.closeFailed) void retire(target);
-      return;
-    }
-    target.presenting = true;
-    try {
-      // A cached catalog skipped list(), so the page owner is created when a page is first chosen.
-      target.owner ??= input.source.createOwner(target.scope);
-      // The native page owner resolves open after its presented controller closes.
-      await target.owner.open(target.selected);
-      if (target.presenting) void retire(target);
-    } catch {
-      if (target.presenting) void retire(target, 'error');
+  async function presentPage(t: Catalog) {
+    if (!t.selected || !current(t)) { if (!t.closeFailed) void retire(t); return; }
+    t.presenting = true;
+    try { await (t.owner ??= input.source.createOwner(t.scope)).open(t.selected); if (t.presenting) void retire(t); }
+    catch (cause) {
+      if (!t.presenting) return;
+      if (isStaleError(cause) && saveResumable(t, true)) { t.cancelled = true; void retire(t); return; }
+      if (current(t)) { if (sameRuntimeScope(untracked(store.known)?.scope ?? null, t.scope)) setStore('known', null); input.source.forget?.(t.scope); }
+      void retire(t, 'error');
     }
   }
 
-  function abandon(target: Catalog) {
-    target.cancelled = true;
-    dismiss(target);
-    if (target.presenting) void retire(target);
-  }
-
+  effect(() => { const t = store.catalog(); if (t && !current(t)) untracked(() => { if (t.presenting) saveResumable(t); t.cancelled = true; dismiss(t); if (t.presenting) void retire(t); }); });
   effect(() => {
-    const target = catalog();
-    if (target && !current(target)) untracked(() => abandon(target));
+    const hostKey = input.hostKey?.() ?? null, active = input.active(), nextScope = input.scope(), cur = store.catalog();
+    untracked(() => {
+      if (!resumablePage) return;
+      if (!hostKey || hostKey !== resumablePage.hostKey) { resumablePage = null; return; }
+      if (resumablePage.suspendedScope) { if (!active || !nextScope || !sameRuntimeScope(nextScope, resumablePage.suspendedScope)) resumablePage.suspendedScope = undefined; else return; }
+      if (!active || !nextScope || cur) return;
+      const { key } = resumablePage; resumablePage = null; const t: Catalog = { scope: nextScope, hostKey, selected: key, sheetDismissed: true }; setStore('catalog', t); void presentPage(t);
+    });
   });
-  cleanup(() => {
-    disposed = true;
-    const target = catalog();
-    if (target) void retire(target);
-  });
-
+  cleanup(() => { alive = false; resumablePage = null; const t = store.catalog(); if (t) void retire(t); });
   return {
-    catalog, sheetOpen, state, entryVisible, show,
-    onSheetOpened(target: Catalog) {
-      if (sheetOpen() && current(target) && state().phase === 'loading' && !request()) load(target);
-    },
-    onSheetClosed,
-    dismiss,
-    choose(target: Catalog, key: string) {
-      const snapshot = state();
-      if (target.selected || !sheetOpen() || !current(target) || snapshot.phase !== 'ready' || !snapshot.apps.some(app => app.key === key)) return;
-      target.selected = key;
-      dismiss(target);
-    },
-    retry(target: Catalog) {
-      if (!sheetOpen() || !current(target) || state().phase !== 'error') return;
-      if (target.closeFailed) {
-        state.set({ phase: 'loading' });
-        void retire(target, 'reload');
-      } else load(target);
-    },
+    catalog: store.catalog, sheetOpen: store.sheetOpen, state: store.state, entryVisible, show, dismiss,
+    onSheetOpened: (t: Catalog) => { if (store.sheetOpen() && current(t) && store.state().phase === 'loading' && !store.request()) load(t); },
+    onSheetClosed: async (t: Catalog) => { if (store.catalog() === t) { t.sheetDismissed = true; await presentPage(t); } },
+    choose: (t: Catalog, key: string) => { const s = store.state(); if (!t.selected && store.sheetOpen() && current(t) && s.phase === 'ready' && s.apps.some(a => a.key === key)) { t.selected = key; dismiss(t); } },
+    retry: (t: Catalog) => { if (store.sheetOpen() && current(t) && store.state().phase === 'error') { if (t.closeFailed) { setStore('state', { phase: 'loading' }); void retire(t, 'reload'); } else load(t); } },
   };
 }

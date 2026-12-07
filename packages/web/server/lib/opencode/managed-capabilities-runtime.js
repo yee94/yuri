@@ -38,6 +38,7 @@ export const mergeManagedOpenCodeConfig = ({ configContent, pluginUrl, instructi
   }
   return JSON.stringify({
     ...config,
+    automations: false,
     plugin: stableDedupe([...(typeof config.plugin === 'undefined' ? [] : Array.isArray(config.plugin) ? config.plugin : [config.plugin]), pluginUrl]),
     instructions: stableDedupe([...(typeof config.instructions === 'undefined' ? [] : Array.isArray(config.instructions) ? config.instructions : [config.instructions]), instructionsUrl]),
   });

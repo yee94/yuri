@@ -32,6 +32,8 @@ import NativeShell
     private var duration: TimeInterval = 0
     private var standalone = false
     private var disabled = false
+    private var topInset: CGFloat = 0
+    private var topConstraint: NSLayoutConstraint?
     var view: UIView { anchor }
 
     init(context: NshComponentContext) {
@@ -67,6 +69,9 @@ import NativeShell
         case "disabled":
             disabled = (value as? Bool) == true
             button.isEnabled = !disabled
+        case "topInset":
+            topInset = max(0, CGFloat((value as? NSNumber)?.doubleValue ?? 0))
+            topConstraint?.constant = topInset
         case "duration": duration = max(0, (value as? NSNumber)?.doubleValue ?? 0) / 1000
         case "progress":
             progress = min(1, max(0, CGFloat((value as? NSNumber)?.doubleValue ?? 0)))
@@ -108,9 +113,11 @@ import NativeShell
 
         // The navigation controller's root stays in place while its screens and bar items slide.
         host.addSubview(overlay)
+        let top = overlay.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: topInset)
+        topConstraint = top
         NSLayoutConstraint.activate([
             overlay.leadingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            overlay.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor),
+            top,
             overlay.widthAnchor.constraint(equalToConstant: 44),
             overlay.heightAnchor.constraint(equalToConstant: 44),
         ])

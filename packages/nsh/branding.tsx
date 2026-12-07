@@ -11,36 +11,24 @@ export const yuriBrandSizes = {
 } as const;
 
 export interface YuriBrandProps {
-  size?: keyof typeof yuriBrandSizes.mark;
-  pixelSize?: number;
-  pixelWidth?: number;
-  opacity?: number;
-  style?: ViewStyle;
+  size?: keyof typeof yuriBrandSizes.mark; pixelSize?: number; pixelWidth?: number; opacity?: number; style?: ViewStyle;
   /** Hide a repeated decorative mark when the nearby wordmark already names Yuri. */
-  decorative?: boolean;
-  testID?: string;
+  decorative?: boolean; testID?: string;
+}
+
+function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack; width: () => number; height: () => number }) {
+  return <Image src={props.src()} testID={props.testID} accessible={!props.decorative} accessibilityLabel={props.decorative ? undefined : 'Yuri'}
+    style={{ width: props.width(), height: props.height(), objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }} />;
 }
 
 /** The approved Yuri B silhouette; the native image follows system appearance. */
 export function YuriMark(props: YuriBrandProps) {
   const dimension = () => props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
-  return <Image
-    src={colorScheme() === 'dark' ? markWhite : markBlack}
-    style={{ width: dimension(), height: dimension(), objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }}
-    accessible={!props.decorative}
-    accessibilityLabel={props.decorative ? undefined : 'Yuri'}
-    testID={props.testID}
-  />;
+  return <BrandImage {...props} src={() => colorScheme() === 'dark' ? markWhite : markBlack} width={dimension} height={dimension} />;
 }
 
 /** The approved outlined wordmark, preserving its original aspect ratio. */
 export function YuriWordmark(props: YuriBrandProps) {
   const width = () => props.pixelWidth ?? yuriBrandSizes.wordmark[props.size ?? 'standard'];
-  return <Image
-    src={colorScheme() === 'dark' ? wordmarkWhite : wordmarkBlack}
-    style={{ width: width(), height: width() * wordmarkBlack.size.height / wordmarkBlack.size.width, objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }}
-    accessible={!props.decorative}
-    accessibilityLabel={props.decorative ? undefined : 'Yuri'}
-    testID={props.testID}
-  />;
+  return <BrandImage {...props} src={() => colorScheme() === 'dark' ? wordmarkWhite : wordmarkBlack} width={width} height={() => width() * wordmarkBlack.size.height / wordmarkBlack.size.width} />;
 }

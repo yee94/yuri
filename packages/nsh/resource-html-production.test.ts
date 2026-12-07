@@ -30,7 +30,7 @@ const pending = () => {
 /** Actual ResourcePreviewOwner -> viewer -> controller -> native display ports.
  * This small JSX evaluator replaces only NSH rendering/signals and native I/O;
  * it never executes the engine or treats a mock promise as native WK evidence. */
-function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean } = {}) {
+function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean; guiWhitelist?: readonly string[] } = {}) {
   const scope = { hostID: 'fixture', lease: '00000000-0000-4000-8000-000000000001' };
   let observing: (() => void) | undefined, serial = 0, reads = 0, controller!: ResourceHtmlViewerController;
   let rootLive = true, pops = 0, deadWrites = 0;
@@ -80,14 +80,39 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
   };
   const modules: Record<string, unknown> = {
     nsh: { View: 'View', Text: 'Text', Scroll: 'Scroll', Image: 'Image', List: 'List', signal: source, computed: (read: () => unknown) => read,
-      effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
-      platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
+      effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
+      platform: { os: 'ios' }, host: { on: () => () => {} }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
+    './kit': {
+      createActive: (active: () => boolean = () => true) => {
+        let alive = true;
+        cleanups.push(() => { alive = false; });
+        return () => alive && active();
+      },
+      createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+        cleanups.push(clear);
+        return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, ms)); }, active: () => handle !== undefined };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const entries = Object.fromEntries(Object.keys(initial).map(k => [k, source(initial[k])])) as Record<string, ReturnType<typeof source>>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') {
+            const sig = entries[keyOrPartial]; if (!sig) return;
+            sig.set(typeof val === 'function' ? (val as (p: unknown) => unknown)(sig()) : val); return;
+          }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial(Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])) as T) : keyOrPartial;
+          for (const [k, v] of Object.entries(patch ?? {})) entries[k]?.set(v);
+        };
+        return [entries, Object.assign(set, { peek: () => Object.fromEntries(Object.keys(entries).map(k => [k, entries[k]()])), reset: (next?: Partial<T>) => set({ ...initial, ...next }) })];
+      },
+    },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
     './navigation-page': { NavPage: 'NavPage' },
     './runtime': { native, bindRequest: () => request }, './state': { app: { runtimeScope: receipt, connection }, epoch: () => 1 },
     './runtime-scope': scopes, './resources-request': requests, './resources-model': model, './resources-watcher': { createResourceWatcher },
     './resource-svg': { ResourceSVGImage: 'NativeSVG' }, './resource-html-native': { ResourceHTMLView: 'HTMLNative', ResourceHTMLPresentationAnchor: 'HTMLAnchor' },
-    './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRaster' }, './native-image-preview': { NativeContentImage: 'NativeContentImage' },
+    './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRaster' }, './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' }, './native-image-preview': { NativeContentImage: 'NativeContentImage' },
     './Icon': { Icon: 'Icon' },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
@@ -105,7 +130,12 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     '../ui/src/lib/filePreviewUnavailableArtwork': { filePreviewUnavailableArtwork },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
-    './gui-apps-sheet': { AndroidGuiPreviewContent: 'AndroidGuiPreviewContent' },
+    './gui-apps-sheet': { GuiPreviewContent: 'GuiPreviewContent', GuiAppsLoading: 'GuiAppsLoading' },
+    './gui-file-hints': {
+      primeGuiFileWhitelist: () => {},
+      guiFileWhitelisted: (_host: string, name: string) => (options.guiWhitelist ?? ['html']).some(ext => name.toLowerCase().endsWith('.' + ext)),
+      removeGuiFileFromWhitelist: () => {},
+    },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}) },
   };
@@ -212,9 +242,9 @@ test('session HTML falls back to its inline renderer after a failed GUI preview 
   f.guiResult.reject(new Error('Synthetic GUI presentation failure'));
   await flush();
   expect(f.guiClose).toHaveBeenCalledOnce();
-  expect(f.controller().state().mount).toBeNull();
+  expect(f.controller()?.state().mount ?? null).toBeNull();
   f.guiRetirement.resolve(undefined);
-  await flush();
+  await flush(); f.nodes(); await flush();
   expect(f.controller().state().mount?.presentation).toBe('inline');
   expect(f.find('HTMLNative').props.config).toMatchObject({ path: '/fixture/page.html' });
 });
@@ -283,6 +313,12 @@ test('late prior-generation ready/opened/closed callbacks cannot settle a curren
   expect(f.find('HTMLNative')).toBe(html);
   (current.props.onReady as (event: { owner: string }) => void)({ owner: currentOwner });
   expect(f.nodes().find(node => node.props.testID === 'resource-html-share')?.props.disabled).toBe(false);
+});
+
+test('non-whitelisted HTML renders natively without consulting GUI preview', async () => {
+  const f = production({ guiWhitelist: [] }); await flush();
+  expect(f.guiPresent).not.toHaveBeenCalled();
+  expect(f.find('HTMLNative')).toBeDefined();
 });
 
 test('failed read completion preserves the real failure instead of creating a ready viewer', async () => {
@@ -429,10 +465,23 @@ test('compiled native close failure rejects the production retirement and retrie
   } finally { native.close(); }
 }, 150_000);
 
-test('production targetLine retains the original source List and never prepares either GUI or HTML WK', async () => {
+test('production targetLine tries the GUI preview first, then decorates and reveals the source line without HTML WK', async () => {
   const f = production({ targetLine: 1 }); await flush();
-  expect(f.guiPresent).not.toHaveBeenCalled(); expect(f.nodes().filter(node => node.type === 'HTMLNative')).toHaveLength(0);
-  expect(f.nodes().find(node => node.props.testID === 'resource-source-lines')?.type).toBe('List');
+  expect(f.guiPresent).toHaveBeenCalledTimes(1);
+  f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush(); f.nodes(); await flush();
+  expect(f.nodes().filter(node => node.type === 'HTMLNative')).toHaveLength(0);
+  const editor = f.find('Editor');
+  const position = { line: 0, column: 0 };
+  expect(editor.props).toMatchObject({ testID: 'resource-source-editor', readOnly: true, language: 'page.html',
+    decorations: [{ range: { start: position, end: position }, lineClass: 'bg-accent' }] });
+  const revealPosition = vi.fn();
+  (editor.props.ref as (ref: { revealPosition: typeof revealPosition }) => void)({ revealPosition });
+  const onScroll = editor.props.onScroll as (event: { size: { width: number; height: number } }) => void;
+  onScroll({ size: { width: 390, height: 0 } });
+  expect(revealPosition).not.toHaveBeenCalled();
+  onScroll({ size: { width: 390, height: 640 } });
+  onScroll({ size: { width: 390, height: 640 } });
+  expect(revealPosition).toHaveBeenCalledExactlyOnceWith(position, true);
   expect(f.controller().state().mode).toBe('source');
 });
 

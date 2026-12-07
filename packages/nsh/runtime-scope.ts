@@ -1,5 +1,6 @@
 /** Native-issued authority, not a JS epoch or a connection identifier alone. */
 export type RuntimeScope = Readonly<{ hostID: string; lease: string }>;
+export type RemoteRuntimeTarget = Readonly<{ hubId: string; hostId: string; instanceId: string; scopeGeneration?: string }>;
 
 export function runtimeScopeFrom(value: unknown): RuntimeScope | null {
   // Missing on old native builds: read-only compatibility, never write authority.

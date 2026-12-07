@@ -26,6 +26,7 @@ export function createHost() {
       return { status: 200, body: { agents: { build: { scope: 'user' }, plan: { scope: 'user' } } } };
     }
     if (input.path === '/api/config/settings' && input.method === 'GET') return { status: 200, body: { favoriteModels: [], recentModels: [], hiddenModels: [], ...preferences } };
+    if (input.path === '/api/config/themes' && input.method === 'GET') return { status: 200, body: { themes: [] } };
     if (input.path === '/api/config/settings' && input.method === 'PUT') {
       const expected = { chatRenderMode: 'live', messageStreamTransport: 'ws', diffLayoutPreference: 'side-by-side' };
       const fields = Object.keys(input.body ?? {});

@@ -5,156 +5,103 @@ import { buildModelSearchText, matchesModelSearch, scoreModelSearch } from '../u
 
 export type ModelRef = { providerID: string; modelID: string; variant?: string };
 export type PickerModel = ModelRef & { provider: Row; model: Row };
+export type PickerRow = { key: string; section: 'favorite' | 'recent' | 'provider' | 'search'; providerID?: string; title?: string; entry?: PickerModel };
+
 /** NSH Sheet includes the home-indicator region; Web's 72dvh uses app content. */
 export const pickerSheetHeight = (windowHeight: number, insets: { top: number; bottom: number }, expanded = false) => Math.max(0, windowHeight - insets.top - insets.bottom) * (expanded ? 0.98 : 0.72) + insets.bottom;
 export function pickerPreferences(value: unknown): Row | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const row = record(value);
-  if (row.ok === false || row.success === false) return undefined;
-  if (['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder'].some(key => row[key] !== undefined && !Array.isArray(row[key]))) return undefined;
-  return row;
+  return row.ok === false || row.success === false || ['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder'].some(k => row[k] !== undefined && !Array.isArray(row[k])) ? undefined : row;
 }
-export function modelRefs(value: unknown): ModelRef[] {
-  return list(value).filter(row => text(row.providerID) && text(row.modelID)).map(row => ({ providerID: text(row.providerID), modelID: text(row.modelID), ...(text(row.variant) ? { variant: text(row.variant) } : {}) }));
-}
+export const modelRefs = (value: unknown): ModelRef[] => list(value).filter(r => text(r.providerID) && text(r.modelID)).map(r => ({ providerID: text(r.providerID), modelID: text(r.modelID), ...(text(r.variant) ? { variant: text(r.variant) } : {}) }));
+export const wireModelOf = (ref: ModelRef) => ({ providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) });
+export const variantHostID = (hostID: string, remote?: { hubId: string; hostId: string; instanceId: string }) => remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID;
 export const sameModel = (a: ModelRef, b: ModelRef) => a.providerID === b.providerID && a.modelID === b.modelID;
 export const modelKey = (entry: ModelRef) => JSON.stringify([entry.providerID, entry.modelID]);
 export const modelLabel = (entry: PickerModel) => getModelDisplayName(entry.model, entry.modelID, { maxLength: 40 });
-export const modelSearchText = (entry: PickerModel) => buildModelSearchText({
-  providerName: text(entry.provider.name),
-  providerID: entry.providerID,
-  modelName: modelLabel(entry),
-  modelID: entry.modelID,
-});
+export const modelSearchText = (entry: PickerModel) => buildModelSearchText({ providerName: text(entry.provider.name), providerID: entry.providerID, modelName: modelLabel(entry), modelID: entry.modelID });
 export const modelMatches = (entry: PickerModel, query: string) => matchesModelSearch(modelSearchText(entry), query);
-export function liftSelectedProvider<T extends { providerID: string }>(providers: readonly T[], selectedProviderID: string | undefined): T[] {
-  const result = [...providers];
-  if (!selectedProviderID) return result;
-  const index = result.findIndex(provider => provider.providerID === selectedProviderID);
-  if (index <= 0) return result;
-  const [selected] = result.splice(index, 1);
-  return [selected, ...result];
-}
+export const liftSelectedProvider = <T extends { providerID: string }>(providers: readonly T[], selectedProviderID?: string): T[] => { const result = [...providers], i = selectedProviderID ? result.findIndex(p => p.providerID === selectedProviderID) : -1; return i > 0 ? [result.splice(i, 1)[0]!, ...result] : result; };
+
 export function rankPickerSearchEntries(entries: readonly PickerModel[], query: string, preferences: Row, selectedModel?: ModelRef | null): PickerModel[] {
-  const recencyRanks = new Map<string, number>();
-  const recentModels = modelRefs(preferences.recentModels);
-  const favoriteModels = modelRefs(preferences.favoriteModels);
-  const usageOrder = selectedModel && selectedModel.providerID && selectedModel.modelID ? [selectedModel, ...recentModels] : recentModels;
-  usageOrder.forEach((ref, index) => {
-    const key = modelKey(ref);
-    if (!recencyRanks.has(key)) recencyRanks.set(key, index);
-  });
-  const favoriteKeys = new Set(favoriteModels.map(modelKey));
-  const rememberedVariants = new Map<string, string>();
-  for (const ref of [...recentModels, ...favoriteModels]) {
-    if (ref.variant !== undefined) rememberedVariants.set(modelKey(ref), ref.variant);
-  }
-  const ranked: Array<{ entry: PickerModel; score: number }> = [];
-  for (const entry of entries) {
-    const key = modelKey(entry);
-    const score = scoreModelSearch(modelLabel(entry), text(entry.provider.name) || entry.providerID, query, {
-      recencyRank: recencyRanks.get(key),
-      favorite: favoriteKeys.has(key),
-      selectedProvider: selectedModel?.providerID === entry.providerID,
-      searchText: modelSearchText(entry),
-    });
-    if (score <= 0) continue;
-    const variant = rememberedVariants.get(key);
-    ranked.push({ entry: variant === undefined ? entry : { ...entry, variant }, score });
-  }
-  return ranked.sort((a, b) => b.score - a.score).map(item => item.entry);
+  const recency = new Map<string, number>(), recents = modelRefs(preferences.recentModels), favs = modelRefs(preferences.favoriteModels);
+  (selectedModel?.providerID && selectedModel.modelID ? [selectedModel, ...recents] : recents).forEach((r, i) => { const k = modelKey(r); if (!recency.has(k)) recency.set(k, i); });
+  const favKeys = new Set(favs.map(modelKey)), variants = new Map<string, string>();
+  for (const r of [...recents, ...favs]) if (r.variant !== undefined) variants.set(modelKey(r), r.variant);
+  return entries.flatMap(entry => {
+    const k = modelKey(entry), score = scoreModelSearch(modelLabel(entry), text(entry.provider.name) || entry.providerID, query, { recencyRank: recency.get(k), favorite: favKeys.has(k), selectedProvider: selectedModel?.providerID === entry.providerID, searchText: modelSearchText(entry) });
+    if (score <= 0) return [];
+    const variant = variants.get(k);
+    return [{ entry: variant === undefined ? entry : { ...entry, variant }, score }];
+  }).sort((a, b) => b.score - a.score).map(i => i.entry);
 }
+
 export function rankedPickerGroups(entries: readonly PickerModel[], query: string, preferences: Row, selectedModel?: ModelRef | null) {
-  const trimmed = query.trim();
-  const ordered = trimmed ? rankPickerSearchEntries(entries, query, preferences, selectedModel) : entries;
-  const grouped = new Map<string, { providerID: string; provider: Row; entries: PickerModel[] }>();
-  for (const entry of ordered) {
-    const existing = grouped.get(entry.providerID);
-    if (existing) existing.entries.push(entry);
-    else grouped.set(entry.providerID, { providerID: entry.providerID, provider: entry.provider, entries: [entry] });
+  const trimmed = query.trim(), grouped = new Map<string, { providerID: string; provider: Row; entries: PickerModel[] }>();
+  for (const entry of trimmed ? rankPickerSearchEntries(entries, query, preferences, selectedModel) : entries) {
+    const g = grouped.get(entry.providerID); if (g) g.entries.push(entry); else grouped.set(entry.providerID, { providerID: entry.providerID, provider: entry.provider, entries: [entry] });
   }
-  const groups = [...grouped.values()];
-  return trimmed ? groups : liftSelectedProvider(groups, selectedModel?.providerID);
+  return trimmed ? [...grouped.values()] : liftSelectedProvider([...grouped.values()], selectedModel?.providerID);
 }
+
 export function pickerModels(providers: Row[], preferences: Row): PickerModel[] {
-  const hidden = modelRefs(preferences.hiddenModels);
-  const order = Array.isArray(preferences.providerOrder) ? preferences.providerOrder : [];
-  return [...providers].filter(provider => text(provider.id).trim() !== 'opencode').sort((a, b) => {
-    const rank = (provider: Row) => { const index = order.indexOf(provider.id); return index < 0 ? order.length : index; };
-    return rank(a) - rank(b);
-  }).flatMap(provider => Object.values(record(provider.models)).map(record)
-    .filter(model => text(model.id) && model.hidden !== true && !hidden.some(ref => sameModel(ref, { providerID: text(provider.id), modelID: text(model.id) })))
-    .map(model => ({ provider, model, providerID: text(provider.id), modelID: text(model.id) })));
-}
-export function pickerLists(entries: PickerModel[], preferences: Row, selected: ModelRef) {
-  const resolve = (refs: ModelRef[]) => refs.flatMap(ref => {
-    const entry = entries.find(item => sameModel(item, ref));
-    return entry ? [{ ...entry, ...ref }] : [];
+  const hidden = modelRefs(preferences.hiddenModels), order = Array.isArray(preferences.providerOrder) ? preferences.providerOrder : [];
+  const rank = (p: Row) => { const i = order.indexOf(p.id); return i < 0 ? order.length : i; };
+  return [...providers].filter(p => text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b)).flatMap(provider => {
+    const providerID = text(provider.id);
+    return Object.values(record(provider.models)).map(record).filter(m => text(m.id) && m.hidden !== true && !hidden.some(r => sameModel(r, { providerID, modelID: text(m.id) }))).map(model => ({ provider, model, providerID, modelID: text(model.id) }));
   });
-  const favorites = resolve(modelRefs(preferences.favoriteModels));
-  const recents = resolve(modelRefs(preferences.recentModels)).filter(entry => !favorites.some(fav => sameModel(fav, entry)));
-  if (!favorites.some(entry => sameModel(entry, selected))) {
-    const current = recents.find(entry => sameModel(entry, selected)) || entries.find(entry => sameModel(entry, selected));
-    if (current) return { favorites, recents: [current, ...recents.filter(entry => !sameModel(entry, selected))] };
+}
+
+export function pickerLists(entries: PickerModel[], preferences: Row, selected: ModelRef) {
+  const resolve = (refs: ModelRef[]) => refs.flatMap(r => { const e = entries.find(i => sameModel(i, r)); return e ? [{ ...e, ...r }] : []; });
+  const favorites = resolve(modelRefs(preferences.favoriteModels)), recents = resolve(modelRefs(preferences.recentModels)).filter(e => !favorites.some(f => sameModel(f, e)));
+  if (!favorites.some(e => sameModel(e, selected))) {
+    const current = recents.find(e => sameModel(e, selected)) || entries.find(e => sameModel(e, selected));
+    if (current) return { favorites, recents: [current, ...recents.filter(e => !sameModel(e, selected))] };
   }
   return { favorites, recents };
 }
-export type PickerRow = { key: string; section: 'favorite' | 'recent' | 'provider' | 'search'; providerID?: string; title?: string; entry?: PickerModel };
-export const pickerModelRows = (section: PickerRow['section'], entries: readonly PickerModel[]): PickerRow[] =>
-  entries.map(entry => ({ key: `${section}:${modelKey(entry)}`, section, providerID: entry.providerID, entry }));
+
+export const pickerModelRows = (section: PickerRow['section'], entries: readonly PickerModel[]): PickerRow[] => entries.map(entry => ({ key: `${section}:${modelKey(entry)}`, section, providerID: entry.providerID, entry }));
 /** Headings and models share one list, so every section reuses the same recycled cells. */
-export function pickerBrowseRows(lists: ReturnType<typeof pickerLists>, groups: ReturnType<typeof rankedPickerGroups>, titles: { favorites: string; recents: string }): PickerRow[] {
-  const rows: PickerRow[] = [];
-  if (lists.favorites.length) rows.push({ key: 'heading:favorite', section: 'favorite', title: titles.favorites }, ...pickerModelRows('favorite', lists.favorites));
-  if (lists.recents.length) rows.push({ key: 'heading:recent', section: 'recent', title: titles.recents }, ...pickerModelRows('recent', lists.recents));
-  for (const group of groups) rows.push({ key: `heading:provider:${group.providerID}`, section: 'provider', providerID: group.providerID, title: text(group.provider.name) || group.providerID }, ...pickerModelRows('provider', group.entries));
-  return rows;
-}
+export const pickerBrowseRows = (lists: ReturnType<typeof pickerLists>, groups: ReturnType<typeof rankedPickerGroups>, titles: { favorites: string; recents: string }): PickerRow[] => [
+  ...(lists.favorites.length ? [{ key: 'heading:favorite', section: 'favorite' as const, title: titles.favorites }, ...pickerModelRows('favorite', lists.favorites)] : []),
+  ...(lists.recents.length ? [{ key: 'heading:recent', section: 'recent' as const, title: titles.recents }, ...pickerModelRows('recent', lists.recents)] : []),
+  ...groups.flatMap(g => [{ key: `heading:provider:${g.providerID}`, section: 'provider' as const, providerID: g.providerID, title: text(g.provider.name) || g.providerID }, ...pickerModelRows('provider', g.entries)]),
+];
+
 export const modelVariants = (entry: PickerModel) => Object.keys(record(entry.model.variants));
 export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferences: Row, preferRemembered = false, fallback?: string): string | undefined {
-  const valid = (value: string | undefined) => value && modelVariants(entry).includes(value) ? value : undefined;
-  const remembered = valid(entry.variant) || valid(modelRefs(preferences.favoriteModels).find(ref => sameModel(ref, entry))?.variant) || valid(modelRefs(preferences.recentModels).find(ref => sameModel(ref, entry))?.variant);
-  if (preferRemembered && remembered) return remembered;
-  return sameModel(entry, selected) ? valid(selected.variant) : valid(fallback);
+  const valid = (v?: string) => v && modelVariants(entry).includes(v) ? v : undefined;
+  const remembered = valid(entry.variant) || valid(modelRefs(preferences.favoriteModels).find(r => sameModel(r, entry))?.variant) || valid(modelRefs(preferences.recentModels).find(r => sameModel(r, entry))?.variant);
+  return preferRemembered && remembered ? remembered : sameModel(entry, selected) ? valid(selected.variant) : valid(fallback);
 }
-export function modelPickerVariantOptions(entry: PickerModel, full = false): string[] {
-  const options = ['', ...orderModelVariants(modelVariants(entry))];
-  return full ? options : options.slice(0, 8);
-}
+export const modelPickerVariantOptions = (entry: PickerModel, full = false): string[] => { const opts = ['', ...orderModelVariants(modelVariants(entry))]; return full ? opts : opts.slice(0, 8); };
 export const variantLabel = (variant: string | undefined, defaultLabel: string) => variant?.trim() ? variant.trim().charAt(0).toUpperCase() + variant.trim().slice(1) : defaultLabel;
-
 /** Compact model controls show only explicit non-default effort. */
-export function compactVariantLabel(variant?: string) {
-  const value = variant?.trim();
-  return value && value.toLowerCase() !== 'default' ? variantLabel(value, '') : '';
-}
+export const compactVariantLabel = (variant?: string) => { const v = variant?.trim(); return v && v.toLowerCase() !== 'default' ? variantLabel(v, '') : ''; };
+
 export function preferenceUpdate(preferences: Row, action: 'favorite' | 'recent', entry: ModelRef): Row {
-  if (action === 'favorite') {
-    const favorites = modelRefs(preferences.favoriteModels);
-    return { favoriteModels: favorites.some(ref => sameModel(ref, entry)) ? favorites.filter(ref => !sameModel(ref, entry)) : [entry, ...favorites].slice(0, 64) };
-  }
-  const recentModels = [entry, ...modelRefs(preferences.recentModels).filter(ref => !sameModel(ref, entry))].slice(0, 5);
   const favorites = modelRefs(preferences.favoriteModels);
-  const favoriteIndex = favorites.findIndex(ref => sameModel(ref, entry));
-  if (favoriteIndex < 0 || favorites[favoriteIndex].variant === entry.variant) return { recentModels };
-  return { recentModels, favoriteModels: favorites.map((ref, index) => index === favoriteIndex ? entry : ref) };
+  if (action === 'favorite') return { favoriteModels: favorites.some(r => sameModel(r, entry)) ? favorites.filter(r => !sameModel(r, entry)) : [entry, ...favorites].slice(0, 64) };
+  const recentModels = [entry, ...modelRefs(preferences.recentModels).filter(r => !sameModel(r, entry))].slice(0, 5), idx = favorites.findIndex(r => sameModel(r, entry));
+  return idx < 0 || favorites[idx].variant === entry.variant ? { recentModels } : { recentModels, favoriteModels: favorites.map((r, i) => i === idx ? entry : r) };
 }
+
 export function modelCapabilities(model: Row): { icon: 'tools' | 'brain-ai-3' | 'text' | 'file-image' | 'file-pdf' | 'file-video' | 'file-music'; label: 'capability.toolCalling' | 'capability.reasoning' | 'modality.text' | 'modality.image' | 'modality.pdf' | 'modality.video' | 'modality.audio' }[] {
-  const capabilities = record(model.capabilities), input = record(capabilities.input), output = record(capabilities.output);
-  const result: ReturnType<typeof modelCapabilities> = [];
-  if (capabilities.toolcall === true) result.push({ icon: 'tools', label: 'capability.toolCalling' });
-  if (capabilities.reasoning === true) result.push({ icon: 'brain-ai-3', label: 'capability.reasoning' });
-  for (const [modality, icon] of [['text', 'text'], ['image', 'file-image'], ['video', 'file-video'], ['audio', 'file-music'], ['pdf', 'file-pdf']] as const) {
-    if (input[modality] === true || output[modality] === true) result.push({ icon, label: `modality.${modality}` });
-  }
-  return result;
+  const c = record(model.capabilities), input = record(c.input), output = record(c.output);
+  return [
+    ...(c.toolcall === true ? [{ icon: 'tools' as const, label: 'capability.toolCalling' as const }] : []),
+    ...(c.reasoning === true ? [{ icon: 'brain-ai-3' as const, label: 'capability.reasoning' as const }] : []),
+    ...([['text', 'text'], ['image', 'file-image'], ['video', 'file-video'], ['audio', 'file-music'], ['pdf', 'file-pdf']] as const).filter(([m]) => input[m] === true || output[m] === true).map(([m, icon]) => ({ icon, label: `modality.${m}` as const })),
+  ];
 }
+
 export function contextLabel(model: Row, language = 'en'): string {
-  const context = record(model.limit).context;
-  if (typeof context !== 'number' || !Number.isFinite(context) || context <= 0) return '';
-  if (/^zh/.test(language)) {
-    const traditional = /TW|HK|Hant/.test(language);
-    return `${context >= 100_000_000 ? `${Math.round(context / 10_000_000) / 10}${traditional ? '億' : '亿'}` : context >= 10_000 ? `${Math.round(context / 1000) / 10}${traditional ? '萬' : '万'}` : context} ctx`;
-  }
-  return `${context >= 1_000_000 ? `${Math.round(context / 100_000) / 10}M` : context >= 1000 ? `${Math.round(context / 100) / 10}k` : context} ctx`;
+  const ctx = record(model.limit).context;
+  if (typeof ctx !== 'number' || !Number.isFinite(ctx) || ctx <= 0) return '';
+  if (/^zh/.test(language)) { const trad = /TW|HK|Hant/.test(language); return `${ctx >= 1e8 ? `${Math.round(ctx / 1e7) / 10}${trad ? '億' : '亿'}` : ctx >= 1e4 ? `${Math.round(ctx / 1e3) / 10}${trad ? '萬' : '万'}` : ctx} ctx`; }
+  return `${ctx >= 1e6 ? `${Math.round(ctx / 1e5) / 10}M` : ctx >= 1e3 ? `${Math.round(ctx / 100) / 10}k` : ctx} ctx`;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   EMPTY_QUESTION_DRAFT, SUMMARY_TAB, answerDisplay, buildAnswers, isQuestionForm, isQuestionRequestNotFound,
-  nextUnansweredIndex, questionFromForm, questionTabs, selectCustom, setCustomText, toggleOption, unansweredIndexes,
+  nextUnansweredIndex, optionTitle, questionAction, questionFromForm, questionTabs, selectCustom, setCustomText, toggleOption, unansweredIndexes,
 } from './question-model';
 import { nativeQuestionBody, nativeToolDescription, nativeToolDetails } from './transcript-tools-model';
 
@@ -64,6 +64,19 @@ describe('question draft rules (Web QuestionCard)', () => {
     expect(nextUnansweredIndex(2, [0, 1], { ...EMPTY_QUESTION_DRAFT, activeTab: SUMMARY_TAB })).toBe(0);
     expect(nextUnansweredIndex(2, [0], { ...EMPTY_QUESTION_DRAFT, activeTab: '0' })).toBe(0);
     expect(nextUnansweredIndex(2, [], EMPTY_QUESTION_DRAFT)).toBeNull();
+  });
+  it('chooses next, blocked, or submit based on unanswered questions and the active tab', () => {
+    expect(questionAction(1, [0], EMPTY_QUESTION_DRAFT)).toBe('blocked');
+    expect(questionAction(2, [1], EMPTY_QUESTION_DRAFT)).toBe('next');
+    expect(questionAction(2, [0], { ...EMPTY_QUESTION_DRAFT, activeTab: SUMMARY_TAB })).toBe('next');
+    expect(questionAction(2, [], EMPTY_QUESTION_DRAFT)).toBe('submit');
+    expect(questionAction(0, [], EMPTY_QUESTION_DRAFT)).toBe('blocked');
+  });
+  it('shows the recommended marker separately while preserving submitted labels', () => {
+    expect(optionTitle('SQLite (Recommended)')).toBe('SQLite');
+    const draft = toggleOption(EMPTY_QUESTION_DRAFT, 0, 'SQLite (Recommended)', false);
+    expect(answerDisplay(draft, 0)).toBe('SQLite');
+    expect(buildAnswers(request.questions, draft)[0]).toEqual(['SQLite (Recommended)']);
   });
   it('recognizes stale requests like Web', () => {
     expect(isQuestionRequestNotFound({ status: 404 })).toBe(true);

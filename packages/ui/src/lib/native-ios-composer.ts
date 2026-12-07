@@ -180,6 +180,7 @@ export type NativeIosComposerEventName =
 
 export type NativeIosComposerEventPayload = {
   text?: string;
+  sourceFrame?: { left: number; top: number; width: number; height: number };
   height?: number;
   expanded?: boolean;
   composing?: boolean;

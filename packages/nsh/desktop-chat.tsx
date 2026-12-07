@@ -24,6 +24,12 @@ import { isRestartNotice } from '../ui/src/components/chat/message/assistantErro
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
+import {
+  buildSessionContextUsage,
+  scanContextTokenBaseline,
+  type ContextBaselineMessage,
+  type ContextTokenRecord,
+} from '../ui/src/sync/context-token-baseline';
 import { nativeAppearance } from './appearance';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
@@ -34,12 +40,10 @@ import {
   nativeMarkdownLink,
 } from './attachment-presentation';
 import { BlockingRequests } from './blocking';
-import { NativeChatBackgroundWork } from './chat-background-work';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
 import { ChatModels } from './chat-models';
 import { compactVariantLabel, variantLabel } from './chat-models-helpers';
 import { NativeChatQueue, NativeQueueEditRecovery } from './chat-queue';
-import { NativeComposerTasks } from './chat-tasks';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
 import { createNativeHistoryList } from './history-list';
 import { createNativeHistoryRows } from './history-rows';
@@ -47,6 +51,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { id as generateId, list, nameOf, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { createPageOperations, type PageOperation } from './page-operations';
+import { createNativeAutoRead } from './native-auto-read';
 import { resourceKind, type ResourceContent } from './resources-model';
 import { bindContactAttachmentRead, bindResourceRead } from './resources-request';
 import { assistantPath, native, query, sessionPath } from './runtime';
@@ -56,9 +61,13 @@ import {
   SessionReplyMotionRow,
   SessionReplyMotionTail,
 } from './session-reply-motion';
+import {
+  createNativeSpeech,
+  createNativeSpeechFollow,
+  NativeSpeechFollowButton,
+} from './speech';
 import { app, captureHostRequest, createChat, epoch, refresh, run, sessionWork } from './state';
 import {
-  confirmNativeHistoryRevert,
   createNativeTranscriptHistory,
   NativeMessageActions,
 } from './transcript-actions';
@@ -76,8 +85,8 @@ import {
   createNativeReplyStatusPresentation,
   createNativeTurnModelNames,
   NativeSessionReplyStatus,
-  NativeTurnError,
   NativeTurnHeader,
+  NativeTurnInterruption,
 } from './transcript-tools-turn';
 import {
   createNativePendingHeaders,
@@ -103,6 +112,7 @@ import {
 } from './desktop-model-catalog';
 import { DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
 import { createDesktopScrollController } from './desktop-scroll-controller';
+import { DesktopWorkStatusPanel } from './desktop-work-status';
 import {
   desktopOpenContextTab,
   desktopOpenMainTab,
@@ -111,6 +121,7 @@ import {
   desktopOpenSession,
   desktopOpenSettings,
   desktopState,
+  type DesktopContextUsage,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -123,6 +134,12 @@ import {
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
+import {
+  createDesktopDictation,
+  DesktopDictationButton,
+  desktopDictationAvailable,
+  desktopVoiceInputPlaceholder,
+} from './desktop-voice';
 
 const ASSISTANT_CHAT_MAX_WIDTH = 728;
 const ASSISTANT_CATALOG_CLEARANCE_PX = 300;
@@ -430,7 +447,7 @@ export type DesktopChatProps = {
   assistantSurface?: boolean;
   contactBot?: () => Row | null;
   onTitleChange?: (title: string) => void;
-  onContextUsageChange?: (percent: number | null, tokensLabel: string) => void;
+  onContextUsageChange?: (usage: DesktopContextUsage | null) => void;
   onOpenFile?: (path: string, directory: string) => void;
   onOpenDiff?: (directory: string, path?: string) => void;
 };
@@ -514,7 +531,6 @@ export function DesktopChat(props: DesktopChatProps) {
   const slashSelectedIndex = signal(0);
   const slashDismissed = signal(false);
   const pickerOpen = signal<'model' | 'agent' | null>(null);
-  const tasksOpen = signal(false);
   const forkStage = signal<NativeForkStage | null>(null);
   const assistantPreview = signal<DesktopAssistantPreviewState | null>(null);
   const primaryAgents = signal<string[]>(['build', 'plan']);
@@ -568,15 +584,8 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   });
 
-  // Only bind Escape while the tasks overlay is open so popovers & modals own Escape natively
-  effect(() => {
-    if (!tasksOpen()) return;
-    cleanup(keymap.bind('escape', () => tasksOpen.set(false), { when: 'always' }));
-  });
-
   operations.onRetire(() => {
     forkStage.set(null);
-    tasksOpen.set(false);
     previewSeq++;
     const prev = untracked(assistantPreview);
     if (prev) {
@@ -693,6 +702,77 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   holdReadingPositionRef = () => scroll.holdReadingPosition();
   cleanup(scroll.dispose);
+
+  const asrSupported = () => desktopDictationAvailable();
+  const composerHeight = signal(0);
+
+  const speech = createNativeSpeech({
+    current: () => !remote && current() && chat.active(),
+    operation: operations.operation,
+    onError: key => {
+      if (key === 'chat.messageBody.tts.failed') {
+        showActionToast(t(key), 'error');
+      }
+    },
+  });
+
+  const speechFollow = createNativeSpeechFollow({
+    speech,
+    viewport: listRef,
+    current: () => !remote && current() && chat.active(),
+    owns: () => true,
+    bottomInset: composerHeight,
+    reveal: id => {
+      const row = coldOpeningRows().find(entry => entry.messages.some(message => message.id === id));
+      const idx = row
+        ? historyList.indexOf(row.key)
+        : historyList.keys().findIndex(k => k.includes(id));
+      if (idx !== undefined && idx >= 0) {
+        scroll.following.set(false);
+        listRef()?.scrollToIndex({ index: idx, animated: false, viewPosition: 0.5 });
+      }
+    },
+  });
+
+  const dictation = createDesktopDictation({
+    getText: () => chat.draft(),
+    setText: next => chat.setDraftText(next),
+    disabled: () => readOnlyPrompt(),
+    onError: msg => showActionToast(msg, 'error'),
+    onRecordingChange: active => {
+      if (active) {
+        void autoRead.beginRecognition().catch(() => {});
+      } else {
+        autoRead.endRecognition();
+      }
+    },
+  });
+
+  const autoReadScope = () =>
+    JSON.stringify([
+      app.connection()?.id,
+      epoch(),
+      props.target.kind,
+      props.target.directory,
+      props.target.id,
+      chat.historyGeneration(),
+    ]);
+  const autoRead = createNativeAutoRead({
+    speech,
+    snapshot: () => ({
+      scope: autoReadScope(),
+      sessionID: props.target.id,
+      active: !remote && session && current() && chat.active(),
+      resolved: chat.messagesResolved() && !chat.historyRepairPending(),
+      recognizing: dictation.recording(),
+      messages: chat.visibleMessages(),
+    }),
+    onError: key => showActionToast(t(key), 'error'),
+  });
+
+  operations.onRetire(() => {
+    dictation.cancel();
+  });
 
   const openingHistory = computed(() => {
     if (chat.messageReadError() && !chat.loading()) return false;
@@ -949,37 +1029,54 @@ export function DesktopChat(props: DesktopChatProps) {
     if (title) props.onTitleChange?.(title);
   });
 
-  // Compute context usage only when message count changes or streaming settles, never on 32ms token deltas.
+  // Compute context usage using the same authoritative token-baseline scan as Electron (`contextRaw`),
+  // only when message count changes or streaming settles, never on 32ms token deltas.
   const rawMessageCount = computed(() => rawMessages().length);
-  let lastContextPct: number | undefined;
-  let lastContextLabel: string | undefined;
+  let lastContextKey = '';
   effect(() => {
+    if (!session || assistantSurface()) return;
     const streaming = isStreaming();
     const limit = modelInfo().contextLimit ?? 200_000;
     const msgs = streaming ? (rawMessageCount(), untracked(rawMessages)) : rawMessages();
-    let latestTotal = 0;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i]!;
-      if (m.role !== 'assistant') continue;
-      const tokens = record((m as unknown as Record<string, unknown>).tokens);
-      const input = Number(tokens.input ?? 0);
-      const output = Number(tokens.output ?? 0);
-      const cache = record(tokens.cache);
-      const cacheRead = Number(cache.read ?? 0);
-      const total = input + output + cacheRead;
-      if (Number.isFinite(total) && total > 0) {
-        latestTotal = total;
-        break;
-      }
-    }
-    if (latestTotal > 0) {
-      const pct = Math.min(100, (latestTotal / limit) * 100);
-      const label =
-        latestTotal >= 1000 ? `${(latestTotal / 1000).toFixed(1)}k` : String(latestTotal);
-      if (pct !== lastContextPct || label !== lastContextLabel) {
-        lastContextPct = pct;
-        lastContextLabel = label;
-        untracked(() => props.onContextUsageChange?.(pct, label));
+    const partsById = new Map<string, readonly unknown[]>();
+    const baselineMessages: ContextBaselineMessage[] = msgs.map(m => {
+      const raw = record(m.contextRaw);
+      const info = record(raw.info);
+      const wireTokens = record(raw.tokens ?? info.tokens);
+      const hasWireTokens = Object.keys(wireTokens).length > 0;
+      const tokens: ContextTokenRecord | undefined = hasWireTokens
+        ? (wireTokens as ContextTokenRecord)
+        : m.tokens
+          ? { output: m.tokens.output, reasoning: m.tokens.reasoning }
+          : undefined;
+      if (m.content) partsById.set(m.id, m.content);
+      return {
+        id: m.id,
+        role: m.role,
+        type: text(raw.type) || m.role,
+        clientRole: text(raw.clientRole) || text(info.clientRole) || undefined,
+        status: text(raw.status) || text(info.status) || undefined,
+        tokens,
+      };
+    });
+    const baseline = scanContextTokenBaseline(baselineMessages, id => partsById.get(id));
+    const built = buildSessionContextUsage(baseline, limit, 0);
+    if (built) {
+      const displayPct =
+        built.contextLimit > 0
+          ? Math.min(999, (built.totalTokens / built.contextLimit) * 100)
+          : built.percentage;
+      const next: DesktopContextUsage = {
+        totalTokens: built.totalTokens,
+        contextLimit: built.contextLimit,
+        outputLimit: built.outputLimit ?? 0,
+        percentage: displayPct,
+        pending: Boolean(built.pending),
+      };
+      const key = `${next.pending ? 1 : 0}:${next.totalTokens}:${next.contextLimit}:${next.percentage.toFixed(2)}`;
+      if (key !== lastContextKey) {
+        lastContextKey = key;
+        untracked(() => props.onContextUsageChange?.(next));
       }
     }
   });
@@ -1056,10 +1153,23 @@ export function DesktopChat(props: DesktopChatProps) {
 
       const pct = typeof usage.percentage === 'number' ? usage.percentage : null;
       const total = typeof usage.totalTokens === 'number' ? usage.totalTokens : 0;
-      const tokensLabel =
-        total >= 1000 ? `${(total / 1000).toFixed(1)}k` : total > 0 ? String(total) : '';
+      const outputLimit =
+        typeof usage.outputLimit === 'number' && usage.outputLimit > 0 ? usage.outputLimit : 0;
       if (pct != null || total > 0) {
-        props.onContextUsageChange?.(pct, tokensLabel);
+        const computedPct =
+          pct ?? (contextLimit > 0 ? Math.min(999, (total / contextLimit) * 100) : 0);
+        const next: DesktopContextUsage = {
+          totalTokens: total,
+          contextLimit,
+          outputLimit,
+          percentage: computedPct,
+          pending: usage.pending === true,
+        };
+        const key = `${next.pending ? 1 : 0}:${next.totalTokens}:${next.contextLimit}:${next.percentage.toFixed(2)}`;
+        if (key !== lastContextKey) {
+          lastContextKey = key;
+          props.onContextUsageChange?.(next);
+        }
       }
     } catch {
       // Non-blocking metadata refresh.
@@ -1481,7 +1591,6 @@ export function DesktopChat(props: DesktopChatProps) {
     if (
       !message() ||
       actions.pending() ||
-      !(await confirmNativeHistoryRevert()) ||
       !lane.current() ||
       readOnlyPrompt() ||
       !message()
@@ -1558,11 +1667,15 @@ export function DesktopChat(props: DesktopChatProps) {
   let prevComposerHeight = 0;
   function onComposerContainerLayout(height: number) {
     if (!(height > 0)) return;
+    composerHeight.set(height);
     if (prevComposerHeight > 0 && height > prevComposerHeight + 1 && untracked(scroll.following)) {
       scroll.pinImmediately();
     }
     prevComposerHeight = height;
   }
+
+  const emptySendFill = () =>
+    p().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)';
 
   return (
     <View
@@ -1713,9 +1826,19 @@ export function DesktopChat(props: DesktopChatProps) {
                   estimatedItemSize={120}
                   initialScrollAtEnd
                   maintainVisibleContentPosition={scroll.maintainVisibleContentPosition()}
-                  onScroll={scroll.onScroll}
-                  onScrollDragStart={scroll.onScrollDragStart}
-                  onScrollDragEnd={scroll.onScrollDragEnd}
+                  onScroll={e => {
+                    scroll.onScroll(e);
+                    speechFollow.onScroll(e);
+                  }}
+                  onScrollDragStart={() => {
+                    scroll.onScrollDragStart();
+                    speechFollow.onTouchStart();
+                    speechFollow.pause();
+                  }}
+                  onScrollDragEnd={() => {
+                    scroll.onScrollDragEnd();
+                    speechFollow.onTouchEnd();
+                  }}
                   onMomentumStart={scroll.onMomentumStart}
                   onMomentumEnd={scroll.onMomentumEnd}
                   onScrollEnd={scroll.onScrollEnd}
@@ -1948,6 +2071,7 @@ export function DesktopChat(props: DesktopChatProps) {
                               desktop
                               history={history}
                               message={item}
+                              speech={remote ? undefined : speech}
                               tps={presentation()?.tps}
                               duration={presentation()?.duration}
                               class={
@@ -2024,6 +2148,10 @@ export function DesktopChat(props: DesktopChatProps) {
                                       <NativeTranscriptBody
                                         row={row()}
                                         containerWidth={columnWidth}
+                                        speech={remote ? undefined : speech}
+                                        speechFollow={remote ? undefined : speechFollow}
+                                        autoRead={remote ? undefined : autoRead}
+                                        autoReadScope={autoReadScope()}
                                         contactBot={
                                           assistantSurface() ? resolvedContactBot() : undefined
                                         }
@@ -2130,7 +2258,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   </If>
 
                                   <If when={session}>
-                                    <NativeTurnError
+                                    <NativeTurnInterruption
                                       row={row()}
                                       executionError={
                                         row().isLastTurn && chat.active() && !readOnlyPrompt()
@@ -2287,18 +2415,24 @@ export function DesktopChat(props: DesktopChatProps) {
           </If>
         </If>
 
-        {/* Floating scroll-to-bottom button anchored above composer (150ms fade + slide) */}
+        {/* Floating scroll-to-bottom & TTS follow controls anchored above composer */}
         <View
           style={{
             position: 'absolute',
             bottom: 12,
             left: 0,
             right: 0,
+            flexDirection: 'row',
             alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
             pointerEvents: 'box-none',
             zIndex: 10,
           }}
         >
+          <If when={!remote && speechFollow.visible()}>
+            <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} />
+          </If>
           <DesktopFadeSlide open={() => scroll.showJumpToBottom()} offsetY={8}>
             <Button
               testID="desktop-scroll-to-bottom"
@@ -2347,36 +2481,7 @@ export function DesktopChat(props: DesktopChatProps) {
             <history.Indicator />
           </If>
 
-          <If when={session && !remote}>
-            <NativeChatBackgroundWork
-              sessionID={props.target.id}
-              directory={props.target.directory}
-              messages={chat.visibleMessages}
-              active={current() && chat.active()}
-              expanded
-              historyReady={chat.messagesResolved()}
-              onOpenChat={target => desktopOpenSession(scopedChatTarget(target))}
-            />
-          </If>
-
-          <If when={session && !remote && chat.tasks().length > 0}>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                paddingHorizontal: 4,
-              }}
-            >
-              <NativeComposerTasks
-                todos={chat.tasks()}
-                liveWorking={chat.busy()}
-                active={chat.active()}
-                expanded={tasksOpen()}
-                onExpandedChange={open => tasksOpen.set(open)}
-              />
-            </View>
-          </If>
+          {/* Background shells/subagents and Todos live in the right-side DesktopWorkStatusPanel on PC (matching Electron). */}
 
           <NativeChatQueue chat={chat} visible={chat.active()} />
           <NativeQueueEditRecovery chat={chat} />
@@ -2500,20 +2605,19 @@ export function DesktopChat(props: DesktopChatProps) {
               <View
                 testID="desktop-composer-card"
                 style={{
-                  borderRadius: 22,
-                  borderWidth: 0.5,
-                  borderColor: p().composerBorder,
+                  borderRadius: 20,
+                  borderWidth: 0,
                   backgroundColor: p().composerSurface,
-                  paddingHorizontal: 14,
-                  paddingTop: 12,
-                  paddingBottom: 8,
-                  gap: 6,
+                  paddingHorizontal: 16,
+                  paddingTop: 14,
+                  paddingBottom: 10,
+                  gap: 8,
                   ...(platform.os === 'android'
                     ? {}
                     : {
                         boxShadow: p().dark
-                          ? '0 4px 20px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.16)'
-                          : '0 4px 18px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
+                          ? '0 6px 24px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
+                          : '0 4px 20px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
                       }),
                 }}
               >
@@ -2568,14 +2672,14 @@ export function DesktopChat(props: DesktopChatProps) {
                   onSubmit={() => {
                     void handleSubmit();
                   }}
-                  placeholder={t('chat.chatInput.placeholder.chat')}
+                  placeholder={desktopVoiceInputPlaceholder(asrSupported())}
                   style={{
                     minHeight: 44,
                     maxHeight: 192,
                     fontSize: 14,
                     lineHeight: 22,
                     color: p().foreground,
-                    paddingHorizontal: 4,
+                    paddingHorizontal: 2,
                   }}
                 />
 
@@ -2593,8 +2697,8 @@ export function DesktopChat(props: DesktopChatProps) {
                       accessibilityLabel={t('chat.chatInput.actions.addAttachment')}
                       disabled={readOnlyPrompt()}
                       style={{
-                        width: 26,
-                        height: 26,
+                        width: 28,
+                        height: 28,
                         borderRadius: 7,
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -2606,15 +2710,22 @@ export function DesktopChat(props: DesktopChatProps) {
                         void handlePickAttachment();
                       }}
                     >
-                      <Icon name="attachment-2" size={15} color={p().mutedForeground} />
+                      <Icon name="attachment-2" size={16} color={p().mutedForeground} />
                     </Button>
+                    <If when={asrSupported()}>
+                      <DesktopDictationButton
+                        testID="desktop-composer-dictation"
+                        dictation={dictation}
+                        disabled={readOnlyPrompt()}
+                      />
+                    </If>
                     <If when={session}>
                       <Button
                         testID="desktop-composer-changes"
                         accessibilityLabel={t('layout.rightSidebar.git')}
                         style={{
-                          width: 26,
-                          height: 26,
+                          width: 28,
+                          height: 28,
                           borderRadius: 7,
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -2628,7 +2739,7 @@ export function DesktopChat(props: DesktopChatProps) {
                           else desktopOpenRightSidebar('git');
                         }}
                       >
-                        <Icon name="git-branch" size={14} color={p().mutedForeground} />
+                        <Icon name="git-branch" size={15} color={p().mutedForeground} />
                       </Button>
                     </If>
                   </View>
@@ -2667,6 +2778,7 @@ export function DesktopChat(props: DesktopChatProps) {
                               width: 26,
                               height: 26,
                               borderRadius: 7,
+                              borderWidth: 0,
                               alignItems: 'center',
                               justifyContent: 'center',
                               backgroundColor: pickerOpen() === 'agent' ? p().selection : 'transparent',
@@ -2726,9 +2838,10 @@ export function DesktopChat(props: DesktopChatProps) {
                             role="button"
                             accessibilityLabel={t('chat.modelControls.selectModel')}
                             style={{
-                              height: 26,
-                              paddingHorizontal: 7,
-                              borderRadius: 7,
+                              height: 28,
+                              paddingHorizontal: 8,
+                              borderRadius: 8,
+                              borderWidth: 0,
                               flexDirection: 'row',
                               alignItems: 'center',
                               gap: 5,
@@ -2747,7 +2860,7 @@ export function DesktopChat(props: DesktopChatProps) {
                             </If>
                             <Text
                               style={{
-                                fontSize: 12,
+                                fontSize: 12.5,
                                 color: p().foreground,
                                 maxWidth: 180,
                                 numberOfLines: 1,
@@ -2830,10 +2943,9 @@ export function DesktopChat(props: DesktopChatProps) {
                           height: 28,
                           borderRadius: 14,
                           backgroundColor:
-                            canSendNow() || chat.sending() ? p().foreground : p().muted,
+                            canSendNow() || chat.sending() ? p().foreground : emptySendFill(),
                           alignItems: 'center',
                           justifyContent: 'center',
-                          opacity: canSendNow() || chat.sending() ? 1 : 0.45,
                           ...DESKTOP_BTN_TRANSITION,
                         }}
                         hoverStyle={canSendNow() ? { opacity: 0.88 } : undefined}
@@ -2847,7 +2959,7 @@ export function DesktopChat(props: DesktopChatProps) {
                           else={
                             <Icon
                               name="arrow-up"
-                              size={14}
+                              size={15}
                               color={canSendNow() ? p().background : p().mutedForeground}
                             />
                           }
@@ -2872,7 +2984,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 paddingVertical: 6,
                 flexDirection: 'row',
                 alignItems: 'flex-end',
-                gap: 8,
+                gap: 6,
               }}
             >
               <Button
@@ -2896,6 +3008,15 @@ export function DesktopChat(props: DesktopChatProps) {
               >
                 <Icon name="attachment-2" size={16} color={p().mutedForeground} />
               </Button>
+              <If when={asrSupported()}>
+                <View style={{ marginBottom: 2 }}>
+                  <DesktopDictationButton
+                    testID="desktop-assistant-dictation"
+                    dictation={dictation}
+                    disabled={readOnlyPrompt()}
+                  />
+                </View>
+              </If>
 
               <Input
                 testID="desktop-composer-input"
@@ -3141,6 +3262,14 @@ export function DesktopChat(props: DesktopChatProps) {
           );
         }}
       </DesktopModalOverlay>
+
+      <If when={session && !assistantSurface()}>
+        <DesktopWorkStatusPanel
+          target={props.target}
+          messages={rawMessages}
+          busy={chat.busy}
+        />
+      </If>
 
       <DesktopToastHost
         testID="desktop-chat-action-toast"

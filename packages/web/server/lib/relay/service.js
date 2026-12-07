@@ -29,7 +29,7 @@ export const RELAY_HOST_DESKTOP_ONLY_MESSAGE =
   'Relay host is only available in the Yuri desktop app or an SSH-managed remote server';
 
 // Also check the running process: Node launchers (e.g. the NSH desktop
-// local-server) set YURI_RUNTIME=desktop but must never host the Relay.
+// local-server) can inherit or set YURI_RUNTIME=desktop but must never host the Relay.
 const isDesktopRelayHostRuntime = (env, runtimeProcess) =>
   env?.YURI_RUNTIME === 'desktop'
   && runtimeProcess.type === 'browser'

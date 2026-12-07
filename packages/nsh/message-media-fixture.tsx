@@ -32,7 +32,7 @@ const linkBot = { ...linkSession, kind: 'assistant' as const, id: 'link-bot' };
 const linkRow = (id: string, markdown: string, assistantID?: string) => nativeBodyRows([messageFrom({ id, type: 'assistant', finish: 'stop', content: [
   { type: 'text', text: markdown },
 ] })!], [], assistantID)[0]!;
-const fileLinkRow = linkRow('link-file', 'Plain reply\n\n[Open source](/work/project.ts:2)');
+const fileLinkRow = linkRow('link-file', 'Plain reply\n\n[Open source](/work/project.tsx:641)');
 const imageLinkRow = linkRow('link-image', '[Open photo](file:///work/my%20image.png)', linkBot.id);
 const mediaLinkRow = linkRow('link-media', '[Open MP4](./clip.mp4)\n\n[Open MP3](/work/song.mp3)');
 const toolImagePath = '/private/var/folders/fixture/screenshot.png';
@@ -106,8 +106,9 @@ function Fixture() {
         if (request.path === '/work/song.mp3') return { kind: 'audio', lease: 'fixture:/work/song.mp3', preview: 'avkit', size: 256 } as T;
         if (request.source?.url === 'https://media.example.invalid/song.mp3') return { kind: 'audio', lease: 'fixture:https-mp3', preview: 'avkit', size: 256 } as T;
       }
-      if (links() && request.path === '/work/project.ts' && request.expectedHost?.lease === linkScope.lease) {
-        return { kind: 'text', lease: 'fixture-source', text: 'First line\nFocused source line', size: 30 } as T;
+      if (links() && request.path === '/work/project.tsx' && request.expectedHost?.lease === linkScope.lease) {
+        const text = '// Source preview fixture\n'.repeat(640) + 'export const target = <Chip label="Focused source line" count={42} />;\n' + '// Following source line\n'.repeat(30);
+        return { kind: 'text', lease: 'fixture-source', text, size: text.length } as T;
       }
       if (request.path !== '/work/my image.png' || request.expectedHost?.lease !== 'renewed-authority') throw new Error('Unexpected fixture read');
       fileReads.set(fileReads() + 1);

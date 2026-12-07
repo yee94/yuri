@@ -33,6 +33,23 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>) {
     nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: false }, computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); },
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
+    './kit': {
+      createActive: (active: () => boolean = () => true) => {
+        let alive = true;
+        cleanup.push(() => { alive = false; });
+        return () => alive && active();
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const values = { ...initial };
+        const state = Object.fromEntries(Object.keys(initial).map(k => [k, () => values[k]])) as Record<string, () => unknown>;
+        const set = (keyOrPartial: string | Partial<T> | ((p: T) => Partial<T>), val?: unknown) => {
+          if (typeof keyOrPartial === 'string') { values[keyOrPartial as keyof T] = (typeof val === 'function' ? (val as (p: unknown) => unknown)(values[keyOrPartial]) : val) as T[keyof T]; return; }
+          const patch = typeof keyOrPartial === 'function' ? keyOrPartial({ ...values }) : keyOrPartial;
+          Object.assign(values, patch);
+        };
+        return [state, Object.assign(set, { peek: () => ({ ...values }), reset: (next?: Partial<T>) => Object.assign(values, initial, next) })];
+      },
+    },
     'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './file-type-icon': { NativeFileTypeIcon: 'FileTypeIcon' }, './attachment-presentation': presentation,
     './native-image-preview': { NativeContentImage: 'ContentImage' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
     './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './runtime': { native }, './runtime-scope': scopes,
@@ -91,7 +108,7 @@ it('retired source cannot adopt a late lease; the replacement owns its image and
   f.dispose(); await flush();
 });
 
-it('a remote card with local authority available has zero native reads and no resource actions', async () => {
+it('a remote card with local authority available has zero native reads and cannot open the local file', async () => {
   const f = fixture({ hubId: 'hub', hostId: 'remote', instanceId: 'instance' });
   f.sync(); await flush();
   expect(f.image()).toBeUndefined();
@@ -99,7 +116,8 @@ it('a remote card with local authority available has zero native reads and no re
   expect(file.props.disabled).toBe(true);
   (file.props.onPress as () => void)();
   expect(f.open).not.toHaveBeenCalled();
-  expect(f.button('remove')).toBeUndefined();
+  // Removal belongs to the caller-provided draft action, independent of resource authority.
+  expect(f.button('remove')?.props.disabled).toBe(false);
   const pixel = 'data:image/png;base64,aW1hZ2U=';
   f.replace(pixel); f.sync(); await flush();
   expect(f.image().props.src).toBe(pixel);

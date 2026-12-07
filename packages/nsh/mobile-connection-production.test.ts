@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { connectErrorKey, isCameraScanCancelled, parseDirectOrPairingScan } from './mobile-init-model';
+import { connectErrorKey, isCameraScanCancelled, parseDirectOrPairingScan, scanConnectingLabel } from './mobile-init-model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const connectionSurface = ts.createSourceFile('connection-surface.tsx', readFileSync(path.join(root, 'connection-surface.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
@@ -25,14 +25,20 @@ function fixture(readScan: () => Promise<string>) {
   const load = vi.fn(), refresh = vi.fn(), report = vi.fn();
   const welcomeError = cell<string | null>(null);
   const pendingPasswordTarget = cell<unknown>(null);
+  const scanConnecting = cell<{ label: string | null } | null>(null);
+  let generation = 1;
+  const connection = cell<{ id: string } | null>(null);
+  const suspend = () => { generation++; };
   const scan = runInNewContext(production, {
     nav: { routes: () => routes, push: (route: { kind: string }) => routes.push(route), popToRoot: () => routes.splice(1) },
     canScanQr: () => true,
-    epoch: () => 1,
+    epoch: () => generation,
+    app: { connection },
     welcomeScanInFlight: false,
     welcomeBusy: cell(false),
     welcomeError,
     pendingPasswordTarget,
+    scanConnecting,
     welcomeController: { pairingLink: cell(''), panel: cell(null) },
     native: (name: string, input: unknown) => name === 'camera.scan' ? readScan() : connect(input),
     platform: { os: 'ios' },
@@ -43,10 +49,23 @@ function fixture(readScan: () => Promise<string>) {
     connectErrorKey,
     isCameraScanCancelled,
     parseDirectOrPairingScan,
+    scanConnectingLabel,
     report,
   }) as (options?: { fromConnectedHome: boolean }) => Promise<void>;
-  return { scan, routes, connect, load, refresh, report, welcomeError, pendingPasswordTarget };
+  return { scan, routes, connect, load, refresh, report, welcomeError, pendingPasswordTarget, scanConnecting, suspend, connection };
 }
+
+it('connects after the camera permission prompt suspended the runtime mid-scan', async () => {
+  const f = fixture(async () => { f.suspend(); return 'yuri://connect?v=2&p=fixture'; });
+  await f.scan();
+  expect(f.connect).toHaveBeenCalledTimes(1);
+});
+
+it('does not use a scan result after the selected connection changed', async () => {
+  const f = fixture(async () => { f.connection.set({ id: 'other' }); return 'yuri://connect?v=2&p=fixture'; });
+  await f.scan();
+  expect(f.connect).not.toHaveBeenCalled();
+});
 
 it.each([
   ['yuri://connect?v=2&p=fixture', { pairingLink: 'yuri://connect?v=2&p=fixture', url: '' }],
@@ -91,6 +110,42 @@ it('ignores duplicate scan taps and returns silently when the camera is cancelle
   await pending;
   expect(readScan).toHaveBeenCalledTimes(1);
   expect(f.connect).not.toHaveBeenCalled();
+  expect(f.welcomeError()).toBeNull();
+  expect(f.report).not.toHaveBeenCalled();
+  expect(f.scanConnecting()).toBeNull();
+});
+
+it('tracks scanConnecting state with parsed device label and pops to root without blocking on refresh', async () => {
+  const encoded = Buffer.from(JSON.stringify({ v: 2, label: 'Studio', pairingId: 'p1', secret: 's1' }), 'utf8').toString('base64url');
+  const observed: Array<{ label: string | null } | null> = [];
+  let finishConnect!: (value: { connections: never[] }) => void;
+  let finishRefresh!: () => void;
+  const f = fixture(async () => `yuri://connect?v=2&p=${encoded}`);
+  f.routes.push({ kind: 'settings' });
+  f.connect.mockImplementationOnce(() => {
+    observed.push(f.scanConnecting());
+    return new Promise(resolve => { finishConnect = resolve; });
+  });
+  f.refresh.mockImplementationOnce(() => new Promise<void>(resolve => { finishRefresh = resolve; }));
+
+  const task = f.scan();
+  await vi.waitFor(() => expect(f.connect).toHaveBeenCalledTimes(1));
+  expect(observed).toEqual([{ label: 'Studio' }]);
+  expect(f.scanConnecting()).toEqual({ label: 'Studio' });
+
+  finishConnect({ connections: [] });
+  await task;
+  expect(f.routes.map(route => route.kind)).toEqual(['root']);
+  expect(f.scanConnecting()).toBeNull();
+  expect(f.refresh).toHaveBeenCalledTimes(1);
+  finishRefresh();
+});
+
+it('ignores Android camera_scan_cancelled silently without showing connecting state', async () => {
+  const f = fixture(async () => { throw new Error('camera_scan_cancelled'); });
+  await f.scan({ fromConnectedHome: true });
+  expect(f.connect).not.toHaveBeenCalled();
+  expect(f.scanConnecting()).toBeNull();
   expect(f.welcomeError()).toBeNull();
   expect(f.report).not.toHaveBeenCalled();
 });

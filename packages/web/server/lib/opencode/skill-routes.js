@@ -208,7 +208,7 @@ export const registerSkillRoutes = (app, dependencies) => {
   app.get('/api/config/skills', async (req, res) => {
     try {
       const { directory, error } = await resolveOptionalProjectDirectory(req);
-      if (error) {
+      if (error && error !== 'Directory not found') {
         return res.status(400).json({ error });
       }
       const openCodeSkills = await fetchOpenCodeDiscoveredSkills(directory);

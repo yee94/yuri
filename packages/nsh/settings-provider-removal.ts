@@ -1,12 +1,6 @@
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, settingsRows, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 
-export type ProviderRemovalSnapshot = {
-  present: boolean;
-  integrationID: string;
-  credentials: string[];
-  environment: boolean;
-  files: string[];
-};
+export type ProviderRemovalSnapshot = { present: boolean; integrationID: string; credentials: string[]; environment: boolean; files: string[] };
 export type ProviderRemovalFailure = 'metadata' | 'environment' | 'unavailable' | 'failed' | 'stale';
 export class ProviderRemovalError extends Error {
   constructor(readonly reason: ProviderRemovalFailure) { super(reason); }
@@ -14,21 +8,19 @@ export class ProviderRemovalError extends Error {
 export function providerRemovalBlock(snapshot: ProviderRemovalSnapshot): 'environment' | 'unavailable' | null {
   return snapshot.environment ? 'environment' : !snapshot.files.length && !snapshot.credentials.length ? 'unavailable' : null;
 }
-function identifier(value: unknown): string {
+const identifier = (value: unknown): string => {
   if (typeof value !== 'string' || !value.trim()) throw new ProviderRemovalError('metadata');
   return value;
-}
+};
 
 /** SDK gap: official list responses are { data }, source metadata is the Host's direct map. */
 export async function readProviderRemovalSnapshot(send: SettingsRequest, providerID: string, directory?: string, integrationHint?: string): Promise<ProviderRemovalSnapshot> {
   const location = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : '';
   const [providerReply, integrationReply, sourceReply] = await Promise.all([
-    send(`/api/provider${location}`), send(`/api/integration${location}`),
-    send(scopedSettingsPath('/api/config/providers/sources', directory)),
+    send(`/api/provider${location}`), send(`/api/integration${location}`), send(scopedSettingsPath('/api/config/providers/sources', directory)),
   ]);
-  const providers = settingsRows(settingsObject(providerReply).data);
-  const integrations = settingsRows(settingsObject(integrationReply).data);
-  if (providers.some(item => typeof item.id !== 'string' || !item.id) || integrations.some(item => typeof item.id !== 'string' || !item.id)) throw new ProviderRemovalError('metadata');
+  const providers = settingsRows(settingsObject(providerReply).data), integrations = settingsRows(settingsObject(integrationReply).data);
+  if ([...providers, ...integrations].some(item => typeof item.id !== 'string' || !item.id)) throw new ProviderRemovalError('metadata');
   const provider = providers.find(item => item.id === providerID);
   const integrationID = provider?.integrationID === undefined ? integrationHint || providerID : identifier(provider.integrationID);
   const integration = integrations.find(item => item.id === integrationID);
@@ -49,22 +41,21 @@ export async function readProviderRemovalSnapshot(send: SettingsRequest, provide
 /** One page/Host-scoped destructive intent. ACKed writes are not replayed after failed reads. */
 export function createProviderRemoval(send: SettingsRequest, scope: { providerID: string; directory?: string; current: () => boolean }) {
   const transport = createSettingsLaneOwner(send, scope.current);
-  let pending: object | null = null;
-  let recovered = false;
+  let pending: object | null = null, recovered = false;
   let plan: { consent: ProviderRemovalSnapshot; configDone: boolean; configAttempted: boolean; credentialsDone: Set<string>; credentialsAttempted: Set<string> } | undefined;
   async function inspect(lane = transport.capture()) {
     if (!lane?.current()) throw new ProviderRemovalError('stale');
     try { const result = await readProviderRemovalSnapshot(lane.request, scope.providerID, scope.directory, plan?.consent.integrationID); if (!lane.current()) throw new ProviderRemovalError('stale'); return result; }
-    catch (error) { if (error instanceof ProviderRemovalError) throw error; throw new ProviderRemovalError('metadata'); }
+    catch (error) { throw error instanceof ProviderRemovalError ? error : new ProviderRemovalError('metadata'); }
   }
   async function remove(consent?: ProviderRemovalSnapshot): Promise<void> {
     if (pending) throw new ProviderRemovalError('failed');
     const lane = transport.capture();
     if (!lane?.current()) throw new ProviderRemovalError('stale');
-    const scopedSend = lane.request, flight = {}; pending = flight;
+    const guard = () => { if (!lane.current()) throw new ProviderRemovalError('stale'); };
+    const flight = {}; pending = flight;
     try {
-      const fresh = await inspect(lane);
-      if (!lane.current()) throw new ProviderRemovalError('stale');
+      const fresh = await inspect(lane); guard();
       if (fresh.environment) throw new ProviderRemovalError('environment');
       const authorized = plan?.consent || consent;
       if (!authorized) throw new ProviderRemovalError('unavailable');
@@ -80,32 +71,29 @@ export function createProviderRemoval(send: SettingsRequest, scope: { providerID
       if (!plan.configDone) {
         if (recovered && plan.configAttempted) throw new ProviderRemovalError('failed');
         plan.configAttempted = true;
-        const response = await scopedSend(scopedSettingsPath(`/api/provider/${encodeURIComponent(scope.providerID)}/auth?scope=config`, scope.directory), 'DELETE');
-        if (!lane.current()) throw new ProviderRemovalError('stale');
-        if (response && typeof response === 'object' && 'success' in response && response.success === false) plan.configAttempted = false;
-        const result = settingsObject(response);
-        if (result.success !== true || typeof result.removed !== 'boolean') { plan.configAttempted = false; throw new ProviderRemovalError('failed'); }
+        const response = await lane.request(scopedSettingsPath(`/api/provider/${encodeURIComponent(scope.providerID)}/auth?scope=config`, scope.directory), 'DELETE');
+        guard();
+        const result = response && typeof response === 'object' && 'success' in response && response.success === false ? null : settingsObject(response);
+        if (!result || result.success !== true || typeof result.removed !== 'boolean') { plan.configAttempted = false; throw new ProviderRemovalError('failed'); }
         plan.configDone = true;
       }
-      for (const credentialID of plan.consent.credentials) {
-        if (plan.credentialsDone.has(credentialID)) continue;
+      for (const id of plan.consent.credentials) {
+        if (plan.credentialsDone.has(id)) continue;
         // A lost DELETE reply is reconciled from scoped integration metadata, never a raw credential read.
-        if (fresh.credentials.includes(credentialID)) {
-          if (recovered && plan.credentialsAttempted.has(credentialID)) throw new ProviderRemovalError('failed');
-          plan.credentialsAttempted.add(credentialID);
-          const reply = await scopedSend(`/api/credential/${encodeURIComponent(credentialID)}`, 'DELETE');
-          if (!lane.current()) throw new ProviderRemovalError('stale');
+        if (fresh.credentials.includes(id)) {
+          if (recovered && plan.credentialsAttempted.has(id)) throw new ProviderRemovalError('failed');
+          plan.credentialsAttempted.add(id);
+          const reply = await lane.request(`/api/credential/${encodeURIComponent(id)}`, 'DELETE');
+          guard();
           if (reply !== undefined && reply !== null) settingsObject(reply);
         }
-        plan.credentialsDone.add(credentialID);
+        plan.credentialsDone.add(id);
       }
-      const confirmed = await inspect(lane);
-      if (!lane.current()) throw new ProviderRemovalError('stale');
+      const confirmed = await inspect(lane); guard();
       if (confirmed.present || confirmed.files.length || confirmed.credentials.length || confirmed.environment) throw new ProviderRemovalError('failed');
     } catch (error) {
       if (!lane.current()) throw new ProviderRemovalError('stale');
-      if (error instanceof ProviderRemovalError) throw error;
-      throw new ProviderRemovalError('failed');
+      throw error instanceof ProviderRemovalError ? error : new ProviderRemovalError('failed');
     } finally { if (pending === flight) pending = null; }
   }
   return { inspect, remove, started: () => !!plan, replaceLane(next: SettingsRequestLane | null) { transport.replaceLane(next); recovered = true; pending = null; } };

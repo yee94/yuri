@@ -59,10 +59,14 @@ describe('native Apps owner and wire', () => {
     let sequence = 0;
     return bindGuiAppsOwner({ expectedHost, context, identify: () => `owner-${++sequence}`, isCurrent: () => true, call });
   };
-  it('validates exact catalog rows, unique keys and per-mode intents', () => {
+  it('validates exact catalog rows, unique keys, optional fileExtensions and per-mode intents', () => {
     expect(readGuiAppCatalog({ apps: [app], enabledPluginCount: 1 }).apps).toEqual([app]);
+    expect(readGuiAppCatalog({ apps: [app], enabledPluginCount: 1, fileExtensions: ['eficy', 'report.json'] }).fileExtensions).toEqual(['eficy', 'report.json']);
     for (const value of [{ apps: [app, app], enabledPluginCount: 1 }, { apps: [{ ...app, pluginId: 'other' }], enabledPluginCount: 1 },
-      { apps: [{ ...app, render: 'hidden' }], enabledPluginCount: 1 }, { apps: [app], enabledPluginCount: 0 }, { apps: [], enabledPluginCount: 0, extra: true }]) {
+      { apps: [{ ...app, render: 'hidden' }], enabledPluginCount: 1 }, { apps: [app], enabledPluginCount: 0 }, { apps: [], enabledPluginCount: 0, extra: true },
+      { apps: [], enabledPluginCount: 0, fileExtensions: ['eficy'] }, { apps: [], enabledPluginCount: 1, fileExtensions: ['eficy', 'eficy'] },
+      { apps: [], enabledPluginCount: 1, fileExtensions: ['.eficy'] }, { apps: [], enabledPluginCount: 1, fileExtensions: ['../eficy'] },
+      { apps: [], enabledPluginCount: 1, fileExtensions: 'eficy' }]) {
       expect(() => readGuiAppCatalog(value)).toThrow('GUI_PLUGIN_INVALID_OUTPUT');
     }
     for (const value of [{ kind: 'catalog' }, { kind: 'catalog', inventoryOnly: true, path: '/work/x' }, { kind: 'page', key: 'not a host key' },

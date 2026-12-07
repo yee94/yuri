@@ -2,13 +2,9 @@ import { cleanup, effect, host, lifecycle } from 'nsh';
 import { native } from './runtime';
 import { authorizationCacheCleanupBridge, createAuthorizationCacheCleanupRoot, type AuthorizationCacheCleanupRootOptions } from './authorization-cache-cleanup';
 
-export type NativeAuthorizationCacheCleanupRootProps = {
-  retire: AuthorizationCacheCleanupRootOptions['retire'];
-  onReady: AuthorizationCacheCleanupRootOptions['onReady'];
-  onState?: AuthorizationCacheCleanupRootOptions['onState'];
-  onRetryAvailable?: (retry: (() => Promise<void>) | null) => void;
-  bridge?: AuthorizationCacheCleanupRootOptions['bridge'];
-};
+export type NativeAuthorizationCacheCleanupRootProps = Pick<AuthorizationCacheCleanupRootOptions, 'retire' | 'onReady'>
+  & Partial<Pick<AuthorizationCacheCleanupRootOptions, 'onState' | 'bridge'>>
+  & { onRetryAvailable?: (retry: (() => Promise<void>) | null) => void };
 
 /** Production-only root. Mount outside the one-way business startup gate. */
 export function NativeAuthorizationCacheCleanupRoot(props: NativeAuthorizationCacheCleanupRootProps) {
@@ -23,11 +19,7 @@ export function NativeAuthorizationCacheCleanupRoot(props: NativeAuthorizationCa
   void root.start();
   props.onRetryAvailable?.(root.retry);
   let wasActive = lifecycle() === 'active';
-  effect(() => {
-    const active = lifecycle() === 'active';
-    if (active && !wasActive) void root.retry();
-    wasActive = active;
-  });
+  effect(() => { const active = lifecycle() === 'active'; if (active && !wasActive) void root.retry(); wasActive = active; });
   cleanup(() => { root.dispose(); props.onRetryAvailable?.(null); });
   return null;
 }

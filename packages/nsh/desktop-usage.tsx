@@ -1344,7 +1344,7 @@ function GlassActivityHeatmap(props: {
             {t('usageInsights.heatmap.title')}
           </Text>
           <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-            {t('usageInsights.heatmap.subtitle')}
+            {t('usageInsights.heatmap.hoverHint')}
           </Text>
         </View>
 

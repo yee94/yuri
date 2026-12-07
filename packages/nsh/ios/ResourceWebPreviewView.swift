@@ -33,6 +33,7 @@ import Network
     private let prepared: ResourceHTMLPrepared
     private var initial: ResourceWebPreviewResponse?
     private var web: WKWebView?
+    private var sheetHandoff: SheetWebViewHandoff?
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var bytes = 0, requests = 0, stopped = false
     private var networkReady = false
@@ -59,6 +60,7 @@ import Network
         configuration.allowsAirPlayForMediaPlayback = false
         let web = WKWebView(frame: bounds, configuration: configuration); self.web = web
         web.scrollView.contentInsetAdjustmentBehavior = .never
+        sheetHandoff = SheetWebViewHandoff(webView: web, headerHeight: 0)
         web.navigationDelegate = self; addSubview(web)
         web.load(URLRequest(url: prepared.entry))
     }
@@ -146,6 +148,7 @@ import Network
         if networkReady { web?.configuration.userContentController.add(prepared.rules) }
         networkReady = false
         prepared.network?.onPortChanged = nil
+        sheetHandoff?.detach(); sheetHandoff = nil
         web?.stopLoading(); web?.navigationDelegate = nil; web?.removeFromSuperview(); web = nil
         restoreProxy?(); restoreProxy = nil
     }
@@ -256,6 +259,137 @@ import Network
     func stop(owner: String) {
         guard self.owner == owner else { return }
         retired = true; loading.stopAnimating(); content?.stop(); content?.removeFromSuperview(); content = nil; config = nil
+    }
+}
+#endif
+
+#if canImport(UIKit) && canImport(WebKit)
+import UIKit
+import WebKit
+
+/// Coordinates downward pull-to-dismiss between a WKWebView (including nested
+/// CSS overflow scrollers and cross-origin iframe WKChildScrollViews) and an
+/// enclosing dismissible UISheetPresentationController.
+@MainActor final class SheetWebViewHandoff: NSObject, UIGestureRecognizerDelegate {
+    private weak var webView: WKWebView?
+    private let headerHeight: CGFloat
+    private let observer = UIPanGestureRecognizer()
+    private var startedInHeader = false
+    private var handedOff = false
+    private var trackedScrollViews: [UIScrollView] = []
+
+    init(webView: WKWebView, headerHeight: CGFloat) {
+        self.webView = webView
+        self.headerHeight = max(0, headerHeight)
+        super.init()
+        observer.addTarget(self, action: #selector(handlePan(_:)))
+        observer.cancelsTouchesInView = false
+        observer.delaysTouchesBegan = false
+        observer.delaysTouchesEnded = false
+        observer.delegate = self
+        webView.addGestureRecognizer(observer)
+    }
+
+    func detach() {
+        webView?.removeGestureRecognizer(observer)
+        trackedScrollViews.removeAll()
+        webView = nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func hasDismissibleSheet(from view: UIView) -> Bool {
+        var responder: UIResponder? = view
+        while let current = responder {
+            if let vc = current as? UIViewController, vc.sheetPresentationController != nil {
+                return !vc.isModalInPresentation
+            }
+            responder = current.next
+        }
+        return false
+    }
+
+    private func collectScrollViews(at point: CGPoint, in web: WKWebView) -> [UIScrollView] {
+        var result: [UIScrollView] = []
+        var cursor: UIView? = web.hitTest(point, with: nil)
+        while let current = cursor {
+            if let sv = current as? UIScrollView, !result.contains(where: { $0 === sv }) {
+                result.append(sv)
+            }
+            if current === web { break }
+            cursor = current.superview
+        }
+        if !result.contains(where: { $0 === web.scrollView }) {
+            result.append(web.scrollView)
+        }
+        return result
+    }
+
+    private func isPurelyHorizontal(_ scrollView: UIScrollView) -> Bool {
+        scrollView.contentSize.height <= scrollView.bounds.height + 1
+            && scrollView.contentSize.width > scrollView.bounds.width + 1
+    }
+
+    private func allAtTop(_ scrollViews: [UIScrollView]) -> Bool {
+        for sv in scrollViews {
+            if isPurelyHorizontal(sv) { continue }
+            let minY = -sv.adjustedContentInset.top
+            if sv.contentOffset.y > minY + 1.0 { return false }
+        }
+        return true
+    }
+
+    private func cancelScrollPan(_ scrollView: UIScrollView) {
+        let pan = scrollView.panGestureRecognizer
+        if pan.state == .began || pan.state == .changed {
+            let minY = -scrollView.adjustedContentInset.top
+            if scrollView.contentOffset.y < minY {
+                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: minY), animated: false)
+            }
+            pan.isEnabled = false
+            pan.isEnabled = true
+        }
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let web = webView else { return }
+        switch gesture.state {
+        case .began:
+            handedOff = false
+            trackedScrollViews.removeAll()
+            guard hasDismissibleSheet(from: web) else { startedInHeader = false; return }
+            let location = gesture.location(in: web)
+            startedInHeader = headerHeight > 0 && location.y <= headerHeight
+            trackedScrollViews = collectScrollViews(at: location, in: web)
+        case .changed:
+            guard !handedOff, gesture.numberOfTouches <= 1, hasDismissibleSheet(from: web) else { return }
+            let translation = gesture.translation(in: web)
+            let velocity = gesture.velocity(in: web)
+            guard translation.y > 4, abs(translation.y) > abs(translation.x), velocity.y >= 0 else { return }
+            if startedInHeader {
+                for sv in trackedScrollViews { cancelScrollPan(sv) }
+                handedOff = true
+            } else if allAtTop(trackedScrollViews) {
+                var cancelledNested = false
+                for sv in trackedScrollViews where sv !== web.scrollView {
+                    if isPurelyHorizontal(sv) { continue }
+                    let pan = sv.panGestureRecognizer
+                    if pan.state == .began || pan.state == .changed {
+                        cancelScrollPan(sv)
+                        cancelledNested = true
+                    }
+                }
+                if cancelledNested { handedOff = true }
+            }
+        case .ended, .cancelled, .failed:
+            startedInHeader = false
+            handedOff = false
+            trackedScrollViews.removeAll()
+        default:
+            break
+        }
     }
 }
 #endif

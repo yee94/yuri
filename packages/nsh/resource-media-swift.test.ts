@@ -18,7 +18,10 @@ it('executes production Foundation media admission without UIKit, NSH engine, ne
   const temp = mkdtempSync(path.join(temporaryRoot, 'resource-media-'));
   try {
     const binary = path.join(temp, 'contract');
-    run(['swiftc', '-swift-version', '5', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), path.join(root, 'tests/resource-media-contract.swift'), '-o', binary]);
+    const transport = path.join(temp, 'ResourceTransport.swift');
+    const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
+    writeFileSync(transport, 'import Foundation\n' + runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('@MainActor struct NativeIOSPushTransport')));
+    run(['swiftc', '-swift-version', '5', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), transport, path.join(root, 'tests/resource-media-contract.swift'), '-o', binary]);
     const result = spawnSync(binary, [], { encoding: 'utf8', timeout: 10_000 });
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain('Resource media Foundation contract passed');

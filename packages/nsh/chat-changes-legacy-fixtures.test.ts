@@ -71,8 +71,7 @@ test('legacy engine drivers use distinct repository directories with an nsh.json
       while (!existsSync(path.join(ancestor, 'nsh.json')) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
       expect(ancestor).toBe(directory);
       const source = readFileSync(driver.testFile, 'utf8');
-      expect(source).toContain('platform: "macos"');
-      expect(source).toContain('storage: {}, network: {}');
+      expect(source).toContain(JSON.stringify({ platform: 'macos', storage: {}, network: {} }));
       expect(source).toContain('finally { app.dispose(); }');
       for (const step of steps) expect(source).toContain(step);
     }

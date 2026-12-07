@@ -50,6 +50,18 @@ describe('configured Host native ASR adapter (no NSH engine or network)', () => 
     expect(f.start.mock.calls[0][0].expectedHost).not.toBe(f.input.expectedHost);
     await session.cancel(); await adapter.dispose();
   });
+  test.each([[true, true, true], [true, false, false], [false, true, false]])(
+    'requests OpenAI-compatible partials only when the composer opts in and native supports them (%s, %s)',
+    async (streaming, nativeStreaming, expectedStreaming) => {
+      const f = fixture();
+      f.call.mockResolvedValueOnce({ providers: ['openai-compatible'], maximumSeconds: 60, maximumBytes: 1_920_000, ...(nativeStreaming ? { streaming: true } : {}) });
+      const adapter = await createSettingsVoiceRecognitionAdapter({ ...f.input, streaming });
+      await adapter.start({ ...args(), provider: 'openai-compatible' });
+      expect(f.start).toHaveBeenCalledExactlyOnceWith({ owner: args().owner, revision: 1, provider: 'openai-compatible', expectedHost: f.input.expectedHost,
+        ...(expectedStreaming ? { streaming: true } : {}) });
+      await adapter.dispose();
+    },
+  );
   test('an old Native snapshot without a lease cannot start ASR or acquire an audio owner', async () => {
     const f = fixture(), adapter = await createSettingsVoiceRecognitionAdapter({ ...f.input, expectedHost: null });
     expect(adapter.supports('volcengine')).toBe(false);

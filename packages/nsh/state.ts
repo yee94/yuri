@@ -1,4 +1,5 @@
-import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked } from 'nsh';
+import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked, type Signal } from 'nsh';
+import { createStore } from './kit/store';
 const isDesktopLifecycle = () => {
   if (host?.params?.desktop === true) return true;
   try {
@@ -21,12 +22,13 @@ import { nativeRevertFrom, type NativeRevert, type NativeSessionHistorySnapshot 
 import { createNativeCompactAction, type NativeCompactReceipt } from './transcript-actions-compaction';
 import { nativeSessionActionStorageKey, inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { compileNativePrompt, magicCommand } from './composer';
-import { mergeHistoryMessages, retainStreamedBody, stableHistoryMessages } from './history-messages';
+import { mergeHistoryMessages, reconcileStreamOverlay, retainStreamedBody, stableHistoryMessages } from './history-messages';
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
+import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
 import { createReadSWR } from './read-swr';
 import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
 import type { NativeHistoryPresentation } from './history-presentation';
@@ -49,42 +51,85 @@ const contactLanguage = () => {
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
 import { assistantQueueFrom, queuedAssistantMessage, type AssistantQueue } from './assistants-presentation';
+import { compareContactMessageKeyset, isContactVisiblePart } from '../ui/src/queries/assistantContactMessages';
+import { parseAssistantReadPosition, parseAssistantReadResponse, type AssistantReadPosition } from '../ui/src/queries/assistantDTO';
 
-const notificationCatalogAuthority = signal<NotificationCatalogState>({ scope: null, refreshGeneration: 0, complete: false, domains: { projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' }, error: null });
+type SignalStore<T extends Record<string, unknown>> = { readonly [K in keyof T]: Signal<T[K]> };
+const errText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
+const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isLocalFile = (file: Attachment | CompiledFile): file is { kind?: 'session'; uri: string; name?: string } => file.kind !== 'contact' && localAttachmentURI(file.uri);
+const normalizeSlash = (value: string) => value.replace(/^(\s*)\/\u2003/, '$1/');
+const boundedAdd = <T>(set: Set<T>, value: T, max: number) => { set.add(value); if (set.size > max) set.delete(set.values().next().value!); };
+const boundedSet = <K, V>(map: Map<K, V>, key: K, value: V, max: number) => { map.set(key, value); if (map.size > max) map.delete(map.keys().next().value!); };
+const clearQueryClient = () => { void import('./kit/query').then(mod => mod.queryClient.clear()).catch(() => {}); };
+const assertCompleteList = (raw: Row, field: string, itemValid: (item: Row) => boolean, message: string) => {
+  const items = raw[field];
+  if (!Array.isArray(items) || raw.partial === true || raw.complete === false || items.some(v => !itemValid(record(v)))) throw new Error(message);
+  return items;
+};
+const gatedRequest = (guard: () => boolean, err: string, send: ReturnType<typeof bindRequest>) =>
+  async (path: string, method?: string, body?: unknown) => { if (!guard()) throw new Error(err); const v = await send(path, method, body); if (!guard()) throw new Error(err); return v; };
+
+function createTimer() {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  return { active: () => handle !== undefined, clear() { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } }, schedule(fn: () => void, ms: number) { this.clear(); handle = setTimeout(() => { handle = undefined; fn(); }, ms); } };
+}
+function createBackoffRetry(baseMs: number, maxMs: number, work: () => Promise<boolean | void>) {
+  const timer = createTimer(); let delay = baseMs;
+  const attempt = async (guard: () => boolean) => {
+    timer.clear(); if (!guard()) return;
+    try { if (await work() !== false) { delay = baseMs; return; } } catch { /* Caller handles side effects; retry loop continues on failure. */ }
+    if (!guard() || timer.active()) return;
+    const wait = delay; delay = Math.min(delay * 2, maxMs);
+    timer.schedule(() => { if (guard()) void attempt(guard); }, wait);
+  };
+  return { attempt, reset() { timer.clear(); delay = baseMs; }, clear: timer.clear };
+}
+
+type Domain = 'projects' | 'sessions' | 'bots' | 'tasks';
+type DomainStatus = 'unknown' | 'pending' | 'complete' | 'failed';
+export type NotificationCatalogScope = Readonly<{ hostID: string; generation: number }>;
+type CatalogAuthorityScope = NotificationCatalogScope & Readonly<{ authorizationID: string | null; runtimeScope: RuntimeScope | null }>;
+export type NotificationCatalogState = Readonly<{ scope: CatalogAuthorityScope | null; refreshGeneration: number; complete: boolean; domains: Readonly<Record<Domain, DomainStatus>>; error: string | null; sessionIssues?: SessionCatalogIssues }>;
+
+const domains: Domain[] = ['projects', 'sessions', 'bots', 'tasks'];
+const unknownDomains = (): Record<Domain, DomainStatus> => ({ projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' });
+const notificationCatalogAuthority = signal<NotificationCatalogState>({ scope: null, refreshGeneration: 0, complete: false, domains: unknownDomains(), error: null });
 const catalogSources: { projects?: readonly Project[]; sessions?: readonly Session[]; bots?: readonly Row[]; tasks?: readonly Row[] } = {};
+
 function notificationCatalogState(): NotificationCatalogState {
   const receipt = notificationCatalogAuthority();
   if (!receipt.complete) return receipt;
-  const changed = { projects: catalogSources.projects !== app.projects(), sessions: catalogSources.sessions !== app.sessions(), bots: catalogSources.bots !== app.bots(), tasks: catalogSources.tasks !== app.tasks() };
-  if (!changed.projects && !changed.sessions && !changed.bots && !changed.tasks) return receipt;
+  const stale = domains.filter(d => catalogSources[d] !== app[d]());
+  if (!stale.length) return receipt;
   const status = { ...receipt.domains };
-  for (const domain of domains) if (changed[domain]) status[domain] = 'unknown';
+  for (const d of stale) status[d] = 'unknown';
   return { ...receipt, domains: status, complete: false };
 }
-export const app = {
-  connections: signal<Connection[]>([]), connection: signal<Connection | null>(null),
-  runtimeScope: signal<RuntimeScope | null>(null),
-  hostDisplayRevision: signal(0),
-  notificationCatalog: notificationCatalogState,
-  projects: signal<Project[]>([]), sessions: signal<Session[]>([]), bots: signal<Row[]>([]), tasks: signal<Row[]>([]),
-  botsEnabled: signal(false),
-  tab: signal(0), error: signal(''), loading: signal(false), online: signal(false), connectionsReady: signal(false), authExpired: signal(false), relayAuthFailed: signal(false), everConnectedForHost: signal(false),
-};
-let generation = 0, connectionRead = 0, reconnectPending = false;
-let pendingRetirement: 'suspend' | 'host' | undefined;
-const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>();
-const chatOperationResumptions = new Set<() => boolean>();
+
+const [rawApp, setApp] = createStore({
+  connections: [] as Connection[], connection: null as Connection | null, runtimeScope: null as RuntimeScope | null,
+  hostDisplayRevision: 0, projects: [] as Project[], activeProjectId: null as string | null,
+  sessions: [] as Session[], bots: [] as Row[], tasks: [] as Row[], botsEnabled: false,
+  tab: 0, error: '', loading: false, online: false, connectionsReady: false,
+  authExpired: false, relayAuthFailed: false, everConnectedForHost: false,
+});
+export const app = { ...(rawApp as unknown as SignalStore<ReturnType<typeof setApp.peek>>), notificationCatalog: notificationCatalogState };
+
+let generation = 0, connectionRead = 0, reconnectPending = false, switching = false, pendingRetirement: 'suspend' | 'host' | undefined;
+const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(), chatOperationResumptions = new Set<() => boolean>();
 const runtimeReady = signal(false);
 export const sessionWork = signal(emptySessionWork);
-let globalDisconnected = false, connectivityRevision = 0;
+let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0;
+const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 }, dirtyDomains = new Set<Domain>();
+
 function acceptsRootStream(payload: unknown, scope: RuntimeScope | null) {
-  try { return sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), scope); }
-  catch { return false; }
+  try { return sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), scope); } catch { return false; }
 }
 type RuntimeEventSubscriber = (event: RuntimeEvent, envelope: Row) => void;
 const runtimeEventSubscribers = new Set<RuntimeEventSubscriber>();
@@ -145,22 +190,10 @@ export function subscribeRuntimeEvents(handler: RuntimeEventSubscriber): () => v
     }
   };
 }
-let refreshFlight: Promise<void> | undefined;
-type Domain = 'projects' | 'sessions' | 'bots' | 'tasks';
-export type NotificationCatalogScope = Readonly<{ hostID: string; generation: number }>;
-type CatalogAuthorityScope = NotificationCatalogScope & Readonly<{ authorizationID: string | null; runtimeScope: RuntimeScope | null }>;
-export type NotificationCatalogState = Readonly<{
-  scope: CatalogAuthorityScope | null; refreshGeneration: number; complete: boolean;
-  domains: Readonly<Record<Domain, 'unknown' | 'pending' | 'complete' | 'failed'>>; error: string | null;
-  sessionIssues?: SessionCatalogIssues;
-}>;
-let catalogRefreshGeneration = 0;
-const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 };
-const dirtyDomains = new Set<Domain>();
-const domains: Domain[] = ['projects', 'sessions', 'bots', 'tasks'];
 export const epoch = () => generation;
 export const isCurrentHostScope = (captured: number, hostID: string) => !switching && captured === generation && app.connection()?.id === hostID;
 export const captureHostRequest = () => bindRequest(app.runtimeScope());
+
 /** Replace only a page's operation object after confirmed foreground adoption. */
 export function captureHostOperation(remote?: RemoteRuntimeTarget) {
   const scope = runtimeScopeFrom(app.runtimeScope()), captured = generation, connection = app.connection();
@@ -169,7 +202,8 @@ export function captureHostOperation(remote?: RemoteRuntimeTarget) {
   const current = () => admitted && runtimeReady() && !switching && runtimeForeground() && captured === generation
     && hostID === app.connection()?.id && origin === app.connection()?.url && authorizationID === app.connection()?.authorizationID && sameRuntimeScope(scope, app.runtimeScope());
   const send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
-  return Object.freeze({ scope, generation: captured, current,
+  return Object.freeze({
+    scope, generation: captured, current,
     request: async (path: string, method = 'GET', body?: unknown) => {
       if (!current()) throw new Error('host_operation_stale');
       const value = await send(path, method, body);
@@ -178,111 +212,86 @@ export function captureHostOperation(remote?: RemoteRuntimeTarget) {
     },
   });
 }
-function currentCatalogScope(): CatalogAuthorityScope | null {
-  const connection = app.connection();
-  return connection ? { hostID: connection.id, generation, authorizationID: typeof connection.authorizationID === 'string' ? connection.authorizationID : null, runtimeScope: app.runtimeScope() } : null;
-}
-function sameCatalogScope(left: CatalogAuthorityScope | null, right: CatalogAuthorityScope | null) {
-  return !!left && !!right && left.hostID === right.hostID && left.generation === right.generation && left.authorizationID === right.authorizationID && sameRuntimeScope(left.runtimeScope, right.runtimeScope);
-}
+
+const currentCatalogScope = (): CatalogAuthorityScope | null => {
+  const c = app.connection();
+  return c ? { hostID: c.id, generation, authorizationID: typeof c.authorizationID === 'string' ? c.authorizationID : null, runtimeScope: app.runtimeScope() } : null;
+};
+const sameCatalogScope = (a: CatalogAuthorityScope | null, b: CatalogAuthorityScope | null) =>
+  !!a && !!b && a.hostID === b.hostID && a.generation === b.generation && a.authorizationID === b.authorizationID && sameRuntimeScope(a.runtimeScope, b.runtimeScope);
+const isCatalogSettled = (r: NotificationCatalogState, scope: CatalogAuthorityScope) =>
+  r.complete && sameCatalogScope(r.scope, scope) && r.refreshGeneration === catalogRefreshGeneration && !dirtyDomains.size;
+
 function retireCatalog() {
   catalogRefreshGeneration++;
-  for (const domain of domains) catalogDomainRevisions[domain]++;
-  notificationCatalogAuthority.set({ scope: null, refreshGeneration: catalogRefreshGeneration, complete: false, domains: { projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' }, error: null });
+  for (const d of domains) catalogDomainRevisions[d]++;
+  notificationCatalogAuthority.set({ scope: null, refreshGeneration: catalogRefreshGeneration, complete: false, domains: unknownDomains(), error: null });
 }
 function invalidateCatalog(changed: readonly Domain[]) {
   if (!changed.length) return;
   const previous = app.notificationCatalog(), next = { ...previous.domains };
-  for (const domain of changed) { catalogDomainRevisions[domain]++; next[domain] = 'unknown'; }
+  for (const d of changed) { catalogDomainRevisions[d]++; next[d] = 'unknown'; }
   notificationCatalogAuthority.set({ ...previous, domains: next, complete: false });
 }
+
 /** One attempt through the existing root writer; no independent transport, timer or retry loop. */
 export async function awaitNotificationCatalogReady(scope: NotificationCatalogScope | null, current: () => boolean): Promise<void> {
-  const expected = scope && { ...scope };
-  const captured = currentCatalogScope();
+  const expected = scope && { ...scope }, captured = currentCatalogScope();
   const valid = () => !!expected && !!captured && current() && runtimeReady() && !switching && runtimeForeground()
     && expected.hostID === captured.hostID && expected.generation === captured.generation && sameCatalogScope(captured, currentCatalogScope());
   if (!valid()) throw new Error('notification_catalog_stale');
   if (!captured!.runtimeScope || !captured!.authorizationID || !/^[a-zA-Z0-9_-]{1,128}$/.test(captured!.authorizationID) || captured!.authorizationID === 'legacy') throw new Error('notification_catalog_unsupported');
-  const before = app.notificationCatalog();
-  const ready = before.complete && sameCatalogScope(before.scope, captured) && before.refreshGeneration === catalogRefreshGeneration && !dirtyDomains.size;
-  const pending = refreshFlight ?? (ready ? undefined : refresh());
+  const pending = refreshFlight ?? (isCatalogSettled(app.notificationCatalog(), captured!) ? undefined : refresh());
   if (pending) { try { await pending; } catch { /* The receipt below distinguishes failure from successful empty authority. */ } }
   if (!valid()) throw new Error('notification_catalog_stale');
   const receipt = app.notificationCatalog();
-  if (!sameCatalogScope(receipt.scope, captured) || !receipt.complete || receipt.refreshGeneration !== catalogRefreshGeneration || dirtyDomains.size || domains.some(domain => receipt.domains[domain] !== 'complete')) throw new Error('notification_catalog_incomplete');
+  if (!isCatalogSettled(receipt, captured!) || domains.some(d => receipt.domains[d] !== 'complete')) throw new Error('notification_catalog_incomplete');
 }
+
 /** Root calls after adopting the foreground snapshot; does not remount Chat/UI/drafts. */
-export function resumeChatOperations() { let resumed = 0; for (const resume of chatOperationResumptions) if (resume()) resumed++; return resumed; }
+export function resumeChatOperations() { let n = 0; for (const resume of chatOperationResumptions) if (resume()) n++; return n; }
 export const rootErrorFeedback = signal<ErrorFeedback | null>(null);
-export const rootErrorActions = createErrorFeedback({ read: rootErrorFeedback, write: value => { rootErrorFeedback.set(value); app.error.set(value?.message ?? ''); } });
+export const rootErrorActions = createErrorFeedback({ read: rootErrorFeedback, write: v => { rootErrorFeedback.set(v); app.error.set(v?.message ?? ''); } });
 let captureFeedbackPage: (() => () => boolean) | undefined;
-export function registerFeedbackPageOwner(capture: () => () => boolean) {
-  captureFeedbackPage = capture;
-  return () => { if (captureFeedbackPage === capture) captureFeedbackPage = undefined; };
-}
-function feedbackOwner() {
-  const captured = generation, scope = app.runtimeScope(), connection = app.connection();
-  return () => captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && connection === app.connection() && runtimeForeground();
-}
+export function registerFeedbackPageOwner(capture: () => () => boolean) { captureFeedbackPage = capture; return () => { if (captureFeedbackPage === capture) captureFeedbackPage = undefined; }; }
+const feedbackOwner = () => { const g = generation, s = app.runtimeScope(), c = app.connection(); return () => g === generation && sameRuntimeScope(s, app.runtimeScope()) && c === app.connection() && runtimeForeground(); };
 export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => rootErrorActions.publish(t(feedbackErrorKey(error)), options.current ?? feedbackOwner(), options.retry);
 /** Cleanup survives its page; admission still belongs to the original native lease and exact retirement owner. */
 export function reportOwnedError(error: unknown, owner: Readonly<{ scope: RuntimeScope | null; current: () => boolean; retry?: () => Promise<unknown> }>, messageKey?: I18nKey) {
   const scope = runtimeScopeFrom(owner.scope);
-  const current = () => !!scope && sameRuntimeScope(scope, app.runtimeScope()) && runtimeForeground() && owner.current();
-  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), current, owner.retry);
+  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), () => !!scope && sameRuntimeScope(scope, app.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry);
 }
 export async function run(work: () => Promise<unknown>, options: { retry?: () => Promise<unknown>; current?: () => boolean } = {}) {
-  const owner = feedbackOwner(), page = options.current ?? captureFeedbackPage?.() ?? (() => true), current = () => owner() && page();
-  const previous = rootErrorFeedback();
-  try {
-    const result = await work();
-    if (current() && previous?.retry === work) rootErrorActions.resolve(previous.id);
-    return result;
-  } catch (error) {
-    rootErrorActions.publish(t(feedbackErrorKey(error)), current, options.retry);
-  }
+  const owner = feedbackOwner(), page = options.current ?? captureFeedbackPage?.() ?? (() => true), current = () => owner() && page(), previous = rootErrorFeedback();
+  try { const result = await work(); if (current() && previous?.retry === work) rootErrorActions.resolve(previous.id); return result; }
+  catch (error) { rootErrorActions.publish(t(feedbackErrorKey(error)), current, options.retry); }
 }
+
 /** Call with forceReconnect only after native connection.connect succeeds. */
 export async function loadConnections(options: { forceReconnect?: boolean } = {}) {
-  if (options.forceReconnect) {
-    // Native may have replaced credentials without changing public id/url.
-    // Fence old work immediately, even while the public snapshot is loading.
-    retireRuntimeAuthority();
-  }
-  const read = ++connectionRead;
-  const saved = await connections();
+  // Native may have replaced credentials without changing public id/url.
+  // Fence old work immediately, even while the public snapshot is loading.
+  if (options.forceReconnect) retireRuntimeAuthority();
+  const read = ++connectionRead, saved = await connections();
   if (read !== connectionRead || !runtimeForeground()) return;
   adoptConnections(saved);
 }
-function resetHostDisplay() {
-  sessionWork.set(emptySessionWork);
-  app.hostDisplayRevision.set(app.hostDisplayRevision() + 1);
-}
+const resetHostDisplay = () => { sessionWork.set(emptySessionWork); app.hostDisplayRevision.set(app.hostDisplayRevision() + 1); };
+
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
-    rootErrorActions.retire();
-    generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); nativeCatalogCache.clear(); }
-    retireCatalog();
-    chatAuthorityRetirements.forEach(retire => retire(reason));
-    connectivityRevision++; globalDisconnected = false;
-    pendingRetirement = reason;
-    reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear();
-    runtimeReady.set(false); app.runtimeScope.set(null); app.online.set(false); app.loading.set(false);
-    if (reason === 'host') {
-      resetHostDisplay();
-      app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
-    } else if (sessionWork().authoritative) {
-      sessionWork.set({ ...sessionWork(), authoritative: false });
-    }
+    rootErrorActions.retire(); generation++; connectionRead++;
+    if (reason === 'host') { historyCache.clearMemory(); nativeCatalogCache.clear(); clearQueryClient(); }
+    retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
+    connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
+    setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
+    if (reason === 'host') resetHostDisplay(); else if (sessionWork().authoritative) sessionWork.set({ ...sessionWork(), authoritative: false });
   });
 }
+
 function adoptConnections(saved: ConnectionSnapshot) {
-  const next = saved.connections.find(c => c.id === saved.selected) ?? null;
-  const previous = app.connection();
-  const changed = previous?.id !== next?.id || previous?.url !== next?.url;
-  const authorizationChanged = previous?.authorizationID !== next?.authorizationID;
+  const next = saved.connections.find(c => c.id === saved.selected) ?? null, previous = app.connection();
+  const changed = previous?.id !== next?.id || previous?.url !== next?.url, authorizationChanged = previous?.authorizationID !== next?.authorizationID;
   const authorityChanged = changed || authorizationChanged || !sameRuntimeScope(saved.runtimeScope, app.runtimeScope());
   const sameHostResume = reconnectPending && pendingRetirement === 'suspend' && !changed && !authorizationChanged;
   batch(() => {
@@ -291,12 +300,13 @@ function adoptConnections(saved: ConnectionSnapshot) {
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
         historyCache.clearMemory(); nativeCatalogCache.clear();
+        if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
       else if (changed || authorizationChanged) chatAuthorityRetirements.forEach(retire => retire('host'));
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
       if (changed || authorizationChanged) {
-        app.projects.set([]); app.sessions.set([]); app.bots.set([]); app.botsEnabled.set(false); app.tasks.set([]);
+        app.projects.set([]); app.activeProjectId.set(null); app.sessions.set([]); app.bots.set([]); app.botsEnabled.set(false); app.tasks.set([]);
         app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
       }
       app.online.set(false); app.loading.set(false);
@@ -306,148 +316,117 @@ function adoptConnections(saved: ConnectionSnapshot) {
     if (!sameHostResume && (changed || authorityChanged || reconnectPending)) app.connection.set(next ? { ...next } : null);
     app.connectionsReady.set(true); reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
   });
+  void hydratePersistedCatalog(next);
 }
-let switching = false;
-export async function switchConnection(connectionID: string) {
+
+async function runConnectionChange(call: () => Promise<unknown>, after?: () => Promise<void>, onError?: (read: number) => Promise<void>) {
   if (switching) throw new Error('Connection switch in progress');
-  // Native select stops every stream, including when selecting the same id.
-  if (app.connection()?.id === connectionID) return;
   switching = true;
   const read = ++connectionRead;
   try {
-    // Native selection is atomic; failed selection preserves the previous view.
-    const saved = connectionSnapshotFrom(await native('connection.select', { id: connectionID }));
-    if (read !== connectionRead || !runtimeForeground()) throw new Error('Connection changed');
-    switching = false;
-    adoptConnections(saved);
-    await refresh();
-  } catch (failure) {
+    const saved = connectionSnapshotFrom(await call());
+    if (read !== connectionRead || !runtimeForeground()) { if (after) throw new Error('Connection changed'); return; }
+    switching = false; adoptConnections(saved); if (after) await after();
+  } catch (failure) { switching = false; if (onError) await onError(read); throw failure; }
+  finally { switching = false; }
+}
+export async function switchConnection(connectionID: string) {
+  // Native select stops every stream, including when selecting the same id.
+  if (!switching && app.connection()?.id === connectionID) return;
+  // Native selection is atomic; failed selection preserves the previous view.
+  await runConnectionChange(() => native('connection.select', { id: connectionID }), refresh, async read => {
     // Native selection can stop streams before rejecting an invalid saved id.
     // Rebind the preserved connection without discarding its snapshots.
-    switching = false;
     // Re-read Native's actual lease; never synthesize one or clone the old
     // connection merely to make subscribers restart after a failed selection.
     if (read === connectionRead && runtimeForeground()) await loadConnections().catch(() => {});
-    throw failure;
-  } finally { switching = false; }
+  });
 }
-export async function disconnectConnection() {
-  if (switching) throw new Error('Connection switch in progress');
-  switching = true;
-  const read = ++connectionRead;
-  try {
-    const saved = connectionSnapshotFrom(await native('connection.disconnect'));
-    if (read !== connectionRead || !runtimeForeground()) return;
-    switching = false;
-    adoptConnections(saved);
-  } finally { switching = false; }
-}
+export const disconnectConnection = () => runConnectionChange(() => native('connection.disconnect'));
+
 export async function refresh() {
   if (!runtimeReady() || !runtimeForeground() || !app.connection()) return;
   if (refreshFlight) return refreshFlight;
-  const started = generation;
-  const request = captureHostRequest();
-  const scope = currentCatalogScope(), turn = ++catalogRefreshGeneration;
-  const connectivityAtStart = connectivityRevision;
+  const started = generation, request = captureHostRequest(), scope = currentCatalogScope(), turn = ++catalogRefreshGeneration, connectivityAtStart = connectivityRevision;
   const selected = dirtyDomains.size ? [...dirtyDomains] : domains;
   dirtyDomains.clear();
-  const previousCatalog = app.notificationCatalog();
-  const status: Record<Domain, 'unknown' | 'pending' | 'complete' | 'failed'> = sameCatalogScope(scope, previousCatalog.scope) ? { ...previousCatalog.domains } : { projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' };
-  const revisions = { ...catalogDomainRevisions };
-  let sessionIssues = sameCatalogScope(scope, previousCatalog.scope) ? previousCatalog.sessionIssues : undefined;
-  selected.forEach(domain => { status[domain] = 'pending'; });
+  const prev = app.notificationCatalog(), samePrev = sameCatalogScope(scope, prev.scope);
+  const status: Record<Domain, DomainStatus> = samePrev ? { ...prev.domains } : unknownDomains(), revisions = { ...catalogDomainRevisions };
+  let sessionIssues = samePrev ? prev.sessionIssues : undefined;
+  selected.forEach(d => { status[d] = 'pending'; });
   notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: false, domains: { ...status }, error: null, ...(sessionIssues ? { sessionIssues } : {}) });
-  const catalogCurrent = () => started === generation && !switching && runtimeReady() && turn === catalogRefreshGeneration && sameCatalogScope(scope, currentCatalogScope());
+  const aliveScope = () => started === generation && !switching;
+  const catalogCurrent = () => aliveScope() && runtimeReady() && turn === catalogRefreshGeneration && sameCatalogScope(scope, currentCatalogScope());
   const connectivityCurrent = () => catalogCurrent() && connectivityAtStart === connectivityRevision && !globalDisconnected;
   app.loading.set(true);
+
+  const domainLoaders: Record<Domain, () => Promise<boolean | void>> = {
+    projects: async () => {
+      const raw = record(unwrap(await request('/api/config/settings')));
+      assertCompleteList(raw, 'projects', v => !!text(v.id) && !!text(v.path), 'Invalid projects catalog');
+      const value = projectsFrom(raw);
+      if (aliveScope()) { setApp({ projects: value, activeProjectId: text(raw.activeProjectId) || null }); catalogSources.projects = value; }
+      if (connectivityCurrent()) setApp({ authExpired: false, relayAuthFailed: false, everConnectedForHost: true, online: true });
+    },
+    sessions: async () => {
+      const raw = await request('/api/yuri/session-index');
+      if (!catalogCurrent()) return;
+      const value = sessionCatalogFrom(raw, app.sessions());
+      app.sessions.set(value.sessions); catalogSources.sessions = value.sessions; sessionIssues = value.issues;
+      return value.complete;
+    },
+    bots: async () => {
+      const value = record(await request('/api/yuri/assistants/snapshot'));
+      assertCompleteList(value, 'assistants', i => !!text(i.id), 'Invalid assistants snapshot');
+      if (aliveScope()) { const rows = list(value.assistants); setApp({ bots: rows, botsEnabled: value.enabled === true }); catalogSources.bots = rows; }
+    },
+    tasks: async () => {
+      const value = record(await request('/api/yuri/scheduled-tasks'));
+      if (value.failedProjectIds !== undefined && !Array.isArray(value.failedProjectIds)) throw new Error('Invalid scheduled tasks snapshot');
+      assertCompleteList(value, 'tasks', i => !!text(i.projectId) && !!text(record(i.task).id), 'Invalid scheduled tasks snapshot');
+      if (!aliveScope()) return;
+      const failed = new Set(Array.isArray(value.failedProjectIds) ? value.failedProjectIds : []);
+      app.tasks.set([...list(value.tasks), ...app.tasks().filter(i => failed.has(i.projectId))]);
+      if (failed.size) throw new Error('部分项目的定时任务未能加载');
+      catalogSources.tasks = app.tasks();
+    },
+  };
+  const loadDomain = async (domain: Domain) => {
+    try {
+      const complete = await domainLoaders[domain]();
+      status[domain] = catalogDomainRevisions[domain] !== revisions[domain] ? 'unknown' : complete === false ? 'failed' : 'complete';
+    } catch (failure) { status[domain] = catalogDomainRevisions[domain] === revisions[domain] ? 'failed' : 'unknown'; throw failure; }
+  };
+
   const flight = (async () => {
-    const results = await Promise.allSettled(selected.map(async domain => {
-      try {
-      if (domain === 'projects') {
-        const raw = record(unwrap(await request('/api/config/settings')));
-        if (!Array.isArray(raw.projects) || raw.partial === true || raw.complete === false || raw.projects.some(value => !text(record(value).id) || !text(record(value).path))) throw new Error('Invalid projects catalog');
-        const value = projectsFrom(raw);
-        if (started === generation && !switching) { app.projects.set(value); catalogSources.projects = value; }
-        if (connectivityCurrent()) batch(() => {
-          app.authExpired.set(false);
-          app.relayAuthFailed.set(false);
-          app.everConnectedForHost.set(true);
-          app.online.set(true);
-        });
-      } else if (domain === 'sessions') {
-        const raw = await request('/api/yuri/session-index');
-        if (catalogCurrent()) {
-          const value = sessionCatalogFrom(raw, app.sessions());
-          app.sessions.set(value.sessions); catalogSources.sessions = value.sessions; sessionIssues = value.issues;
-          if (!value.complete) { status.sessions = catalogDomainRevisions.sessions === revisions.sessions ? 'failed' : 'unknown'; return; }
-        }
-      } else if (domain === 'bots') {
-        const value = record(await request('/api/yuri/assistants/snapshot'));
-        if (!Array.isArray(value.assistants) || value.partial === true || value.complete === false || value.assistants.some(item => !text(record(item).id))) throw new Error('Invalid assistants snapshot');
-        if (started === generation && !switching) {
-          const rows = list(value.assistants);
-          batch(() => {
-            app.bots.set(rows);
-            app.botsEnabled.set(value.enabled === true);
-            catalogSources.bots = rows;
-          });
-        }
-      } else {
-        const value = record(await request('/api/yuri/scheduled-tasks'));
-        if (!Array.isArray(value.tasks) || value.partial === true || value.complete === false || value.failedProjectIds !== undefined && !Array.isArray(value.failedProjectIds)
-          || value.tasks.some(item => !text(record(item).projectId) || !text(record(record(item).task).id))) throw new Error('Invalid scheduled tasks snapshot');
-        if (started === generation && !switching) {
-          const failed = new Set(Array.isArray(value.failedProjectIds) ? value.failedProjectIds : []);
-          app.tasks.set([...list(value.tasks), ...app.tasks().filter(item => failed.has(item.projectId))]);
-          if (failed.size) throw new Error('部分项目的定时任务未能加载');
-          catalogSources.tasks = app.tasks();
-        }
-      }
-        status[domain] = catalogDomainRevisions[domain] === revisions[domain] ? 'complete' : 'unknown';
-      } catch (failure) { status[domain] = catalogDomainRevisions[domain] === revisions[domain] ? 'failed' : 'unknown'; throw failure; }
-    }));
+    const results = await Promise.allSettled(selected.map(loadDomain));
     if (started !== generation) return;
-    for (const domain of domains) if (catalogDomainRevisions[domain] !== revisions[domain]) status[domain] = 'unknown';
-    if (catalogCurrent()) {
-      const failed = results.find(result => result.status === 'rejected');
-      notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: !dirtyDomains.size && domains.every(domain => status[domain] === 'complete'), domains: { ...status },
-        error: failed?.status === 'rejected' ? failed.reason instanceof Error ? failed.reason.message : String(failed.reason) : null,
-        ...(sessionIssues ? { sessionIssues } : {}) });
-    }
+    for (const d of domains) if (catalogDomainRevisions[d] !== revisions[d]) status[d] = 'unknown';
+    const failed = results.find(r => r.status === 'rejected');
+    if (catalogCurrent()) notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: !dirtyDomains.size && domains.every(d => status[d] === 'complete'), domains: { ...status }, error: failed?.status === 'rejected' ? errText(failed.reason) : null, ...(sessionIssues ? { sessionIssues } : {}) });
     if (connectivityCurrent()) {
-      const anyFulfilled = results.some(result => result.status === 'fulfilled');
-      const settings = results[selected.indexOf('projects')];
-      const settingsStatus = settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
+      const settings = results[selected.indexOf('projects')], settingsStatus = settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
       batch(() => {
-        if (settingsStatus === 401 || settingsStatus === 403) {
-          app.authExpired.set(true);
-          app.relayAuthFailed.set(false);
-        }
-        const online = anyFulfilled && !app.authExpired() && !app.relayAuthFailed();
-        if (online) app.everConnectedForHost.set(true);
-        app.online.set(online);
+        if (settingsStatus === 401 || settingsStatus === 403) setApp({ authExpired: true, relayAuthFailed: false });
+        const online = results.some(r => r.status === 'fulfilled') && !app.authExpired() && !app.relayAuthFailed();
+        setApp({ ...(online ? { everConnectedForHost: true } : {}), online });
       });
     }
-    const failed = results.find(result => result.status === 'rejected');
     if (failed?.status === 'rejected') throw failed.reason;
   })();
+
   refreshFlight = flight;
   try { await flight; }
-  finally {
-    if (started === generation) {
-      refreshFlight = undefined; app.loading.set(false);
-      if (dirtyDomains.size) void run(refresh, { retry: refresh, current: () => true });
-    }
-  }
+  finally { if (started === generation) { refreshFlight = undefined; app.loading.set(false); if (dirtyDomains.size) void run(refresh, { retry: refresh, current: () => true }); } }
 }
+
 export async function createSession(project: Project): Promise<ChatTarget> {
-  const started = generation;
-  const request = captureHostRequest();
-  const value = record(unwrap(await request('/api/session', 'POST', { location: { directory: project.path } })));
+  const started = generation, value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path } })));
   if (started !== generation) throw new Error('Connection changed');
   if (!text(value.id)) throw new Error('Server returned no session ID');
   return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
 }
+
 function catalogDomains(event: RuntimeEvent): Domain[] {
   if (event.key !== 'global') return [];
   if (
@@ -462,13 +441,13 @@ function catalogDomains(event: RuntimeEvent): Domain[] {
   if (event.type === 'yuri:project-order-changed' || event.type === 'yuri:worktree-topology-changed') return ['projects'];
   return [];
 }
+
 /** Root observer: catalog scheduling excludes token/status traffic; attention has a separate cheap gate. */
 export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let attentionScope: string | undefined;
-  const makeAttentionSource = () => createProjectsAttentionSource({ attention: projectsAttention, sessions: () => app.sessions(), request: captureHostRequest(), syncUnread: true,
-    workSession: id => sessionWork().identities.get(id),
-    onUnreadWriteFailure: failure => report(failure),
+  let timer: ReturnType<typeof setTimeout> | undefined, attentionScope: string | undefined;
+  const makeAttentionSource = () => createProjectsAttentionSource({
+    attention: projectsAttention, sessions: () => app.sessions(), request: captureHostRequest(), syncUnread: true,
+    workSession: id => sessionWork().identities.get(id), onUnreadWriteFailure: failure => report(failure),
     current: key => runtimeReady() && !switching && runtimeForeground() && key === JSON.stringify([generation, app.connection()?.id]),
   });
   let attentionSource = makeAttentionSource();
@@ -483,19 +462,12 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
   }
   const stop = subscribeRuntimeEvents((event, payload) => {
     if (!runtimeReady() || switching || !runtimeForeground() || !acceptsRootStream(payload, app.runtimeScope())) return;
-    if (onEvent && !switching) {
-      const hostID = app.connection()?.id;
-      if (hostID) { try { onEvent(event, { hostID, generation }); } catch (error) { report(error); } }
-    }
+    if (onEvent && !switching) { const hostID = app.connection()?.id; if (hostID) { try { onEvent(event, { hostID, generation }); } catch (error) { report(error); } } }
     const attentionEvent = sessionWorkLifecycleEvent(event);
-    if (!switching && isProjectsAttentionEvent(attentionEvent)) {
-      const key = syncAttentionScope();
-      if (key) { attentionSource.setActive(key, true); attentionSource.accept(key, attentionEvent); }
-    }
+    if (!switching && isProjectsAttentionEvent(attentionEvent)) { const key = syncAttentionScope(); if (key) { attentionSource.setActive(key, true); attentionSource.accept(key, attentionEvent); } }
     const changed = catalogDomains(event);
     if (!changed.length) return;
-    invalidateCatalog(changed);
-    changed.forEach(domain => dirtyDomains.add(domain));
+    invalidateCatalog(changed); changed.forEach(domain => dirtyDomains.add(domain));
     if (timer) return;
     const started = generation;
     timer = setTimeout(() => { timer = undefined; if (started === generation && runtimeForeground()) onChange(); }, 120);
@@ -503,95 +475,61 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
   effect(() => { app.connection(); runtimeReady(); const active = runtimeForeground(); untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active && !switching); }); });
   cleanup(() => { stop(); if (timer) clearTimeout(timer); attentionSource.dispose(); if (attentionScope) projectsAttention.retire(attentionScope); });
 }
+
 export function runtimeLifecycle() {
+  const resumeRetry = createBackoffRetry(300, 10_000, async () => { await loadConnections(); resumeChatOperations(); return runtimeReady(); });
+  cleanup(resumeRetry.clear);
   effect(() => {
     const active = runtimeForeground();
     untracked(() => {
       // Pending history disk writes commit before suspension retires their runtime currency.
-      if (!active) { historyCache.flushDurable(); if (runtimeReady() || !reconnectPending) retireRuntimeAuthority('suspend'); return; }
-      if (!runtimeReady()) {
-        const resume = async () => {
-          await loadConnections(); resumeChatOperations();
-          // A superseded read returns without adopting; never leave the runtime fenced.
-          if (!runtimeReady() && runtimeForeground()) setTimeout(() => { if (!runtimeReady() && runtimeForeground()) void run(resume, { retry: resume, current: () => true }); }, 300);
-        };
-        void run(resume, { retry: resume, current: () => true });
-      }
+      if (!active) { resumeRetry.reset(); historyCache.flushDurable(); flushPersistedCatalog(); if (runtimeReady() || !reconnectPending) retireRuntimeAuthority('suspend'); return; }
+      // Transient foreground handoff failure or superseded read must keep retrying until runtimeReady recovers.
+      if (!runtimeReady()) void resumeRetry.attempt(() => !runtimeReady() && runtimeForeground());
     });
   });
   // Chat lanes suspended by a background retirement rebuild whenever the runtime
   // becomes ready again, regardless of which load adopted the connection.
+  effect(() => { if (runtimeReady() && runtimeForeground()) untracked(() => { resumeChatOperations(); }); });
   effect(() => {
-    const ready = runtimeReady(), active = runtimeForeground();
-    if (ready && active) untracked(() => { resumeChatOperations(); });
-  });
-  effect(() => {
-    const active = runtimeForeground();
-    const connection = app.connection();
-    const ready = runtimeReady(), scope = app.runtimeScope();
+    const active = runtimeForeground(), connection = app.connection(), ready = runtimeReady(), scope = app.runtimeScope();
     if (!active || !ready || !connection) return;
     const captured = generation;
-    let alive = true;
+    let alive = true, transportOpened = false;
     const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && !switching && runtimeForeground();
-    const work = createSessionWork({ current, request: bindRequest(scope), publish: value => sessionWork.set(value), previous: untracked(sessionWork) });
+    const work = createSessionWork({ current, request: bindRequest(scope), publish: v => sessionWork.set(v), previous: untracked(sessionWork) });
     effect(() => { const sessions = app.sessions(); untracked(() => work.setCatalog(sessions)); });
     void work.refresh();
     // A mounted home can keep displaying its snapshot while the stream opens.
     // Keep an HTTP fallback in case the event endpoint is slow or unavailable.
-    const readCatalog = () => { if (current()) void run(refresh, { retry: refresh, current }); };
-    const catalogFallback = untracked(app.everConnectedForHost) ? setTimeout(readCatalog, 250) : undefined;
-    let transportOpened = false;
+    const readCatalog = () => { if (current()) void run(refresh, { retry: refresh, current }); }, catalogFallback = createTimer();
+    if (untracked(app.everConnectedForHost)) catalogFallback.schedule(readCatalog, 250); else untracked(readCatalog);
     const disconnected = host.on('runtime.disconnected', payload => {
-      const fields = record(payload);
-      if (!current() || fields.key !== 'global' || !acceptsRootStream(payload, scope)) return;
-      transportOpened = false;
-      connectivityRevision++; globalDisconnected = true;
-      batch(() => {
-        app.online.set(false);
-        if (fields.reason === 'unauthorized' || fields.reason === 'relay_auth') {
-          app.authExpired.set(fields.reason === 'unauthorized');
-          app.relayAuthFailed.set(fields.reason === 'relay_auth');
-        }
-      });
+      const f = record(payload);
+      if (!current() || f.key !== 'global' || !acceptsRootStream(payload, scope)) return;
+      transportOpened = false; connectivityRevision++; globalDisconnected = true;
+      setApp({ online: false, ...(f.reason === 'unauthorized' || f.reason === 'relay_auth' ? { authExpired: f.reason === 'unauthorized', relayAuthFailed: f.reason === 'relay_auth' } : {}) });
     });
     const reconnected = subscribeRuntimeEvents((event, payload) => {
       if (!current() || !acceptsRootStream(payload, scope)) return;
       if (event.key !== 'global') return;
-      if (event.type === 'yuri:session-work') {
-        work.enableLiveEvents();
-        work.event(sessionWorkLifecycleEvent(event));
-        return;
-      }
+      if (event.type === 'yuri:session-work') { work.enableLiveEvents(); work.event(sessionWorkLifecycleEvent(event)); return; }
       if (event.type === 'yuri:event-stream-ready') {
         if (event.body.sessionWork === true) work.enableLiveEvents();
         // Native emits transport open immediately before this product ready frame.
         if (!transportOpened) void work.refresh();
         return;
       }
-      if (event.type === 'yuri:session-work-ready') {
-        work.enableLiveEvents();
-        void work.refresh();
-        return;
-      }
+      if (event.type === 'yuri:session-work-ready') { work.enableLiveEvents(); void work.refresh(); return; }
       if (event.type !== 'reconnected') { work.event(event); return; }
-      clearTimeout(catalogFallback);
-      transportOpened = true;
-      void work.refresh();
-      connectivityRevision++; globalDisconnected = false;
-      batch(() => {
-        app.authExpired.set(false);
-        app.relayAuthFailed.set(false);
-        app.online.set(false);
-        invalidateCatalog(domains);
-      });
-      domains.forEach(domain => dirtyDomains.add(domain));
-      readCatalog();
+      catalogFallback.clear(); transportOpened = true; void work.refresh(); connectivityRevision++; globalDisconnected = false;
+      batch(() => { setApp({ authExpired: false, relayAuthFailed: false, online: false }); invalidateCatalog(domains); });
+      domains.forEach(d => dirtyDomains.add(d)); readCatalog();
     });
-    if (catalogFallback === undefined) untracked(readCatalog);
-    const connectStream = async () => { if (!current()) return; await native('runtime.stream', { path: '/api/yuri/events', key: 'global', ...(scope ? { expectedHost: scope } : {}) }); };
-    void connectStream().catch(failure => { if (current()) report(failure, { current, retry: connectStream }); });
+    const streamRetry = createBackoffRetry(1000, 30_000, async () => { await native('runtime.stream', { path: '/api/yuri/events', key: 'global', ...(scope ? { expectedHost: scope } : {}) }); });
+    void streamRetry.attempt(current);
     return () => {
-      alive = false; clearTimeout(catalogFallback); work.dispose(); disconnected(); reconnected();
+      alive = false; catalogFallback.clear(); streamRetry.clear(); work.dispose(); disconnected(); reconnected();
       connectivityRevision++; app.online.set(false);
       void native('runtime.stop', { key: 'global', ...(scope ? { expectedHost: scope } : {}) }).catch(() => {});
     };
@@ -601,335 +539,316 @@ export function runtimeLifecycle() {
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
 type NativePromptDispatch = { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' };
-export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
+/** Display payload of an unsent prompt; staged attachments keep their device URI until the upload replaces them. */
+export function promptPreview(submission: Submission, draftRevision: number): NativePromptDispatch {
+  const files = submission.compiled?.files ?? submission.files, body = deliverAttachmentCitations(submission.compiled?.text ?? submission.text, submission.files);
+  return {
+    id: submission.id, text: messageWithComposerQuotes(submission.quotes ?? [], body), draftRevision, delivery: submission.delivery,
+    files: files.map(f => isLocalFile(f) ? { uri: f.uri, ...(f.name === undefined ? {} : { name: f.name }) } : sessionFiles([f])[0]!),
+  };
+}
+export type SendOptions = {
+  inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
   onDraftCaptured?: (revision: number, text: string, queuing: boolean) => void;
   onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
-  onPromptPreview?: (input: NativePromptDispatch) => void;
-  onPromptDispatch?: (input: NativePromptDispatch) => void };
+  onPromptPreview?: (input: NativePromptDispatch) => void; onPromptDispatch?: (input: NativePromptDispatch) => void;
+};
+
 const chatOwners = signal<number[]>([]);
-const historyCache = createNativeHistoryCache(Storage, undefined, { durableDelay: 1000 });
-export const clearHistoryCache = (): Promise<void> => historyCache.clear();
+const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
+export const clearHistoryCache = async (): Promise<void> => { await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
-export const retireHistoryAuthorization = (connectionID: string, authorizationID: string) =>
-  historyCache.retireAuthorization(connectionID, authorizationID);
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID)]); };
+
 const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
 // Legacy connections without an authorization generation have no disk partition. They still keep
 // settled turn diffs in memory, which host and authorization changes clear with clearMemory().
 const turnChangesKey = (target: ChatTarget) => {
-  const connection = app.connection();
-  if (target.remote) return connection && JSON.stringify([connection.id, connection.authorizationID ?? null,
-    sessionDraftHost(connection, connection.id, target.remote), target.remote.scopeGeneration ?? null, target.directory, target.id]);
-  return nativeHistoryCacheKey(connection, target) ?? (connection ? JSON.stringify(['memory', connection.id, target.kind, target.directory, target.id]) : null);
+  const c = app.connection();
+  return target.remote ? c && JSON.stringify([c.id, c.authorizationID ?? null, sessionDraftHost(c, c.id, target.remote), target.remote.scopeGeneration ?? null, target.directory, target.id])
+    : nativeHistoryCacheKey(c, target) ?? (c ? JSON.stringify(['memory', c.id, target.kind, target.directory, target.id]) : null);
 };
 /** Synchronous, so a transcript seeded from cache presents its Changes cards in the same frame. */
 export const cachedTurnChanges = (target: ChatTarget, turn: string) => historyCache.peekTurnChanges(turnChangesKey(target), turn);
 /** One Host read per settled turn signature, shared by every mounted card. */
 export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Promise<readonly HistoricalChange[]>): Promise<readonly HistoricalChange[]> {
-  const key = turnChangesKey(target);
-  const cached = historyCache.peekTurnChanges(key, turn);
+  const key = turnChangesKey(target), cached = historyCache.peekTurnChanges(key, turn);
   if (cached) return Promise.resolve(cached);
-  const flightKey = JSON.stringify([key, turn]);
-  const existing = turnChangeFlights.get(flightKey);
+  const flightKey = JSON.stringify([key, turn]), existing = turnChangeFlights.get(flightKey);
   if (existing) return existing;
-  const flight = read().then(files => { historyCache.rememberTurnChanges(key, turn, files); return files; })
-    .finally(() => { if (turnChangeFlights.get(flightKey) === flight) turnChangeFlights.delete(flightKey); });
+  const flight = read().then(files => { historyCache.rememberTurnChanges(key, turn, files); return files; }).finally(() => { if (turnChangeFlights.get(flightKey) === flight) turnChangeFlights.delete(flightKey); });
   turnChangeFlights.set(flightKey, flight);
   return flight;
 }
+
+const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required']);
+const TERMINAL_SESSION_EVENTS = new Set(['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.idle', 'session.error']);
+const IGNORED_SESSION_REFRESH_EVENTS = new Set(['session.execution.started', 'session.retry.scheduled', 'session.instructions.updated', 'session.status', 'session.usage.updated']);
+const PRESENTATION_KEYS = ['authority', 'more', 'historyError', 'boundaryMissing', 'repairPending', 'hasGap', 'readError', 'resolved'] as const;
 let nextChatOwner = 0;
-export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean; disableInitialContextFill?: boolean } = {}) {
+
+export function createChat(target: ChatTarget, dependencies: {
+  messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null;
+  deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null;
+  beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined;
+  canMarkAssistantRead?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void;
+  pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void;
+  onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void;
+  loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean;
+} = {}) {
+  const detached = dependencies.detachedFirstSend === true, isSession = target.kind === 'session', isAssistant = !isSession;
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
   if (remote) {
-    if (target.kind !== 'session' || ![remote.hubId, remote.hostId, remote.instanceId, ...(remote.scopeGeneration === undefined ? [] : [remote.scopeGeneration])]
-      .every(value => typeof value === 'string' && !!value.trim() && value.trim() === value)) throw new Error('remote_chat_scope_required');
+    if (target.kind !== 'session' || ![remote.hubId, remote.hostId, remote.instanceId, ...(remote.scopeGeneration === undefined ? [] : [remote.scopeGeneration])].every(v => typeof v === 'string' && !!v.trim() && v.trim() === v)) throw new Error('remote_chat_scope_required');
     target = Object.freeze({ ...target, remote });
   }
-  const connectionAtOpen = app.connection();
-  const connectionID = connectionAtOpen?.id ?? `unconnected:${generation}`;
+  const connectionAtOpen = app.connection(), connectionID = connectionAtOpen?.id ?? `unconnected:${generation}`;
   const draftHost = remote ? sessionDraftHost(connectionAtOpen, connectionID, remote) : connectionID;
+  const scoped = (suffix: string) => `${sessionPath(target.id, suffix)}?${query(target.directory)}`;
+  const inboxPath = (itemID: string) => scoped(`inbox/${encodeURIComponent(itemID)}`);
+  const messagePath = (msgID: string) => scoped(`message/${encodeURIComponent(msgID)}`);
+  const historyPagePath = (limit: number, cursorValue?: string | null) => isAssistant
+    ? `${assistantPath(target.id, 'contact/messages')}?limit=${limit}${cursorValue ? `&before=${encodeURIComponent(cursorValue)}` : ''}`
+    : `${scoped('message')}&limit=${limit}${cursorValue ? `&cursor=${encodeURIComponent(cursorValue)}` : '&order=desc'}`;
+
   type OperationLane = Readonly<{ scope: RuntimeScope | null; generation: number; request: ReturnType<typeof bindRequest>; releaseRequest: ReturnType<typeof bindRequest>; history: ReturnType<typeof openNativeHistoryLane> }>;
   const makeOperationLane = (): OperationLane => {
-    const scope = runtimeScopeFrom(app.runtimeScope());
-    const send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
+    const scope = runtimeScopeFrom(app.runtimeScope()), send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
     const historyKey = JSON.stringify([generation, scope?.lease ?? null, target.kind, target.directory, target.id, ...(remote ? [draftHost] : [])]);
-    const lane: OperationLane = Object.freeze({ scope, generation, history: openNativeHistoryLane(historyKey), releaseRequest: send,
-      request: remote ? async (path: string, method?: string, body?: unknown) => {
-        if (!laneCurrent(lane) || !runtimeForeground()) throw new Error('remote_chat_scope_stale');
-        let result: unknown;
-        try { result = await send(path, method, body); }
-        catch (failure) {
-          if (laneCurrent(lane) && ['remote_instance_mismatch', 'stale_host', 'remote_authorization_required'].includes(text(record(failure).code))) {
-            fail(failure);
-            retireAuthority();
-          }
-          throw failure;
-        }
-        if (!laneCurrent(lane) || !runtimeForeground()) throw new Error('remote_chat_scope_stale');
-        return result;
-      } : send });
+    const lane: OperationLane = Object.freeze({
+      scope, generation, history: openNativeHistoryLane(historyKey), releaseRequest: send,
+      request: remote ? gatedRequest(() => laneCurrent(lane) && runtimeForeground(), 'remote_chat_scope_stale', async (p, m, b) => {
+        try { return await send(p, m, b); } catch (f) { if (laneCurrent(lane) && REMOTE_RETIRE_CODES.has(text(record(f).code))) { fail(f); retireAuthority(); } throw f; }
+      }) : send,
+    });
     return lane;
   };
   let operationLane = makeOperationLane();
-  const initialOperationLane = operationLane, laneRevision = signal(0);
-  const title = signal(target.title);
+  const initialOperationLane = operationLane;
+
+  // A seeded running turn opens in its running presentation; the live root stream already knows it runs.
+  const knownRunning = untracked(() => isSession && !remote && sessionWork().authoritative && sessionWork().running.has(target.id));
+  const emptyStreamingIDs: ReadonlySet<string> = new Set<string>();
+  const [rawPub, setPub] = createStore({
+    title: target.title, historySeedShown: false, compactReceipt: null as NativeCompactReceipt | null, compactionBarrier: false,
+    messageReadError: '', messages: [] as Message[], historyGeneration: 0, stagedEdit: null as string | null, committingEdit: null as string | null,
+    historyRepairPending: false, inbox: [] as Row[],
+    pendingInboxAdmission: null as { id: string; delivery: 'queue'; payload: { text: string; files: Attachment[] }; quotes?: readonly string[] } | null,
+    permissions: [] as Row[], forms: [] as Row[], error: '', executionError: '', loading: false, olderLoading: false, historyError: '',
+    sending: false, busy: knownRunning, retry: null as Row | null, streamState: 'inactive' as 'inactive' | 'connecting' | 'live' | 'disconnected',
+    commands: [] as Row[], more: false, hasGap: false, active: !detached, syncActive: false, queueBusy: '', queueError: '',
+  });
+  const pub = rawPub as unknown as SignalStore<ReturnType<typeof setPub.peek>>;
+  const [rawInt, setInt] = createStore({
+    laneRevision: 0, resolvedAuthority: false, streamingIDs: emptyStreamingIDs, initialHistoryReadyGeneration: -1,
+    parentAuthority: { parentID: null as string | null, fresh: false }, syncDemand: !detached,
+    revertSource: null as NativeRevert | null, compactionInbox: [] as Row[], goalRevision: 0, taskSnapshot: [] as readonly NativeTask[], activityRevision: 0,
+  });
+  const priv = rawInt as unknown as SignalStore<ReturnType<typeof setInt.peek>>;
+
   let titleClock = -Infinity, titleEventRevision = 0;
   function adoptTitle(value: unknown, timestamp: unknown, live = false) {
     if (typeof value !== 'string' || !value.trim()) return;
-    const clock = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : titleClock;
-    const previous = title();
-    if (clock < titleClock || (clock === titleClock && value === previous)) return;
-    titleClock = clock;
-    if (live) titleEventRevision++;
-    if (previous !== value) title.set(value);
+    const clock = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : titleClock, previous = pub.title();
+    if (clock < titleClock || clock === titleClock && value === previous) return;
+    titleClock = clock; if (live) titleEventRevision++; if (previous !== value) pub.title.set(value);
   }
+
   const cacheKey = nativeHistoryCacheKey(app.connection(), target);
   const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(app.connection(), target) && !switching && runtimeReady();
-  const historySWR = createReadSWR(() => operationLane);
-  const historyMetadataSWR = createReadSWR(() => operationLane);
-  let historyMetadataRevision = 0;
-  function invalidateHistoryMetadata() {
-    historyMetadataRevision++;
-    historyMetadataSWR.invalidate();
-  }
-  let historyValidatedAt: number | undefined, historyValidationRevision = 0;
-  function invalidateHistoryValidation() {
-    historyValidationRevision++;
-    if (historyValidatedAt === undefined) return;
-    historyValidatedAt = undefined;
-    historySWR.invalidate();
-    historyCache.invalidateValidation(cacheKey);
-  }
+  const historySWR = createReadSWR(() => operationLane), historyMetadataSWR = createReadSWR(() => operationLane);
+  let historyMetadataRevision = 0, historyValidatedAt: number | undefined, historyValidationRevision = 0;
+  const invalidateHistoryMetadata = () => { historyMetadataRevision++; historyMetadataSWR.invalidate(); };
+  const invalidateHistoryValidation = () => { historyValidationRevision++; if (historyValidatedAt !== undefined) { historyValidatedAt = undefined; historySWR.invalidate(); historyCache.invalidateValidation(cacheKey); } };
+  const invalidateSessionValidation = () => { if (cacheKey && isSession) invalidateHistoryValidation(); };
+  const dropCachedHistory = () => { void historyCache.invalidate(cacheKey).catch(() => {}); rememberedRows = undefined; };
+
   let rememberedRows: Message[] | undefined, rememberedCursor: string | null | undefined, rememberedRevert: NativeRevert | null | undefined;
-  const messages = signal<Message[]>([]), inbox = signal<Row[]>([]), permissions = signal<Row[]>([]), forms = signal<Row[]>([]), error = signal('');
   type MessageCommit = { kind: 'snapshot'; error?: string } | { kind: 'patch'; messages: readonly Message[] };
   const messageCommitListeners = new Set<(commit: MessageCommit) => void>();
-  const messageReadError = signal('');
-  function emitMessageCommit(commit: MessageCommit) {
+  const emitMessageCommit = (commit: MessageCommit) => {
     if (!foreground() || !messageCommitListeners.size) return;
     untracked(() => { for (const listener of messageCommitListeners) { try { listener(commit); } catch { /* A reader must never interrupt the authoritative writer or another reader. */ } } });
-  }
-  function snapshotCommitted(failure?: string) {
-    if (messageCommitListeners.size) emitMessageCommit({ kind: 'snapshot', ...(failure ? { error: failure } : {}) });
-  }
-  function observeMessageCommits(listener: (commit: MessageCommit) => void) {
-    if (!current()) return () => {};
-    messageCommitListeners.add(listener);
-    return () => { messageCommitListeners.delete(listener); };
-  }
+  };
+  const snapshotCommitted = (failure?: string) => { if (messageCommitListeners.size) emitMessageCommit({ kind: 'snapshot', ...(failure ? { error: failure } : {}) }); };
+  const observeMessageCommits = (listener: (commit: MessageCommit) => void) => !current() ? () => {} : (messageCommitListeners.add(listener), () => { messageCommitListeners.delete(listener); });
+
   // Hydration/reset authority is independent of request activity and the private read fence.
-  const resolvedAuthority = signal(false), historyGeneration = signal(0);
-  const assistantQueue = target.kind === 'assistant' ? signal<AssistantQueue | null>(null) : undefined;
+  const assistantQueue = isAssistant ? signal<AssistantQueue | null>(null) : undefined;
   let assistantQueueRevision = -1, assistantQueueEpoch = 0;
-  const queuedAssistantTurn = assistantQueue && ((message: Message) => message.role === 'user' && resolvedAuthority() && queuedAssistantMessage(assistantQueue(), message, target.id));
-  function resetAssistantQueue() {
-    if (!assistantQueue) return;
-    assistantQueueEpoch++;
-    assistantQueueRevision = -1;
-    assistantQueue.set(null);
-  }
+  const queuedAssistantTurn = assistantQueue && ((m: Message) => m.role === 'user' && priv.resolvedAuthority() && queuedAssistantMessage(assistantQueue(), m, target.id));
+  const resetAssistantQueue = () => { if (assistantQueue) { assistantQueueEpoch++; assistantQueueRevision = -1; assistantQueue.set(null); } };
+
   let cancelActivityFill: ((clear?: boolean) => void) | undefined;
-  const emptyStreamingIDs: ReadonlySet<string> = new Set<string>();
-  const streamingIDs = signal<ReadonlySet<string>>(emptyStreamingIDs);
   const streamingParts = new Map<string, Set<number>>(), endedParts = new Map<string, Set<number>>();
+  const addOrdinal = (map: Map<string, Set<number>>, key: string, ordinal: number) => (map.get(key) ?? (map.set(key, new Set()), map.get(key)!)).add(ordinal);
   function clearStreamingSelection(forgetEnded = true) {
     if (forgetEnded) endedParts.clear();
-    else for (const [messageID, parts] of streamingParts) {
-      const ended = endedParts.get(messageID) ?? new Set<number>();
-      parts.forEach(ordinal => ended.add(ordinal)); endedParts.set(messageID, ended);
-    }
+    else for (const [msgID, parts] of streamingParts) parts.forEach(o => addOrdinal(endedParts, msgID, o));
     streamingParts.clear();
-    if (streamingIDs().size) streamingIDs.set(emptyStreamingIDs);
+    if (priv.streamingIDs().size) priv.streamingIDs.set(emptyStreamingIDs);
   }
-  function setStreamingPart(messageID: string, ordinal: number, active: boolean) {
-    if (!messageID || !Number.isSafeInteger(ordinal) || ordinal < 0 || active && endedParts.get(messageID)?.has(ordinal)) return;
-    const parts = streamingParts.get(messageID) ?? new Set<number>();
-    const wasStreaming = parts.size > 0;
-    if (active) parts.add(ordinal);
-    else {
-      parts.delete(ordinal);
-      const ended = endedParts.get(messageID) ?? new Set<number>();
-      ended.add(ordinal); endedParts.set(messageID, ended);
-    }
+  function setStreamingPart(messageID: string, ordinal: number, isActive: boolean) {
+    if (!messageID || !isNonNegInt(ordinal) || isActive && endedParts.get(messageID)?.has(ordinal)) return;
+    const parts = streamingParts.get(messageID) ?? new Set<number>(), wasStreaming = parts.size > 0;
+    if (isActive) parts.add(ordinal); else { parts.delete(ordinal); addOrdinal(endedParts, messageID, ordinal); }
     if (parts.size) streamingParts.set(messageID, parts); else streamingParts.delete(messageID);
     if (wasStreaming === (parts.size > 0)) return;
-    const next = new Set(streamingIDs());
-    if (parts.size) next.add(messageID); else next.delete(messageID);
-    streamingIDs.set(next.size ? next : emptyStreamingIDs);
+    const next = new Set(priv.streamingIDs());
+    parts.size ? next.add(messageID) : next.delete(messageID);
+    priv.streamingIDs.set(next.size ? next : emptyStreamingIDs);
   }
-  function resetHistoryAuthority() {
-    invalidateHistoryValidation();
-    clearInitialHistoryTimer();
-    historySeedShown.set(false);
-    cancelActivityFill?.(true);
-    batch(() => { resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection(); historyGeneration.set(historyGeneration() + 1); });
-  }
-  // A seeded running turn opens in its running presentation; the live root stream already knows it runs.
-  const knownRunning = untracked(() => target.kind === 'session' && !remote && sessionWork().authoritative && sessionWork().running.has(target.id));
-  const loading = signal(false), sending = signal(false), busy = signal(knownRunning), more = signal(false), hasGap = signal(false);
-  const olderLoading = signal(false), historyError = signal('');
-  const fillInitialContext = target.kind === 'session' && !!dependencies.loadLatestUser && !dependencies.disableInitialContextFill;
-  const initialHistoryReadyGeneration = signal(-1);
+
+  const initialHistoryTimer = createTimer(), refreshTimer = createTimer(), deltaTimer = createTimer();
+  const resetHistoryAuthority = () => {
+    invalidateHistoryValidation(); initialHistoryTimer.clear(); pub.historySeedShown.set(false); cancelActivityFill?.(true);
+    batch(() => { priv.resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection(); setPub('historyGeneration', v => v + 1); });
+  };
+
+  const fillInitialContext = isSession && !!dependencies.loadLatestUser && !dependencies.disableInitialContextFill;
   type InitialHistoryFill = { generation: number; requests: number; hasAuthoredUser: boolean };
   let initialFill: InitialHistoryFill | undefined;
-  let initialHistoryTimer: ReturnType<typeof setTimeout> | undefined;
   const durable = openDraft(draftHost, target, {
-    ...(dependencies.deviceChatPreferences ? { persistChatDraft: () => dependencies.deviceChatPreferences!()?.persistChatDraft ?? null } : {}),
-    discardLocalAttachment: async uri => {
-      const lane = operationLane;
-      if (laneCurrent(lane) && lane.scope) await native('runtime.discardStagedAttachment', { uri, expectedHost: lane.scope });
-    },
+    ...(dependencies.deviceChatPreferences ? { persistChatDraft: detached ? dependencies.deviceChatPreferences()?.persistChatDraft ?? false : () => dependencies.deviceChatPreferences!()?.persistChatDraft ?? null } : {}),
+    discardLocalAttachment: async uri => { const lane = operationLane; if (laneCurrent(lane) && lane.scope) await native('runtime.discardStagedAttachment', { uri, expectedHost: lane.scope }); },
   });
-  const parentAuthority = signal<{ parentID: string | null; fresh: boolean }>({ parentID: null, fresh: false });
   const { draft, attachments, pendingSend, queueEdit } = durable;
-  const active = signal(true), syncActive = signal(false), syncDemand = signal(true);
-  const retry = signal<Row | null>(null), streamState = signal<'inactive' | 'connecting' | 'live' | 'disconnected'>('inactive');
-  const executionError = signal('');
-  const commands = signal<Row[]>([]);
-  const queueBusy = signal(''), queueError = signal('');
-  const pendingInboxAdmission = signal<{ id: string; delivery: 'queue'; payload: { text: string; files: Attachment[] }; quotes?: readonly string[] } | null>(null);
+  const persistPending = async (next: Submission | null) => { pendingSend.set(next); await durable.flush(); };
+  const clearLocalDraft = async () => { draft.set(''); attachments.set([]); queueEdit.set(null); await durable.flush(); };
+
   const owner = ++nextChatOwner;
-  const makeMessageScope = () => Object.freeze({ hostID: durable.scope.host, generation: operationLane.generation, sessionID: target.kind === 'session' ? target.id : '', directory: target.directory });
+  const makeMessageScope = () => Object.freeze({ hostID: durable.scope.host, generation: operationLane.generation, sessionID: isSession ? target.id : '', directory: target.directory });
   let messageScope = makeMessageScope();
-  const historyBusy = Object.assign(() => { laneRevision(); return operationLane.history.historyBusy(); }, {
-    set: (value: boolean) => { if (current()) operationLane.history.historyBusy.set(value); },
-    update: (work: (value: boolean) => boolean) => { if (current()) operationLane.history.historyBusy.update(work); },
+  const historyBusy = Object.assign(() => { priv.laneRevision(); return operationLane.history.historyBusy(); }, {
+    set: (v: boolean) => { if (current()) operationLane.history.historyBusy.set(v); },
+    update: (work: (v: boolean) => boolean) => { if (current()) operationLane.history.historyBusy.update(work); },
   });
-  const revertSource = signal<NativeRevert | null>(null), historyRepairPending = signal(false);
+  const clearStagedEdit = () => { pub.stagedEdit.set(null); };
   let historyRevision = 0, historyNeedsReset = false;
   const committedHiddenIDs = new Set<string>();
+
   function setRevert(value: NativeRevert | null) {
     let changed = false;
     batch(() => {
-      const boundaryChanged = revertSource()?.messageID !== value?.messageID;
-      changed = boundaryChanged;
-      if (boundaryChanged && historyPresentationListener) presentHistory('reset', { revert: value, historyGeneration: historyGeneration() + 1, resolved: false, repairPending: historyRepairPending() || !!revertSource() && !value });
-      if (boundaryChanged) { resetHistoryAuthority(); void historyCache.invalidate(cacheKey).catch(() => {}); rememberedRows = undefined; }
-      if (revertSource() && !value) { historyNeedsReset = true; historyRepairPending.set(true); }
-      historyRevision++; revertSource.set(value);
-      if (boundaryChanged) updateTasks();
+      if (value) pub.stagedEdit.set(null);
+      changed = priv.revertSource()?.messageID !== value?.messageID;
+      if (changed) {
+        if (historyPresentationListener) presentHistory('reset', { revert: value, historyGeneration: pub.historyGeneration() + 1, resolved: false, repairPending: pub.historyRepairPending() || !!priv.revertSource() && !value });
+        resetHistoryAuthority(); dropCachedHistory();
+      }
+      if (priv.revertSource() && !value) { historyNeedsReset = true; pub.historyRepairPending.set(true); }
+      historyRevision++; priv.revertSource.set(value);
+      if (changed) updateTasks();
     });
     if (changed) snapshotCommitted();
   }
-  const revert = Object.assign(() => revertSource(), { set: setRevert, update: (work: (value: NativeRevert | null) => NativeRevert | null) => setRevert(work(revertSource())) });
+  const revert = Object.assign(() => priv.revertSource(), { set: setRevert, update: (work: (v: NativeRevert | null) => NativeRevert | null) => setRevert(work(priv.revertSource())) });
   const visibleMessages = () => {
-    const rows = messages(), boundary = revert()?.messageID;
-    if (historyRepairPending()) return [];
+    const rows = pub.messages();
+    if (pub.historyRepairPending()) return [];
+    const editBoundary = pub.committingEdit(), boundary = editBoundary ?? revert()?.messageID;
     if (!boundary) return rows;
-    const index = rows.findIndex(message => message.id === boundary);
-    return index < 0 ? [] : rows.slice(0, index);
+    const index = rows.findIndex(m => m.id === boundary);
+    return index < 0 ? (editBoundary ? rows : []) : rows.slice(0, index);
   };
-  const historyBoundaryMissing = () => !!revert() && !messages().some(message => message.id === revert()?.messageID);
-  let historyPresentationListener = dependencies.beforeHistoryPresentationFlush;
-  let previousHistoryPresentation: NativeHistoryPresentation | undefined;
+  const historyBoundaryMissing = () => !!revert() && !pub.messages().some(m => m.id === revert()?.messageID);
+
+  let historyPresentationListener = dependencies.beforeHistoryPresentationFlush, previousHistoryPresentation: NativeHistoryPresentation | undefined;
   /** Only the history writers call this, inside their batch and before their writes. */
   function presentHistory(authority: NativeHistoryPresentation['authority'], next: Partial<Omit<NativeHistoryPresentation, 'authority' | 'scope' | 'boundaryMissing'>> & { rows?: readonly Message[]; revert?: NativeRevert | null; historyGeneration?: number } = {}) {
     if (!historyPresentationListener || !foreground() || retiredAuthority) return;
     untracked(() => {
-      const boundary = ('revert' in next ? next.revert : revertSource())?.messageID;
-      const scope = Object.freeze({ hostID: durable.scope.host, generation: operationLane.generation, owner, historyGeneration: next.historyGeneration ?? historyGeneration(), targetKind: target.kind, targetID: target.id, directory: target.directory });
-      const value: NativeHistoryPresentation = Object.freeze({ authority, scope, more: next.more ?? more(), historyError: next.historyError ?? historyError(),
-        boundaryMissing: !!boundary && !(next.rows ?? messages()).some(message => message.id === boundary), repairPending: next.repairPending ?? historyRepairPending(),
-        hasGap: next.hasGap ?? hasGap(), readError: next.readError ?? messageReadError(), resolved: next.resolved ?? resolvedAuthority() });
-      const previous = previousHistoryPresentation;
-      if (previous && previous.authority === authority && previous.scope.historyGeneration === scope.historyGeneration && previous.more === value.more && previous.historyError === value.historyError && previous.boundaryMissing === value.boundaryMissing && previous.repairPending === value.repairPending && previous.hasGap === value.hasGap && previous.readError === value.readError && previous.resolved === value.resolved) return;
+      const boundary = ('revert' in next ? next.revert : priv.revertSource())?.messageID;
+      const scope = Object.freeze({ hostID: durable.scope.host, generation: operationLane.generation, owner, historyGeneration: next.historyGeneration ?? pub.historyGeneration(), targetKind: target.kind, targetID: target.id, directory: target.directory });
+      const value: NativeHistoryPresentation = Object.freeze({
+        authority, scope, more: next.more ?? pub.more(), historyError: next.historyError ?? pub.historyError(),
+        boundaryMissing: !!boundary && !(next.rows ?? pub.messages()).some(m => m.id === boundary),
+        repairPending: next.repairPending ?? pub.historyRepairPending(), hasGap: next.hasGap ?? pub.hasGap(),
+        readError: next.readError ?? pub.messageReadError(), resolved: next.resolved ?? priv.resolvedAuthority(),
+      });
+      const prev = previousHistoryPresentation;
+      if (prev && prev.scope.historyGeneration === scope.historyGeneration && PRESENTATION_KEYS.every(k => prev[k] === value[k])) return;
       previousHistoryPresentation = value;
       try { historyPresentationListener?.(value); } catch { /* Presentation must not interrupt the authoritative writer. */ }
     });
   }
-  chatOwners.set([...chatOwners(), owner]);
-  let alive = true, flight: Promise<void> | undefined, queued = false;
-  let snapshotHistoryFlight: Promise<void> | undefined;
-  let flightDomains: ChatDomain[] = [], flightActivation = -1;
-  let idleConfirmed = false;
-  let cursor: string | null = null, contactGeneration: number | undefined, contactRevision = -1;
-  let messagesLoaded = false;
-  const historySeedShown = signal(false);
+
+  if (!detached) chatOwners.set([...chatOwners(), owner]);
+  let alive = true, flight: Promise<void> | undefined, queued = false, pageDisposed = false;
+  let firstSendLease: { inputID: string; current: () => boolean } | undefined, snapshotHistoryFlight: Promise<void> | undefined, olderFlight: Promise<void> | undefined;
+  let flightDomains: ChatDomain[] = [], flightActivation = -1, idleConfirmed = false;
+  let cursor: string | null = null, contactGeneration: number | undefined, contactRevision = -1, messagesLoaded = false;
   let authorityMessageIDs = new Set<string>();
   /** Seeded display rows that the next newest Host page must confirm or drop. */
   let seedProvisionalIDs = new Set<string>();
   /** A partial durable seed keeps only the newest rows, so the next newest page owns the older cursor. */
   let seedCursorUnknown = false;
+
   function rememberHistory(validatedAt?: number) {
-    if (!cacheKey || !cacheCurrent() || !messagesLoaded || !resolvedAuthority() || hasGap() || historyRepairPending() || historyNeedsReset) return;
-    const rows = messages();
-    const writeGeneration = operationLane.generation;
-    const unchanged = rows === rememberedRows && cursor === rememberedCursor && revertSource() === rememberedRevert;
+    if (!cacheKey || !cacheCurrent() || !messagesLoaded || !priv.resolvedAuthority() || pub.hasGap() || pub.historyRepairPending() || historyNeedsReset) return;
+    const rows = pub.messages(), writeGeneration = operationLane.generation, unchanged = rows === rememberedRows && cursor === rememberedCursor && priv.revertSource() === rememberedRevert;
     if (unchanged && validatedAt === undefined) return;
     // Live and locally sent rows are kept for display only; they never anchor a merge or skip validation.
-    const provisional = rows.filter(message => !authorityMessageIDs.has(message.id) || streaming.has(message.id)).map(message => message.id);
-    const snapshot = { messages: rows, cursor, complete: !more(), ...(provisional.length ? { provisional } : {}),
-      ...(contactGeneration === undefined ? {} : { generation: contactGeneration }), ...(contactRevision < 0 ? {} : { revision: contactRevision }), revert: revertSource() };
-    if (validatedAt !== undefined && target.kind === 'session' && !provisional.length && idleConfirmed && !busy() && (snapshot.complete || cursor) && !historyBoundaryMissing()
-      && rows.every(isSettledHistoryMessage)) {
-      historyValidatedAt = validatedAt;
-      historySWR.markFresh(historyValidatedAt);
+    const provisional = rows.filter(m => !authorityMessageIDs.has(m.id) || streaming.has(m.id)).map(m => m.id);
+    const snapshot = { messages: rows, cursor, complete: !pub.more(), ...(provisional.length ? { provisional } : {}), ...(contactGeneration === undefined ? {} : { generation: contactGeneration }), ...(contactRevision < 0 ? {} : { revision: contactRevision }), revert: priv.revertSource() };
+    if (validatedAt !== undefined && isSession && !provisional.length && idleConfirmed && !pub.busy() && (snapshot.complete || cursor) && !historyBoundaryMissing() && rows.every(isSettledHistoryMessage)) {
+      historyValidatedAt = validatedAt; historySWR.markFresh(historyValidatedAt);
     }
     const validation = !provisional.length && historyValidatedAt !== undefined ? { generation: writeGeneration, at: historyValidatedAt } : undefined;
     if (unchanged) { historyCache.markValidated(cacheKey, snapshot, validation); return; }
-    rememberedRows = rows; rememberedCursor = cursor; rememberedRevert = revertSource();
+    rememberedRows = rows; rememberedCursor = cursor; rememberedRevert = priv.revertSource();
     void historyCache.write(cacheKey, snapshot, () => cacheCurrent() && generation === writeGeneration, validation).catch(() => {});
   }
+
   const olderCursors = new Set<string>();
-  let olderFlight: Promise<void> | undefined;
   let catchup: { page: ReturnType<typeof messagesFrom>; anchors: Set<string>; visited: Set<string> } | undefined;
-  let liveRevision = 0, blockingRevision = 0, activation = 0;
+  let liveRevision = 0, blockingRevision = 0, activation = 0, streamRevision = 0, tasksDirty = false;
   const streaming = new Map<string, { message: Message; revision: number }>();
-  let streamRevision = 0, tasksDirty = false;
   type ChatDomain = 'messages' | 'status' | 'inbox' | 'permissions' | 'forms' | 'goal';
-  const pendingRefresh = new Set<ChatDomain>();
-  const liveChatDomains: ChatDomain[] = ['status', 'inbox', 'permissions', 'forms'];
-  const allChatDomains: ChatDomain[] = ['messages', ...liveChatDomains];
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let deltaTimer: ReturnType<typeof setTimeout> | undefined;
-  let streamDisconnected = false;
-  let nativeStreamReady = false;
-  let warmOpening = false;
-  let startRelayOpening: (() => void) | undefined;
-  const seenEvents = new Set<string>();
-  let latestStatusClock = -1;
-  const inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
-  let queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
+  const pendingRefresh = new Set<ChatDomain>(), liveChatDomains: ChatDomain[] = ['status', 'inbox', 'permissions', 'forms'], allChatDomains: ChatDomain[] = ['messages', ...liveChatDomains];
+  let streamDisconnected = false, nativeStreamReady = false, warmOpening = false, startRelayOpening: (() => void) | undefined;
+  const seenEvents = new Set<string>(), namelessToolRecoveries = new Set<string>(), inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
+  let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
+
   const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && runtimeReady() && !switching && lane.generation === generation && sameRuntimeScope(lane.scope, app.runtimeScope());
   const current = () => laneCurrent(operationLane);
-  const localRelaySession = () => target.kind === 'session' && !remote && app.connection()?.transport === 'relay';
-  const subagentPromptAdmission = () => {
-    if (!parentAuthority().parentID) return 'allowed';
-    const preference = dependencies.deviceChatPreferences?.();
-    return preference?.allowPromptingSubagentSessions === true ? 'allowed' : preference == null ? 'subagent-preference-unknown' : 'subagent-prompting-disabled';
-  };
+  const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && chatOwners().at(-1) === owner;
+  const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
+  const localRelaySession = () => isSession && !remote && app.connection()?.transport === 'relay';
+  const firstSendCurrent = () => firstSendLease?.current() === true && runtimeForeground();
+  const referenceCurrent = () => current() && app.connection()?.id === connectionID;
+  const subagentPromptAdmission = () => !priv.parentAuthority().parentID ? 'allowed' : dependencies.deviceChatPreferences?.()?.allowPromptingSubagentSessions === true ? 'allowed' : dependencies.deviceChatPreferences?.() == null ? 'subagent-preference-unknown' : 'subagent-prompting-disabled';
   const subagentPromptReadOnly = () => subagentPromptAdmission() !== 'allowed';
-  const sendAdmission = () => {
-    if (!current() || !active() || !runtimeForeground()) return 'inactive';
-    if (target.kind !== 'session') return 'allowed';
-    if (!parentAuthority().fresh) return 'session-authority-unknown';
-    return subagentPromptAdmission();
-  };
-  const canSend = () => sendAdmission() === 'allowed';
-  const compactReceipt = signal<NativeCompactReceipt | null>(null), compactionBarrier = signal(false), compactionInbox = signal<Row[]>([]);
+  const resolveSendAdmission = (retained = false) => !current() || (!pub.active() && !retained) || !runtimeForeground() ? 'inactive' : !isSession ? 'allowed' : !priv.parentAuthority().fresh ? 'session-authority-unknown' : subagentPromptAdmission();
+  const sendAdmission = () => resolveSendAdmission(), canSend = () => sendAdmission() === 'allowed';
+  const checkSendAdmission = (retained = false) => { const a = resolveSendAdmission(retained); if (a === 'allowed') return true; pub.error.set(a); return false; };
+  const admitNewInput = async (lane = operationLane, retained = false) => { if (isSession && !priv.parentAuthority().fresh) await refreshHistory(() => laneCurrent(lane), lane); return checkSendAdmission(retained); };
   const historyActionStorageKey = app.connection() ? nativeSessionActionStorageKey(app.connection(), target) : null;
   const compactJournalKey = historyActionStorageKey ? `nsh:compact:v1:${historyActionStorageKey}` : null;
-  const compactAction = createNativeCompactAction({ sessionID: target.id, directory: target.directory,
+  const compactAction = createNativeCompactAction({
+    sessionID: target.id, directory: target.directory,
     capture: () => { const lane = operationLane; return { current: () => laneForeground(lane), send: lane.request }; },
-    changed: (receipt, barrier) => batch(() => { compactReceipt.set(receipt); compactionBarrier.set(barrier); }),
-    admitted: item => { if (!inboxTerminals.has(text(item.id)) && !compactionInbox().some(row => row.id === item.id)) compactionInbox.set([...compactionInbox(), item]); },
+    changed: (receipt, barrier) => setPub({ compactReceipt: receipt, compactionBarrier: barrier }),
+    admitted: item => { if (!inboxTerminals.has(text(item.id)) && !priv.compactionInbox().some(r => r.id === item.id)) priv.compactionInbox.set([...priv.compactionInbox(), item]); },
     journal: {
       key: compactJournalKey ?? undefined,
       read: async () => {
         if (!compactJournalKey) throw new Error('Compaction storage scope unavailable');
         const raw = await inNativeSessionActionStorageLane(compactJournalKey, () => Storage.getItem(compactJournalKey));
         if (!raw || raw === 'null') return null;
-        const value = record(JSON.parse(raw));
-        if (!['unknown', 'acknowledged'].includes(text(value.status)) || value.inboxID !== undefined && typeof value.inboxID !== 'string') throw new Error('Invalid compaction receipt');
-        return { status: value.status as 'unknown' | 'acknowledged', ...(text(value.inboxID) ? { inboxID: text(value.inboxID) } : {}) };
+        const v = record(JSON.parse(raw));
+        if (!['unknown', 'acknowledged'].includes(text(v.status)) || v.inboxID !== undefined && typeof v.inboxID !== 'string') throw new Error('Invalid compaction receipt');
+        return { status: v.status as 'unknown' | 'acknowledged', ...(text(v.inboxID) ? { inboxID: text(v.inboxID) } : {}) };
       },
       write: value => compactJournalKey ? Storage.setItem(compactJournalKey, JSON.stringify(value)) : Promise.reject(new Error('Compaction storage scope unavailable')),
     },
   });
+
   async function compact() {
     const lane = operationLane;
-    if (target.kind !== 'session' || !laneForeground(lane) || sending() || historyBusy() || pendingSend() || queueEdit()) return false;
+    if (!isSession || !laneForeground(lane) || pub.sending() || historyBusy() || pendingSend() || queueEdit()) return false;
     try {
-      const accepted = await compactAction.compact(busy() && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', async () => {
+      const accepted = await compactAction.compact(pub.busy() && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', async () => {
         if (!await admitNewInput(lane) || !laneForeground(lane)) throw new Error('Compaction source changed');
         // A staged tail must be resolved explicitly; compact cannot commit history as a side effect.
         if (await refreshHistory(() => laneForeground(lane), lane)) throw new Error('Restore or commit reverted history before compaction');
@@ -939,106 +858,108 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     } catch (failure) { if (laneCurrent(lane)) fail(failure); return false; }
   }
   async function reconcileCompaction(lane: OperationLane) {
-    const revision = compactAction.revision();
-    const value = record(await lane.request(`/api/sessions/${encodeURIComponent(target.id)}/delivery?${query(target.directory)}`));
+    const revision = compactAction.revision(), value = record(await lane.request(`/api/sessions/${encodeURIComponent(target.id)}/delivery?${query(target.directory)}`));
     if (typeof value.compactionRunning !== 'boolean' || !Array.isArray(value.data)) throw new Error('Compaction delivery authority is unknown');
-    const items = rowsFrom(value).filter(item => item.type === 'compaction');
-    const running = activeFrom(await lane.request('/api/session/active'), target.id);
+    const items = rowsFrom(value).filter(i => i.type === 'compaction'), running = activeFrom(await lane.request('/api/session/active'), target.id);
     if (!laneForeground(lane)) throw new Error('Compaction source changed');
-    if (await compactAction.confirmAuthority({ items, running: value.compactionRunning, idle: !running }, revision) && laneForeground(lane)) compactionInbox.set(items);
+    if (await compactAction.confirmAuthority({ items, running: value.compactionRunning, idle: !running }, revision) && laneForeground(lane)) priv.compactionInbox.set(items);
   }
   async function readInbox(lane: OperationLane) {
     const payload = await lane.request(scoped('inbox'));
-    if (laneForeground(lane) && compactReceipt()?.status !== 'pending' && (compactAction.receipt() || compactAction.barrier() || rowsFrom(payload).some(item => item.type === 'compaction'))) await reconcileCompaction(lane);
+    if (laneForeground(lane) && pub.compactReceipt()?.status !== 'pending' && (compactAction.receipt() || compactAction.barrier() || rowsFrom(payload).some(i => i.type === 'compaction'))) await reconcileCompaction(lane);
     return inboxFrom(payload);
   }
-  async function admitNewInput(lane = operationLane) {
-    if (target.kind === 'session' && !parentAuthority().fresh) await refreshHistory(() => laneCurrent(lane), lane);
-    return checkSendAdmission();
-  }
-  function checkSendAdmission() {
-    const admission = sendAdmission();
-    if (admission === 'allowed') return true;
-    error.set(admission); return false;
-  }
-  const referenceCurrent = () => current() && app.connection()?.id === connectionID;
-  const referenceSnapshot = (): ScopedReferenceDocument => {
-    const document = durable.document();
-    return { text: document.text, scope: { ...document.scope }, references: document.references.map(ref => ({ ...ref, ...(ref.scope ? { scope: { ...ref.scope } } : {}) })) };
+
+  const cloneDocument = (doc: ScopedReferenceDocument): ScopedReferenceDocument => ({ text: doc.text, scope: { ...doc.scope }, references: doc.references.map(r => ({ ...r, ...(r.scope ? { scope: { ...r.scope } } : {}) })) });
+  const referenceSnapshot = () => cloneDocument(durable.document());
+  const assertRefScope = (refs: ScopedReferenceDocument, check = referenceCurrent) => { if (refs.references.length && !check()) throw new Error('native-reference-scope-changed'); };
+  const assertContactFiles = (files: Attachment[], compiled?: CompiledFile[]) => {
+    const parts = contactSendParts(files, { hostID: durable.scope.host, target });
+    if (compiled && JSON.stringify(parts) !== JSON.stringify(contactSendParts(compiled, { hostID: durable.scope.host, target }))) throw new Error('contact_attachment_snapshot_changed');
+    return parts;
+  };
+  const validatePayloadFiles = (files: Attachment[], compiled?: CompiledSubmission, refs?: ScopedReferenceDocument) => {
+    if (isAssistant) {
+      if (refs?.references.length || compiled?.agents?.length || compiled?.skills?.length) throw new Error('Assistant references are not supported by this client');
+      assertContactFiles(files, compiled?.files);
+    } else { validateSessionDraftFiles(files); if (compiled?.files) validateSessionDraftFiles(compiled.files); }
   };
   function submissionReferences(submission: Submission): ScopedReferenceDocument {
-    const document = submission.references ?? { text: submission.text, references: [], scope: durable.scope };
-    if (document.text !== submission.text || !sameReferenceScope(document.scope, durable.scope)) throw new Error('native-reference-scope-mismatch');
-    validateNativeReferences(document);
-    if (document.references.some(ref => ref.scope && !sameReferenceScope(ref.scope, durable.scope))) throw new Error('native-reference-scope-mismatch');
-    return { text: document.text, scope: { ...document.scope }, references: document.references.map(ref => ({ ...ref, ...(ref.scope ? { scope: { ...ref.scope } } : {}) })) };
+    const doc = submission.references ?? { text: submission.text, references: [], scope: durable.scope };
+    if (doc.text !== submission.text || !sameReferenceScope(doc.scope, durable.scope)) throw new Error('native-reference-scope-mismatch');
+    validateNativeReferences(doc);
+    if (doc.references.some(r => r.scope && !sameReferenceScope(r.scope, durable.scope))) throw new Error('native-reference-scope-mismatch');
+    return cloneDocument(doc);
   }
-  function setDraftText(value: string) {
-    if (!current()) return false;
-    durable.setDraftText(value); return true;
-  }
-  function insertReference(candidate: ReferenceCandidate, start?: number, end?: number) {
+  const setDraftText = (value: string) => current() ? (durable.setDraftText(value), true) : false;
+  const insertReference = (candidate: ReferenceCandidate, start?: number, end?: number) => {
     if (!referenceCurrent()) return false;
-    if (target.kind !== 'session') throw new Error('Assistant references are not supported by this client');
+    if (!isSession) throw new Error('Assistant references are not supported by this client');
     durable.insertReference(candidate, start, end); return true;
-  }
-  function setReferenceDocument(next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) {
-    if (!referenceCurrent()) return false;
-    if (expected && (!sameReferenceScope(expected.scope, durable.scope) || !durable.matchesDocument(expected.text, expected.references))) return false;
+  };
+  const setReferenceDocument = (next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) => {
+    if (!referenceCurrent() || expected && (!sameReferenceScope(expected.scope, durable.scope) || !durable.matchesDocument(expected.text, expected.references))) return false;
     durable.setDocument(next); return true;
+  };
+
+  let assistantRead: { lane: OperationLane; writing: boolean; confirmed?: AssistantReadPosition; failed?: { position: AssistantReadPosition; retryAt: number } } | undefined;
+  async function confirmAssistantRead(lane: OperationLane, page: ReturnType<typeof messagesFrom>, bot: Row) {
+    if (!pub.active() || !laneForeground(lane) || !dependencies.canMarkAssistantRead?.() || pub.hasGap() || page.generation === undefined || typeof bot.unreadCount !== 'number' || bot.unreadCount <= 0) return;
+    const gen = page.generation;
+    let tip: AssistantReadPosition, watermark: AssistantReadPosition;
+    try { tip = parseAssistantReadPosition(bot.readTip); watermark = parseAssistantReadPosition(bot.readWatermark); } catch { return; }
+    if (gen !== tip.generation || gen !== watermark.generation) return;
+    const row = page.messages.findLast(m => {
+      const raw = m.contextRaw;
+      return raw?.assistantID === target.id && raw.status === 'complete' && (raw.role === 'assistant' || raw.role === 'peer')
+        && typeof m.ordinal === 'number' && Number.isSafeInteger(m.ordinal) && m.ordinal > 0 && m.content?.some(p => isContactVisiblePart({ type: text(p.type), text: text(p.text) }));
+    });
+    if (!row || row.ordinal === undefined) return;
+    const position = { generation: gen, ordinal: row.ordinal, messageID: row.id };
+    if (compareContactMessageKeyset(watermark, position) >= 0 || compareContactMessageKeyset(position, tip) > 0) return;
+    if (assistantRead?.lane !== lane) assistantRead = { lane, writing: false };
+    const st = assistantRead;
+    if (st.writing || st.confirmed?.generation === gen && compareContactMessageKeyset(st.confirmed, position) >= 0 || st.failed?.position.generation === gen && compareContactMessageKeyset(st.failed.position, position) === 0 && Date.now() < st.failed.retryAt) return;
+    st.writing = true;
+    try {
+      const res = parseAssistantReadResponse(await lane.request(assistantPath(target.id, 'contact/read'), 'POST', position));
+      if (res.assistantID !== target.id || res.readWatermark.generation !== gen || compareContactMessageKeyset(res.readWatermark, position) < 0) throw new Error('invalid_response');
+      st.confirmed = res.readWatermark; st.failed = undefined;
+    } catch { st.failed = { position, retryAt: Date.now() + 15_000 }; /* Let the existing foreground snapshot cycle retry without dropping the Host badge. */ }
+    finally { st.writing = false; }
   }
-  const foreground = () => current() && (active() || syncActive()) && runtimeForeground() && chatOwners().at(-1) === owner;
-  const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
+
   function captureOperation() {
-    const lane = operationLane;
-    const current = () => laneForeground(lane) && active();
-    return Object.freeze({ scope: lane.scope, generation: lane.generation, current,
-      request: async (path: string, method?: string, body?: unknown) => {
-        if (!current()) throw new Error('page_operation_stale');
-        const result = await lane.request(path, method, body);
-        if (!current()) throw new Error('page_operation_stale');
-        return result;
-      } });
+    const lane = operationLane, opCurrent = () => laneForeground(lane) && pub.active();
+    return Object.freeze({ scope: lane.scope, generation: lane.generation, current: opCurrent, request: gatedRequest(opCurrent, 'page_operation_stale', lane.request) });
   }
+
   let attachmentOperation = 0;
   /** Capture before native presentation. UI also retires its exact picker port on page retirement. */
   function captureAttachment(page?: Readonly<{ scope: RuntimeScope | null; current: () => boolean }>, selection?: { start: number; end: number }) {
-    const lane = operationLane, expectedHost = lane.scope ? Object.freeze({ ...lane.scope }) : null;
-    const capturedTarget = Object.freeze({ ...target });
+    const lane = operationLane, expectedHost = lane.scope ? Object.freeze({ ...lane.scope }) : null, capturedTarget = Object.freeze({ ...target });
     const revision = durable.revision(), draftRevision = durable.draftRevision(), capturedGeneration = contactGeneration;
-    const pageOperation = `attachment_${owner}_${++attachmentOperation}`;
-    const authoritative = target.kind !== 'assistant' || messagesResolved() && typeof capturedGeneration === 'number' && Number.isSafeInteger(capturedGeneration) && capturedGeneration >= 0;
-    let checkpoint: number | undefined;
-    let adoptionWrite: Promise<void> | undefined;
-    let caret: number | undefined, caretRevision: number | undefined;
-    let settled = false;
-    const valid = () => !settled && authoritative && !!expectedHost && expectedHost.hostID === connectionID && laneForeground(lane) && active() && !subagentPromptReadOnly() && durable.status() === 'ready'
+    const pageOperation = `attachment_${owner}_${++attachmentOperation}`, authoritative = !isAssistant || messagesResolved() && isNonNegInt(capturedGeneration);
+    let checkpoint: number | undefined, adoptionWrite: Promise<void> | undefined, caret: number | undefined, caretRevision: number | undefined, settled = false;
+    const valid = () => !settled && authoritative && !!expectedHost && expectedHost.hostID === connectionID && laneForeground(lane) && pub.active() && !subagentPromptReadOnly() && durable.status() === 'ready'
       && target.kind === capturedTarget.kind && target.id === capturedTarget.id && target.directory === capturedTarget.directory
       && (!page || page.current() && sameRuntimeScope(page.scope, expectedHost)) && durable.revision() === revision && durable.draftRevision() === draftRevision
-      && (target.kind !== 'assistant' || messagesResolved() && contactGeneration === capturedGeneration);
+      && (!isAssistant || messagesResolved() && contactGeneration === capturedGeneration);
     function adopt(value: unknown, restoringRevision?: number) {
       if (!valid() || value === null) return false;
       let files: Attachment[];
-      try { files = pickedAttachmentsFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(capturedTarget.kind === 'assistant' ? { contactGeneration: capturedGeneration } : {}) }); }
-      catch { return false; }
+      try { files = pickedAttachmentsFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(isAssistant ? { contactGeneration: capturedGeneration } : {}) }); } catch { return false; }
       if (restoringRevision !== undefined && restoringRevision !== checkpoint) {
         // An ACK/storage interruption may leave this exact descriptor already
         // persisted. Confirm it without appending a second attachment.
-        if (!files.every(file => attachments().some(existing => sameAttachment(existing, file)))) return false;
-        settled = true; adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {}); return true;
-      }
-      settled = true;
-      caret = durable.addPickedAttachments(files, selection);
-      caretRevision = durable.draftRevision();
-      adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {});
-      return true;
+        if (!files.every(f => attachments().some(e => sameAttachment(e, f)))) return false;
+      } else { caret = durable.addPickedAttachments(files, selection); caretRevision = durable.draftRevision(); }
+      settled = true; adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {}); return true;
     }
-    return { expectedHost, target: capturedTarget, current: valid, caret: () => caretRevision === durable.draftRevision() ? caret : undefined, retire() { settled = true; }, adopt,
-      recover: (value: unknown, savedRevision: number) => adopt(value, savedRevision),
-      async commit() {
-        try { await adoptionWrite; } catch { await durable.retry(); }
-        if (durable.status() !== 'ready') throw new Error('attachment_receipt_storage_failed');
-      },
+    return {
+      expectedHost, target: capturedTarget, current: valid, caret: () => caretRevision === durable.draftRevision() ? caret : undefined,
+      retire() { settled = true; }, adopt, recover: (value: unknown, savedRevision: number) => adopt(value, savedRevision),
+      async commit() { try { await adoptionWrite; } catch { await durable.retry(); } if (durable.status() !== 'ready') throw new Error('attachment_receipt_storage_failed'); },
       async prepare() {
         if (!valid()) throw new Error('attachment_capture_stale');
         checkpoint = await durable.checkpoint();
@@ -1047,71 +968,55 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       },
     };
   }
-  let goalObservers = 0, goalNotice = 0;
-  const goalRevision = signal(0);
-  const goalCore = createGoalController({ sessionID: target.kind === 'session' ? target.id : '', directory: target.directory }, {
-    get: scope => createGoalTransport(operationLane.request).get(scope),
-    command: (scope, command) => createGoalTransport(operationLane.request).command(scope, command),
-  }, () => !remote && target.kind === 'session' && !!operationLane.scope && active() && foreground() && referenceCurrent(), () => goalRevision.set(++goalNotice), dependencies.onGoalError);
-  const goalState = () => { goalRevision(); const state = goalCore.state(); return current() && (sending() || historyBusy()) ? { ...state, busy: true } : state; };
-  let goalArmCapture: { submissionID: string; snapshot: GoalArmSnapshot } | undefined;
-  const projectTasks = createTasksProjection(), taskSnapshot = signal<readonly NativeTask[]>([]);
-  const tasks = () => taskSnapshot();
-  function updateTasks() {
-    if (target.kind !== 'session') return;
-    const next = projectTasks(visibleMessages()) ?? [];
-    const previous = tasks();
-    if (next !== previous && (next.length || previous.length)) taskSnapshot.set(next);
-  }
+
+  let goalObservers = 0, goalNotice = 0, goalArmCapture: { submissionID: string; snapshot: GoalArmSnapshot } | undefined;
+  const goalTransport = () => createGoalTransport(operationLane.request);
+  const goalCore = createGoalController(
+    { sessionID: isSession ? target.id : '', directory: target.directory },
+    { get: scope => goalTransport().get(scope), command: (scope, cmd) => goalTransport().command(scope, cmd) },
+    () => !remote && isSession && !!operationLane.scope && (firstSendCurrent() || pub.active() && foreground()) && referenceCurrent(),
+    () => priv.goalRevision.set(++goalNotice),
+  );
+  const goalState = () => { priv.goalRevision(); const s = goalCore.state(); return current() && (pub.sending() || historyBusy()) ? { ...s, busy: true } : s; };
+  const projectTasks = createTasksProjection(), tasks = () => priv.taskSnapshot();
+  const updateTasks = () => { if (!isSession) return; const next = projectTasks(visibleMessages()) ?? [], prev = tasks(); if (next !== prev && (next.length || prev.length)) priv.taskSnapshot.set(next); };
   async function goalControl(action: 'pause' | 'resume' | 'clear'): Promise<GoalCommandResult> {
     const lane = operationLane;
-    if (!active() || !foreground() || target.kind !== 'session' || sending() || historyBusy() || pendingSend() || queueEdit()) return 'blocked';
-    const result = await send({}, false, action);
-    if (result) return 'acknowledged';
+    if (!pub.active() || !foreground() || !isSession || pub.sending() || historyBusy() || pendingSend() || queueEdit()) return 'blocked';
+    if (await send({}, false, action)) return 'acknowledged';
     if (!laneCurrent(lane)) return 'stale';
-    dependencies.onGoalError?.();
-    return 'failed';
+    dependencies.onGoalError?.(); return 'failed';
   }
-  const toggleGoal = () => !goalCore.state().goal || goalCore.state().goal?.status === 'complete'
-    ? Promise.resolve<GoalCommandResult>('blocked') : goalControl(goalCore.state().goal?.status === 'active' ? 'pause' : 'resume');
   const goal = {
     state: goalState,
-    controller: { scope: goalCore.scope, refresh: goalCore.refresh, setArmed: goalCore.setArmed, captureArm: goalCore.captureArm, toggle: toggleGoal, clear: () => goalControl('clear') },
+    controller: {
+      scope: goalCore.scope, refresh: goalCore.refresh, setArmed: goalCore.setArmed, captureArm: goalCore.captureArm, clear: () => goalControl('clear'),
+      toggle: () => !goalCore.state().goal || goalCore.state().goal?.status === 'complete' ? Promise.resolve<GoalCommandResult>('blocked') : goalControl(goalCore.state().goal?.status === 'active' ? 'pause' : 'resume'),
+    },
     /** Observe once from the primary Chat; no new effect, socket or safety poll. */
     observe() {
-      if (remote || target.kind !== 'session') return () => {};
-      goalObservers++;
-      if (goalObservers === 1) void goalCore.refresh();
+      if (remote || !isSession) return () => {};
+      if (++goalObservers === 1) void goalCore.refresh();
       let observing = true;
-      return () => { if (!observing) return; observing = false; goalObservers--; if (!goalObservers) goalCore.invalidateRead(); };
+      return () => { if (observing) { observing = false; if (!--goalObservers) goalCore.invalidateRead(); } };
     },
   };
-  const messagesResolved = () => { app.connection(); return current() && resolvedAuthority(); };
-  const streamingMessageIDs = (): ReadonlySet<string> => foreground() ? streamingIDs() : emptyStreamingIDs;
+  const refreshGoalIfObserved = () => { if (isSession && goalObservers) { goalCore.invalidateRead(); schedule(['goal']); } };
+
+  const messagesResolved = () => { app.connection(); return current() && priv.resolvedAuthority(); };
+  const streamingMessageIDs = (): ReadonlySet<string> => foreground() ? priv.streamingIDs() : emptyStreamingIDs;
   let retiredAuthority = false, suspendedOperations = false;
+  const clearHostAuthority = () => { historyPresentationListener = undefined; messageCommitListeners.clear(); goalCore.retire(); setInt({ parentAuthority: { parentID: null, fresh: false }, taskSnapshot: [] }); };
   const retireAuthority = (reason: 'suspend' | 'host' = 'host') => {
-    if (retiredAuthority) {
-      if (reason === 'host' && suspendedOperations) { suspendedOperations = false; parentAuthority.set({ parentID: null, fresh: false }); historyPresentationListener = undefined; messageCommitListeners.clear(); goalCore.retire(); taskSnapshot.set([]); }
-      return;
-    }
-    retiredAuthority = true;
+    if (retiredAuthority) { if (reason === 'host' && suspendedOperations) { suspendedOperations = false; clearHostAuthority(); } return; }
+    retiredAuthority = true; suspendedOperations = reason === 'suspend'; previousHistoryPresentation = undefined;
     // Keep the confirmed footer across same-Host suspension; writes still require a fresh read.
-    parentAuthority.set({ parentID: reason === 'suspend' ? parentAuthority().parentID : null, fresh: false });
-    suspendedOperations = reason === 'suspend';
-    previousHistoryPresentation = undefined;
-    if (!suspendedOperations) { historyPresentationListener = undefined; messageCommitListeners.clear(); }
-    resetHistoryAuthority();
-    if (suspendedOperations) goalCore.cancel(); else { goalCore.retire(); taskSnapshot.set([]); }
-    goalArmCapture = undefined;
-    pendingInboxAdmission.set(null);
+    if (suspendedOperations) { priv.parentAuthority.set({ parentID: priv.parentAuthority().parentID, fresh: false }); goalCore.cancel(); } else clearHostAuthority();
+    resetHistoryAuthority(); goalArmCapture = undefined; pub.pendingInboxAdmission.set(null);
     if (remote && !suspendedOperations) {
       // A revoked remote lease must not keep serving its transcript from the display seed.
-      void historyCache.invalidate(cacheKey).catch(() => {}); rememberedRows = undefined;
-      batch(() => {
-        messages.set([]); inbox.set([]); permissions.set([]); forms.set([]);
-        busy.set(false); retry.set(null); resolvedAuthority.set(false);
-        laneRevision.set(laneRevision() + 1);
-      });
+      dropCachedHistory();
+      batch(() => { setPub({ messages: [], inbox: [], permissions: [], forms: [], busy: false, retry: null }); setInt({ resolvedAuthority: false, laneRevision: priv.laneRevision() + 1 }); });
     }
   };
   function rebuildOperationLane() {
@@ -1119,233 +1024,241 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const next = makeOperationLane();
     if (next.scope && next.scope.hostID !== connectionID) return false;
     batch(() => {
-      operationLane.history.historyBusy.set(false);
-      operationLane.history.close();
+      operationLane.history.historyBusy.set(false); operationLane.history.close();
       operationLane = next; messageScope = makeMessageScope(); retiredAuthority = false; suspendedOperations = false;
-      flight = undefined; snapshotHistoryFlight = undefined; olderFlight = undefined; queueFlight = undefined; recoveryFlight = undefined; queued = false;
-      loading.set(false); olderLoading.set(false); sending.set(false); queueBusy.set('');
-      laneRevision.set(laneRevision() + 1);
+      flight = snapshotHistoryFlight = olderFlight = queueFlight = recoveryFlight = undefined; queued = false;
+      setPub({ loading: false, olderLoading: false, sending: false, queueBusy: '' }); setInt('laneRevision', v => v + 1);
     });
     return true;
   }
-  chatAuthorityRetirements.add(retireAuthority);
-  chatOperationResumptions.add(rebuildOperationLane);
-  const scoped = (suffix: string) => `${sessionPath(target.id, suffix)}?${query(target.directory)}`;
-  const fail = (failure: unknown) => { if (current()) error.set(failure instanceof Error ? failure.message : String(failure)); };
-  const activityRevision = signal(0);
+  chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane);
+
+  const fail = (failure: unknown) => { if (current()) pub.error.set(errText(failure)); };
   const activityFill = createActivityMaterializer({
-    current: () => target.kind === 'session' && foreground(),
-    message: id => streaming.has(id) || streamingIDs().has(id) ? undefined : visibleMessages().find(message => message.id === id),
-    read: async (id, expected) => { const request = operationLane.request; return materializedActivityMessage(await request(`${sessionPath(target.id, `message/${encodeURIComponent(id)}`)}?${query(target.directory)}`), expected, target.id); },
+    current: () => isSession && foreground(),
+    message: msgID => streaming.has(msgID) || priv.streamingIDs().has(msgID) ? undefined : visibleMessages().find(m => m.id === msgID),
+    read: async (msgID, expected) => materializedActivityMessage(await operationLane.request(messagePath(msgID)), expected, target.id),
     apply: (full, expected) => {
       if (!foreground() || streaming.has(expected.id)) return false;
-      const rows = messages(), index = rows.findIndex(message => message.id === expected.id);
+      const rows = pub.messages(), index = rows.findIndex(m => m.id === expected.id);
       if (rows[index] !== expected) return false;
-      const next = rows.slice(); next[index] = full; messages.set(next); updateTasks(); snapshotCommitted(); rememberHistory(); return true;
+      const next = rows.slice(); next[index] = full; pub.messages.set(next); updateTasks(); snapshotCommitted(); rememberHistory(); return true;
     },
-    changed: () => untracked(() => activityRevision.set(activityRevision() + 1)),
+    changed: () => untracked(() => setInt('activityRevision', v => v + 1)),
   });
   cancelActivityFill = activityFill.cancel;
+  const retryFailedActivity = () => { if (isSession && activityFill.hasFailed()) void activityFill.retryFailed(); };
+  const cancelTransientWork = () => { if (!firstSendCurrent()) goalCore.cancel(); activityFill.cancel(); };
   const activityMaterialization = {
-    state: (ids: readonly string[]) => { activityRevision(); return activityFill.state(ids); },
-    request: activityFill.request,
+    state: (ids: readonly string[]) => { priv.activityRevision(); return activityFill.state(ids); },
+    request: activityFill.request, hasFailed: () => { priv.activityRevision(); return activityFill.hasFailed(); }, retryFailed: activityFill.retryFailed,
   };
-  async function refreshHistory(valid: () => boolean = current, lane = operationLane) {
-    const request = lane.request;
-    if (target.kind !== 'session') return null;
-    const revision = historyRevision, metadataRevision = historyMetadataRevision, titleAtStart = titleEventRevision;
-    const session = record(unwrap(await request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
+
+  async function readSessionRecord(lane: OperationLane, valid: () => boolean) {
+    const session = record(unwrap(await lane.request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
     if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
     if (session.id !== target.id) throw new Error('Invalid session history authority');
+    return session;
+  }
+  async function refreshHistory(valid: () => boolean = current, lane = operationLane, syncDuringEdit = false) {
+    if (!isSession) return null;
+    const revision = historyRevision, metadataRevision = historyMetadataRevision, titleAtStart = titleEventRevision;
+    const session = await readSessionRecord(lane, valid);
     if (session.parentID !== undefined && session.parentID !== null && typeof session.parentID !== 'string') throw new Error('Invalid session parent authority');
-    if (titleAtStart === titleEventRevision) {
-      const time = record(session.time);
-      adoptTitle(session.title, time.updated ?? time.created);
-    }
-    const parentID = typeof session.parentID === 'string' && session.parentID ? session.parentID : null;
-    const previousParent = parentAuthority();
-    if (!previousParent.fresh || previousParent.parentID !== parentID) parentAuthority.set({ parentID, fresh: true });
-    const value = session.revert ? nativeRevertFrom(session.revert) : null;
-    if (revision === historyRevision) {
-      setRevert(value);
-      if (metadataRevision === historyMetadataRevision) historyMetadataSWR.markFresh();
-    }
-    return revert();
+    if (titleAtStart === titleEventRevision) { const time = record(session.time); adoptTitle(session.title, time.updated ?? time.created); }
+    const parentID = typeof session.parentID === 'string' && session.parentID ? session.parentID : null, prevParent = priv.parentAuthority();
+    if (!prevParent.fresh || prevParent.parentID !== parentID) priv.parentAuthority.set({ parentID, fresh: true });
+    const value = session.revert ? nativeRevertFrom(session.revert) : null, canSync = !pub.committingEdit() || syncDuringEdit;
+    if (revision === historyRevision && canSync) { setRevert(value); if (metadataRevision === historyMetadataRevision) historyMetadataSWR.markFresh(); }
+    return canSync ? revert() : value;
   }
-  function historyActionSnapshot(): NativeSessionHistorySnapshot {
-    return { messages: messages(), revert: revert(), more: more(), cursor, revision: historyRevision,
-      ready: messagesLoaded && resolvedAuthority() && !hasGap() && !historyRepairPending() && !messageReadError() && !historyError() && messages().every(message => authorityMessageIDs.has(message.id)) };
-  }
+
+  const historyActionSnapshot = (): NativeSessionHistorySnapshot => ({
+    messages: pub.messages(), revert: revert(), more: pub.more(), cursor, revision: historyRevision,
+    ready: messagesLoaded && priv.resolvedAuthority() && !pub.hasGap() && !pub.historyRepairPending() && !pub.messageReadError() && !pub.historyError() && pub.messages().every(m => authorityMessageIDs.has(m.id)),
+  });
   async function prepareHistoryAction(valid: () => boolean) {
     const lane = operationLane;
     await load(false, ['messages'], lane);
     if (!laneForeground(lane) || !valid()) throw new Error('Session history source changed');
     // load preserves display on failure; a mutation additionally requires a fresh successful marker read.
     await refreshHistory(valid, lane);
-    if (historyError()) {
+    if (pub.historyError()) {
       // An explicit slash retry owns retrying the failed opaque page. Do not
       // require a separate scroll gesture or drop the pages already adopted.
-      if (more() && cursor) await loadOlder(false, lane);
-      else if (!more()) historyError.set('');
+      if (pub.more() && cursor) await loadOlder(false, lane); else if (!pub.more()) pub.historyError.set('');
       if (!laneForeground(lane) || !valid()) throw new Error('Session history source changed');
     }
     if (!historyActionSnapshot().ready) throw new Error('Session history authority is unknown');
   }
+
+  function resetHistoryForRevert(opts: { repairPending: boolean; bumpGen: boolean; clearStream?: boolean; trimIndex?: number }) {
+    dropCachedHistory();
+    batch(() => {
+      if (historyPresentationListener) presentHistory('reset', { revert: null, ...(opts.clearStream ? { hasGap: false } : {}), resolved: false, repairPending: opts.repairPending, historyGeneration: pub.historyGeneration() + (opts.bumpGen ? 1 : 0) });
+      if (opts.bumpGen) resetHistoryAuthority();
+      if (opts.clearStream) { streaming.clear(); catchup = undefined; pub.hasGap.set(false); }
+      if (opts.trimIndex !== undefined && opts.trimIndex >= 0) {
+        const rows = pub.messages(); rows.slice(opts.trimIndex).forEach(m => committedHiddenIDs.add(m.id)); pub.messages.set(rows.slice(0, opts.trimIndex));
+        authorityMessageIDs = new Set(pub.messages().filter(m => authorityMessageIDs.has(m.id)).map(m => m.id));
+      } else { historyNeedsReset = true; pub.historyRepairPending.set(true); if (opts.clearStream) authorityMessageIDs = new Set(pub.messages().filter(m => authorityMessageIDs.has(m.id)).map(m => m.id)); }
+      historyRevision++; priv.revertSource.set(null); updateTasks();
+    });
+    snapshotCommitted();
+  }
   function trimCommitted(boundary: string) {
     if (committedHiddenIDs.has(boundary)) return;
     committedHiddenIDs.add(boundary);
-    void historyCache.invalidate(cacheKey).catch(() => {}); rememberedRows = undefined;
-    const rows = messages(), index = rows.findIndex(message => message.id === boundary);
-    batch(() => {
-      if (historyPresentationListener) presentHistory('reset', { revert: null, hasGap: false, resolved: false, historyGeneration: historyGeneration() + 1, repairPending: historyRepairPending() || index < 0 });
-      resetHistoryAuthority();
-      streaming.clear(); catchup = undefined; hasGap.set(false);
-      if (index >= 0) { rows.slice(index).forEach(message => committedHiddenIDs.add(message.id)); messages.set(rows.slice(0, index)); }
-      else { historyNeedsReset = true; historyRepairPending.set(true); }
-      authorityMessageIDs = new Set(messages().filter(message => authorityMessageIDs.has(message.id)).map(message => message.id));
-      historyRevision++; revertSource.set(null); updateTasks();
-    });
-    snapshotCommitted();
+    const index = pub.messages().findIndex(m => m.id === boundary);
+    resetHistoryForRevert({ repairPending: pub.historyRepairPending() || index < 0, bumpGen: true, clearStream: true, trimIndex: index });
   }
-  async function repairCommittedHistory(lane = operationLane) {
-    const request = lane.request, foreground = () => laneForeground(lane);
-    if (!historyNeedsReset) return;
-    const revision = historyRevision;
-    let page: ReturnType<typeof messagesFrom>;
-    try { page = messagesFrom(await request(`${scoped('message')}&limit=20&order=desc`), false); }
-    catch (failure) {
-      if (foreground() && revision === historyRevision) batch(() => { const message = failure instanceof Error ? failure.message : String(failure); if (historyPresentationListener) presentHistory('failure', { readError: message }); messageReadError.set(message); });
-      throw failure;
-    }
-    if (!foreground()) throw new Error('Session history source changed');
-    if (revision !== historyRevision) throw new Error('Session history source changed');
-    const rows = stableHistoryMessages(messages(), page.messages);
+  const recordHistoryReadFailure = (msg: string, older = false) => batch(() => {
+    if (historyPresentationListener) presentHistory('failure', { readError: msg, ...(older ? { historyError: msg } : {}) });
+    setPub({ messageReadError: msg, ...(older ? { historyError: msg } : {}) });
+  });
+
+  function commitHistoryPage(page: ReturnType<typeof messagesFrom>, opts: { older: boolean; reset: boolean; replacing: boolean; streamAtStart: number; historyReadFailed?: boolean; afterCommit?: () => void; laneForInitial?: OperationLane }) {
+    const { older, reset, replacing, streamAtStart, historyReadFailed = false } = opts;
+    const previous = pub.messages(), coverage = new Set(reset || replacing || !messagesLoaded || !older && page.complete ? [] : authorityMessageIDs);
+    page.messages.forEach(m => coverage.add(m.id));
     batch(() => {
-      if (historyPresentationListener) presentHistory('successful-history', { rows, hasGap: false, more: !page.complete, repairPending: false, resolved: true, readError: '' });
-      streaming.clear(); catchup = undefined; olderCursors.clear(); hasGap.set(false); messages.set(rows); cursor = page.cursor; more.set(!page.complete); messagesLoaded = true;
-      authorityMessageIDs = new Set(page.messages.map(message => message.id)); seedProvisionalIDs.clear(); seedCursorUnknown = false;
-      historyNeedsReset = false; historyRepairPending.set(false);
-      resolvedAuthority.set(true);
+      // Preparing rows only reconciles the existing stream overlay; signals are still unchanged.
+      if (reset || replacing) { streaming.clear(); if (replacing) catchup = undefined; }
+      const rows = mergePageRows(previous, page, reset, replacing, older, streamAtStart);
+      const ownsCursor = older || !messagesLoaded || !previous.length || reset || page.complete || seedCursorUnknown || replacing;
+      if (historyPresentationListener) presentHistory(historyReadFailed ? 'failure' : 'successful-history', {
+        rows, more: ownsCursor ? !page.complete : pub.more(), hasGap: reset || page.complete || !older ? false : pub.hasGap(),
+        repairPending: replacing ? false : pub.historyRepairPending(), resolved: true, readError: '',
+        historyError: older ? '' : pub.historyError(), historyGeneration: pub.historyGeneration() + (reset ? 1 : 0),
+      });
+      if (reset) { resetHistoryAuthority(); streaming.clear(); }
+      const pendingID = text(pub.pendingInboxAdmission()?.id);
+      if (!older && !reset && !replacing && (pendingID || dependencies.beforeInboxDelivery && pub.inbox().length)) {
+        const queuedIDs = new Set(pub.inbox().map(i => text(i.id))); if (pendingID) queuedIDs.add(pendingID);
+        for (const m of page.messages) if (m.role === 'user' && queuedIDs.has(m.id) && !authorityMessageIDs.has(m.id)) terminalInbox(m.id, 'delivered');
+      }
+      if (rows !== previous) pub.messages.set(rows);
+      if (replacing) { historyNeedsReset = false; pub.historyRepairPending.set(false); }
+      if (reset || replacing || !older && (!messagesLoaded || !previous.length || page.complete)) olderCursors.clear();
+      else if (older && cursor) olderCursors.add(cursor);
+      if (ownsCursor) { cursor = page.cursor; pub.more.set(!page.complete); }
+      messagesLoaded = true;
+      if (!older) { seedProvisionalIDs.clear(); seedCursorUnknown = false; }
+      authorityMessageIDs = new Set(pub.messages().filter(m => coverage.has(m.id)).map(m => m.id));
+      if (reset || page.complete || !older) pub.hasGap.set(false);
+      priv.resolvedAuthority.set(true); setPub({ messageReadError: '', ...(older ? { historyError: '' } : {}) });
+      if (opts.laneForInitial) updateInitialHistory(opts.laneForInitial);
       updateTasks();
-      messageReadError.set('');
     });
-    snapshotCommitted();
+    opts.afterCommit?.(); snapshotCommitted();
+  }
+
+  async function repairCommittedHistory(lane = operationLane) {
+    if (!historyNeedsReset) return;
+    const fg = () => laneForeground(lane), revision = historyRevision;
+    let page: ReturnType<typeof messagesFrom>;
+    try { page = messagesFrom(await lane.request(`${scoped('message')}&limit=20&order=desc`), false); }
+    catch (failure) { if (fg() && revision === historyRevision) recordHistoryReadFailure(errText(failure)); throw failure; }
+    if (!fg() || revision !== historyRevision) throw new Error('Session history source changed');
+    commitHistoryPage(page, { older: false, reset: false, replacing: true, streamAtStart: streamRevision });
     rememberHistory();
   }
-  async function commitStagedRevertBeforeSend(lane: OperationLane) {
-    const request = lane.request, foreground = () => laneForeground(lane);
-    if (target.kind !== 'session') return;
-    const marker = await refreshHistory(foreground, lane);
-    if (!foreground()) throw new Error('Session history source changed');
-    if (marker) {
-      try { await request(scoped('revert/commit'), 'POST'); }
-      catch (failure) {
-        // A lost response may already have committed. Only fresh authority can clear it.
-        if (foreground()) { try { await refreshHistory(foreground, lane); await repairCommittedHistory(lane); } catch { /* Retain the last valid marker and original write failure. */ } }
-        throw failure;
-      }
-      if (!foreground()) throw new Error('Session history source changed');
-      trimCommitted(marker.messageID);
-    }
+
+  const assertFg = (fg: () => boolean) => { if (!fg()) throw new Error('Session history source changed'); };
+  async function commitRevertAndRepair(lane: OperationLane, fg: () => boolean, boundaryID: string, onFailure: () => Promise<void>, onCommitted?: () => void) {
+    try { await lane.request(scoped('revert/commit'), 'POST'); }
+    catch (failure) { if (fg()) { try { await onFailure(); } catch { /* Retain authoritative state and original write failure. */ } } throw failure; }
+    assertFg(fg); onCommitted?.(); trimCommitted(boundaryID);
+  }
+  async function commitStagedRevertBeforeSend(lane: OperationLane, fg = () => laneForeground(lane)) {
+    if (!isSession) return;
+    const marker = await refreshHistory(fg, lane); assertFg(fg);
+    // A lost response may already have committed. Only fresh authority can clear it.
+    if (marker) await commitRevertAndRepair(lane, fg, marker.messageID, async () => { await refreshHistory(fg, lane); await repairCommittedHistory(lane); });
     await repairCommittedHistory(lane);
   }
+  async function commitStagedEditBeforeSend(messageID: string, lane: OperationLane, fg = () => laneForeground(lane)) {
+    if (!isSession) return;
+    const session = await readSessionRecord(lane, fg), previousRevert = session.revert ? nativeRevertFrom(session.revert) : null;
+    if (previousRevert?.files?.length) throw new Error('The selected user message is unavailable');
+    if (pub.busy()) {
+      await lane.request(scoped('interrupt'), 'POST', { resume: false }); assertFg(fg);
+      await lane.request(`/api/experimental/session/${encodeURIComponent(target.id)}/wait?${query(target.directory)}`, 'POST'); assertFg(fg);
+    }
+    const staged = nativeRevertFrom(await lane.request(scoped('revert/stage'), 'POST', { messageID, files: false })); assertFg(fg);
+    if (staged.messageID !== messageID) throw new Error('Invalid revert acknowledgement');
+    await commitRevertAndRepair(lane, fg, messageID, async () => {
+      try {
+        if (previousRevert) { const restored = nativeRevertFrom(await lane.request(scoped('revert/stage'), 'POST', { messageID: previousRevert.messageID, files: Boolean(previousRevert.files?.length) })); if (fg()) setRevert(restored); }
+        else { await lane.request(scoped('revert'), 'DELETE'); if (fg() && priv.revertSource()) setRevert(null); }
+      } catch { await refreshHistory(fg, lane, true); await repairCommittedHistory(lane); }
+    }, () => pub.stagedEdit.set(null));
+    await repairCommittedHistory(lane);
+  }
+
   function publishStream() {
     if (!foreground()) return;
     // Token batches only replace touched rows; unchanged history keeps its identity.
-    const replacements = new Map([...streaming].map(([key, entry]) => [key, entry.message]));
-    const previous = messages();
-    const committed: Message[] | undefined = messageCommitListeners.size ? [] : undefined;
-    const replace = (message: Message) => { const value = replacements.get(message.id); replacements.delete(message.id); return value ?? message; };
-    const next = previous.map(committed ? message => { const value = replace(message); if (value !== message) committed.push(value); return value; } : replace);
-    const rows = hasGap() ? next : [...next, ...replacements.values()];
-    if (committed && !hasGap()) for (const value of replacements.values()) committed.push(value);
-    if (rows.length !== previous.length || rows.some((message, index) => message !== previous[index])) batch(() => {
-      if (historyPresentationListener && rows.length !== previous.length && revertSource()) presentHistory('presentation', { rows });
-      messages.set(rows);
+    const replacements = new Map([...streaming].map(([k, e]) => [k, e.message])), previous = pub.messages(), committed: Message[] = [];
+    const next = previous.map(m => { const v = replacements.get(m.id); replacements.delete(m.id); if (v && v !== m) committed.push(v); return v ?? m; });
+    const added = pub.hasGap() ? [] : [...replacements.values()], rows = added.length ? [...next, ...added] : next;
+    committed.push(...added);
+    if (rows.length !== previous.length || rows.some((m, i) => m !== previous[i])) batch(() => {
+      if (historyPresentationListener && rows.length !== previous.length && priv.revertSource()) presentHistory('presentation', { rows });
+      pub.messages.set(rows);
     });
     if (tasksDirty) { tasksDirty = false; updateTasks(); }
-    if (committed?.length) emitMessageCommit({ kind: 'patch', messages: committed });
+    if (committed.length) emitMessageCommit({ kind: 'patch', messages: committed });
   }
-  function bufferStream(message: Message) {
-    streaming.set(message.id, { message, revision: ++streamRevision });
-    if (!deltaTimer) deltaTimer = setTimeout(() => { deltaTimer = undefined; publishStream(); }, 32);
-  }
-  const checkpointPart = (message: Message) => message.role === 'compaction' || message.projectionInfo?.clientRole === 'compaction'
-    ? getSessionCompactionCard(message.content) ?? getSessionCompactionCard(message.cards) : undefined;
+  const bufferStream = (message: Message) => { streaming.set(message.id, { message, revision: ++streamRevision }); if (!deltaTimer.active()) deltaTimer.schedule(publishStream, 32); };
+
+  const checkpointPart = (m: Message) => m.role === 'compaction' || m.projectionInfo?.clientRole === 'compaction' ? getSessionCompactionCard(m.content) ?? getSessionCompactionCard(m.cards) : undefined;
   function projectCompactionEvent(event: RuntimeEvent) {
-    const { type, body } = event;
-    const inputID = text(body.inputID);
-    const starting = type === 'session.compaction.started';
-    const failed = type === 'session.compaction.failed';
-    const ended = type === 'session.compaction.ended';
-    const last = messages().at(-1);
-    let previous = last && (streaming.get(last.id)?.message ?? last);
-    if (!starting && previous && !checkpointPart(previous)) {
-      previous = messages().findLast(message => inputID ? message.id === inputID : !!checkpointPart(message));
-      if (previous) previous = streaming.get(previous.id)?.message ?? previous;
-    }
-    const current = previous && checkpointPart(previous);
-    const running = current?.status === 'running' && (!inputID || inputID === previous?.id);
+    const { type, body } = event, inputID = text(body.inputID), starting = type === 'session.compaction.started', failed = type === 'session.compaction.failed', ended = type === 'session.compaction.ended';
+    const last = pub.messages().at(-1), resolved = (m: Message | undefined) => m && (streaming.get(m.id)?.message ?? m);
+    let previous = resolved(last);
+    if (!starting && previous && !checkpointPart(previous)) previous = resolved(pub.messages().findLast(m => inputID ? m.id === inputID : !!checkpointPart(m)));
+    const curr = previous && checkpointPart(previous), running = curr?.status === 'running' && (!inputID || inputID === previous?.id);
     const checkpointID = starting ? inputID || messageIDFromEventID(event.id) : inputID || (running ? previous?.id : undefined);
-    if (!checkpointID || committedHiddenIDs.has(checkpointID) || (!starting && current?.status === 'running' && !running)) return;
-    if (starting || failed && !running) {
-      if (streaming.has(checkpointID) || messages().some(message => message.id === checkpointID)) return;
-    } else if (!running) return;
+    if (!checkpointID || committedHiddenIDs.has(checkpointID) || !starting && curr?.status === 'running' && !running) return;
+    if (starting || failed && !running ? streaming.has(checkpointID) || pub.messages().some(m => m.id === checkpointID) : !running) return;
     if (!starting && !failed && !ended && (type !== 'session.compaction.delta' || !text(body.text))) return;
-    const prior = !starting && running ? current : undefined;
-    const summary = starting ? undefined : ended ? (typeof body.text === 'string' ? body.text : prior?.summary)
-      : failed ? undefined : text(prior?.summary) + text(body.text);
-    const created = prior ? previous?.time?.created ?? event.created : event.created;
-    const message = messageFrom({ type: 'compaction', id: checkpointID, sessionID: target.id,
-      status: failed ? 'failed' : ended ? 'completed' : 'running', reason: body.reason ?? prior?.reason,
-      time: { created, ...(failed || ended ? { completed: event.created } : {}) }, summary,
-      recent: typeof body.recent === 'string' ? body.recent : prior?.recent, ...(failed ? { error: body.error } : {}) });
-    if (!message) return;
-    bufferStream(message);
-    if (starting || failed || ended) publishStream();
+    const prior = !starting && running ? curr : undefined;
+    const summary = starting || failed ? undefined : ended ? (typeof body.text === 'string' ? body.text : prior?.summary) : text(prior?.summary) + text(body.text);
+    const message = messageFrom({ type: 'compaction', id: checkpointID, sessionID: target.id, status: failed ? 'failed' : ended ? 'completed' : 'running', reason: body.reason ?? prior?.reason, time: { created: prior ? previous?.time?.created ?? event.created : event.created, ...(failed || ended ? { completed: event.created } : {}) }, summary, recent: typeof body.recent === 'string' ? body.recent : prior?.recent, ...(failed ? { error: body.error } : {}) });
+    if (message) { bufferStream(message); if (starting || failed || ended) publishStream(); }
   }
+
   function prepareMessages(next: Message[], streamAtStart: number, retainLive = true) {
     const dropped = new Map<string, Message>();
     for (const message of next) {
       const overlay = streaming.get(message.id);
-      if (!overlay || overlay.revision > streamAtStart && overlay.message.role !== 'user') continue;
-      const incoming = checkpointPart(message);
-      const live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
-      // A running history snapshot may not contain the already streamed summary or terminal event.
-      if (incoming && live) {
-        const summary = text(live.summary), snapshot = text(incoming.summary);
-        if (live.status !== 'running' || summary.length > snapshot.length && summary.startsWith(snapshot)) continue;
+      if (!overlay) continue;
+      if (overlay.revision > streamAtStart && overlay.message.role !== 'user') {
+        if (isSession) { const merged = reconcileStreamOverlay(message, overlay.message); if (merged !== overlay.message) streaming.set(message.id, { message: merged, revision: overlay.revision }); }
+        continue;
       }
-      dropped.set(message.id, overlay.message);
-      streaming.delete(message.id);
+      const incoming = checkpointPart(message), live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
+      // A running history snapshot may not contain the already streamed summary or terminal event.
+      if (incoming && live && (live.status !== 'running' || text(live.summary).length > text(incoming.summary).length && text(live.summary).startsWith(text(incoming.summary)))) continue;
+      dropped.set(message.id, overlay.message); streaming.delete(message.id);
     }
-    const previous = messages();
-    const shown = retainLive ? new Map(previous.map(message => [message.id, message])) : undefined;
-    const adopted = shown ? next.map(message => retainStreamedBody(dropped.get(message.id) ?? shown.get(message.id), message)) : next;
-    const rows = stableHistoryMessages(previous, mergeMessages(adopted, [...streaming.values()].map(entry => entry.message)));
-    return rows;
+    const previous = pub.messages(), shown = retainLive ? new Map(previous.map(m => [m.id, m])) : undefined;
+    const adopted = shown ? next.map(m => retainStreamedBody(dropped.get(m.id) ?? shown.get(m.id), m)) : next;
+    return stableHistoryMessages(previous, mergeMessages(adopted, [...streaming.values()].map(e => e.message)));
   }
+
   function schedule(changed: ChatDomain[] = allChatDomains) {
-    if (cacheKey && target.kind === 'session' && changed.includes('messages')) invalidateHistoryValidation();
-    changed.forEach(domain => pendingRefresh.add(domain));
-    if (!foreground() || timer || target.kind === 'session' && !nativeStreamReady) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (!foreground() || target.kind === 'session' && !nativeStreamReady) return;
-      const selected = [...pendingRefresh]; pendingRefresh.clear();
-      void load(false, selected);
-    }, 120);
+    if (changed.includes('messages')) invalidateSessionValidation();
+    changed.forEach(d => pendingRefresh.add(d));
+    if (!foreground() || refreshTimer.active() || isSession && !nativeStreamReady) return;
+    refreshTimer.schedule(() => { if (!foreground() || isSession && !nativeStreamReady) return; const sel = [...pendingRefresh]; pendingRefresh.clear(); void load(false, sel); }, 120);
   }
+
   /** While older history remains, display starts at an authored user. An older page then adds whole turns above
    *  instead of growing the top turn's row from its top, which the native List shows as a jump. */
-  const presentedMessages = () => {
-    const rows = visibleMessages();
-    if (target.kind !== 'session' || !more()) return rows;
-    const start = rows.findIndex(isAuthoredUser);
-    return start > 0 ? rows.slice(start) : rows;
-  };
-  const initialHistoryPending = () => fillInitialContext && current()
-    && !messageReadError() && !historyError() && (!messagesResolved() || more() && initialHistoryReadyGeneration() !== historyGeneration());
+  const presentedMessages = () => { const rows = visibleMessages(); if (!isSession || !pub.more()) return rows; const start = rows.findIndex(isAuthoredUser); return start > 0 ? rows.slice(start) : rows; };
+  const initialHistoryPending = () => fillInitialContext && current() && !pub.messageReadError() && !pub.historyError() && (!messagesResolved() || pub.more() && priv.initialHistoryReadyGeneration() !== pub.historyGeneration());
   /**
    * A window that already starts at an authored user (or has no older history) can be shown while the opening fill
    * keeps paging above it, because an older page then adds whole turns above the reader instead of growing the newest
@@ -1353,1006 +1266,703 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
    * spinner even though the rows were already there. A window without an authored user still waits, and so does a
    * pending revert repair.
    */
-  const historyDisplayable = () => historySeedShown()
-    || (messagesResolved() && !historyRepairPending() && (!more() || visibleMessages().some(isAuthoredUser)));
-  function clearInitialHistoryTimer() {
-    if (initialHistoryTimer !== undefined) clearTimeout(initialHistoryTimer);
-    initialHistoryTimer = undefined;
-  }
-  function finishInitialHistory() {
-    clearInitialHistoryTimer();
-    initialHistoryReadyGeneration.set(historyGeneration());
-  }
+  const historyDisplayable = () => pub.historySeedShown() || messagesResolved() && !pub.historyRepairPending() && (!pub.more() || visibleMessages().some(isAuthoredUser));
+  const finishInitialHistory = () => { initialHistoryTimer.clear(); priv.initialHistoryReadyGeneration.set(pub.historyGeneration()); };
   function updateInitialHistory(lane: OperationLane) {
-    const generation = historyGeneration();
-    if (!fillInitialContext || initialHistoryReadyGeneration() === generation) return;
-    if (!more()) { finishInitialHistory(); return; }
-    if (historyError()) return;
-    const fill = initialFill?.generation === generation ? initialFill : { generation, requests: 0, hasAuthoredUser: false };
-    initialFill = fill;
-    const rows = presentedMessages();
+    const gen = pub.historyGeneration();
+    if (!fillInitialContext || priv.initialHistoryReadyGeneration() === gen || pub.historyError()) return;
+    if (!pub.more()) { finishInitialHistory(); return; }
+    const fill = initialFill?.generation === gen ? initialFill : (initialFill = { generation: gen, requests: 0, hasAuthoredUser: false }), rows = presentedMessages();
     fill.hasAuthoredUser = rows.some(row => isAuthoredUser(row) && authorityMessageIDs.has(row.id));
-    if (!fill.hasAuthoredUser) { clearInitialHistoryTimer(); return; }
+    if (!fill.hasAuthoredUser) { initialHistoryTimer.clear(); return; }
     if (fill.requests >= 3 || hasEnoughInitialContext(rows, { minHeight: 560 })) { finishInitialHistory(); return; }
-    if (initialHistoryTimer !== undefined || !laneForeground(lane)) return;
+    if (initialHistoryTimer.active() || !laneForeground(lane)) return;
     const started = activation;
-    initialHistoryTimer = setTimeout(() => {
-      initialHistoryTimer = undefined;
-      if (started === activation && generation === historyGeneration() && laneCurrent(lane)) finishInitialHistory();
-    }, 1200);
+    initialHistoryTimer.schedule(() => { if (started === activation && gen === pub.historyGeneration() && laneCurrent(lane)) finishInitialHistory(); }, 1200);
   }
-  function canFillInitialHistory(fill: InitialHistoryFill, lane: OperationLane) {
-    return fillInitialContext && laneForeground(lane) && active() && fill.generation === historyGeneration()
-      && fill.generation !== initialHistoryReadyGeneration() && messagesResolved() && !hasGap() && !historyRepairPending()
-      && !messageReadError() && !historyError() && more() && !!cursor && (!fill.hasAuthoredUser || fill.requests < 3);
-  }
-  function loadInitialHistory(lane: OperationLane) {
-    if (!olderFlight && initialFill && canFillInitialHistory(initialFill, lane)) void loadOlderPages(true, lane, initialFill);
-  }
-  function loadOlder(automatic = false, lane = operationLane) {
-    return loadOlderPages(automatic, lane);
-  }
+  const canFillInitialHistory = (fill: InitialHistoryFill, lane: OperationLane) =>
+    fillInitialContext && laneForeground(lane) && pub.active() && fill.generation === pub.historyGeneration() && fill.generation !== priv.initialHistoryReadyGeneration()
+    && messagesResolved() && !pub.hasGap() && !pub.historyRepairPending() && !pub.messageReadError() && !pub.historyError() && pub.more() && !!cursor && (!fill.hasAuthoredUser || fill.requests < 3);
+  const loadInitialHistory = (lane: OperationLane) => { if (!olderFlight && initialFill && canFillInitialHistory(initialFill, lane)) void loadOlderPages(true, lane, initialFill); };
+  const loadOlder = (automatic = false, lane = operationLane) => loadOlderPages(automatic, lane);
+
   async function loadOlderPages(automatic: boolean, lane: OperationLane, opening?: InitialHistoryFill): Promise<void> {
-    const foreground = () => laneForeground(lane), current = () => laneCurrent(lane);
-    if (!foreground() || !cursor || automatic && historyError()) return;
+    const fg = () => laneForeground(lane), curr = () => laneCurrent(lane);
+    if (!fg() || !cursor || automatic && pub.historyError()) return;
     if (olderFlight) return olderFlight;
-    const activeAtStart = activation;
-    const valid = () => foreground() && activeAtStart === activation;
-    batch(() => { if (historyPresentationListener && historyError()) presentHistory('presentation', { historyError: '' }); olderLoading.set(true); historyError.set(''); });
+    const activeAtStart = activation, valid = () => fg() && activeAtStart === activation;
+    batch(() => { if (historyPresentationListener && pub.historyError()) presentHistory('presentation', { historyError: '' }); setPub({ olderLoading: true, historyError: '' }); });
     const work = Promise.resolve().then(async () => {
       // Serialize history writes without putting a cursor read behind forms, inbox or permissions.
       if (snapshotHistoryFlight) await snapshotHistoryFlight;
       if (opening) {
         // Searching for the first authored turn can outlast the three requests used to fill a short window.
         while (valid() && canFillInitialHistory(opening, lane)) {
-          const at = cursor;
-          await loadSnapshot(true, ['messages'], lane, false, opening);
-          if (cursor === at) {
-            if (valid() && opening.generation === historyGeneration() && opening.hasAuthoredUser && opening.requests >= 3) finishInitialHistory();
-            break;
-          }
+          const at = cursor; await loadSnapshot(true, ['messages'], lane, false, opening);
+          if (cursor === at) { if (valid() && opening.generation === pub.historyGeneration() && opening.hasAuthoredUser && opening.requests >= 3) finishInitialHistory(); break; }
         }
         return;
       }
       // A page inside a hidden partial turn reveals nothing, so keep paging until a whole turn appears above.
       const head = () => presentedMessages()[0]?.id, before = head();
-      const partialTurnHidden = () => visibleMessages().findIndex(isAuthoredUser) > 0;
       for (let pages = 0; pages < 50 && valid() && cursor; pages++) {
-        const at = cursor;
-        await loadSnapshot(true, ['messages'], lane);
-        if (!valid() || cursor === at || !more() || head() !== before || !partialTurnHidden()) break;
+        const at = cursor; await loadSnapshot(true, ['messages'], lane);
+        if (!valid() || cursor === at || !pub.more() || head() !== before || visibleMessages().findIndex(isAuthoredUser) <= 0) break;
       }
     });
     olderFlight = work;
     try { await work; }
     finally {
       if (olderFlight === work) olderFlight = undefined;
-      if (current()) olderLoading.set(false);
-      if (current() && queued && !flight) { queued = false; schedule([]); }
+      if (curr()) pub.olderLoading.set(false);
+      if (curr() && queued && !flight) { queued = false; schedule([]); }
       if (valid() && !opening && !automatic) loadInitialHistory(lane);
     }
   }
-  function load(older = false, selected: ChatDomain[] = allChatDomains, lane = operationLane): Promise<void> {
-    return older ? loadOlder(false, lane) : loadSnapshot(false, selected, lane);
+  const load = (older = false, selected: ChatDomain[] = allChatDomains, lane = operationLane): Promise<void> => older ? loadOlder(false, lane) : loadSnapshot(false, selected, lane);
+
+  async function bridgeHistoryGap(page: ReturnType<typeof messagesFrom>, lane: OperationLane, valid: () => boolean, historyAtStart: number) {
+    const known = catchup?.anchors ?? authorityMessageIDs, freshIDs = new Set(page.messages.map(m => m.id));
+    let boundary = page, overlap = page.messages.some(m => known.has(m.id)), visited = new Set<string>();
+    if (!overlap && catchup && catchup.page.generation === page.generation && catchup.page.messages.some(m => freshIDs.has(m.id))) {
+      boundary = catchup.page; visited = new Set(catchup.visited);
+      page = { ...page, messages: mergeHistoryMessages(catchup.page.messages, page.messages), cursor: catchup.page.cursor, complete: catchup.page.complete };
+      overlap = page.messages.some(m => known.has(m.id));
+    }
+    for (let count = 0; !overlap && !boundary.complete && boundary.cursor && count < 5; count++) {
+      if (visited.has(boundary.cursor)) throw new Error('History cursor did not advance');
+      visited.add(boundary.cursor);
+      const before = boundary.cursor;
+      boundary = messagesFrom(await lane.request(historyPagePath(isAssistant ? 30 : 20, boundary.cursor)), isAssistant);
+      if (!valid()) return 'abort' as const;
+      if (historyAtStart !== historyRevision || boundary.generation !== page.generation) { catchup = undefined; queued = true; pendingRefresh.add('messages'); return 'abort' as const; }
+      if (!boundary.complete && boundary.cursor === before) throw new Error('History cursor did not advance');
+      overlap = boundary.messages.some(m => known.has(m.id));
+      page = { ...page, messages: mergeHistoryMessages(boundary.messages, page.messages), cursor: boundary.cursor, complete: boundary.complete };
+    }
+    if (!overlap && !boundary.complete) { catchup = { page, anchors: known, visited }; batch(() => { if (historyPresentationListener) presentHistory('presentation', { hasGap: true }); pub.hasGap.set(true); }); return 'abort' as const; }
+    return page;
   }
+
+  function mergePageRows(previous: Message[], page: ReturnType<typeof messagesFrom>, reset: boolean, replacing: boolean, older: boolean, streamAtStart: number) {
+    if (replacing || !messagesLoaded || reset || !older && page.complete) return prepareMessages(page.messages, streamAtStart, !reset && !replacing);
+    if (older) return prepareMessages(mergeHistoryMessages(previous, page.messages, true), streamAtStart);
+    const pageIDs = new Set(page.messages.map(m => m.id));
+    if (isAssistant && page.messages.length) {
+      const first = page.messages[0]!;
+      return prepareMessages([...previous.filter(m => authorityMessageIDs.has(m.id) && !pageIDs.has(m.id) && ((m.ordinal ?? 0) < (first.ordinal ?? 0) || m.ordinal === first.ordinal && m.id < first.id)), ...page.messages], streamAtStart);
+    }
+    const base = seedProvisionalIDs.size ? previous.filter(m => !seedProvisionalIDs.has(m.id) || pageIDs.has(m.id)) : previous;
+    const known = new Set(base.map(m => m.id)), first = page.messages.find(m => known.has(m.id)), boundary = first ? base.findIndex(m => m.id === first.id) : -1;
+    return prepareMessages(boundary >= 0 ? [...base.slice(0, boundary), ...page.messages] : mergeMessages(base, page.messages), streamAtStart);
+  }
+
   async function loadSnapshot(older = false, selected: ChatDomain[] = allChatDomains, lane = operationLane, passive = false, opening?: InitialHistoryFill): Promise<void> {
-    const request = lane.request, current = () => laneCurrent(lane);
-    if (!current() || older && !cursor) return;
+    const request = lane.request, curr = () => laneCurrent(lane);
+    if (!curr() || older && !cursor) return;
     if (!older && (flight || olderFlight)) {
-      const remaining = passive && flight && flightActivation === activation ? selected.filter(domain => !flightDomains.includes(domain)) : selected;
-      if (remaining.length) { queued = true; remaining.forEach(domain => pendingRefresh.add(domain)); }
+      const remaining = passive && flight && flightActivation === activation ? selected.filter(d => !flightDomains.includes(d)) : selected;
+      if (remaining.length) { queued = true; remaining.forEach(d => pendingRefresh.add(d)); }
       return flight ?? olderFlight;
     }
-    const activeAtStart = activation;
-    const valid = () => current() && activeAtStart === activation;
-    const statusAtStart = liveRevision, blockingAtStart = blockingRevision;
-    const streamAtStart = streamRevision;
-    const errorAtStart = error();
-    const readsMessages = selected.includes('messages');
+    const activeAtStart = activation, valid = () => curr() && activeAtStart === activation;
+    const statusAtStart = liveRevision, blockingAtStart = blockingRevision, streamAtStart = streamRevision, errorAtStart = pub.error();
     const reuseHistory = !older && passive && historySWR.isFresh();
-    if (!older) loading.set(!messagesLoaded && messages().length === 0);
-    const errors: unknown[] = [];
-    const apply = async (work: () => Promise<void>) => { try { await work(); } catch (failure) { errors.push(failure); } };
-    const applyMessageRead = async (work: () => Promise<void>) => apply(async () => {
-      try { await work(); }
-      catch (failure) {
-        if (valid()) {
-          const message = failure instanceof Error ? failure.message : String(failure);
-          batch(() => {
-            if (historyPresentationListener) presentHistory('failure', { readError: message, ...(older ? { historyError: message } : {}) });
-            messageReadError.set(message);
-            if (older) historyError.set(message);
-            if (initialFill?.generation === historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory();
-          });
-          snapshotCommitted(message);
-        }
-        throw failure;
-      }
-    });
-    let historyReadFailed = false;
-    let adoptedMessages = false;
+    if (!older) pub.loading.set(!messagesLoaded && pub.messages().length === 0);
+    const errors: unknown[] = [], apply = async (work: () => Promise<void>) => { try { await work(); } catch (f) { errors.push(f); } };
+    let historyReadFailed = false, adoptedMessages = false, assistantReadPage: ReturnType<typeof messagesFrom> | undefined, assistantReadSnapshot: Row | undefined;
     let historyValidation: { revision: number; at: number } | undefined;
-    const sessionStatusRead = !older && target.kind === 'session' && selected.includes('status') ? apply(async () => {
+
+    const sessionStatusRead = !older && isSession && selected.includes('status') ? apply(async () => {
       try {
         const value = activeFrom(await request('/api/session/active'), target.id);
-        if (valid() && statusAtStart === liveRevision) {
-          idleConfirmed = !value;
-          busy.set(value);
-          if (!value) retry.set(null);
-          else if (cacheKey) invalidateHistoryValidation();
-        }
-      } catch (failure) {
-        if (valid() && statusAtStart === liveRevision) {
-          idleConfirmed = false;
-          if (cacheKey) invalidateHistoryValidation();
-        }
-        throw failure;
-      }
+        if (valid() && statusAtStart === liveRevision) { idleConfirmed = !value; pub.busy.set(value); if (!value) pub.retry.set(null); else if (cacheKey) invalidateHistoryValidation(); }
+      } catch (failure) { if (valid() && statusAtStart === liveRevision) { idleConfirmed = false; if (cacheKey) invalidateHistoryValidation(); } throw failure; }
     }) : Promise.resolve();
-    const historyRead = !older && target.kind === 'session' && (selected.includes('messages') || selected.includes('status'))
-      && (!passive || !nativeStreamReady || streamDisconnected || !parentAuthority().fresh || !historyMetadataSWR.isFresh())
+
+    const historyRead = !older && isSession && (selected.includes('messages') || selected.includes('status'))
+      && (!passive || !nativeStreamReady || streamDisconnected || !priv.parentAuthority().fresh || !historyMetadataSWR.isFresh())
       ? apply(async () => {
         try { await refreshHistory(valid, lane); }
-        catch (failure) {
-          historyReadFailed = true;
-          if (valid()) {
-            invalidateHistoryMetadata();
-            if (historyPresentationListener) batch(() => presentHistory('failure'));
-          }
-          throw failure;
-        }
+        catch (failure) { historyReadFailed = true; if (valid()) { invalidateHistoryMetadata(); if (historyPresentationListener) batch(() => presentHistory('failure')); } throw failure; }
       }) : Promise.resolve();
-    const messageRead = readsMessages ? applyMessageRead(async () => {
-          // A long tool-only tail hides the latest turn: widen the automatic search pages (40, 80, 100)
-          // so the opening fill costs a few round trips instead of one per 20 rows.
-          const pageLimit = target.kind === 'assistant' ? 30 : opening ? opening.requests === 0 ? 40 : opening.requests === 1 ? 80 : 100 : 20;
-          const path = target.kind === 'assistant'
-            ? `${assistantPath(target.id, 'contact/messages')}?limit=30${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ''}`
-            : `${scoped('message')}&limit=${pageLimit}${older && cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`;
-          const initialGeneration = historyGeneration();
-          // Make the Relay round trips concurrent. Publish only after the metadata fence, and
-          // refetch if its revert boundary changed while this first page was in flight.
-          const initialPage = !older && !messagesLoaded && localRelaySession()
-            ? request(path).then(value => ({ ok: true as const, value }), failure => ({ ok: false as const, failure })) : undefined;
-          await historyRead;
-          if (reuseHistory) await sessionStatusRead;
-          if (!valid()) return;
-          if (reuseHistory && !historyReadFailed && idleConfirmed && historySWR.isFresh()) {
-            if (!resolvedAuthority()) batch(() => {
-              if (historyPresentationListener) presentHistory('successful-history', { resolved: true });
-              resolvedAuthority.set(true);
-              updateInitialHistory(lane);
-              updateTasks();
-              adoptedMessages = true;
-            });
-            return;
-          }
-          if (!older && cacheKey && target.kind === 'session') invalidateHistoryValidation();
-          const validationAtStart = historyValidationRevision;
-          const historyAtStart = historyRevision;
-          const prefetched = initialPage && initialGeneration === historyGeneration() ? await initialPage : undefined;
-          if (prefetched && !prefetched.ok) throw prefetched.failure;
-          if (opening) {
-            if (!valid() || !canFillInitialHistory(opening, lane)) return;
-            opening.requests++;
-          }
-           let page = messagesFrom(prefetched ? prefetched.value : await request(path), target.kind === 'assistant', pageLimit);
-           if (!valid()) return;
-          if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
-          if (page.generation !== undefined && contactGeneration !== undefined && page.generation < contactGeneration) return;
-          if (page.generation === contactGeneration && page.revision !== undefined && page.revision < contactRevision) return;
-           const reset = page.generation !== undefined && contactGeneration !== undefined && page.generation > contactGeneration;
-           if (older && !reset && !page.complete && page.cursor && (page.cursor === cursor || olderCursors.has(page.cursor))) throw new Error('History cursor did not advance');
-           if (reset || historyNeedsReset) catchup = undefined;
-           // Bridge a sliding tail to the loaded window before presenting it as contiguous.
-           if (!older && !reset && messagesLoaded && messages().length && !page.complete) {
-             const known = catchup?.anchors ?? authorityMessageIDs;
-             let boundary = page;
-             let overlap = page.messages.some(message => known.has(message.id));
-             const freshIDs = new Set(page.messages.map(message => message.id));
-             let visited = new Set<string>();
-             if (!overlap && catchup && catchup.page.generation === page.generation && catchup.page.messages.some(message => freshIDs.has(message.id))) {
-               boundary = catchup.page;
-               visited = new Set(catchup.visited);
-               page = { ...page, messages: mergeHistoryMessages(catchup.page.messages, page.messages), cursor: catchup.page.cursor, complete: catchup.page.complete };
-               overlap = page.messages.some(message => known.has(message.id));
-             }
-             for (let count = 0; !overlap && !boundary.complete && boundary.cursor && count < 5; count++) {
-               if (visited.has(boundary.cursor)) throw new Error('History cursor did not advance');
-               visited.add(boundary.cursor);
-               const before = boundary.cursor;
-               const nextPath = target.kind === 'assistant'
-                ? `${assistantPath(target.id, 'contact/messages')}?limit=30&before=${encodeURIComponent(boundary.cursor)}`
-                : `${scoped('message')}&limit=20&cursor=${encodeURIComponent(boundary.cursor)}`;
-               boundary = messagesFrom(await request(nextPath), target.kind === 'assistant');
-               if (!valid()) return;
-               if (historyAtStart !== historyRevision) { catchup = undefined; queued = true; pendingRefresh.add('messages'); return; }
-               if (boundary.generation !== page.generation) { catchup = undefined; queued = true; pendingRefresh.add('messages'); return; }
-               if (!boundary.complete && boundary.cursor === before) throw new Error('History cursor did not advance');
-               overlap = boundary.messages.some(message => known.has(message.id));
-               page = { ...page, messages: mergeHistoryMessages(boundary.messages, page.messages), cursor: boundary.cursor, complete: boundary.complete };
-             }
-              if (!overlap && !boundary.complete) { catchup = { page, anchors: known, visited }; batch(() => { if (historyPresentationListener) presentHistory('presentation', { hasGap: true }); hasGap.set(true); }); return; }
-           }
-           if (!older) catchup = undefined;
-          let afterOlderHistoryCommit: void | (() => void) = undefined;
-          if (older) {
-            const rest = dependencies.beforeOlderHistoryCommit?.();
-            if (rest) afterOlderHistoryCommit = await rest;
-            if (!valid()) return;
-          }
-          if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
-           contactGeneration = page.generation;
-          contactRevision = page.revision ?? contactRevision;
-           const previous = messages();
-           const coverage = new Set(reset || historyNeedsReset || !messagesLoaded || !older && page.complete ? [] : authorityMessageIDs);
-            page.messages.forEach(message => coverage.add(message.id));
-            batch(() => {
-              const replacing = historyNeedsReset;
-              // Preparing rows only reconciles the existing stream overlay; signals are still unchanged.
-              if (reset || replacing) streaming.clear();
-              let rows: Message[];
-              if (replacing || !messagesLoaded || reset || !older && page.complete) rows = prepareMessages(page.messages, streamAtStart, !reset && !replacing);
-              else if (!older && target.kind === 'assistant' && page.messages.length) {
-                const first = page.messages[0]!;
-                const pageIDs = new Set(page.messages.map(message => message.id));
-                const olderHistory = previous.filter(message => authorityMessageIDs.has(message.id) && !pageIDs.has(message.id)
-                  && ((message.ordinal ?? 0) < (first.ordinal ?? 0) || message.ordinal === first.ordinal && message.id < first.id));
-                rows = prepareMessages([...olderHistory, ...page.messages], streamAtStart);
-              } else if (!older) {
-                const pageIDs = new Set(page.messages.map(message => message.id));
-                const base = seedProvisionalIDs.size ? previous.filter(message => !seedProvisionalIDs.has(message.id) || pageIDs.has(message.id)) : previous;
-                const known = new Set(base.map(message => message.id));
-                const first = page.messages.find(message => known.has(message.id));
-                const boundary = first ? base.findIndex(message => message.id === first.id) : -1;
-                rows = prepareMessages(boundary >= 0 ? [...base.slice(0, boundary), ...page.messages] : mergeMessages(base, page.messages), streamAtStart);
-              } else rows = prepareMessages(mergeHistoryMessages(previous, page.messages, true), streamAtStart);
-              const ownsCursor = older || !messagesLoaded || !previous.length || reset || page.complete || seedCursorUnknown;
-              if (historyPresentationListener) presentHistory(historyReadFailed ? 'failure' : 'successful-history', { rows, more: ownsCursor ? !page.complete : more(), hasGap: reset || page.complete || !older ? false : hasGap(),
-                repairPending: replacing ? false : historyRepairPending(), resolved: true, readError: '', historyError: older ? '' : historyError(), historyGeneration: historyGeneration() + (reset ? 1 : 0) });
-              if (reset) { resetHistoryAuthority(); streaming.clear(); }
-              const pendingID = text(pendingInboxAdmission()?.id);
-              if (!older && !reset && !replacing && (pendingID || dependencies.beforeInboxDelivery && inbox().length)) {
-                const queuedIDs = new Set(inbox().map(item => text(item.id)));
-                if (pendingID) queuedIDs.add(pendingID);
-                for (const message of page.messages) {
-                  if (message.role === 'user' && queuedIDs.has(message.id) && !authorityMessageIDs.has(message.id)) terminalInbox(message.id, 'delivered');
-                }
-              }
-              if (rows !== previous) messages.set(rows);
-              if (replacing) { historyNeedsReset = false; historyRepairPending.set(false); }
-             if (reset) olderCursors.clear();
-             else if (older && cursor) olderCursors.add(cursor);
-             else if (!messagesLoaded || !previous.length || page.complete) olderCursors.clear();
-             if (ownsCursor) { cursor = page.cursor; more.set(!page.complete); }
-             messagesLoaded = true;
-             if (!older) { seedProvisionalIDs.clear(); seedCursorUnknown = false; }
-              authorityMessageIDs = new Set(messages().filter(message => coverage.has(message.id)).map(message => message.id));
-              if (reset || page.complete || !older) hasGap.set(false);
-               resolvedAuthority.set(true);
-                messageReadError.set('');
-                if (older) historyError.set('');
-               updateInitialHistory(lane);
-              updateTasks();
-              adoptedMessages = true;
-            });
-             afterOlderHistoryCommit?.();
-             snapshotCommitted();
-             if (!historyReadFailed) {
-               rememberHistory();
-               if (!older) historyValidation = { revision: validationAtStart, at: Date.now() };
-             }
-        }) : historyRead;
+
+    const messageRead = selected.includes('messages') ? apply(async () => {
+      try {
+        // A long tool-only tail hides the latest turn: widen the automatic search pages (40, 80, 100)
+        // so the opening fill costs a few round trips instead of one per 20 rows.
+        const pageLimit = isAssistant ? 30 : opening ? [40, 80][opening.requests] ?? 100 : 20;
+        const path = historyPagePath(pageLimit, older ? cursor : null), initialGeneration = pub.historyGeneration();
+        // Make the Relay round trips concurrent. Publish only after the metadata fence, and
+        // refetch if its revert boundary changed while this first page was in flight.
+        const initialPage = !older && !messagesLoaded && localRelaySession() ? request(path).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f })) : undefined;
+        await historyRead;
+        if (reuseHistory) await sessionStatusRead;
+        if (!valid()) return;
+        if (reuseHistory && !historyReadFailed && idleConfirmed && historySWR.isFresh()) {
+          if (!priv.resolvedAuthority()) batch(() => { if (historyPresentationListener) presentHistory('successful-history', { resolved: true }); priv.resolvedAuthority.set(true); updateInitialHistory(lane); updateTasks(); adoptedMessages = true; });
+          return;
+        }
+        if (!older) invalidateSessionValidation();
+        const validationAtStart = historyValidationRevision, historyAtStart = historyRevision;
+        const prefetched = initialPage && initialGeneration === pub.historyGeneration() ? await initialPage : undefined;
+        if (prefetched && !prefetched.ok) throw prefetched.failure;
+        if (opening) { if (!valid() || !canFillInitialHistory(opening, lane)) return; opening.requests++; }
+        let page = messagesFrom(prefetched ? prefetched.value : await request(path), isAssistant, pageLimit);
+        if (!valid()) return;
+        if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
+        if (page.generation !== undefined && contactGeneration !== undefined && page.generation < contactGeneration) return;
+        if (page.generation === contactGeneration && page.revision !== undefined && page.revision < contactRevision) return;
+        const reset = page.generation !== undefined && contactGeneration !== undefined && page.generation > contactGeneration;
+        if (older && !reset && !page.complete && page.cursor && (page.cursor === cursor || olderCursors.has(page.cursor))) throw new Error('History cursor did not advance');
+        if (reset || historyNeedsReset) catchup = undefined;
+        // Bridge a sliding tail to the loaded window before presenting it as contiguous.
+        if (!older && !reset && messagesLoaded && pub.messages().length && !page.complete) {
+          const bridged = await bridgeHistoryGap(page, lane, valid, historyAtStart);
+          if (bridged === 'abort') return;
+          page = bridged;
+        }
+        if (!older) catchup = undefined;
+        const afterCommit = older ? await dependencies.beforeOlderHistoryCommit?.() : undefined;
+        if (!valid()) return;
+        if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
+        contactGeneration = page.generation; contactRevision = page.revision ?? contactRevision;
+        commitHistoryPage(page, { older, reset, replacing: historyNeedsReset, streamAtStart, historyReadFailed, afterCommit: afterCommit || undefined, laneForInitial: lane });
+        adoptedMessages = true;
+        if (!older && isAssistant) assistantReadPage = page;
+        if (!historyReadFailed) { rememberHistory(); if (!older) historyValidation = { revision: validationAtStart, at: Date.now() }; }
+      } catch (failure) {
+        if (valid()) { const msg = errText(failure); batch(() => { recordHistoryReadFailure(msg, older); if (initialFill?.generation === pub.historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory(); }); snapshotCommitted(msg); }
+        throw failure;
+      }
+    }) : historyRead;
+
     if (older) { await messageRead; return; }
     snapshotHistoryFlight = messageRead;
-    void messageRead.then(() => {
-      if (snapshotHistoryFlight === messageRead) snapshotHistoryFlight = undefined;
-       if (adoptedMessages && valid()) loadInitialHistory(lane);
-    });
+    void messageRead.then(() => { if (snapshotHistoryFlight === messageRead) snapshotHistoryFlight = undefined; if (adoptedMessages && valid()) loadInitialHistory(lane); });
+    const blockingRead = (domain: 'inbox' | 'permissions' | 'forms', fetchRows: () => Promise<Row[]>) =>
+      selected.includes(domain) ? [apply(async () => { const value = await fetchRows(); if (valid() && blockingAtStart === blockingRevision) pub[domain].set(value); })] : [];
     const work = (async () => {
       await Promise.all([
-        ...(selected.includes('goal') && goalObservers ? [goalCore.refresh()] : []),
-        messageRead,
-        sessionStatusRead,
-        ...(target.kind === 'assistant' && selected.includes('status') ? [apply(async () => {
-             const queueEpoch = assistantQueueEpoch, queueGeneration = historyGeneration();
-             const value = record(await request('/api/yuri/assistants/snapshot'));
-             if (!Array.isArray(value.assistants) || value.partial === true || value.complete === false) throw new Error('Invalid assistants snapshot');
-             const bot = list(value.assistants).find(item => item.id === target.id);
-             if (!bot) throw new Error('Assistant unavailable');
-             if (valid() && statusAtStart === liveRevision) busy.set(bot.working === true || !!bot.activeContactTurn);
-             if (!assistantQueue || !valid() || !foreground() || queueEpoch !== assistantQueueEpoch) return;
-             if (queueGeneration !== historyGeneration()) { schedule(['status']); return; }
-             const revision = value.revision;
-             if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) {
-               if (revision < assistantQueueRevision) return;
-               assistantQueueRevision = revision;
-             } else if (assistantQueueRevision >= 0 || Array.isArray(bot.activeContactTurns)) return;
-             const previous = assistantQueue(), next = assistantQueueFrom(bot);
-             if (next?.head !== previous?.head || next && previous && (next.waiting.size !== previous.waiting.size
-               || [...next.waiting].some(([id, turn]) => previous.waiting.get(id) !== turn))) assistantQueue.set(next);
+        ...(selected.includes('goal') && goalObservers ? [goalCore.refresh()] : []), messageRead, sessionStatusRead, historyRead,
+        ...(isAssistant && selected.includes('status') ? [apply(async () => {
+          const queueEpoch = assistantQueueEpoch, queueGeneration = pub.historyGeneration(), value = record(await request('/api/yuri/assistants/snapshot'));
+          assertCompleteList(value, 'assistants', () => true, 'Invalid assistants snapshot');
+          const bot = list(value.assistants).find(i => i.id === target.id);
+          if (!bot) throw new Error('Assistant unavailable');
+          if (valid() && statusAtStart === liveRevision) pub.busy.set(bot.working === true || !!bot.activeContactTurn);
+          if (!assistantQueue || !valid() || !foreground() || queueEpoch !== assistantQueueEpoch) return;
+          if (queueGeneration !== pub.historyGeneration()) { schedule(['status']); return; }
+          if (isNonNegInt(value.revision)) { if (value.revision < assistantQueueRevision) return; assistantQueueRevision = value.revision; }
+          else if (assistantQueueRevision >= 0 || Array.isArray(bot.activeContactTurns)) return;
+          assistantReadSnapshot = bot;
+          const prev = assistantQueue(), next = assistantQueueFrom(bot);
+          if (next?.head !== prev?.head || next && prev && (next.waiting.size !== prev.waiting.size || [...next.waiting].some(([k, v]) => prev.waiting.get(k) !== v))) assistantQueue.set(next);
         })] : []),
-        historyRead,
-        ...(target.kind === 'session' ? [
-           ...(selected.includes('inbox') ? [apply(async () => { const value = await readInbox(lane); if (valid() && blockingAtStart === blockingRevision) inbox.set(value.filter(item => !inboxTerminals.has(text(item.id)))); })] : []),
-          ...(selected.includes('permissions') ? [apply(async () => { const value = rowsFrom(await request(`/api/permission/request?${query(target.directory)}`)).filter(item => item.sessionID === target.id); if (valid() && blockingAtStart === blockingRevision) permissions.set(value); })] : []),
-          ...(selected.includes('forms') ? [apply(async () => { const value = rowsFrom(await request(scoped('form'))); if (valid() && blockingAtStart === blockingRevision) forms.set(value); })] : []),
+        ...(isSession ? [
+          ...blockingRead('inbox', async () => (await readInbox(lane)).filter(i => !inboxTerminals.has(text(i.id)))),
+          ...blockingRead('permissions', async () => rowsFrom(await request(`/api/permission/request?${query(target.directory)}`)).filter(i => i.sessionID === target.id)),
+          ...blockingRead('forms', async () => rowsFrom(await request(scoped('form')))),
         ] : []),
       ]);
-        if (valid() && historyValidation?.revision === historyValidationRevision && laneForeground(lane)
-           && !olderLoading() && !initialHistoryPending()
-          && !pendingRefresh.has('messages')) rememberHistory(historyValidation.at);
-       if (valid() && (errors.length || error() === errorAtStart)) error.set(errors.length ? errors.map(failure => failure instanceof Error ? failure.message : String(failure)).join('\n') : executionError());
+      if (valid() && assistantReadPage && assistantReadSnapshot && assistantReadPage.generation === contactGeneration) void confirmAssistantRead(lane, assistantReadPage, assistantReadSnapshot);
+      if (valid() && historyValidation?.revision === historyValidationRevision && laneForeground(lane) && !pub.olderLoading() && !initialHistoryPending() && !pendingRefresh.has('messages')) rememberHistory(historyValidation.at);
+      if (valid() && (errors.length || pub.error() === errorAtStart)) pub.error.set(errors.length ? errors.map(errText).join('\n') : pub.executionError());
     })();
-    flightDomains = selected;
-    flightActivation = activation;
-    flight = work;
+    flightDomains = selected; flightActivation = activation; flight = work;
     try { await work; }
-    finally {
-      if (flight === work) flight = undefined;
-      if (current()) loading.set(false);
-      if (current() && queued && !olderFlight) { queued = false; schedule([]); }
-    }
+    finally { if (flight === work) flight = undefined; if (curr()) pub.loading.set(false); if (curr() && queued && !olderFlight) { queued = false; schedule([]); } }
   }
+
+  const readExactMessageID = async (msgID: string, lane: OperationLane) => { const v = record(unwrap(await lane.request(messagePath(msgID)))); return text(record(v.info).id) || text(v.id); };
   async function reconcile(submission: Submission, lane: OperationLane): Promise<boolean> {
-    const request = lane.request, current = () => laneCurrent(lane);
     if (inboxTerminals.get(submission.id) === 'delivered') return true;
-    if (target.kind === 'assistant') {
-      const page = messagesFrom(await request(`${assistantPath(target.id, 'contact/messages')}?messageID=${encodeURIComponent(submission.id)}&limit=1`), true, 1);
-      return page.messages.some(message => message.id === submission.id && message.role === 'user');
-    }
-    try {
-      const pending = inboxFrom(await request(scoped('inbox')));
-      if (pending.some(item => item.id === submission.id)) return true;
-    } catch { /* A failed inbox read must still allow exact promoted-message recovery. */ }
-    if (!current()) return false;
-    const value = record(unwrap(await request(scoped(`message/${encodeURIComponent(submission.id)}`))));
-    return (record(value.info).id ?? value.id) === submission.id;
+    if (isAssistant) return messagesFrom(await lane.request(`${assistantPath(target.id, 'contact/messages')}?messageID=${encodeURIComponent(submission.id)}&limit=1`), true, 1).messages.some(m => m.id === submission.id && m.role === 'user');
+    try { if (inboxFrom(await lane.request(scoped('inbox'))).some(i => i.id === submission.id)) return true; }
+    catch { /* A failed inbox read must still allow exact promoted-message recovery. */ }
+    return laneCurrent(lane) && await readExactMessageID(submission.id, lane) === submission.id;
   }
   function terminalInbox(inboxID: string, reason: 'delivered' | 'cancelled') {
     if (inboxTerminals.get(inboxID) === 'delivered') return;
-    const item = reason === 'delivered' && foreground() ? inbox().find(row => row.id === inboxID) : undefined;
+    const item = reason === 'delivered' && foreground() ? pub.inbox().find(r => r.id === inboxID) : undefined;
     if (item) { try { dependencies.beforeInboxDelivery?.(item); } catch { /* Presentation does not own inbox reconciliation. */ } }
-    inboxTerminals.set(inboxID, reason);
-    if (inboxTerminals.size > 4096) inboxTerminals.delete(inboxTerminals.keys().next().value!);
-    blockingRevision++;
-    batch(() => {
-      inbox.set(inbox().filter(item => item.id !== inboxID));
-      if (pendingInboxAdmission()?.id === inboxID) pendingInboxAdmission.set(null);
-    });
+    boundedSet(inboxTerminals, inboxID, reason, 4096); blockingRevision++;
+    batch(() => { pub.inbox.set(pub.inbox().filter(r => r.id !== inboxID)); if (pub.pendingInboxAdmission()?.id === inboxID) pub.pendingInboxAdmission.set(null); });
     return item;
   }
   async function queuedAuthority(inboxID: string, lane: OperationLane) {
-    const request = lane.request, current = () => laneCurrent(lane);
-    const revision = blockingRevision;
-    const rows = inboxFrom(await request(scoped('inbox')));
-    if (!current()) throw new Error('Connection changed');
-    if (revision === blockingRevision) inbox.set(rows.filter(item => !inboxTerminals.has(text(item.id))));
-    return inboxTerminals.has(inboxID) ? undefined : rows.find(item => item.id === inboxID);
+    const rev = blockingRevision, rows = inboxFrom(await lane.request(scoped('inbox')));
+    if (!laneCurrent(lane)) throw new Error('Connection changed');
+    if (rev === blockingRevision) pub.inbox.set(rows.filter(i => !inboxTerminals.has(text(i.id))));
+    return inboxTerminals.has(inboxID) ? undefined : rows.find(i => i.id === inboxID);
   }
   async function exactDelivered(messageID: string, lane: OperationLane) {
-    const request = lane.request;
     if (inboxTerminals.get(messageID) === 'delivered') return true;
-    try {
-      const value = record(unwrap(await request(scoped(`message/${encodeURIComponent(messageID)}`))));
-      const found = text(record(value.info).id) || text(value.id);
-      if (found !== messageID) throw new Error('Invalid exact message authority');
-      return true;
-    } catch (failure) {
-      if (record(failure).status === 404) return false;
-      throw failure;
-    }
+    try { if (await readExactMessageID(messageID, lane) !== messageID) throw new Error('Invalid exact message authority'); return true; }
+    catch (f) { if (record(f).status === 404) return false; throw f; }
   }
+
   async function recoverQueueEdit(lane = operationLane) {
-    const current = () => laneCurrent(lane);
+    const curr = () => laneCurrent(lane);
     await durable.whenReady();
     const edit = queueEdit();
-    if (!edit || !current() || target.kind !== 'session') return false;
-    const delivered = await exactDelivered(edit.id, lane);
-    if (!current() || queueEdit() !== edit) return false;
-    if (delivered) {
+    if (!edit || !curr() || !isSession) return false;
+    if (await exactDelivered(edit.id, lane)) {
+      if (!curr() || queueEdit() !== edit) return false;
       terminalInbox(edit.id, 'delivered');
       // Do not erase text the user changed while this transfer was being checked.
-      if (durable.matches(edit.text, edit.files)) { draft.set(''); attachments.set([]); queueEdit.set(null); await durable.flush(); }
-      if (!current()) return false;
-      error.set(t('chat.chatInput.toast.queueOperationFailed'));
+      if (durable.matches(edit.text, edit.files)) await clearLocalDraft();
+      if (curr()) pub.error.set(t('chat.chatInput.toast.queueOperationFailed'));
       return false;
     }
+    if (!curr() || queueEdit() !== edit) return false;
     const pending = await queuedAuthority(edit.id, lane);
-    if (!current() || queueEdit() !== edit) return false;
-    if (pending) { error.set(t('chat.chatInput.toast.queueOperationStatusUnknown')); return false; }
+    if (!curr() || queueEdit() !== edit) return false;
+    if (pending) { pub.error.set(t('chat.chatInput.toast.queueOperationStatusUnknown')); return false; }
     // DELETE settled and exact message authority confirms it was not consumed.
-    terminalInbox(edit.id, 'cancelled'); queueEdit.set(null);
-    await durable.flush();
-    return true;
+    terminalInbox(edit.id, 'cancelled'); queueEdit.set(null); await durable.flush(); return true;
   }
   function mutateInbox(inboxID: string, work: (lane: OperationLane) => Promise<boolean>): Promise<boolean> {
-    const lane = operationLane, current = () => laneCurrent(lane);
-    if (!active() || !current() || target.kind !== 'session' || subagentPromptReadOnly()) return Promise.resolve(false);
-    if (queueFlight) return queueBusy() === inboxID ? queueFlight : Promise.resolve(false);
-    queueBusy.set(inboxID); queueError.set(''); error.set('');
-    let flight: Promise<boolean> | undefined;
-    flight = (async () => {
-      try { await durable.whenReady(); if (!current() || subagentPromptReadOnly()) return false; return await work(lane); }
-      catch (failure) { if (current()) queueError.set(failure instanceof Error ? failure.message : String(failure)); return false; }
-      finally { if (queueFlight === flight) queueFlight = undefined; if (current()) queueBusy.set(''); }
+    const lane = operationLane, curr = () => laneCurrent(lane);
+    if (!pub.active() || !curr() || !isSession || subagentPromptReadOnly()) return Promise.resolve(false);
+    if (queueFlight) return pub.queueBusy() === inboxID ? queueFlight : Promise.resolve(false);
+    setPub({ queueBusy: inboxID, queueError: '', error: '' });
+    let fl: Promise<boolean> | undefined;
+    fl = (async () => {
+      try { await durable.whenReady(); return curr() && !subagentPromptReadOnly() ? await work(lane) : false; }
+      catch (f) { if (curr()) pub.queueError.set(errText(f)); return false; }
+      finally { if (queueFlight === fl) queueFlight = undefined; if (curr()) pub.queueBusy.set(''); }
     })();
-    queueFlight = flight;
-    return flight;
+    return queueFlight = fl;
   }
   const cancelInbox = (inboxID: string) => mutateInbox(inboxID, async lane => {
-    const request = lane.request, current = () => laneCurrent(lane);
     if (!await queuedAuthority(inboxID, lane) || subagentPromptReadOnly()) return false;
-    await request(scoped(`inbox/${encodeURIComponent(inboxID)}`), 'DELETE');
-    if (!current()) return false;
-    terminalInbox(inboxID, 'cancelled');
-    if (pendingSend()?.id === inboxID) { pendingSend.set(null); await durable.flush(); }
-    return true;
+    await lane.request(inboxPath(inboxID), 'DELETE');
+    if (!laneCurrent(lane)) return false;
+    terminalInbox(inboxID, 'cancelled'); if (pendingSend()?.id === inboxID) await persistPending(null); return true;
   });
   const steerInbox = (inboxID: string) => mutateInbox(inboxID, async lane => {
-    const request = lane.request, current = () => laneCurrent(lane);
     if (!await queuedAuthority(inboxID, lane) || subagentPromptReadOnly()) return false;
-    await request(scoped(`inbox/${encodeURIComponent(inboxID)}`), 'PATCH', { delivery: 'steer' });
-    if (!current()) return false;
+    await lane.request(inboxPath(inboxID), 'PATCH', { delivery: 'steer' });
+    if (!laneCurrent(lane)) return false;
     if (inboxTerminals.has(inboxID)) return inboxTerminals.get(inboxID) === 'delivered';
-    blockingRevision++;
-    inbox.set(inbox().map(item => item.id === inboxID ? { ...item, delivery: 'steer' } : item));
-    schedule(['inbox', 'status']);
-    return true;
+    blockingRevision++; pub.inbox.set(pub.inbox().map(i => i.id === inboxID ? { ...i, delivery: 'steer' } : i)); schedule(['inbox', 'status']); return true;
   });
   const editInbox = (inboxID: string) => mutateInbox(inboxID, async lane => {
-    const request = lane.request, current = () => laneCurrent(lane);
-    const existing = queueEdit();
+    const curr = () => laneCurrent(lane), existing = queueEdit();
     if (existing && existing.id !== inboxID) throw new Error('请先确认上一项队列编辑的结果');
     if (existing) {
       if (await recoverQueueEdit(lane)) return true;
-      if (!current() || queueEdit() !== existing || inboxTerminals.get(inboxID) === 'delivered') return false;
+      if (!curr() || queueEdit() !== existing || inboxTerminals.get(inboxID) === 'delivered') return false;
       await durable.flush();
-      if (!current() || queueEdit() !== existing) return false;
-      error.set('');
-    }
-    if (!existing) {
+      if (!curr() || queueEdit() !== existing) return false;
+      pub.error.set('');
+    } else {
       if (draft() || attachments().length || pendingSend()) throw new Error('请先处理当前草稿，队列编辑不会覆盖已有输入');
-      const revision = durable.revision();
-      const item = await queuedAuthority(inboxID, lane);
+      const rev = durable.revision(), item = await queuedAuthority(inboxID, lane);
       if (subagentPromptReadOnly()) return false;
       if (!item || item.delivery !== 'queue') throw new Error('该项已不在待发送队列中');
       const restored = inboxDraft(item);
-      if (!current() || durable.revision() !== revision) throw new Error('草稿已改变，未覆盖新输入');
-      draft.set(restored.text); attachments.set(restored.files);
-      queueEdit.set({ id: inboxID, ...restored });
-      await durable.flush();
+      if (!curr() || durable.revision() !== rev) throw new Error('草稿已改变，未覆盖新输入');
+      draft.set(restored.text); attachments.set(restored.files); queueEdit.set({ id: inboxID, ...restored }); await durable.flush();
     }
-    if (!current()) return false;
-    if (inboxTerminals.get(inboxID) !== 'delivered') await request(scoped(`inbox/${encodeURIComponent(inboxID)}`), 'DELETE');
-    if (!current()) return false;
-    return recoverQueueEdit(lane);
+    if (!curr()) return false;
+    if (inboxTerminals.get(inboxID) !== 'delivered') await lane.request(inboxPath(inboxID), 'DELETE');
+    return curr() ? recoverQueueEdit(lane) : false;
   });
   async function discardQueueEdit() {
-    const lane = operationLane, current = () => laneCurrent(lane);
-    await durable.whenReady();
-    if (!current() || !queueEdit() || queueFlight) return false;
+    const lane = operationLane; await durable.whenReady();
+    if (!laneCurrent(lane) || !queueEdit() || queueFlight) return false;
     // Explicit UI action only: discard the recovered composer payload, not the server item.
-    draft.set(''); attachments.set([]); queueEdit.set(null);
-    await durable.flush(); return true;
+    await clearLocalDraft(); return true;
   }
   function recoverPendingSend(): Promise<boolean> {
-    const lane = operationLane, current = () => laneCurrent(lane);
+    const lane = operationLane, curr = () => laneCurrent(lane);
     if (recoveryFlight) return recoveryFlight;
-    const flight = (async () => {
+    const fl = (async () => {
       await durable.whenReady();
       const pending = pendingSend();
-      if (!current() || !pending || sending()) return false;
-      const references = submissionReferences(pending);
-      if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
-      if (pending.command || pending.inputMode === 'shell') {
-        error.set('上次命令结果未知，请核对会话；不会自动重复执行'); return false;
-      }
-      const revision = durable.draftRevision();
+      if (!curr() || !pending || pub.sending()) return false;
+      const references = submissionReferences(pending); assertRefScope(references);
+      if (pending.command || pending.inputMode === 'shell') { pub.error.set('上次命令结果未知，请核对会话；不会自动重复执行'); return false; }
+      const rev = durable.draftRevision();
       let found = false;
-      try { found = await reconcile(pending, lane); } catch (failure) { if (record(failure).status !== 404) throw failure; }
-      if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
-      if (!found || !current() || pendingSend()?.id !== pending.id) return false;
-      admitted(pending, revision, lane);
-      await durable.flush();
-      return true;
-    })().finally(() => { if (recoveryFlight === flight) recoveryFlight = undefined; });
-    recoveryFlight = flight; return flight;
+      try { found = await reconcile(pending, lane); } catch (f) { if (record(f).status !== 404) throw f; }
+      assertRefScope(references);
+      if (!found || !curr() || pendingSend()?.id !== pending.id) return false;
+      admitted(pending, rev, lane); await durable.flush(); return true;
+    })().finally(() => { if (recoveryFlight === fl) recoveryFlight = undefined; });
+    return recoveryFlight = fl;
+  }
+  const pendingPreview = () => { const p = pendingSend(); if (!p) return null; try { return promptPreview(p, durable.draftRevision()); } catch { return null; } };
+  /** Return a failed, never-dispatched prompt to the composer. An unknown result stays pending because the Host may already hold it. */
+  async function editPendingSend() {
+    const lane = operationLane; await durable.whenReady();
+    const pending = pendingSend();
+    if (!laneCurrent(lane) || !pending || pending.uncertain || pub.sending() || queueEdit() || pending.command || pending.inputMode === 'shell' || !pending.references) return false;
+    const original = pending.references, typed = draft();
+    batch(() => {
+      if (typed !== pending.text) {
+        // Keep anything typed after the failed send below the restored message.
+        const extra = typed.trim() && typed.trim() !== original.text.trim() ? `${original.text ? '\n' : ''}${typed}` : '';
+        durable.setDocument({ text: original.text + extra, references: original.references, scope: durable.scope });
+      }
+      const present = attachments(), restored = pending.files.filter(f => !present.some(v => sameAttachment(v, f)));
+      if (restored.length) attachments.set([...restored, ...present]);
+      pendingSend.set(null);
+    });
+    await durable.flush(); return laneCurrent(lane);
   }
   async function loadCommands(lane = operationLane) {
-    const request = lane.request, current = () => laneCurrent(lane);
-    if (!current() || target.kind !== 'session') return;
-    const rows = rowsFrom(await request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(target.directory)}`));
-    if (current()) commands.set(rows);
+    if (!laneCurrent(lane) || !isSession) return;
+    const rows = rowsFrom(await lane.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(target.directory)}`));
+    if (laneCurrent(lane)) pub.commands.set(rows);
   }
   async function command(name: string, args = '') {
     const lane = operationLane;
-    if (!active() || !current() || target.kind !== 'session' || sending() || historyBusy()) return false;
-    if (pendingSend()) { error.set('上一条发送尚未确认，请先确认其结果'); return false; }
-    if (!/^[\w:-]+$/.test(name)) { error.set('无效的命令名称'); return false; }
-    try { if (!await admitNewInput(lane) || !laneCurrent(lane) || !active()) return false; } catch (failure) { if (laneCurrent(lane)) fail(failure); return false; }
-    draft.set(`/${name}${args ? ` ${args}` : ''}`);
-    return send();
+    if (!pub.active() || !laneCurrent(lane) || !isSession || pub.sending() || historyBusy()) return false;
+    if (pendingSend()) { pub.error.set('上一条发送尚未确认，请先确认其结果'); return false; }
+    if (!/^[\w:-]+$/.test(name)) { pub.error.set('无效的命令名称'); return false; }
+    try { if (!await admitNewInput(lane) || !laneCurrent(lane) || !pub.active()) return false; } catch (f) { if (laneCurrent(lane)) fail(f); return false; }
+    draft.set(`/${name}${args ? ` ${args}` : ''}`); return send();
   }
   function admitted(submission: Submission, expectedDraftRevision: number, lane: OperationLane) {
     if (!laneCurrent(lane)) return;
     batch(() => {
       if (durable.draftRevision() === expectedDraftRevision && durable.matchesDocument(submission.text, submission.references?.references)) durable.setDocument({ text: '', references: [], scope: durable.scope });
-      for (const file of attachments()) if (submission.files.some(capturedFile => sameAttachment(file, capturedFile))) durable.removeAttachment(file);
+      for (const file of attachments()) if (submission.files.some(f => sameAttachment(file, f))) durable.removeAttachment(file);
       pendingSend.set(null);
       if (submission.quotes?.length) dependencies.onQuotesAdmitted?.(submission.quotes);
     });
   }
+
+  async function uploadStagedFiles(submission: Submission, lane: OperationLane, curr: () => boolean, canDispatch: () => boolean, retainedCurrent: () => boolean, onUpdate: (next: Submission) => void): Promise<Submission | null> {
+    const prepared = submission.compiled?.files ?? submission.files;
+    if (!isSession || !prepared.some(isLocalFile)) return submission;
+    const files = [...prepared];
+    for (const [index, file] of prepared.entries()) {
+      if (!isLocalFile(file)) continue;
+      if (!canDispatch() || (!pub.active() && !retainedCurrent())) throw new Error('host_operation_stale');
+      const original = submission.files.find(i => i.kind !== 'contact' && i.uri === file.uri);
+      if (!original || original.kind === 'contact') throw new Error('invalid_session_attachment');
+      const uploaded = record(await native('runtime.uploadStagedAttachment', { uri: file.uri, name: original.name, mime: original.mime, expectedHost: lane.scope, ...(remote ? { remoteTarget: remote } : {}) }));
+      if (!curr()) return null;
+      if (typeof uploaded.uri !== 'string' || !/^file:[/]{3}[^/]/.test(uploaded.uri)) throw new Error('invalid_session_attachment');
+      files[index] = { uri: uploaded.uri, name: file.name ?? original.name };
+      submission = { ...submission, compiled: { ...(submission.compiled ?? { text: submission.text }), files: [...files] } };
+      onUpdate(submission);
+      await persistPending(submission);
+    }
+    return submission;
+  }
+
   async function send(options: SendOptions = {}, retryPending = false, goalAction?: 'pause' | 'resume' | 'clear', lane = operationLane) {
-    const request = lane.request, current = () => laneCurrent(lane), foreground = () => laneForeground(lane);
-    const referenceCurrent = () => current() && app.connection()?.id === connectionID;
-    if (!active() || sending() || !current()) return false;
-    if (!lane.scope) { error.set('scope_required'); return false; }
+    const request = lane.request, curr = () => laneCurrent(lane), fg = () => laneForeground(lane), refCurr = () => curr() && app.connection()?.id === connectionID;
+    const retained = retryPending && firstSendLease?.inputID === pendingSend()?.id ? firstSendLease : undefined;
+    const retainedCurrent = () => !!retained && retained === firstSendLease && firstSendCurrent();
+    const canDispatch = () => retained ? curr() && retainedCurrent() : fg();
+    if ((!pub.active() && !retainedCurrent()) || pub.sending() || !curr()) return false;
+    if (!lane.scope) { pub.error.set('scope_required'); return false; }
     const releaseHistory = lane.history.acquireSend();
     if (!releaseHistory) return false;
-    sending.set(true); error.set('');
-    let submission: Submission | null = null;
-    let dispatched = false;
-    let historyFailed = false;
-    let newInput = false;
-    const goalArm = { ...(options.goalArm ?? goalCore.captureArm()) };
-    const quotes = target.kind === 'session' && options.inputMode !== 'shell' ? options.quotes ?? [] : [];
-    const pendingModelWrite = dependencies.pendingModelWrite?.();
+    setPub({ sending: true, error: '' });
+    let submission: Submission | null = null, dispatched = false, historyFailed = false, editCommitted = false, editMessageID: string | null = null;
+    const goalArm = { ...(options.goalArm ?? goalCore.captureArm()) }, quotes = isSession && options.inputMode !== 'shell' ? options.quotes ?? [] : [];
+    const pendingModelWrite = dependencies.pendingModelWrite?.(), rejectSend = (msg: string) => { pub.error.set(msg); return false; };
     try {
       const capturedDraft = options.onDraftCaptured && durable.status() === 'ready' && !retryPending && !pendingSend()
-        ? { revision: durable.draftRevision(), document: referenceSnapshot(), files: attachments().map(file => ({ ...file })) }
-        : undefined;
+        ? { revision: durable.draftRevision(), document: referenceSnapshot(), files: attachments().map(f => ({ ...f })) } : undefined;
       if (durable.status() !== 'ready' || retryPending) await durable.whenReady();
-      if (!current()) return false;
-      if (queueEdit()) { error.set('队列编辑尚未确认取消，不能重复发送'); return false; }
+      if (!curr()) return false;
+      if (queueEdit()) return rejectSend('队列编辑尚未确认取消，不能重复发送');
       submission = pendingSend();
-      if (!retryPending && submission && !submission.uncertain && submission.files.some(file => file.kind !== 'contact' && localAttachmentURI(file.uri))
-        && !durable.matches(submission.text, submission.files, submission.references?.references)) {
+      if (!retryPending && submission && !submission.uncertain && submission.files.some(isLocalFile) && !durable.matches(submission.text, submission.files, submission.references?.references)) {
         // Attachment preparation can fail before prompt dispatch. An edited draft may start a fresh send.
-        pendingSend.set(null);
-        submission = null;
+        pendingSend.set(null); submission = null;
       }
-      if (remote && goalAction) {
-        error.set('remote_chat_action_unavailable');
-        return false;
-      }
-      newInput = !submission;
-      if (newInput && !(target.kind === 'session' && !parentAuthority().fresh ? await admitNewInput(lane) : checkSendAdmission())) return false;
-      if (goalAction && submission) { error.set('上一条发送尚未确认，请先确认其结果'); return false; }
+      if (remote && goalAction) return rejectSend('remote_chat_action_unavailable');
+      const newInput = !submission;
+      editMessageID = !goalAction && newInput && isSession ? pub.stagedEdit() : null;
+      if (newInput && !(isSession && !priv.parentAuthority().fresh ? await admitNewInput(lane) : checkSendAdmission())) return false;
+      if (goalAction && submission) return rejectSend('上一条发送尚未确认，请先确认其结果');
       if (!goalAction && !submission && !(capturedDraft?.document.text ?? draft()).trim() && !(capturedDraft?.files ?? attachments()).length && !quotes.length) return false;
-      if (submission && !retryPending && !durable.matches(submission.text, submission.files, submission.references?.references)) { error.set('上一条发送结果未知，请先重试确认后再发送新草稿'); return false; }
+      if (submission && !retryPending && !durable.matches(submission.text, submission.files, submission.references?.references)) return rejectSend('上一条发送结果未知，请先重试确认后再发送新草稿');
       const draftAtStart = capturedDraft?.revision ?? durable.draftRevision();
       if (!submission) {
         submission = goalAction
           ? { id: id(), text: '', files: [], delivery: 'steer', uncertain: false, inputMode: 'normal', references: { text: '', references: [], scope: { ...durable.scope } }, command: { name: 'goal', text: goalAction } }
-          : { id: id(), text: capturedDraft?.document.text ?? draft(), files: capturedDraft?.files ?? attachments().map(file => ({ ...file })), delivery: (busy() || compactionBarrier()) && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: capturedDraft?.document ?? referenceSnapshot() };
-        const literal = submission.text.replace(/^(\s*)\/\u2003/, '$1/');
-        const invocation = slashCommand(literal);
-        const tokenEnd = /^\s*\/\u2003?[^\s]+/.exec(submission.text)?.[0].length ?? 0;
-        const authoredToken = !submission.references!.references.some(ref => ref.start < tokenEnd && ref.end > submission!.text.indexOf('/'));
-        const goalPlan = remote || goalAction || !goalArm.armed && !authoredToken ? null : planGoalSubmission({ text: literal, armed: goalArm.armed, objectiveOverride: goalArm.objectiveOverride,
-          inputMode: submission.inputMode, sessionKind: target.kind });
-        if (goalPlan?.kind === 'invalid') { error.set(t('chat.goal.toast.actionFailed')); return false; }
+          : { id: id(), text: capturedDraft?.document.text ?? draft(), files: capturedDraft?.files ?? attachments().map(f => ({ ...f })), delivery: editMessageID ? 'steer' : (pub.busy() || pub.compactionBarrier()) && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: capturedDraft?.document ?? referenceSnapshot() };
+        const literal = normalizeSlash(submission.text), invocation = slashCommand(literal), tokenEnd = /^\s*\/\u2003?[^\s]+/.exec(submission.text)?.[0].length ?? 0;
+        const authoredToken = !submission.references!.references.some(r => r.start < tokenEnd && r.end > submission!.text.indexOf('/'));
+        const goalPlan = remote || goalAction || !goalArm.armed && !authoredToken ? null : planGoalSubmission({ text: literal, armed: goalArm.armed, objectiveOverride: goalArm.objectiveOverride, inputMode: submission.inputMode, sessionKind: target.kind });
+        if (goalPlan?.kind === 'invalid') return rejectSend(t('chat.goal.toast.actionFailed'));
         if (goalPlan?.kind === 'command' && (goalArm.armed || authoredToken)) {
-          submission = { ...submission, command: { name: 'goal', text: goalPlan.command.text },
-            ...(goalArm.armed && goalArm.objectiveOverride?.trim() ? { preparedText: goalArm.objectiveOverride.trim() } : {}) };
+          submission = { ...submission, command: { name: 'goal', text: goalPlan.command.text }, ...(goalArm.armed && goalArm.objectiveOverride?.trim() ? { preparedText: goalArm.objectiveOverride.trim() } : {}) };
           goalArmCapture = { submissionID: submission.id, snapshot: goalArm };
         }
-        if (submission.inputMode === 'shell') {
-          if (target.kind !== 'session' || submission.files.length || submission.references!.references.length) { error.set('Shell 仅支持会话中的文本命令'); return false; }
-        } else if (!submission.command && !options.prepare && !submission.references!.references.length && target.kind === 'session') {
-          if (invocation) submission = { ...submission, command: invocation };
-        }
+        if (submission.inputMode === 'shell') { if (!isSession || submission.files.length || submission.references!.references.length) return rejectSend('Shell 仅支持会话中的文本命令'); }
+        else if (!submission.command && !options.prepare && !submission.references!.references.length && isSession && invocation) submission = { ...submission, command: invocation };
         if (quotes.length && !submission.command && !literal.trimStart().startsWith('/')) submission = { ...submission, quotes: [...quotes] };
       }
-      const nativeGoal = target.kind === 'session' && submission.inputMode !== 'shell' && submission.command?.name.toLowerCase() === 'goal';
-      if (nativeGoal && !referenceCurrent()) throw new Error('Connection changed');
+      const nativeGoal = isSession && submission.inputMode !== 'shell' && submission.command?.name.toLowerCase() === 'goal';
+      if (nativeGoal && !refCurr()) throw new Error('Connection changed');
       // Empty owned document is the durable panel-control contract: never consume the composer's unrelated resources.
       const goalPanel = nativeGoal && submission.text === '' && !submission.files.length && !submission.references?.references.length;
       const references = submissionReferences(submission);
-      if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
-      if (target.kind === 'assistant' && (references.references.length || submission.compiled?.agents?.length || submission.compiled?.skills?.length)) throw new Error('Assistant references are not supported by this client');
-      if (target.kind === 'assistant') {
-        const files = contactSendParts(submission.files, { hostID: durable.scope.host, target });
-        if (submission.compiled?.files && JSON.stringify(files) !== JSON.stringify(contactSendParts(submission.compiled.files, { hostID: durable.scope.host, target }))) throw new Error('contact_attachment_snapshot_changed');
-      }
-      else {
-        validateSessionDraftFiles(submission.files);
-        if (submission.compiled?.files) validateSessionDraftFiles(submission.compiled.files);
-      }
+      assertRefScope(references, refCurr); validatePayloadFiles(submission.files, submission.compiled, references);
       if (submission.inputMode === 'shell' && references.references.length) throw new Error('Shell references are not supported by this client');
-      if (submission.uncertain && (submission.command || submission.inputMode === 'shell')) { error.set('命令结果未知；服务端不支持命令幂等重试，请先核对会话状态'); return false; }
-      const queuePrompt = target.kind === 'session' && submission.delivery === 'queue' && submission.inputMode !== 'shell' && !submission.command;
-      const queuing = queuePrompt && !submission.uncertain && (newInput || retryPending) && foreground();
-      const captured = submission;
+      if (submission.uncertain && (submission.command || submission.inputMode === 'shell')) return rejectSend('命令结果未知；服务端不支持命令幂等重试，请先核对会话状态');
+      const queuePrompt = isSession && submission.delivery === 'queue' && submission.inputMode !== 'shell' && !submission.command;
+      const queuing = queuePrompt && !submission.uncertain && (newInput || retryPending) && fg(), captured = submission;
       batch(() => {
         if (capturedDraft) options.onDraftCaptured?.(draftAtStart, capturedDraft.document.text, queuing);
-        if (queuing) {
-          pendingInboxAdmission.set({ id: captured.id, delivery: 'queue', payload: {
-            text: messageWithComposerQuotes(captured.quotes ?? [], captured.text), files: captured.files,
-          }, quotes: captured.quotes });
-        }
+        if (queuing) pub.pendingInboxAdmission.set({ id: captured.id, delivery: 'queue', payload: { text: messageWithComposerQuotes(captured.quotes ?? [], captured.text), files: captured.files }, quotes: captured.quotes });
       });
-      if (options.onPromptPreview && target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell'
-        && !submission.command && !submission.uncertain && (newInput || retryPending) && foreground()) {
-        const files = submission.compiled?.files ?? submission.files;
-        if (!files.some(file => file.kind !== 'contact' && localAttachmentURI(file.uri))) {
-          try {
-            const body = deliverAttachmentCitations(submission.compiled?.text ?? submission.text, submission.files);
-            options.onPromptPreview({ id: submission.id, text: messageWithComposerQuotes(submission.quotes ?? [], body),
-              files: sessionFiles(files), draftRevision: draftAtStart, delivery: submission.delivery });
-          } catch { /* Presentation cannot prevent send preparation. */ }
-        }
-      }
+      // A model switch still in flight holds the send button in its loading state; the message leaves once the switch lands.
       if (pendingModelWrite && newInput && !goalPanel && submission.delivery === 'steer' && submission.inputMode === 'normal') {
         if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
-        if (!current() || !foreground()) return false;
+        if (!curr() || !fg()) return false;
       }
-      const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell'
-        && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));
-      const directSessionPrompt = target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell' && !submission.command;
-      const needsPreparation = prepareInput || (submission.compiled?.files ?? submission.files).some(file => file.kind !== 'contact' && localAttachmentURI(file.uri));
-      if (!directSessionPrompt || needsPreparation || revert() || historyRepairPending()) {
+      batch(() => {
+        if (editMessageID) pub.committingEdit.set(editMessageID);
+        if (options.onPromptPreview && isSession && captured.delivery === 'steer' && captured.inputMode !== 'shell' && !captured.command && !captured.uncertain && (newInput || retryPending) && fg()) {
+          // Staged attachments preview from their device copies; upload continues behind the optimistic message.
+          try { options.onPromptPreview(promptPreview(captured, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
+        }
+      });
+      const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell' && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));
+      const directFirstSessionPrompt = !!retained && isSession && submission.delivery === 'steer' && submission.inputMode !== 'shell' && !submission.command;
+      if (!directFirstSessionPrompt || prepareInput || (submission.compiled?.files ?? submission.files).some(isLocalFile) || revert() || pub.historyRepairPending() || !!editMessageID) {
         // Persist the original before preparation or a separate history mutation can change authority.
-        pendingSend.set(submission);
-        await durable.flush();
-        if (!current()) return false;
+        await persistPending(submission);
+        if (!curr()) return false;
       }
-      if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
+      assertRefScope(references, refCurr);
       if (prepareInput) {
-        const input: SendPreparationInput = { text: submission.text, files: submission.files.map(file => ({ ...file })), references, scope: { ...durable.scope }, isCurrentScope: referenceCurrent };
+        const input: SendPreparationInput = { text: submission.text, files: submission.files.map(f => ({ ...f })), references, scope: { ...durable.scope }, isCurrentScope: refCurr };
         const compiled = await (options.prepare ? options.prepare(input) : compileNativePrompt(input, request));
-        if (!current()) return false;
-        if (nativeGoal && !referenceCurrent()) throw new Error('Connection changed');
-        if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
+        if (!curr()) return false;
+        if (nativeGoal && !refCurr()) throw new Error('Connection changed');
+        assertRefScope(references, refCurr);
         if (!compiled || typeof compiled.text !== 'string') throw new Error('Invalid compiled submission');
-        if (target.kind === 'assistant') {
-          if (compiled.agents?.length || compiled.skills?.length) throw new Error('Assistant references are not supported by this client');
-          const originalParts = contactSendParts(submission.files, { hostID: durable.scope.host, target });
-          const compiledParts = contactSendParts(compiled.files ?? submission.files, { hostID: durable.scope.host, target });
-          if (JSON.stringify(originalParts) !== JSON.stringify(compiledParts)) throw new Error('contact_attachment_snapshot_changed');
-        } else validateSessionDraftFiles(compiled.files ?? []);
+        validatePayloadFiles(submission.files, { ...compiled, files: compiled.files ?? (isAssistant ? submission.files : []) });
         if (nativeGoal) {
           // Only an already captured Goal may reinterpret compiled text. Ordinary compiler output never promotes a command.
-          const original = slashCommand(submission.text.replace(/^(\s*)\/\u2003/, '$1/'));
-          const typedGoal = original?.name.toLowerCase() === 'goal' && submission.command?.text === original.text && submission.preparedText === undefined;
-          const prepared = slashCommand(compiled.text.replace(/^(\s*)\/\u2003/, '$1/'));
-          const objective = typedGoal && prepared?.name.toLowerCase() === 'goal' ? prepared.text : compiled.text;
-          const plan = planGoalSubmission({ text: objective, armed: true, objectiveOverride: submission.preparedText });
+          const orig = slashCommand(normalizeSlash(submission.text)), prep = slashCommand(normalizeSlash(compiled.text));
+          const typedGoal = orig?.name.toLowerCase() === 'goal' && submission.command?.text === orig.text && submission.preparedText === undefined;
+          const plan = planGoalSubmission({ text: typedGoal && prep?.name.toLowerCase() === 'goal' ? prep.text : compiled.text, armed: true, objectiveOverride: submission.preparedText });
           if (plan.kind !== 'command') throw new Error(t('chat.goal.toast.actionFailed'));
-          const capturedCompiled = { ...compiled, ...(compiled.files ? { files: compiled.files.map(file => ({ ...file })) } : {}), ...(compiled.agents ? { agents: compiled.agents.map(agent => ({ ...agent })) } : {}), ...(compiled.skills ? { skills: compiled.skills.map(skill => ({ ...skill })) } : {}) };
+          const capturedCompiled = { ...compiled, ...(compiled.files ? { files: compiled.files.map(f => ({ ...f })) } : {}), ...(compiled.agents ? { agents: compiled.agents.map(a => ({ ...a })) } : {}), ...(compiled.skills ? { skills: compiled.skills.map(sk => ({ ...sk })) } : {}) };
           submission = { ...submission, compiled: capturedCompiled, command: { name: 'goal', text: plan.command.text }, preparedText: plan.command.text };
-        } else submission = { ...submission, compiled: target.kind === 'assistant' && compiled.files === undefined ? { ...compiled, files: submission.files.map(file => ({ ...file })) } : compiled, preparedText: compiled.text };
+        } else submission = { ...submission, compiled: isAssistant && compiled.files === undefined ? { ...compiled, files: submission.files.map(f => ({ ...f })) } : compiled, preparedText: compiled.text };
         pendingSend.set(submission);
       }
       if (submission.uncertain) {
-        if (inboxTerminals.get(submission.id) === 'cancelled') { pendingSend.set(null); await durable.flush(); if (current()) error.set('该输入已取消，不会重复投递'); return false; }
+        if (inboxTerminals.get(submission.id) === 'cancelled') { await persistPending(null); return curr() ? rejectSend('该输入已取消，不会重复投递') : false; }
         // Native command is 204 and has no caller id / admission receipt. Never
         // replay an ambiguous command as if prompt's stable-ID guarantee applied.
-        if (submission.command || submission.inputMode === 'shell') { error.set('命令结果未知；服务端不支持命令幂等重试，请先核对会话状态'); return false; }
         let found = false;
         try { found = await reconcile(submission, lane); } catch { /* Unknown remains retryable with exactly the same input ID. */ }
-        if (!current()) return;
-        if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
+        if (!curr()) return;
+        assertRefScope(references, refCurr);
         if (found) { admitted(submission, draftAtStart, lane); await durable.flush(); await load(false, allChatDomains, lane); return true; }
-        if (target.kind === 'assistant' && submission.files.length) { error.set('contact_attachment_send_unknown'); return false; }
+        if (isAssistant && submission.files.length) return rejectSend('contact_attachment_send_unknown');
       }
       let registeredCommand: Row | undefined;
       if (submission.command && !nativeGoal) {
-        await loadCommands(lane);
-        if (!current()) return false;
-        registeredCommand = commands().find(item => text(item.name).toLowerCase() === submission!.command!.name.toLowerCase());
-        if (!registeredCommand) { pendingSend.set(null); error.set('当前 Host 未注册此命令'); return false; }
+        await loadCommands(lane); if (!curr()) return false;
+        registeredCommand = pub.commands().find(i => text(i.name).toLowerCase() === submission!.command!.name.toLowerCase());
+        if (!registeredCommand) { pendingSend.set(null); return rejectSend('当前 Host 未注册此命令'); }
       }
-      if (target.kind === 'session') {
-        const prepared = submission.compiled?.files ?? submission.files;
-        if (prepared.some(file => file.kind !== 'contact' && localAttachmentURI(file.uri))) {
-          const files = [...prepared];
-          for (const [index, file] of prepared.entries()) {
-            if (file.kind === 'contact' || !localAttachmentURI(file.uri)) continue;
-            if (!foreground() || !active()) throw new Error('host_operation_stale');
-            const original = submission.files.find(item => item.kind !== 'contact' && item.uri === file.uri);
-            if (!original || original.kind === 'contact') throw new Error('invalid_session_attachment');
-            const uploaded = record(await native('runtime.uploadStagedAttachment', { uri: file.uri, name: original.name, mime: original.mime,
-              expectedHost: lane.scope, ...(remote ? { remoteTarget: remote } : {}) }));
-            if (!current()) return false;
-            if (typeof uploaded.uri !== 'string' || !/^file:[/]{3}[^/]/.test(uploaded.uri)) throw new Error('invalid_session_attachment');
-            files[index] = { uri: uploaded.uri, name: file.name ?? original.name };
-            submission = { ...submission, compiled: { ...(submission.compiled ?? { text: submission.text }), files: [...files] } };
-            pendingSend.set(submission);
-            await durable.flush();
-          }
-        }
-      }
-      const compiled = submission.compiled;
-      const preparedText = compiled?.text ?? submission.text;
-      const sendFiles = compiled?.files ?? submission.files;
-      const citationFiles = submission.files.map(file => {
-        if (file.kind === 'contact' || !localAttachmentURI(file.uri)) return file;
-        const uploaded = sendFiles.find(item => item.kind !== 'contact' && item.name === file.name && !localAttachmentURI(item.uri));
-        return uploaded && uploaded.kind !== 'contact' ? { ...file, uri: uploaded.uri } : file;
+      submission = await uploadStagedFiles(submission, lane, curr, canDispatch, retainedCurrent, next => { submission = next; });
+      if (!submission) return false;
+      const compiled = submission.compiled, preparedText = compiled?.text ?? submission.text, sendFiles = compiled?.files ?? submission.files;
+      const citationFiles = submission.files.map(f => {
+        if (!isLocalFile(f)) return f;
+        const uploaded = sendFiles.find(i => i.kind !== 'contact' && i.name === f.name && !localAttachmentURI(i.uri));
+        return uploaded && uploaded.kind !== 'contact' ? { ...f, uri: uploaded.uri } : f;
       });
-      const sendText = target.kind === 'session' ? messageWithComposerQuotes(submission.quotes ?? [], deliverAttachmentCitations(preparedText, citationFiles)) : preparedText;
+      const sendText = isSession ? messageWithComposerQuotes(submission.quotes ?? [], deliverAttachmentCitations(preparedText, citationFiles)) : preparedText;
       const writeAhead = async () => {
         if (!await compactAction.waitForAdmission(() => reconcileCompaction(lane))) throw new Error('Compaction admission is unknown; input was not dispatched');
-        if (!current()) throw new Error('Connection changed');
-        if (!await admitNewInput(lane)) throw new Error(sendAdmission());
-        if (nativeGoal && !referenceCurrent()) throw new Error('Connection changed');
-        // OpenCode's prompt admission already commits any server-side staged revert.
+        if (!curr()) throw new Error('Connection changed');
+        if (!await admitNewInput(lane, retainedCurrent())) throw new Error(resolveSendAdmission(retainedCurrent()));
+        if (nativeGoal && !refCurr()) throw new Error('Connection changed');
+        // The retained first prompt uses the newly created session's admission.
         // An explicit local boundary still needs the client commit and transcript repair.
-        try { if (!goalPanel && (!directSessionPrompt || revert() || historyRepairPending())) await commitStagedRevertBeforeSend(lane); }
-        catch (failure) { historyFailed = true; throw failure; }
-        if (!current()) throw new Error('Connection changed');
-        pendingSend.set({ ...submission!, uncertain: true });
-        await durable.flush();
-        if (!current() || target.kind === 'session' && !foreground() || (nativeGoal || references.references.length) && !referenceCurrent()) throw new Error('Connection changed');
-        const admission = sendAdmission();
+        try {
+          if (editMessageID) { if (pub.committingEdit() !== editMessageID) pub.committingEdit.set(editMessageID); await commitStagedEditBeforeSend(editMessageID, lane, canDispatch); editCommitted = true; }
+          else if (!goalPanel && (!directFirstSessionPrompt || revert() || pub.historyRepairPending())) await commitStagedRevertBeforeSend(lane, canDispatch);
+        } catch (f) { historyFailed = true; throw f; }
+        if (!curr()) throw new Error('Connection changed');
+        await persistPending({ ...submission!, uncertain: true });
+        if (!curr() || isSession && !canDispatch() || (nativeGoal || references.references.length) && !refCurr()) throw new Error('Connection changed');
+        const admission = resolveSendAdmission(retainedCurrent());
         if (admission !== 'allowed') throw new Error(admission);
-        if (cacheKey && target.kind === 'session') invalidateHistoryValidation();
-        dispatched = true;
+        invalidateSessionValidation(); dispatched = true;
       };
       let acceptedQueueItem: Row | undefined;
       if (nativeGoal) {
-        const planned = planGoalSubmission({ text: `/goal${submission.command!.text ? ` ${submission.command!.text}` : ''}`, armed: false, ...(goalPanel ? {} : { delivery: submission.delivery }),
-          ...(goalPanel ? {} : { files: sessionFiles(sendFiles), agents: compiled?.agents, skills: compiled?.skills }) });
+        const planned = planGoalSubmission({ text: `/goal${submission.command!.text ? ` ${submission.command!.text}` : ''}`, armed: false, ...(goalPanel ? {} : { delivery: submission.delivery, files: sessionFiles(sendFiles), agents: compiled?.agents, skills: compiled?.skills }) });
         // Panel controls already carry the canonical native command argument, not slash syntax.
         const goalCommand = goalPanel ? { name: 'goal' as const, text: submission.command!.text } : planned.kind === 'command' ? planned.command : null;
         if (!goalCommand) throw new Error(t('chat.goal.toast.actionFailed'));
-        await writeAhead();
-        if (!current()) return false;
+        await writeAhead(); if (!curr()) return false;
         const capturedArm = goalArmCapture?.submissionID === submission.id ? goalArmCapture.snapshot : undefined;
-        const result = await goalCore.command(goalCommand, capturedArm?.armed === true, { throwOnFailure: true, refreshAfter: goalObservers ? 'background' : false, ...(capturedArm ? { armSnapshot: capturedArm } : {}) });
-        if (result !== 'acknowledged') throw new Error('Connection changed');
-      } else if (submission.command) {
-        await writeAhead();
-        await request(scoped('command'), 'POST', { name: text(registeredCommand?.name), text: deliverAttachmentCitations(submission.command.text, citationFiles), delivery: submission.delivery,
-          ...(sendFiles.length ? { files: sessionFiles(sendFiles) } : {}),
-        });
-      } else if (submission.inputMode === 'shell') {
-        await writeAhead();
-        await request(scoped('shell'), 'POST', { command: submission.text });
-      } else if (target.kind === 'assistant') {
-        await writeAhead();
-        const parts = contactSendParts(sendFiles, { hostID: durable.scope.host, target });
-        if (newInput && foreground()) {
-          try { options.onContactDispatch?.(submission.id, sendText, draftAtStart, parts); } catch { /* Presentation cannot prevent a durably prepared send. */ }
-        }
-        const result = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: contactLanguage() }));
-        if (result.admitted !== true || result.messageID !== submission.id) throw new Error('Invalid assistant admission');
+        if (await goalCore.command(goalCommand, capturedArm?.armed === true, { throwOnFailure: true, refreshAfter: goalObservers ? 'background' : false, ...(capturedArm ? { armSnapshot: capturedArm } : {}) }) !== 'acknowledged') throw new Error('Connection changed');
       } else {
         await writeAhead();
-        const files = sessionFiles(sendFiles);
-        if (newInput || retryPending && !submission.uncertain) {
-          try { options.onPromptDispatch?.({ id: submission.id, text: sendText, files, draftRevision: draftAtStart, delivery: submission.delivery }); } catch { /* Presentation cannot prevent a durably prepared send. */ }
+        if (submission.command) await request(scoped('command'), 'POST', { name: text(registeredCommand?.name), text: deliverAttachmentCitations(submission.command.text, citationFiles), delivery: submission.delivery, ...(sendFiles.length ? { files: sessionFiles(sendFiles) } : {}) });
+        else if (submission.inputMode === 'shell') await request(scoped('shell'), 'POST', { command: submission.text });
+        else if (isAssistant) {
+          const parts = contactSendParts(sendFiles, { hostID: durable.scope.host, target });
+          if (newInput && fg()) { try { options.onContactDispatch?.(submission.id, sendText, draftAtStart, parts); } catch { /* Presentation cannot prevent a durably prepared send. */ } }
+          const res = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: contactLanguage() }));
+          if (res.admitted !== true || res.messageID !== submission.id) throw new Error('Invalid assistant admission');
+        } else {
+          const files = sessionFiles(sendFiles);
+          if (newInput || retryPending && !submission.uncertain) { try { options.onPromptDispatch?.({ id: submission.id, text: sendText, files, draftRevision: draftAtStart, delivery: submission.delivery }); } catch { /* Presentation cannot prevent a durably prepared send. */ } }
+          const item = inboxFrom([unwrap(await request(scoped('prompt'), 'POST', { id: submission.id, text: sendText, delivery: submission.delivery, ...(files.length ? { files } : {}), ...(compiled?.agents?.length ? { agents: compiled.agents } : {}), ...(compiled?.skills?.length ? { skills: compiled.skills } : {}), ...(compiled?.metadata ? { metadata: compiled.metadata } : {}) }))])[0];
+          if (item?.id !== submission.id || item.sessionID !== target.id) throw new Error('Invalid prompt admission');
+          if (queuePrompt) acceptedQueueItem = item;
         }
-        const result = inboxFrom([unwrap(await request(scoped('prompt'), 'POST', {
-          id: submission.id, text: sendText, delivery: submission.delivery,
-          ...(files.length ? { files } : {}),
-          ...(compiled?.agents?.length ? { agents: compiled.agents } : {}),
-          ...(compiled?.skills?.length ? { skills: compiled.skills } : {}),
-          ...(compiled?.metadata ? { metadata: compiled.metadata } : {}),
-        }))]);
-        const item = result[0];
-        if (item?.id !== submission.id || item.sessionID !== target.id) throw new Error('Invalid prompt admission');
-        if (queuePrompt) acceptedQueueItem = item;
       }
-      if (!current()) return false;
+      if (!curr()) return false;
       if (goalPanel) pendingSend.set(null);
       else {
-        const accepted = submission;
-        const item = acceptedQueueItem;
+        const accepted = submission, item = acceptedQueueItem;
         batch(() => {
-          if (item && !inboxTerminals.has(accepted.id) && !authorityMessageIDs.has(accepted.id) && !inbox().some(row => row.id === accepted.id)) {
-            blockingRevision++;
-            inbox.set([...inbox(), item]);
-          }
-          if (pendingInboxAdmission()?.id === accepted.id) pendingInboxAdmission.set(null);
+          if (item && !inboxTerminals.has(accepted.id) && !authorityMessageIDs.has(accepted.id) && !pub.inbox().some(r => r.id === accepted.id)) { blockingRevision++; pub.inbox.set([...pub.inbox(), item]); }
+          if (pub.pendingInboxAdmission()?.id === accepted.id) pub.pendingInboxAdmission.set(null);
           admitted(accepted, draftAtStart, lane);
         });
       }
       if (nativeGoal && goalArmCapture?.submissionID === submission.id) goalArmCapture = undefined;
+      if (editMessageID && pub.committingEdit() === editMessageID) pub.committingEdit.set(null);
       await durable.flush();
-      if (queuePrompt) void load(false, allChatDomains, lane).catch(failure => { if (current()) fail(failure); });
-      else await load(false, allChatDomains, lane);
+      if (!retained || fg()) { if (queuePrompt) void load(false, allChatDomains, lane).catch(f => { if (curr()) fail(f); }); else await load(false, allChatDomains, lane); }
       return true;
     } catch (failure) {
-      if (current()) {
+      if (curr()) {
         const status = record(failure).status;
         if (submission && pendingSend()) {
-          if (!historyFailed && typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) pendingSend.set(null);
+          if (editMessageID && !editCommitted && !dispatched) pendingSend.set(null);
+          else if (!historyFailed && typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) pendingSend.set(retained ? { ...submission, uncertain: false } : null);
           else pendingSend.set({ ...submission, uncertain: dispatched || submission.uncertain });
         }
-        fail(failure);
-        await durable.flush().catch(() => {});
+        fail(failure); await durable.flush().catch(() => {});
       }
       return false;
     } finally {
       releaseHistory();
-      if (current()) batch(() => {
-        if (pendingInboxAdmission()?.id === submission?.id) pendingInboxAdmission.set(null);
-        sending.set(false);
-      });
+      if (curr()) setPub({ ...(editMessageID && pub.committingEdit() === editMessageID ? { committingEdit: null } : {}), ...(pub.pendingInboxAdmission()?.id === submission?.id ? { pendingInboxAdmission: null } : {}), sending: false });
     }
   }
+
   /** Retry an unknown result even after the user has edited the visible draft. */
   async function retrySend(options: SendOptions = {}) {
-    const lane = operationLane;
-    await durable.whenReady();
+    const lane = operationLane; await durable.whenReady();
     if (!laneCurrent(lane)) return false;
-    const pending = pendingSend();
-    if (!pending || sending()) return;
-    return send(options, true, undefined, lane);
+    return pendingSend() && !pub.sending() ? send(options, true, undefined, lane) : undefined;
   }
   async function stop() {
-    const lane = operationLane, request = lane.request, current = () => laneCurrent(lane);
-    if (!active()) return;
-    if (!current()) return;
-    if (target.kind === 'assistant') {
-      const snapshot = record(await request('/api/yuri/assistants/snapshot'));
-      const bot = list(snapshot.assistants).find(item => item.id === target.id);
-      if (!current()) return;
+    const lane = operationLane, curr = () => laneCurrent(lane);
+    if (!pub.active() || !curr()) return;
+    if (isAssistant) {
+      const bot = list(record(await lane.request('/api/yuri/assistants/snapshot')).assistants).find(i => i.id === target.id);
+      if (!curr()) return;
       if (!bot || typeof bot.sessionGeneration !== 'number') throw new Error('Assistant binding unavailable');
-      await request(assistantPath(target.id, 'session/abort'), 'POST', { sessionID: bot.sessionID, sessionGeneration: bot.sessionGeneration });
-    } else await request(scoped('interrupt'), 'POST', {});
-    if (current()) await load(false, allChatDomains, lane);
+      await lane.request(assistantPath(target.id, 'session/abort'), 'POST', { sessionID: bot.sessionID, sessionGeneration: bot.sessionGeneration });
+    } else await lane.request(scoped('interrupt'), 'POST', {});
+    if (curr()) await load(false, allChatDomains, lane);
   }
-  async function replyPermission(requestID: string, decision: 'once' | 'always' | 'reject', message?: string) {
-    const lane = operationLane, request = lane.request, current = () => laneCurrent(lane);
-    if (!current() || target.kind !== 'session') throw new Error('Session unavailable');
-    await request(scoped(`permission/${encodeURIComponent(requestID)}/reply`), 'POST', { decision, ...(message ? { message } : {}) });
-    if (!current()) return;
-    blockingRevision++;
-    permissions.set(decision === 'reject' ? [] : permissions().filter(item => item.id !== requestID));
-    await load(false, allChatDomains, lane);
+
+  const dropForm = (formID: string) => { blockingRevision++; pub.forms.set(pub.forms().filter(i => i.id !== formID)); };
+  async function runSessionMutation(work: (lane: OperationLane, curr: () => boolean) => Promise<void>) {
+    const lane = operationLane, curr = () => laneCurrent(lane);
+    if (!curr() || !isSession) throw new Error('Session unavailable');
+    await work(lane, curr); if (curr()) await load(false, allChatDomains, lane);
   }
-  async function replyForm(formID: string, answer: FormAnswer) { await mutateForm(formID, 'reply', { answer }); }
-  async function cancelForm(formID: string) { await mutateForm(formID, 'cancel'); }
-  function dropForm(formID: string) { blockingRevision++; forms.set(forms().filter(item => item.id !== formID)); }
+  const replyPermission = (requestID: string, decision: 'once' | 'always' | 'reject', message?: string) => runSessionMutation(async (lane, curr) => {
+    await lane.request(scoped(`permission/${encodeURIComponent(requestID)}/reply`), 'POST', { decision, ...(message ? { message } : {}) });
+    if (curr()) { blockingRevision++; pub.permissions.set(decision === 'reject' ? [] : pub.permissions().filter(i => i.id !== requestID)); }
+  });
+  const mutateForm = (formID: string, action: string, body?: unknown) => runSessionMutation(async (lane, curr) => { await lane.request(scoped(`form/${encodeURIComponent(formID)}/${action}`), 'POST', body); if (curr()) dropForm(formID); });
+  const replyForm = (formID: string, answer: FormAnswer) => mutateForm(formID, 'reply', { answer });
+  const cancelForm = (formID: string) => mutateForm(formID, 'cancel');
+  const runQuestionAction = (formID: string, work: (lane: OperationLane, curr: () => boolean) => Promise<void>) => runSessionMutation(async (lane, curr) => {
+    try { await work(lane, curr); } catch (f) { if (curr() && isQuestionRequestNotFound(f)) dropForm(formID); throw f; }
+    if (curr()) dropForm(formID);
+  });
   /** Web `respondToQuestion`: read the authoritative schema, then reply with its field keys and value types. */
-  async function replyQuestion(formID: string, answers: string[][]) {
-    const lane = operationLane, request = lane.request, current = () => laneCurrent(lane);
-    if (!current() || target.kind !== 'session') throw new Error('Session unavailable');
-    try {
-      const form = record(await request(scoped(`form/${encodeURIComponent(formID)}`)));
-      if (!current()) return;
-      const answer = answersToFormAnswer(answers, list(form.fields) as unknown as Parameters<typeof answersToFormAnswer>[1]);
-      await request(scoped(`form/${encodeURIComponent(formID)}/reply`), 'POST', { answer });
-    } catch (failure) {
-      if (current() && isQuestionRequestNotFound(failure)) dropForm(formID);
-      throw failure;
-    }
-    if (!current()) return;
-    dropForm(formID);
-    await load(false, allChatDomains, lane);
-  }
+  const replyQuestion = (formID: string, answers: string[][]) => runQuestionAction(formID, async (lane, curr) => {
+    const form = record(unwrap(await lane.request(scoped(`form/${encodeURIComponent(formID)}`))));
+    if (curr()) await lane.request(scoped(`form/${encodeURIComponent(formID)}/reply`), 'POST', { answer: answersToFormAnswer(answers, list(form.fields) as unknown as Parameters<typeof answersToFormAnswer>[1]) });
+  });
   /** Web `dismissQuestion`: stop the run without resuming; only an idle session needs the form cancelled explicitly. */
-  async function dismissQuestion(formID: string) {
-    const lane = operationLane, request = lane.request, current = () => laneCurrent(lane);
-    if (!current() || target.kind !== 'session') throw new Error('Session unavailable');
-    try {
-      const result = record(await request(scoped('interrupt'), 'POST', { resume: false }));
-      if (!current()) return;
-      if (result.interrupted !== true) await request(scoped(`form/${encodeURIComponent(formID)}/cancel`), 'POST');
-    } catch (failure) {
-      if (current() && isQuestionRequestNotFound(failure)) dropForm(formID);
-      throw failure;
-    }
-    if (!current()) return;
-    dropForm(formID);
-    await load(false, allChatDomains, lane);
-  }
-  async function mutateForm(formID: string, action: string, body?: unknown) {
-    const lane = operationLane, request = lane.request, current = () => laneCurrent(lane);
-    if (!current() || target.kind !== 'session') throw new Error('Session unavailable');
-    await request(scoped(`form/${encodeURIComponent(formID)}/${action}`), 'POST', body);
-    if (!current()) return;
-    blockingRevision++; forms.set(forms().filter(item => item.id !== formID));
-    await load(false, allChatDomains, lane);
-  }
+  const dismissQuestion = (formID: string) => runQuestionAction(formID, async (lane, curr) => {
+    const res = record(await lane.request(scoped('interrupt'), 'POST', { resume: false }));
+    if (curr() && res.interrupted !== true) await lane.request(scoped(`form/${encodeURIComponent(formID)}/cancel`), 'POST');
+  });
+
   let streamOwnerID: string | undefined;
   function acceptsStream(payload: unknown) {
-    const envelope = record(payload);
-    try {
-      const received = runtimeScopeFrom(envelope.expectedHost);
-      if (!received || !sameRuntimeScope(received, operationLane.scope)) return false;
-    } catch { return false; }
-    if (envelope.key === 'global') return true;
-    return !remote && envelope.key === 'chat' && target.kind === 'session' && !!streamOwnerID && envelope.ownerID === streamOwnerID;
+    const env = record(payload);
+    try { const received = runtimeScopeFrom(env.expectedHost); if (!received || !sameRuntimeScope(received, operationLane.scope)) return false; } catch { return false; }
+    return env.key === 'global' || !remote && env.key === 'chat' && isSession && !!streamOwnerID && env.ownerID === streamOwnerID;
   }
-  const unsubscribe = remote ? () => {} : subscribeRuntimeEvents((event, payload) => {
-    if (!foreground()) return;
-    if (!acceptsStream(payload)) return;
-    receiveEvent(event);
-  });
+  const unsubscribe = remote || detached ? () => {} : subscribeRuntimeEvents((event, payload) => { if (foreground() && acceptsStream(payload)) receiveEvent(event); });
   function receiveEvent(event: RuntimeEvent) {
     if (event.type === 'reconnected') {
       if (assistantQueue && event.key === 'global') resetAssistantQueue();
-      if (target.kind === 'session' && event.key === 'global') invalidateHistoryMetadata();
-      if (event.key === (target.kind === 'session' ? 'chat' : 'global')) {
-        const opening = warmOpening && !nativeStreamReady && !streamDisconnected;
-        const startOpening = startRelayOpening;
-        warmOpening = false;
-        publishStream(); nativeStreamReady = true; streamDisconnected = false; streamState.set('live');
+      if (isSession && event.key === 'global') invalidateHistoryMetadata();
+      if (event.key === (isSession ? 'chat' : 'global')) {
+        const opening = warmOpening && !nativeStreamReady && !streamDisconnected, startOpening = startRelayOpening;
+        warmOpening = false; publishStream(); nativeStreamReady = true; streamDisconnected = false; pub.streamState.set('live');
         startOpening?.();
-        if (!opening && !startOpening) schedule();
-        else if (pendingRefresh.size) schedule([]);
+        if (!opening && !startOpening) schedule(); else if (pendingRefresh.size) schedule([]);
+        retryFailedActivity();
       }
-      if (target.kind === 'session' && goalObservers) { goalCore.invalidateRead(); schedule(['goal']); }
-      return;
+      if (event.key === 'global') retryFailedActivity();
+      refreshGoalIfObserved(); return;
     }
-    if (event.type === 'server.connected') {
-      if (target.kind === 'session') return;
-      if (event.key === 'global') { streamDisconnected = false; streamState.set('live'); schedule(); }
-      return;
-    }
-    if (event.type === 'global.disposed') {
-      if (cacheKey && target.kind === 'session') schedule(['messages']);
-      if (target.kind === 'session' && goalObservers) { goalCore.invalidateRead(); schedule(['goal']); }
-      return;
-    }
+    if (event.type === 'server.connected') { if (isAssistant && event.key === 'global') { streamDisconnected = false; pub.streamState.set('live'); schedule(); } return; }
+    if (event.type === 'global.disposed') { if (cacheKey && isSession) schedule(['messages']); refreshGoalIfObserved(); return; }
     // A current native ticket admits replay before ready; the barrier above
     // flushes these writes before scheduling authoritative GET compensation.
-    if (target.kind === 'session' && goalCore.event(event.directory || event.key !== 'chat' ? event : { ...event, directory: target.directory })) return;
-    const titleUpdate = target.kind === 'session' ? sessionTitleUpdate(event) : undefined;
-    const relevant = target.kind === 'assistant'
-      ? text(event.body.assistantID) === target.id || event.type === 'yuri:assistants-changed'
-      : (titleUpdate?.id || eventSessionID(event)) === target.id;
-    if (!relevant) return;
-    if (event.id) {
-      if (seenEvents.has(event.id)) return;
-      seenEvents.add(event.id);
-      if (seenEvents.size > 4096) seenEvents.delete(seenEvents.values().next().value!);
-    }
-    if (titleUpdate) {
-      adoptTitle(titleUpdate.title, titleUpdate.timestamp, true);
-      return;
-    }
-    if (target.kind === 'session' && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
+    if (isSession && goalCore.event(event.directory || event.key !== 'chat' ? event : { ...event, directory: target.directory })) return;
+    const titleUpdate = isSession ? sessionTitleUpdate(event) : undefined;
+    if (!(isAssistant ? text(event.body.assistantID) === target.id || event.type === 'yuri:assistants-changed' : (titleUpdate?.id || eventSessionID(event)) === target.id)) return;
+    if (event.id) { if (seenEvents.has(event.id)) return; boundedAdd(seenEvents, event.id, 4096); }
+    if (titleUpdate) { adoptTitle(titleUpdate.title, titleUpdate.timestamp, true); return; }
+    if (isSession && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
     if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {
-      const inboxID = text(event.body.inboxID);
-      if (inboxID && event.type.endsWith('.delivered') && localRelaySession()) {
+      const inboxID = text(event.body.inboxID), delivered = event.type.endsWith('.delivered');
+      if (inboxID && delivered && localRelaySession()) {
         let displayed = false;
         batch(() => {
           const item = terminalInbox(inboxID, 'delivered');
-          if (!messagesLoaded || hasGap() || historyRepairPending() || revert() || committedHiddenIDs.has(inboxID)) return;
+          if (!messagesLoaded || pub.hasGap() || pub.historyRepairPending() || revert() || committedHiddenIDs.has(inboxID)) return;
           if (authorityMessageIDs.has(inboxID) || streaming.has(inboxID)) { displayed = true; return; }
-          const payload = record(item?.payload);
-          const files = list(payload.files);
-          if (!item || (payload.files !== undefined && !Array.isArray(payload.files)) || (!text(payload.text) && !files.length)
-            || files.some(file => !text(file.uri) && !text(record(file.source).uri))) return;
-          const message = messageFrom({ id: inboxID, type: 'user', sessionID: target.id, text: payload.text, files,
-            metadata: payload.metadata, time: { created: event.created ?? item.timeCreated } });
-          if (!message) return;
-          invalidateHistoryValidation();
-          bufferStream(message);
-          publishStream();
-          displayed = true;
+          const payload = record(item?.payload), files = list(payload.files);
+          if (!item || payload.files !== undefined && !Array.isArray(payload.files) || !text(payload.text) && !files.length || files.some(f => !text(f.uri) && !text(record(f.source).uri))) return;
+          const message = messageFrom({ id: inboxID, type: 'user', sessionID: target.id, text: payload.text, files, metadata: payload.metadata, time: { created: event.created ?? item.timeCreated } });
+          if (message) { invalidateHistoryValidation(); bufferStream(message); publishStream(); displayed = true; }
         });
         if (displayed) { schedule(['inbox']); return; }
-      } else if (inboxID) terminalInbox(inboxID, event.type.endsWith('.delivered') ? 'delivered' : 'cancelled');
-      if (event.type.endsWith('.cancelled') && pendingSend()?.id === inboxID) pendingSend.set(null);
+      } else if (inboxID) terminalInbox(inboxID, delivered ? 'delivered' : 'cancelled');
+      if (!delivered && pendingSend()?.id === inboxID) pendingSend.set(null);
     }
-    if (target.kind === 'session' && event.type.startsWith('session.compaction.')) {
-      projectCompactionEvent(event);
-      if (event.type !== 'session.compaction.delta') schedule(['messages']);
-      return;
-    }
-    if (assistantQueue && event.type === 'yuri:assistants-changed') {
-      const revision = event.body.revision;
-      if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > assistantQueueRevision) assistantQueueRevision = revision;
-    }
+    if (isSession && event.type.startsWith('session.compaction.')) { projectCompactionEvent(event); if (event.type !== 'session.compaction.delta') schedule(['messages']); return; }
+    if (assistantQueue && event.type === 'yuri:assistants-changed' && isNonNegInt(event.body.revision) && event.body.revision > assistantQueueRevision) assistantQueueRevision = event.body.revision;
     if (assistantQueue && (event.type === 'yuri:contact-turn-start' || event.type === 'yuri:contact-turn-end')) {
       assistantQueueEpoch++;
       if (event.type === 'yuri:contact-turn-end') {
-        const turnID = text(event.body.turnID), previous = assistantQueue();
-        if (previous && turnID === previous.head) assistantQueue.set(null);
-        else if (previous && turnID) {
-          const removed = [...previous.waiting].find(([, turn]) => turn === turnID);
-          if (removed) {
-            const waiting = new Map(previous.waiting);
-            waiting.delete(removed[0]);
-            assistantQueue.set(waiting.size ? { head: previous.head, waiting } : null);
-          }
+        const turnID = text(event.body.turnID), prev = assistantQueue();
+        if (prev && turnID === prev.head) assistantQueue.set(null);
+        else if (prev && turnID) {
+          const removed = [...prev.waiting].find(([, turn]) => turn === turnID);
+          if (removed) { const waiting = new Map(prev.waiting); waiting.delete(removed[0]); assistantQueue.set(waiting.size ? { head: prev.head, waiting } : null); }
         }
       }
       schedule(['messages', 'status']);
@@ -2360,89 +1970,60 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const status = eventBusy(event);
     if (status !== undefined && (event.created === undefined || event.created >= latestStatusClock)) {
       idleConfirmed = !status;
-      if (status && cacheKey && target.kind === 'session') {
-        invalidateHistoryValidation();
-        if (warmOpening) pendingRefresh.add('messages');
-      }
-      latestStatusClock = event.created ?? latestStatusClock;
-      liveRevision++; busy.set(status);
-      if (event.type === 'session.retry.scheduled') retry.set(event.body);
-      else retry.set(null);
+      if (status) { invalidateSessionValidation(); if (cacheKey && isSession && warmOpening) pendingRefresh.add('messages'); }
+      latestStatusClock = event.created ?? latestStatusClock; liveRevision++;
+      setPub({ busy: status, retry: event.type === 'session.retry.scheduled' ? event.body : null });
       if (event.type === 'session.execution.failed' || event.type === 'session.error') {
-        const message = text(record(event.body.error).message) || text(event.body.error) || text(event.body.message);
-        executionError.set(message); if (message) error.set(message);
-      } else if (event.type === 'session.execution.started' || event.type === 'session.execution.succeeded') {
-        if (executionError()) error.set('');
-        executionError.set('');
-      }
-      if (target.kind === 'session' && ['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.idle', 'session.error'].includes(event.type)) {
-        batch(() => { publishStream(); clearStreamingSelection(false); });
-      }
-      if (target.kind === 'assistant' && event.type === 'yuri:contact-turn-end') {
+        const msg = text(record(event.body.error).message) || text(event.body.error) || text(event.body.message);
+        setPub({ executionError: msg, ...(msg ? { error: msg } : {}) });
+      } else if (event.type === 'session.execution.started' || event.type === 'session.execution.succeeded') setPub({ ...(pub.executionError() ? { error: '' } : {}), executionError: '' });
+      if (isSession && TERMINAL_SESSION_EVENTS.has(event.type)) batch(() => { publishStream(); clearStreamingSelection(false); });
+      if (isAssistant && event.type === 'yuri:contact-turn-end') {
         const turnID = text(event.body.turnID);
-        batch(() => {
-          publishStream();
-          for (const messageID of [...streamingParts.keys()]) if (!turnID || messageID.startsWith(`${turnID}:bubble:`)) setStreamingPart(messageID, 0, false);
-        });
+        batch(() => { publishStream(); for (const msgID of [...streamingParts.keys()]) if (!turnID || msgID.startsWith(`${turnID}:bubble:`)) setStreamingPart(msgID, 0, false); });
       }
     }
-    if (target.kind === 'session' && isSessionContentEvent(event)) {
-      if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') retry.set(null);
+    if (isSession && isSessionContentEvent(event)) {
+      if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') pub.retry.set(null);
       const messageID = text(event.body.assistantMessageID);
       if (committedHiddenIDs.has(messageID)) return;
-      const previous = streaming.get(messageID)?.message ?? messages().find(message => message.id === messageID);
-      const next = applySessionContent(previous, event);
-      if (next && next !== previous && cacheKey) {
-        invalidateHistoryValidation();
-        if (warmOpening) pendingRefresh.add('messages');
-      }
+      const previous = streaming.get(messageID)?.message ?? pub.messages().find(m => m.id === messageID), next = applySessionContent(previous, event);
+      if (next && next !== previous && cacheKey) { invalidateHistoryValidation(); if (warmOpening) pendingRefresh.add('messages'); }
       batch(() => {
         if (next && next !== previous) { if (event.type.startsWith('session.tool.')) tasksDirty = true; bufferStream(next); }
-        if (event.type === 'session.text.started' || event.type === 'session.text.delta' && typeof event.body.delta === 'string') setStreamingPart(messageID, typeof event.body.ordinal === 'number' ? event.body.ordinal : 0, true);
-        else if (event.type === 'session.text.ended') {
-          publishStream();
-          setStreamingPart(messageID, typeof event.body.ordinal === 'number' ? event.body.ordinal : 0, false);
-        }
+        const ordinal = typeof event.body.ordinal === 'number' ? event.body.ordinal : 0;
+        if (event.type === 'session.text.started' || event.type === 'session.text.delta' && typeof event.body.delta === 'string') setStreamingPart(messageID, ordinal, true);
+        else if (event.type === 'session.text.ended') { publishStream(); setStreamingPart(messageID, ordinal, false); }
       });
-      if (next && next !== previous && nativeStreamReady && !streamDisconnected && active()) dependencies.onLiveContent?.(event, previous);
+      if (next && next !== previous && nativeStreamReady && !streamDisconnected && pub.active()) dependencies.onLiveContent?.(event, previous);
+      // Mid-lifecycle tool events in OpenCode v2 omit tool names; if input.started was missed, backfill once per phase.
+      if (next && event.type.startsWith('session.tool.')) {
+        const toolID = text(event.body.id), toolPart = toolID ? next.tools.find(p => p.id === toolID || p.callID === toolID) : undefined;
+        if (toolPart && !text(toolPart.name).trim() && !text(toolPart.tool).trim()) {
+          const key = `${messageID}:${toolID}:${event.type === 'session.tool.success' || event.type === 'session.tool.failed' ? 'terminal' : event.type === 'session.tool.called' ? 'called' : 'early'}`;
+          if (!namelessToolRecoveries.has(key)) { boundedAdd(namelessToolRecoveries, key, 256); schedule(['messages']); }
+        }
+      }
       // Full-value end events settle parts locally; only execution boundaries reconcile history.
       return;
     }
-    if (target.kind === 'session' && event.type.startsWith('session.revert.')) {
+    if (isSession && event.type.startsWith('session.revert.')) {
       invalidateHistoryMetadata();
-      if (event.type === 'session.revert.staged' && record(event.body.revert).messageID) {
-        try { setRevert(nativeRevertFrom(event.body.revert)); } catch (failure) { fail(failure); }
-      }
+      if (pub.committingEdit()) return;
+      if (event.type === 'session.revert.staged' && record(event.body.revert).messageID) { try { setRevert(nativeRevertFrom(event.body.revert)); } catch (f) { fail(f); } }
       else if (event.type === 'session.revert.committed' && text(event.body.to)) trimCommitted(text(event.body.to));
-      else if (event.type === 'session.revert.committed') {
-        void historyCache.invalidate(cacheKey).catch(() => {}); rememberedRows = undefined;
-        batch(() => {
-          if (historyPresentationListener) presentHistory('reset', { revert: null, repairPending: true, resolved: false, historyGeneration: historyGeneration() + (historyNeedsReset ? 0 : 1) });
-          if (!historyNeedsReset) resetHistoryAuthority(); historyNeedsReset = true; historyRepairPending.set(true); historyRevision++; revertSource.set(null); updateTasks();
-        });
-        snapshotCommitted();
-      }
+      else if (event.type === 'session.revert.committed') resetHistoryForRevert({ repairPending: true, bumpGen: !historyNeedsReset });
       else if (event.type === 'session.revert.cleared') setRevert(null);
       schedule(['messages', 'status']); return;
     }
-    if (target.kind === 'session' && event.type === 'session.metadata.updated') {
-      invalidateHistoryMetadata();
-      return;
-    }
+    if (isSession && event.type === 'session.metadata.updated') { invalidateHistoryMetadata(); return; }
     if (/inbox|permission|form/.test(event.type)) blockingRevision++;
-    if (target.kind === 'assistant' && event.type === 'yuri:contact-bubble-delta') {
+    if (isAssistant && event.type === 'yuri:contact-bubble-delta') {
       const turnID = text(event.body.turnID), index = event.body.bubbleIndex;
-      if (turnID && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && typeof event.body.delta === 'string') {
-        const messageID = `${turnID}:bubble:${index + 1}`;
-        const previous = streaming.get(messageID)?.message ?? messages().find(message => message.id === messageID);
-        const createdAt = previous?.contextRaw?.createdAt ?? event.body.occurredAt;
-        const next: Message = { id: messageID, role: 'assistant', text: (previous?.text ?? '') + event.body.delta, reasoning: '', tools: [], cards: [], files: [], error: '',
-          contextRaw: { assistantID: target.id, role: 'assistant', turnID, status: 'streaming', createdAt } };
-        batch(() => {
-          if (event.body.delta || event.body.done !== true) bufferStream(next);
-          if (event.body.done === true) { publishStream(); setStreamingPart(messageID, 0, false); }
-          else if (event.body.done === false) setStreamingPart(messageID, 0, true);
-        });
+      if (turnID && isNonNegInt(index) && typeof event.body.delta === 'string') {
+        const messageID = `${turnID}:bubble:${index + 1}`, prev = streaming.get(messageID)?.message ?? pub.messages().find(m => m.id === messageID);
+        const next: Message = { id: messageID, role: 'assistant', text: (prev?.text ?? '') + event.body.delta, reasoning: '', tools: [], cards: [], files: [], error: '', contextRaw: { assistantID: target.id, role: 'assistant', turnID, status: 'streaming', createdAt: prev?.contextRaw?.createdAt ?? event.body.occurredAt } };
+        batch(() => { if (event.body.delta || event.body.done !== true) bufferStream(next); if (event.body.done === true) { publishStream(); setStreamingPart(messageID, 0, false); } else if (event.body.done === false) setStreamingPart(messageID, 0, true); });
       }
       if (event.body.done === true) schedule(['messages']);
       return;
@@ -2451,140 +2032,147 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     else if (event.type.includes('permission')) schedule(['permissions']);
     else if (event.type.includes('form')) schedule(['forms']);
     else if (event.type === 'yuri:assistants-changed') schedule(['messages', 'status']);
-    else if (target.kind === 'session' && (event.type.startsWith('session.execution.') && event.type !== 'session.execution.started' || event.type === 'session.idle' || event.type === 'session.error')) { if (!nativeStreamReady) void load(false, ['messages', 'inbox', 'status'], operationLane); else schedule(['messages', 'inbox']); }
-    else if (target.kind === 'session' && (event.type.startsWith('yuri:session-') || event.type === 'session.execution.started' || event.type === 'session.retry.scheduled' || event.type === 'session.instructions.updated' || event.type === 'session.status' || event.type === 'session.usage.updated')) return;
-    else schedule(['messages']);
+    else if (isSession && (event.type.startsWith('session.execution.') && event.type !== 'session.execution.started' || event.type === 'session.idle' || event.type === 'session.error'))
+      nativeStreamReady ? schedule(['messages', 'inbox']) : void load(false, ['messages', 'inbox', 'status'], operationLane);
+    else if (!(isSession && (event.type.startsWith('yuri:session-') || IGNORED_SESSION_REFRESH_EVENTS.has(event.type)))) schedule(['messages']);
   }
+
   const disconnected = remote ? () => {} : host.on('runtime.disconnected', payload => {
-    if (!foreground() || !acceptsStream(payload) || record(payload).key !== (target.kind === 'session' ? 'chat' : 'global')) return;
-    streamDisconnected = true;
-    nativeStreamReady = false;
-    idleConfirmed = false;
-    invalidateHistoryMetadata();
-    if (cacheKey && target.kind === 'session') invalidateHistoryValidation();
-    if (assistantQueue) resetAssistantQueue();
-    streamState.set('disconnected');
+    if (!foreground() || !acceptsStream(payload) || record(payload).key !== (isSession ? 'chat' : 'global')) return;
+    streamDisconnected = true; nativeStreamReady = false; idleConfirmed = false;
+    invalidateHistoryMetadata(); invalidateSessionValidation(); resetAssistantQueue(); pub.streamState.set('disconnected');
     // Preserve last-known activity, but an older in-flight snapshot cannot settle it.
     liveRevision++; blockingRevision++;
   });
+
   const historySeedCurrent = historyCache.captureRead(cacheKey);
   function seedHistory(snapshot: ReturnType<typeof historyCache.peek>, fromMemory = false) {
-    if (!snapshot || !current() || messagesLoaded || messages().length || historyNeedsReset || !snapshot.messages.length && (!fromMemory || !snapshot.complete)) return false;
-    if (historyRevision && revertSource()?.messageID !== snapshot.revert?.messageID) return false;
-    if (!historySeedCurrent()) return false;
+    if (!snapshot || !current() || messagesLoaded || pub.messages().length || historyNeedsReset || !snapshot.messages.length && (!fromMemory || !snapshot.complete) || historyRevision && priv.revertSource()?.messageID !== snapshot.revert?.messageID || !historySeedCurrent()) return false;
     batch(() => {
-      messages.set(snapshot.messages); cursor = snapshot.cursor; more.set(!snapshot.complete); messagesLoaded = true;
+      cursor = snapshot.cursor; messagesLoaded = true;
       // A seed without the latest authored user makes the opening fill grow the newest turn row from its top,
       // which the native List shows as jumps. Such a seed waits for the fill and appears once.
       seedProvisionalIDs = new Set(snapshot.provisional); seedCursorUnknown = snapshot.partial === true;
-      authorityMessageIDs = new Set(snapshot.messages.filter(message => !seedProvisionalIDs.has(message.id)).map(message => message.id));
+      authorityMessageIDs = new Set(snapshot.messages.filter(m => !seedProvisionalIDs.has(m.id)).map(m => m.id));
       contactGeneration = snapshot.generation; contactRevision = snapshot.revision ?? -1;
-      if (!historyRevision) revertSource.set(snapshot.revert);
-      if (target.kind === 'session' && (!fillInitialContext || snapshot.complete || visibleMessages().some(isAuthoredUser))) historySeedShown.set(true);
+      setPub({ messages: snapshot.messages, more: !snapshot.complete }); if (!historyRevision) priv.revertSource.set(snapshot.revert);
+      if (isSession && (!fillInitialContext || snapshot.complete || visibleMessages().some(isAuthoredUser))) pub.historySeedShown.set(true);
     });
     // Deliberately not resolved, not streaming, and no task/status/auto-read admission.
     return true;
   }
-  const memoryHistory = historyCache.peek(cacheKey);
-  const memoryValidation = historyCache.validation(cacheKey);
-  let retainedOpening = seedHistory(memoryHistory, true) && target.kind === 'session';
+  const memoryHistory = historyCache.peek(cacheKey), memoryValidation = historyCache.validation(cacheKey);
+  let retainedOpening = seedHistory(memoryHistory, true) && isSession;
   if (retainedOpening && memoryValidation?.generation === operationLane.generation) {
-    rememberedRows = messages(); rememberedCursor = cursor; rememberedRevert = revertSource();
-    historyValidatedAt = memoryValidation.at;
-    historySWR.markFresh(historyValidatedAt);
+    rememberedRows = pub.messages(); rememberedCursor = cursor; rememberedRevert = priv.revertSource();
+    historyValidatedAt = memoryValidation.at; historySWR.markFresh(historyValidatedAt);
   }
   if (!messagesLoaded) void historyCache.read(cacheKey).then(seedHistory).catch(() => {});
+
   // Narrow the canonical object subscription to its primitive mode before it
   // reaches the lifetime effect; unrelated appearance changes must not reconnect.
   const readMessageStreamTransport = dependencies.messageStreamTransport;
   const messageStreamMode = signal<NativeMessageStreamTransport | null>(readMessageStreamTransport ? null : 'sse');
-  if (!remote && readMessageStreamTransport) effect(() => {
-    const requested = readMessageStreamTransport();
-    untracked(() => { if (messageStreamMode() !== requested) messageStreamMode.set(requested); });
-  });
-  effect(() => {
-    laneRevision();
+  if (!detached && !remote && readMessageStreamTransport) effect(() => { const req = readMessageStreamTransport(); untracked(() => { if (messageStreamMode() !== req) messageStreamMode.set(req); }); });
+
+  if (!detached) effect(() => {
+    priv.laneRevision();
     // Only the most recently mounted chat owns foreground safety polling.
-    const visible = runtimeReady() && syncDemand() && runtimeForeground() && chatOwners().at(-1) === owner;
-    const connection = app.connection();
-    const mode = messageStreamMode();
+    const visible = runtimeReady() && priv.syncDemand() && runtimeForeground() && chatOwners().at(-1) === owner, connection = app.connection(), mode = messageStreamMode();
     // Leaving keeps the latest displayed window, including rows that arrived over the live stream.
-    if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); goalCore.cancel(); activityFill.cancel(); void durable.flush().catch(() => {}); return; }
+    if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); cancelTransientWork(); void durable.flush().catch(() => {}); return; }
     activation++;
-    const lane = operationLane;
-    const ownerID = `chat-${owner}-${activation}`;
-    nativeStreamReady = false;
-    idleConfirmed = false;
-    warmOpening = !!retainedOpening;
-    retainedOpening = false;
-    if (!remote && target.kind === 'session' && mode !== null) streamOwnerID = ownerID;
-    if (target.kind === 'session') streamDisconnected = !!remote || mode === null;
-    streamState.set(!remote && target.kind === 'session' && mode === null ? 'inactive' : 'connecting');
-    let relayOpeningTimer: ReturnType<typeof setTimeout> | undefined;
+    const lane = operationLane, ownerID = `chat-${owner}-${activation}`, useChatStream = !remote && isSession && mode !== null;
+    nativeStreamReady = false; idleConfirmed = false; warmOpening = !!retainedOpening; retainedOpening = false;
+    if (useChatStream) streamOwnerID = ownerID;
+    if (isSession) streamDisconnected = !!remote || mode === null;
+    pub.streamState.set(!remote && isSession && mode === null ? 'inactive' : 'connecting');
+    const relayOpeningTimer = createTimer();
     const loadOpening = () => {
-      clearTimeout(relayOpeningTimer);
-      if (startRelayOpening === loadOpening) startRelayOpening = undefined;
-      if (laneForeground(lane)) untracked(() => { void loadSnapshot(false, allChatDomains, lane, warmOpening); if (goalObservers) void goalCore.refresh(); });
+      relayOpeningTimer.clear(); if (startRelayOpening === loadOpening) startRelayOpening = undefined;
+      untracked(() => { if (!laneForeground(lane)) return; void loadSnapshot(false, allChatDomains, lane, warmOpening); if (goalObservers) void goalCore.refresh(); });
     };
-    if (connection.transport === 'relay' && !remote && target.kind === 'session' && mode !== null && !messagesLoaded) {
+    if (connection.transport === 'relay' && useChatStream && !messagesLoaded) {
       // A snapshot dispatched after the first ready needs no second fetch for an initial gap.
-      startRelayOpening = loadOpening;
-      relayOpeningTimer = setTimeout(loadOpening, 100);
+      startRelayOpening = loadOpening; relayOpeningTimer.schedule(loadOpening, 100);
     } else loadOpening();
     const remoteLease = remote ? createRemoteChatStream(target, lane.releaseRequest, {
-      current: () => laneForeground(lane), receive: receiveEvent, failed: failure => {
-        fail(failure);
-        if (remoteLease?.isRevoked()) retireAuthority();
-      }, state: state => {
-        untracked(() => {
-          nativeStreamReady = state === 'live';
-          streamDisconnected = !nativeStreamReady;
-          streamState.set(state);
-          if (nativeStreamReady) { publishStream(); schedule(); }
-          else { liveRevision++; blockingRevision++; }
-        });
-      },
+      current: () => laneForeground(lane), receive: receiveEvent,
+      failed: f => { fail(f); if (remoteLease?.isRevoked()) retireAuthority(); },
+      state: state => untracked(() => {
+        nativeStreamReady = state === 'live'; streamDisconnected = !nativeStreamReady; pub.streamState.set(state);
+        if (nativeStreamReady) { publishStream(); schedule(); retryFailedActivity(); } else { liveRevision++; blockingRevision++; }
+      }),
     }) : undefined;
-    const observeOptions = remoteLease && { onEvent: remoteLease.receive, onConnected: remoteLease.recover, onDisconnected: remoteLease.disconnect, onHostStatus: remoteLease.hostStatus };
-    const stopRemoteObservation = remote && lane.scope && observeOptions ? observeRemoteEvents(lane.scope, remote, observeOptions) : undefined;
-    if (!remote && target.kind === 'session' && mode !== null) void native('runtime.stream', { path: `/api/event?${query(target.directory)}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }).catch(failure => { if (laneCurrent(lane) && streamOwnerID === ownerID) { streamDisconnected = true; streamState.set('disconnected'); fail(failure); } });
+    const stopRemoteObservation = remote && lane.scope && remoteLease ? observeRemoteEvents(lane.scope, remote, { onEvent: remoteLease.receive, onConnected: remoteLease.recover, onDisconnected: remoteLease.disconnect, onHostStatus: remoteLease.hostStatus }) : undefined;
+    const chatStreamGuard = () => useChatStream && laneCurrent(lane) && streamOwnerID === ownerID;
+    const chatStreamRetry = createBackoffRetry(1000, 30_000, async () => {
+      try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
+      catch (f) { if (chatStreamGuard()) { streamDisconnected = true; pub.streamState.set('disconnected'); fail(f); } throw f; }
+    });
+    if (useChatStream) void chatStreamRetry.attempt(chatStreamGuard);
+    retryFailedActivity();
     const interval = setInterval(() => {
-      if (!laneForeground(lane) || flight || olderFlight || timer) return;
+      if (!laneForeground(lane)) return;
+      if (remote ? nativeStreamReady : app.online() || nativeStreamReady) retryFailedActivity();
+      if (flight || olderFlight || refreshTimer.active()) return;
       // Live deltas own running text. Safety polls keep status/blocking authority without
       // racing token contents; disconnected/idle reads still recover missed output.
-      const streaming = target.kind === 'session' && busy() && nativeStreamReady && !streamDisconnected;
-      void loadSnapshot(false, streaming ? liveChatDomains : allChatDomains, lane, !!cacheKey && target.kind === 'session');
+      void loadSnapshot(false, isSession && pub.busy() && nativeStreamReady && !streamDisconnected ? liveChatDomains : allChatDomains, lane, !!cacheKey && isSession);
     }, 4000);
     return () => {
-      clearTimeout(relayOpeningTimer);
-      clearInitialHistoryTimer();
+      relayOpeningTimer.clear(); chatStreamRetry.clear(); initialHistoryTimer.clear();
       if (startRelayOpening === loadOpening) startRelayOpening = undefined;
-      remoteLease?.close();
-      stopRemoteObservation?.();
+      remoteLease?.close(); stopRemoteObservation?.();
       if (streamOwnerID === ownerID) streamOwnerID = undefined;
-      nativeStreamReady = false;
-      if (assistantQueue) resetAssistantQueue();
-      void durable.flush().catch(() => {});
-      activation++;
-      streamState.set('inactive');
-      goalCore.cancel();
-      activityFill.cancel();
-      clearStreamingSelection();
-      clearInterval(interval); if (timer) { clearTimeout(timer); timer = undefined; }
-      if (deltaTimer) { clearTimeout(deltaTimer); deltaTimer = undefined; }
-      if (!remote && target.kind === 'session' && mode !== null) void native('runtime.stop', { key: 'chat', ownerID, ...(lane.scope ? { expectedHost: lane.scope } : {}) }).catch(failure => { if (laneCurrent(lane)) fail(failure); });
+      nativeStreamReady = false; resetAssistantQueue();
+      void durable.flush().catch(() => {}); activation++; pub.streamState.set('inactive');
+      cancelTransientWork(); clearStreamingSelection(); clearInterval(interval); refreshTimer.clear(); deltaTimer.clear();
+      if (useChatStream) void native('runtime.stop', { key: 'chat', ownerID, ...(lane.scope ? { expectedHost: lane.scope } : {}) }).catch(f => { if (laneCurrent(lane)) fail(f); });
     };
   });
+
   // Display→overview changes retain one existing stream/poll owner while UI actions become inactive.
-  effect(() => { const requested = active() || syncActive(); untracked(() => { if (!requested) { goalCore.cancel(); activityFill.cancel(); } if (syncDemand() !== requested) syncDemand.set(requested); }); });
-  if (fillInitialContext) effect(() => {
-    if (active()) untracked(() => { loadInitialHistory(operationLane); });
-  });
+  if (!detached) effect(() => { const req = pub.active() || pub.syncActive(); untracked(() => { if (!req) cancelTransientWork(); if (priv.syncDemand() !== req) priv.syncDemand.set(req); }); });
+  if (fillInitialContext) effect(() => { if (pub.active()) untracked(() => { loadInitialHistory(operationLane); }); });
   void durable.ready.then(async () => {
     if (!laneCurrent(initialOperationLane)) return;
     if (queueEdit()) await recoverQueueEdit(initialOperationLane);
     if (laneCurrent(initialOperationLane) && pendingSend()) await recoverPendingSend();
   }).catch(fail);
-  cleanup(() => { clearInitialHistoryTimer(); rememberHistory(); historyCache.flushDurable(cacheKey); historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
-  return { title, captureOperation, initialHistoryPending, historyDisplayable, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, pendingInboxAdmission, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
+
+  function close() {
+    initialHistoryTimer.clear(); rememberHistory(); historyCache.flushDurable(cacheKey);
+    historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear();
+    void durable.close().catch(() => {}); operationLane.history.close(); alive = false; activityFill.cancel(true);
+    goalCore.retire(); batch(() => { setPub({ stagedEdit: null, committingEdit: null }); setInt({ taskSnapshot: [], resolvedAuthority: false }); });
+    clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane);
+    unsubscribe(); disconnected(); refreshTimer.clear(); deltaTimer.clear();
+  }
+  function dispose() {
+    if (pageDisposed) return;
+    pageDisposed = true; setPub({ active: false, syncActive: false });
+    if (!detached) chatOwners.set(chatOwners().filter(v => v !== owner));
+    if (!firstSendLease) close();
+  }
+  function retainFirstSend(inputID: string, leaseCurrent: () => boolean) {
+    if (firstSendLease || !alive || !isSession || !leaseCurrent()) throw new Error('first_send_scope_unavailable');
+    const lease = { inputID, current: leaseCurrent }; firstSendLease = lease;
+    return () => { if (firstSendLease !== lease) return; firstSendLease = undefined; if (pageDisposed) close(); else if (!foreground()) goalCore.cancel(); };
+  }
+  if (!detached) cleanup(dispose);
+
+  return {
+    ...pub, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
+    compact, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment,
+    editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks,
+    activityMaterialization, observeMessageCommits, get messageScope() { priv.laneRevision(); return messageScope; },
+    messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
+    revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
+    loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope,
+    setReferenceDocument, setDraftText, insertReference, attachments, pendingSend, queueEdit,
+    editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview,
+    draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry,
+    load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion, retainFirstSend, dispose,
+  };
 }

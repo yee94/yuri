@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from 'nsh';
+import { cleanup, mount, signal, Text, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { ChatHeaderActions, ChatHeaderTitle, NativeChatHeader } from './chat-header';
 import { chatHeaderContextRatio } from './chat-header-metadata';
@@ -18,7 +18,12 @@ const remoteTarget = { kind: 'session', id: 'ses_remote', title: 'Remote convers
 export default function HeaderTestApp() {
   language.set('en');
   const request = captureHostRequest();
+  const now = Date.now;
+  let clockOffset = 0;
+  Date.now = () => now() + clockOffset;
+  cleanup(() => { Date.now = now; });
   const back = signal(false), options = signal(''), draft = signal(''), count = signal(-1), native = signal(false), anchorError = signal('');
+  const quotaCount = signal(-1);
   const open = signal(false), childTitle = signal('');
   const remoteVisible = signal(false), remoteOpen = signal(false);
   const operations = createPageOperations();
@@ -42,6 +47,8 @@ export default function HeaderTestApp() {
     <Input testID="unrelated-input" value={draft()} onChange={event => draft.set(event.value)} />
     <Button testID="request-count" onPress={() => { void request('/fixture/request-count').then(value => count.set(Number(value))); }}><Text>Count requests</Text></Button>
     <Text>{`Calls ${count()}`}</Text>
+    <Button testID="quota-request-count" onPress={() => { void request('/fixture/quota-count').then(value => quotaCount.set(Number(value))); }}><Text>{`Quota calls ${quotaCount()}`}</Text></Button>
+    <Button testID="expire-header-cache" onPress={() => { clockOffset += 11_000; }}><Text>Advance fixture clock</Text></Button>
     <Text>{back() ? 'Back pressed' : ''}</Text><Text>{options() ? `Options ${options()}` : ''}</Text>
   </View>;
 }

@@ -588,6 +588,16 @@ describe('contact turn notifications', () => {
 });
 
 describe('notification trigger live activity end', () => {
+  it('excludes scheduled tasks identified by metadata or a legacy sidebar title', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ id: 'legacy', title: '[Scheduled] Routine' })));
+    const { runtime } = createRuntime();
+    await runtime.maybeSendPushForTrigger({ type: 'session.metadata.updated', data: {
+      sessionID: 'scheduled', metadata: { yuri: { scheduledTask: { taskID: 'task' } } },
+    } });
+    await expect(runtime.resolveLiveActivitySessionCandidate('scheduled')).resolves.toMatchObject({ visible: false });
+    await expect(runtime.resolveLiveActivitySessionCandidate('legacy')).resolves.toMatchObject({ visible: false });
+  });
+
   it('treats session.execution.succeeded as completion, including a v2 data envelope', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => rootSessionResponse('ses_done')));
     const { runtime, sendLiveActivityEnd, emitDesktopNotification } = createRuntime();

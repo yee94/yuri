@@ -38,7 +38,7 @@ import NativeShell
 
     @objc private func changed() { context.emit("change", ["checked": control.isOn]) }
 
-    private static func color(_ text: String?) -> UIColor? {
+    static func color(_ text: String?) -> UIColor? {
         guard let text, text.first == "#", text.count == 9, let rgba = UInt32(text.dropFirst(), radix: 16) else { return nil }
         return UIColor(red: CGFloat(rgba >> 24) / 255, green: CGFloat((rgba >> 16) & 255) / 255,
                        blue: CGFloat((rgba >> 8) & 255) / 255, alpha: CGFloat(rgba & 255) / 255)

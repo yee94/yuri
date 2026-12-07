@@ -60,6 +60,10 @@ public final class NativeHandlers {
     private ResourceBridge resources;
     private ResourceWebPreviewBridge webPreview;
     private GuiPluginPreviewBridge guiPreview;
+    private TerminalBridge terminal;
+    private RemoteDesktopBridge remoteDesktop;
+    private PasskeyBridge passkeys;
+    private AuthorizationCacheCleanupBridge cacheCleanup;
     private boolean installed;
     private AttachmentBridge attachments;
     private boolean invalidated;
@@ -103,13 +107,17 @@ public final class NativeHandlers {
         SendRowSnapshotBridge.install(view);
         attachments = new AttachmentBridge(activity, leases, view);
         add(attachments);
-        add(reflective(new TerminalBridge(activity, leases, view)));
-        add(reflective(new RemoteDesktopBridge(activity, leases, view)));
-        add(new PasskeyBridge(activity, leases, view));
+        terminal = new TerminalBridge(activity, leases, view);
+        add(reflective(terminal));
+        remoteDesktop = new RemoteDesktopBridge(activity, leases, view);
+        add(reflective(remoteDesktop));
+        passkeys = new PasskeyBridge(activity, leases, view);
+        passkeys.install();
         notifications = new NotificationBridge(activity, leases, view);
         add(notifications);
         if (runtime instanceof RuntimeBridge) {
-            add(reflective(new AuthorizationCacheCleanupBridge(activity, (RuntimeBridge) runtime, view)));
+            cacheCleanup = new AuthorizationCacheCleanupBridge(activity, (RuntimeBridge) runtime, view);
+            cacheCleanup.install();
         }
         speech = new SpeechPlaybackBridge(activity, leases, view);
         add(reflective(speech));
@@ -117,6 +125,18 @@ public final class NativeHandlers {
         voice.setBeforeCapture(speech::invalidate);
         voice.install();
         wireResources();
+        if (runtime instanceof RuntimeBridge bridge && cacheCleanup != null) {
+            final AuthorizationCacheCleanupBridge cleanupOwner = cacheCleanup;
+            final NotificationBridge notificationOwner = notifications;
+            final ResourceBridge resourceOwner = resources;
+            bridge.setOnAuthorizationRetired((connectionID, authorizationID) -> {
+                post(cleanupOwner::requestSweep);
+                cleanupOwner.requireCompletion(connectionID, authorizationID);
+                if (resourceOwner != null) resourceOwner.retireAuthorization(connectionID, authorizationID);
+                if (notificationOwner != null) notificationOwner.retireAuthorization(connectionID, authorizationID);
+            });
+            bridge.retryAuthorizationRetirements();
+        }
         for (Bridge bridge : bridges) bridge.install();
         if (runtime != null) setForeground(foreground);
     }
@@ -130,6 +150,9 @@ public final class NativeHandlers {
     private void wireResources() {
         resources = new ResourceBridge(activity, leases, view);
         webPreview = new ResourceWebPreviewBridge(activity, leases, view);
+        if (runtime instanceof RuntimeBridge bridge) {
+            webPreview.setNetworkAcquirer(bridge::acquireGuiNetwork);
+        }
         webPreview.setInitialFile((lease, path, expectedHost) -> {
             Map<String, Object> original = resources.htmlInitial(lease, path, expectedHost);
             return new ResourceWebPreviewScope.ResourceWebPreviewResponse(200,
@@ -153,6 +176,7 @@ public final class NativeHandlers {
                 try {
                     GuiPluginPreviewBridge.Capture captured = guiResources.capture(expectedHost, io.isCurrent, io.resource, io.readGui, io.partition);
                     captured.isHostResourceURL = io.isHostResourceURL;
+                    captured.acquireNetwork = () -> ((RuntimeBridge) runtime).acquireGuiNetwork(expectedHost, target);
                     captured.retire = io.retire;
                     return captured;
                 } catch (Exception failure) {
@@ -221,9 +245,15 @@ public final class NativeHandlers {
 
     /** Shutdown: retire every bridge, then release the speech owner's audio resources. */
     public void shutdown() {
+        if (invalidated) return;
         shuttingDown = true;
         if (voice != null) voice.shutdown();
         invalidate();
+        invalidated = true;
+        if (terminal != null) terminal.shutdown();
+        if (remoteDesktop != null) remoteDesktop.shutdown();
+        if (passkeys != null) passkeys.invalidate();
+        if (cacheCleanup != null) cacheCleanup.invalidate();
         if (resources != null) resources.shutdown();
         if (webPreview != null) webPreview.shutdown();
         if (guiPreview != null) guiPreview.shutdown();
@@ -242,17 +272,15 @@ public final class NativeHandlers {
     }
 
     private void invalidate(boolean preserveAppearance) {
+        if (invalidated) return;
         if (appearance != null) {
             if (preserveAppearance) appearance.retireRevision();
             else appearance.invalidate();
         }
         if (voice != null) voice.retireStaleCapture();
-        if (attachments != null) attachments.invalidate();
         if (resources != null) resources.invalidate();
         if (webPreview != null) webPreview.invalidate();
         if (guiPreview != null) guiPreview.invalidate();
-        if (invalidated) return;
-        invalidated = true;
         for (Bridge bridge : bridges) {
             try {
                 bridge.invalidate();
@@ -271,6 +299,7 @@ public final class NativeHandlers {
         if (voice != null) voice.setForeground(value);
         if (webPreview != null) webPreview.setForeground(value);
         if (guiPreview != null) guiPreview.setForeground(value);
+        if (passkeys != null) passkeys.setForeground(value);
         for (Bridge bridge : bridges) {
             if (bridge instanceof Foreground) {
                 try {
@@ -295,7 +324,7 @@ public final class NativeHandlers {
         android.net.Uri uri = data == null ? null : data.getData();
         if (ResourceBridge.SaveRequest.deliver(requestCode, uri)) return true;
         if (ResourceBridge.ShareRequest.deliver(requestCode, resultCode)) return true;
-        if (GuiPluginDeviceBridge.DocumentTarget.deliver(requestCode, uri)) return true;
+        if (GuiPluginDeviceBridge.DocumentTarget.deliver(requestCode, resultCode == Activity.RESULT_OK ? uri : null)) return true;
         for (ActivityResultSink sink : sinks) {
             try {
                 if (sink.onActivityResult(requestCode, resultCode, data)) return true;

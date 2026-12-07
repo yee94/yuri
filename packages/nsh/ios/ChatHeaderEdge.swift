@@ -128,7 +128,11 @@ import NativeShell
             subtitle.textColor = color
             contextTrack.strokeColor = color.withAlphaComponent(0.4).cgColor
         case "titleHint": titleButton.accessibilityHint = value as? String
-        case "titleEnabled": titleButton.isEnabled = value as? Bool ?? false
+        case "titleEnabled":
+            titleButton.isEnabled = value as? Bool ?? false
+            // The session sheet flips this and rebuilds the right bar item; the new item needs its shared background hidden again.
+            apply()
+            DispatchQueue.main.async { [weak self] in self?.apply() }
         case "titleWidth": titleWidth = max(0, CGFloat((value as? NSNumber)?.doubleValue ?? 0)); apply()
         case "contextProgress":
             let ratio = (value as? NSNumber)?.doubleValue ?? 0
@@ -162,14 +166,14 @@ import NativeShell
         }
         hideScrollEdgeEffect(in: root, inside: false)
         let bar = navigation.navigationBar
+        let menuItem = owner.navigationItem.rightBarButtonItem
+        if #available(iOS 26, *), let menuItem, !menuItem.hidesSharedBackground {
+            // The MenuButton supplies its own circular glass; the shared background would stack a second circle.
+            menuItem.hidesSharedBackground = true
+        }
         if showsFade, title.text?.isEmpty == false, titleWidth > 0, bar.bounds.width > 0 {
             let center = bar.bounds.midX
             let gap: CGFloat = 8
-            let menuItem = owner.navigationItem.rightBarButtonItem
-            if #available(iOS 26, *), let menuItem, !menuItem.hidesSharedBackground {
-                // The MenuButton supplies its own circular glass.
-                menuItem.hidesSharedBackground = true
-            }
             let trailing = menuItem?.customView.flatMap { view in
                 view.isDescendant(of: bar) && view.bounds.width > 0 ? view.convert(view.bounds, to: bar).minX : nil
             }

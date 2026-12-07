@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { nativeAgentEditor, nativeAgentPatch, nativeCollectionChanges, nativeCollectionDraft, nativeMcpImport } from './settings-collections-core';
+import { nativeAgentEditor, nativeAgentPatch, nativeCollectionChanges, nativeCollectionDraft, nativeMcpImport, nativePluginFileNameValid, parseNativePluginOptions, stringifyNativePluginOptions } from './settings-collections-core';
 import { settingsMutation } from './settings-protocol';
 
 describe('native Agent editor uses the real catalog and stored prompt', () => {
@@ -74,4 +74,23 @@ test('skill copy hydrates every supporting file and preserves frontmatter extens
   const result = await nativeCollectionDraft(send, 'skills.installed', { name: 'original', scope: 'project' }, '/captured');
   expect(result.config).toMatchObject({ name: 'original', license: 'MIT', metadata: { custom: 'keep' }, instructions: 'Complete instructions', supportingFiles: [{ path: 'scripts/helper.ts', content: 'full helper source' }] });
   expect(send.mock.calls.every(call => !call[1])).toBe(true);
+});
+
+describe('native plugin option JSON and filename validation match Web AddPluginDialog / PluginsPage', () => {
+  test('empty options stringify cleanly and parse as undefined; non-objects fail', () => {
+    expect(stringifyNativePluginOptions(undefined)).toBe('');
+    expect(stringifyNativePluginOptions({})).toBe('');
+    expect(stringifyNativePluginOptions({ a: 1 })).toBe('{\n  "a": 1\n}');
+    expect(parseNativePluginOptions('   ')).toEqual({ ok: true, value: undefined });
+    expect(parseNativePluginOptions('{"agentID":"yuri"}')).toEqual({ ok: true, value: { agentID: 'yuri' } });
+    expect(parseNativePluginOptions('[]')).toEqual({ ok: false });
+    expect(parseNativePluginOptions('"str"')).toEqual({ ok: false });
+    expect(parseNativePluginOptions('{bad')).toEqual({ ok: false });
+  });
+  test('plugin file name pattern matches Web rules', () => {
+    expect(nativePluginFileNameValid('my-plugin.ts')).toBe(true);
+    expect(nativePluginFileNameValid('a_b.1.mjs')).toBe(true);
+    expect(nativePluginFileNameValid('MyPlugin.ts')).toBe(false);
+    expect(nativePluginFileNameValid('plugin.json')).toBe(false);
+  });
 });

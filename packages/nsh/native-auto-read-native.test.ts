@@ -16,10 +16,10 @@ test('committed NSH body admits only completed new replies, queues on the one sh
     'await app.press("id:auto-toggle");',
     'await app.waitFor("text:on:armed:none");',
     'await app.press("id:auto-metrics");',
-    'await app.waitFor("text:segments:0 owners:1 prepares:1");',
+    'await app.waitFor("text:segments:0 owners:0 prepares:0");',
     'await app.press("id:auto-stream");',
     'await app.press("id:auto-metrics");',
-    'expect(app.shows("text:segments:0 owners:1 prepares:1")).toBe(true);',
+    'expect(app.shows("text:segments:0 owners:0 prepares:0")).toBe(true);',
     'await app.press("id:auto-settle");',
     'await app.waitFor("text:on:armed:reply-1");',
     'await app.press("id:auto-next");',
@@ -33,7 +33,7 @@ test('committed NSH body admits only completed new replies, queues on the one sh
     'await app.waitFor("text:segments:2 owners:1 prepares:1");',
   ]);
 }, 60000);
-test('unmounted bodies never enqueue, and synthesis failure is visible without automatic retry', () => {
+test('unmounted bodies never enqueue, and automatic synthesis failure halts without a toast or retry', () => {
   fixture([
     'await app.waitFor("id:committed-reply-body");',
     'await app.press("id:auto-toggle");',
@@ -43,11 +43,12 @@ test('unmounted bodies never enqueue, and synthesis failure is visible without a
     'await app.press("id:auto-hide");',
     'await app.waitFor("id:committed-reply-body");',
     'await app.press("id:auto-metrics");',
-    'await app.waitFor("text:segments:0 owners:1 prepares:1");',
+    'await app.waitFor("text:segments:0 owners:1 prepares:0");',
     'await app.press("id:auto-fail");',
     'await app.press("id:auto-next");',
-    'await app.waitFor("text:mobile.menu.autoReadFailed");',
     'await app.waitFor("text:on:halted:none");',
+    'expect(app.shows("text:mobile.menu.autoReadFailed")).toBe(false);',
+    'expect(app.shows("text:chat.messageBody.tts.failed")).toBe(false);',
     'await app.press("id:auto-next");',
     'await app.press("id:auto-metrics");',
     'await app.waitFor("text:segments:1 owners:1 prepares:1");',

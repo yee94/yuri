@@ -49,7 +49,7 @@ it('production nested tools read current pending/error/completed payload after s
     'expect(app.shows("text:FIRST TEXT")).toBe(false);',
     'expect(app.texts().join(" ")).toContain("printf INPUT UPDATED");',
     'await app.press("id:pending");', 'await app.waitFor("id:body-process:step:call-active");',
-    'await app.press("id:error");', 'await app.waitFor("text:FAILURE");',
+    'await app.press("id:error");', 'await app.waitFor("text:exit 2");',
     'expect(app.shows("id:body-process:step:call-settled")).toBe(true);',
     'expect(app.shows("text:OUTPUT UPDATED")).toBe(false);',
   ]);
@@ -106,7 +106,12 @@ it('production ordered lists retain 9–16 numbering and use smaller markers (he
     'await app.waitFor("text:16.");',
     'expect(app.shows("text:9.")).toBe(true);',
     'expect(app.shows("text:10.")).toBe(true);',
-    'expect(app.spanStyle("text:10.").fontSize < app.spanStyle("text:Integer 10").fontSize).toBe(true);',
+    'await app.waitFor("text:Bulleted text");',
+    'const size = text => app.spanStyle("text:" + text).fontSize;',
+    'expect(size("10.")).toBeLessThan(size("Integer 10"));',
+    'expect(size("•")).toBeGreaterThan(size("Bulleted text"));',
+    'expect(size("Integer 10")).toBe(size("Plain text"));',
+    'expect(size("Bulleted text")).toBe(size("Plain text"));',
   ]);
 }, 75_000);
 it('headless mount frames keep every 9–16 intrinsic marker inside the viewport with a 6pt gap before its text', () => {

@@ -1,7 +1,7 @@
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { chatInputQueueScope, isChatInputCommandAllowed, type ChatInputDeliveryRequest, type ChatInputSurface } from './chatInputSurface';
 
-type DeliveryFields = Pick<ChatInputDeliveryRequest, 'text' | 'attachments' | 'providerID' | 'modelID' | 'agent' | 'agentMention' | 'variant' | 'parts' | 'systemContext' | 'inputMode' | 'options'>;
+type DeliveryFields = Pick<ChatInputDeliveryRequest, 'text' | 'attachments' | 'providerID' | 'modelID' | 'agent' | 'agentMention' | 'variant' | 'parts' | 'systemContext' | 'inputMode' | 'options' | 'onDraftMoved'>;
 
 export type ChatInputControllerWiring = {
   send: (fields: DeliveryFields) => Promise<unknown>;
@@ -37,10 +37,13 @@ export const assertDeliveryRequestRuntimeCurrent = (
  * First-submit options.sessionId (handleSubmit capture) wins over live surface identity.
  */
 export const primarySendOptionsFromDeliveryRequest = (
-  request: Pick<ChatInputDeliveryRequest, 'sessionID' | 'directory' | 'options'>,
+  request: Pick<ChatInputDeliveryRequest, 'sessionID' | 'directory' | 'options' | 'onDraftMoved'>,
 ): {
   sessionId?: string;
   directoryHint?: string | null;
+  draftSubmission?: NonNullable<ChatInputDeliveryRequest['options']>['draftSubmission'];
+  onDraftSessionSent?: NonNullable<ChatInputDeliveryRequest['options']>['onDraftSessionSent'];
+  onDraftMoved?: ChatInputDeliveryRequest['onDraftMoved'];
   delivery?: 'steer' | 'queue';
   commitStagedMessageEdit?: boolean;
   messageID?: string;
@@ -57,6 +60,9 @@ export const primarySendOptionsFromDeliveryRequest = (
       ? { commitStagedMessageEdit: request.options.commitStagedMessageEdit }
       : {}),
     ...(request.options?.messageID ? { messageID: request.options.messageID } : {}),
+    ...(request.options?.draftSubmission ? { draftSubmission: request.options.draftSubmission } : {}),
+    ...(request.options?.onDraftSessionSent ? { onDraftSessionSent: request.options.onDraftSessionSent } : {}),
+    ...(request.onDraftMoved ? { onDraftMoved: request.onDraftMoved } : {}),
     ...(request.options?.ticket ? { ticket: request.options.ticket } : {}),
   };
   const sessionId = request.options?.sessionId ?? request.sessionID ?? undefined;
@@ -97,7 +103,7 @@ export const createChatInputControllerWiring = (surface: ChatInputSurface): Chat
       // Capture identity before flush so primary dispatch cannot mix first-submit
       // config with a later Session after the user switches mid-flight.
       const delivery = request(surface, 'send', fields);
-      await surface.selection.flush();
+      if (!fields.options?.draftSubmission) await surface.selection.flush();
       if (surface.kind === 'secondary') await surface.shortcuts!.submit();
       return surface.backend.send(delivery as ChatInputDeliveryRequest & { operation: 'send' });
     },

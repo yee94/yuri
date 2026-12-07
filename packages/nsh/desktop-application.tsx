@@ -16,8 +16,10 @@ import {
   currentWindow,
   isAvailable as isDesktopAvailable,
   Menu,
+  Window,
   type MenuItem,
 } from 'nsh/desktop';
+import type { Session } from './model';
 import { NativeAppearanceSync } from './appearance';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
@@ -32,6 +34,7 @@ import {
   run,
   runtimeLifecycle,
 } from './state';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import { DesktopChat } from './desktop-chat';
 import {
   DesktopGuiPluginCatalogProbe,
@@ -70,6 +73,8 @@ import {
 import { DesktopSidebar } from './desktop-sidebar';
 import {
   desktopCloseContextTab,
+  desktopCurrentDirectory,
+  desktopDismissToast,
   desktopHasOpenModal,
   desktopOpenAddConnection,
   desktopOpenAddProject,
@@ -82,12 +87,15 @@ import {
   desktopOpenSettings,
   desktopOpenShortcutsHelp,
   desktopResetForHostSwitch,
+  desktopShowToast,
   desktopState,
   desktopToggleBottomTerminal,
+  desktopToggleBrowserTab,
   desktopToggleContextPanel,
   desktopToggleSidebar,
   hydrateDesktopLayout,
   schedulePersistDesktopLayout,
+  type DesktopContextUsage,
 } from './desktop-state';
 import { DesktopTerminalDock } from './desktop-terminal-dock';
 import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
@@ -200,8 +208,7 @@ function YuriDesktopShell() {
     }
     return desktopState.activeChat()?.title ?? '';
   });
-  const contextPercent = signal<number | null>(null);
-  const contextTokensLabel = signal('');
+  const contextUsage = signal<DesktopContextUsage | null>(null);
   const assistantsVisited = signal(
     untracked(() => desktopState.activeMainTab() === 'assistant'),
   );
@@ -383,7 +390,12 @@ function YuriDesktopShell() {
       if (desktopState.activeMainTab() !== 'chat') {
         desktopOpenMainTab('chat');
       }
-      desktopState.servicesMenuOpen.set(!desktopState.servicesMenuOpen());
+      if (desktopState.servicesMenuOpen() && desktopState.servicesTab() === 'instance') {
+        desktopState.servicesMenuOpen.set(false);
+      } else {
+        desktopState.servicesTab.set('instance');
+        desktopState.servicesMenuOpen.set(true);
+      }
     }),
   );
 
@@ -598,7 +610,29 @@ function YuriDesktopShell() {
       () => {
         clearDesktopModHints();
         if (!app.connection() || desktopHasOpenModal()) return;
-        desktopOpenMainTab('usage');
+        if (desktopState.activeMainTab() !== 'chat') {
+          desktopOpenMainTab('chat');
+        }
+        if (desktopState.servicesMenuOpen() && desktopState.servicesTab() === 'usage') {
+          desktopState.servicesMenuOpen.set(false);
+        } else {
+          desktopState.servicesTab.set('usage');
+          desktopState.servicesMenuOpen.set(true);
+        }
+      },
+      { when: 'always' },
+    ),
+  );
+  cleanup(
+    keymap.bind(
+      'mod+l',
+      () => {
+        clearDesktopModHints();
+        if (!app.connection() || desktopHasOpenModal()) return;
+        desktopToggleBrowserTab(
+          desktopCurrentDirectory(app.projects()),
+          t('contextPanel.mode.browser'),
+        );
       },
       { when: 'always' },
     ),
@@ -708,8 +742,7 @@ function YuriDesktopShell() {
         desktopLeaderKey.clear();
         desktopResetForHostSwitch();
         liveTitleOverride.set(null);
-        contextPercent.set(null);
-        contextTokensLabel.set('');
+        contextUsage.set(null);
         assistantsVisited.set(false);
         visitedPluginPages.set([]);
       });
@@ -748,8 +781,7 @@ function YuriDesktopShell() {
     activeChatKey();
     untracked(() => {
       liveTitleOverride.set(null);
-      contextPercent.set(null);
-      contextTokensLabel.set('');
+      contextUsage.set(null);
     });
   });
 
@@ -764,6 +796,114 @@ function YuriDesktopShell() {
     if (next !== untracked(target)) {
       target.set(next);
       schedulePersistDesktopLayout();
+    }
+  };
+
+  const openMiniChatWindow = (session: Session) => {
+    if (!isDesktopAvailable) {
+      desktopOpenSession(session);
+      return;
+    }
+    const winId = `mini-chat:${session.id}`;
+    const existing = Window.get(winId);
+    if (existing) {
+      existing.focus();
+      return;
+    }
+    try {
+      const mac = platform.os === 'macos';
+      const target = {
+        kind: 'session' as const,
+        id: session.id,
+        title: session.title,
+        directory: session.directory,
+      };
+      Window.open(
+        () => {
+          const mp = () => desktopPalette();
+          const win = currentWindow();
+          return (
+            <View
+              testID={`desktop-mini-chat-window-${session.id}`}
+              style={{
+                flex: 1,
+                width: '100%',
+                height: '100%',
+                flexDirection: 'column',
+                backgroundColor: mp().background,
+              }}
+            >
+              <View
+                desktop={{ windowDrag: true }}
+                style={{
+                  height: 40,
+                  flexShrink: 0,
+                  paddingLeft: mac ? 78 : 12,
+                  paddingRight: 10,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  borderBottomWidth: 1,
+                  borderBottomColor: mp().divider,
+                  backgroundColor: mp().sidebar,
+                }}
+              >
+                <Text
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 13,
+                    fontWeight: '600',
+                    color: mp().foreground,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {session.title || t('sessions.switcher.draftTitle')}
+                </Text>
+                <View desktop={{ windowDrag: false }}>
+                  <Button
+                    accessibilityLabel={t('sessions.sidebar.session.menu.openMiniChatWindow')}
+                    style={{
+                      width: 26,
+                      height: 26,
+                      borderRadius: 6,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: mp().hover }}
+                    onPress={() => {
+                      desktopOpenSession(session);
+                      Window.get('main')?.focus();
+                      win.close();
+                    }}
+                  >
+                    <Icon name="external-link" size={14} color={mp().mutedForeground} />
+                  </Button>
+                </View>
+              </View>
+              <View style={{ flex: 1, minHeight: 0 }}>
+                <DesktopChat target={target} />
+              </View>
+            </View>
+          );
+        },
+        {
+          id: winId,
+          title: session.title || t('sessions.switcher.draftTitle'),
+          defaultSize: { width: 460, height: 640 },
+          minSize: { width: 340, height: 420 },
+          defaultPosition: 'parentCenter',
+          level: 'floating',
+          titleBar: { style: 'hidden', height: 40 },
+          restoreBounds: true,
+        },
+      );
+    } catch {
+      desktopOpenSession(session);
+      desktopShowToast(t('common.unavailable'), 'error');
     }
   };
 
@@ -784,8 +924,11 @@ function YuriDesktopShell() {
       <NativeAppearanceSync />
       <DesktopToastHost
         testID="desktop-error-toast"
-        message={app.error() ? { title: app.error(), kind: 'error' } : null}
-        onDismiss={() => app.error.set('')}
+        message={app.error() ? { title: app.error(), kind: 'error' } : desktopState.toast()}
+        onDismiss={() => {
+          app.error.set('');
+          desktopDismissToast();
+        }}
       />
 
       {/* Booting managed local Node.js Yuri server */}
@@ -853,6 +996,7 @@ function YuriDesktopShell() {
                   desktopState.draftDirectory.set(dir);
                   desktopOpenRightSidebar('git');
                 }}
+                onOpenMiniChat={openMiniChatWindow}
               />
             </ResizablePanel>
 
@@ -962,8 +1106,7 @@ function YuriDesktopShell() {
                       <View style={{ flex: 1, flexDirection: 'column' }}>
                         <DesktopHeader
                           sessionTitle={liveTitle()}
-                          contextPercent={contextPercent()}
-                          contextTokensLabel={contextTokensLabel()}
+                          contextUsage={contextUsage()}
                           onRefresh={() => { void run(refresh); }}
                         />
                         <View style={{ height: 1, backgroundColor: p().divider, flexShrink: 0 }} />
@@ -985,7 +1128,7 @@ function YuriDesktopShell() {
                             >
                               <Each
                                 of={desktopState.activeChat() ? [desktopState.activeChat()!] : []}
-                                key={target => `${target.kind}:${target.id}:${target.directory}`}
+                                key={target => `${target.kind}:${target.id}:${target.directory}:${desktopState.sessionSyncRevision()[target.id] ?? 0}`}
                               >
                                 {target => {
                                   const targetKey = `${target().kind}:${target().id}:${target().directory}`;
@@ -997,10 +1140,9 @@ function YuriDesktopShell() {
                                           liveTitleOverride.set({ key: targetKey, title });
                                         }
                                       }}
-                                      onContextUsageChange={(pct, label) => {
+                                      onContextUsageChange={usage => {
                                         if (untracked(activeChatKey) === targetKey) {
-                                          contextPercent.set(pct);
-                                          contextTokensLabel.set(label);
+                                          contextUsage.set(usage);
                                         }
                                       }}
                                       onOpenFile={(path, dir) =>
@@ -1100,6 +1242,7 @@ function YuriDesktopShell() {
             open={() => desktopState.addConnectionDialogOpen()}
             onClose={() => desktopState.addConnectionDialogOpen.set(false)}
           />
+          <NativeConfirmDialogHost />
         </View>
       </If>
     </View>

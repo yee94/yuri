@@ -4,6 +4,7 @@ import { discoverLocalMagpie } from './magpie-local.js';
 
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' ? v : '';
+const isDeferredQuotaNotice = (v) => typeof v === 'string' && /^not read yet:/i.test(v.trim());
 const hash = (v) => createHash('sha256').update(v).digest('hex').slice(0, 20);
 const time = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null;
 const percent = (v) => typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -34,11 +35,18 @@ export function projectMagpieQuotas(payload, source, now = Date.now()) {
         ok: true, configured: true, fetchedAt: now, usage: { windows: {}, accounts: [] } };
       providers.set(id, result);
     }
+    const manualRefresh = Boolean(
+      q.readWhenAsked === true
+      || q.readDeferred === true
+      || isDeferredQuotaNotice(q.error)
+      || isDeferredQuotaNotice(q.readError),
+    );
     const account = { id: hash(JSON.stringify([q.kind, q.user, q.from, q.seat])),
       name: text(q.alias) || text(q.user) || text(q.plan) || text(q.name) || q.provider,
       user: text(q.user), plan: text(q.plan), kind: text(q.kind), from: text(q.from),
       balance: text(q.balance), error: q.error ? 'Magpie could not read this account’s quota' : undefined,
-      readAt: time(q.readAt) ?? time(q.asOf), stale: Boolean(q.asOf || q.readDeferred), windows: {} };
+      readAt: time(q.readAt) ?? time(q.asOf), stale: Boolean(q.asOf || q.readDeferred),
+      ...(manualRefresh ? { manualRefresh: true } : {}), windows: {} };
     for (const [i, w] of q.windows.entries()) {
       if (!record(w) || typeof w.name !== 'string') throw new Error('Invalid Magpie quota window');
       const resetAt = time(w.resetsAt);
@@ -74,18 +82,32 @@ export function projectMagpieQuotas(payload, source, now = Date.now()) {
   return [...providers.values()];
 }
 
-async function getJSON(fetchImpl, url, headers, timeout, signal) {
-  const response = await fetchImpl(url, { headers, redirect: 'error',
+async function requestJSON(fetchImpl, url, { method = 'GET', headers, timeout, signal } = {}) {
+  const response = await fetchImpl(url, { method, headers, redirect: 'error',
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) });
-  if (!response.ok) throw new Error(response.status === 401 || response.status === 403
-    ? 'Magpie quota access denied (check gateway key permissions)' : `Magpie request failed (HTTP ${response.status})`);
+  if (!response.ok) {
+    const error = new Error(response.status === 401 || response.status === 403
+      ? 'Magpie quota access denied (check gateway key permissions)' : `Magpie request failed (HTTP ${response.status})`);
+    error.httpStatus = response.status;
+    throw error;
+  }
   return response.json();
 }
 
-/** One aggregate request per distinct URL/credential scope, at most four in flight. No persistent credential cache. */
-export async function fetchMagpieQuotas({ directory, manualURL = '', refresh = false, signal,
-  loadProviders = readOpenCodeProviderConfigs, loadCredentials = readOpenCodeCredentials,
-  discoverLocal = discoverLocalMagpie, fetchImpl = fetch } = {}) {
+async function getJSON(fetchImpl, url, headers, timeout, signal) {
+  return requestJSON(fetchImpl, url, { method: 'GET', headers, timeout, signal });
+}
+
+function magpieRefreshError(message, { status = 502, code = 'MAGPIE_REFRESH_FAILED', clearPrevious = false } = {}) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  if (clearPrevious) error.clearPrevious = true;
+  return error;
+}
+
+async function discoverMagpieCandidates({ directory, manualURL = '', loadProviders = readOpenCodeProviderConfigs,
+  loadCredentials = readOpenCodeCredentials, discoverLocal = discoverLocalMagpie } = {}) {
   const [connections, local] = await Promise.all([
     Promise.all([loadProviders(directory), loadCredentials()]).catch(() => null),
     discoverLocal().catch(() => ({ urls: [], incomplete: true })),
@@ -123,6 +145,14 @@ export async function fetchMagpieQuotas({ directory, manualURL = '', refresh = f
     if (seen.has(key)) return false;
     seen.add(key); return true;
   });
+  return { unique, incomplete: !connections || local.incomplete };
+}
+
+/** One aggregate request per distinct URL/credential scope, at most four in flight. No persistent credential cache. */
+export async function fetchMagpieQuotas({ directory, manualURL = '', refresh = false, signal,
+  loadProviders = readOpenCodeProviderConfigs, loadCredentials = readOpenCodeCredentials,
+  discoverLocal = discoverLocalMagpie, fetchImpl = fetch } = {}) {
+  const { unique, incomplete } = await discoverMagpieCandidates({ directory, manualURL, loadProviders, loadCredentials, discoverLocal });
   const sources = new Array(unique.length);
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(4, unique.length) }, async () => {
@@ -162,5 +192,75 @@ export async function fetchMagpieQuotas({ directory, manualURL = '', refresh = f
       }
     }
   }));
-  return { sources, incomplete: !connections || local.incomplete };
+  return { sources, incomplete };
+}
+
+/**
+ * Refreshes one Magpie provider card (or one account when `user` is non-empty) on the exact
+ * discovered source, then reads only the cached quota report (`?kept=1`) and returns the matched
+ * provider slice without refreshing any other source, provider, or account.
+ */
+export async function refreshMagpieQuota({ directory, manualURL = '', sourceId = '', provider = '', user = '', signal,
+  loadProviders = readOpenCodeProviderConfigs, loadCredentials = readOpenCodeCredentials,
+  discoverLocal = discoverLocalMagpie, fetchImpl = fetch } = {}) {
+  const targetSourceId = text(sourceId).trim();
+  const targetProvider = text(provider).trim();
+  const targetUser = text(user);
+  if (!targetSourceId || !targetProvider) {
+    throw magpieRefreshError('Invalid Magpie refresh target', { status: 400, code: 'INVALID_MAGPIE_REFRESH' });
+  }
+  const { unique } = await discoverMagpieCandidates({ directory, manualURL, loadProviders, loadCredentials, discoverLocal });
+  const source = unique.find((candidate) => candidate.id === targetSourceId);
+  if (!source) {
+    throw magpieRefreshError('Magpie quota source not found', { status: 404, code: 'SOURCE_NOT_FOUND' });
+  }
+  let identified = false;
+  try {
+    const info = await getJSON(fetchImpl, source.baseURL, source.headers, 2500, signal);
+    identified = info?.name === 'magpie' && Array.isArray(info.apis) && info.apis.includes('/v1/magpie/quotas');
+    if (!identified) {
+      throw magpieRefreshError('The endpoint did not identify itself as Magpie with quota support', { status: 502, code: 'INVALID_MAGPIE_SOURCE' });
+    }
+    const params = new URLSearchParams({ provider: targetProvider });
+    if (targetUser) params.set('user', targetUser);
+    try {
+      await requestJSON(fetchImpl, `${source.baseURL}/magpie/quotas/refresh?${params.toString()}`, {
+        method: 'POST', headers: source.headers, timeout: 35000, signal,
+      });
+    } catch (error) {
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) {
+        throw magpieRefreshError('Magpie quota access denied (check gateway key permissions)', {
+          status: error.httpStatus, code: 'ACCESS_DENIED', clearPrevious: true,
+        });
+      }
+      if (error?.httpStatus === 404 || error?.httpStatus === 405) {
+        throw magpieRefreshError('This Magpie gateway does not support single-item quota refresh', {
+          status: 501, code: 'UNSUPPORTED_REFRESH',
+        });
+      }
+      if (error?.httpStatus === 400) {
+        throw magpieRefreshError('Magpie could not refresh this quota item', {
+          status: 400, code: 'INVALID_MAGPIE_REFRESH',
+        });
+      }
+      throw error;
+    }
+    const payload = await getJSON(fetchImpl, `${source.baseURL}/magpie/quotas?kept=1`, source.headers, 5000, signal);
+    if (!record(payload) || payload.object !== 'list' || !Array.isArray(payload.data)) {
+      throw new Error('Invalid Magpie quota response');
+    }
+    const targetUserLower = targetUser.toLowerCase();
+    const matched = payload.data.filter((item) => record(item) && text(item.provider) === targetProvider
+      && (!targetUser || text(item.user).toLowerCase() === targetUserLower));
+    const projected = projectMagpieQuotas({ object: 'list', data: matched }, source);
+    return { sourceId: source.id, provider: targetProvider, user: targetUser, result: projected[0] ?? null };
+  } catch (error) {
+    if (typeof error?.status === 'number') throw error;
+    const known = error instanceof Error && /^(Magpie |Invalid Magpie |The endpoint|This Magpie )/.test(error.message);
+    throw magpieRefreshError(
+      known ? error.message : identified || source.explicit ? 'Magpie is unavailable' : 'Provider identity could not be checked',
+      { status: error?.httpStatus === 401 || error?.httpStatus === 403 ? error.httpStatus : 502,
+        clearPrevious: known && /access denied/.test(error.message) },
+    );
+  }
 }

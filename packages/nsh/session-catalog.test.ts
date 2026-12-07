@@ -21,11 +21,17 @@ describe('per-directory session-index display adoption', () => {
     const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [] }]), [prior('old'), prior('removed-directory', '/removed')]);
     expect(value).toEqual({ sessions: [], complete: true, issues: undefined });
   });
-  it('seeds failed cold directories but prior confirmed rows win over failed entry seeds', () => {
-    const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [row('old'), row('seed')] }], { failedDirectories: ['/repo'] }), [prior('old')]);
+  it('seeds failed cold directories and refreshes newer rows without letting older entries regress prior rows', () => {
+    const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [row('old'), row('seed'), row('stale', 5)] }], { failedDirectories: ['/repo'] }), [prior('old'), prior('stale'), prior('missing')]);
     expect(value.complete).toBe(false);
-    expect(value.sessions.find(row => row.id === 'old')?.updated).toBe(10);
+    expect(value.sessions.find(row => row.id === 'old')?.updated).toBe(20);
+    expect(value.sessions.find(row => row.id === 'stale')?.updated).toBe(10);
     expect(value.sessions.some(row => row.id === 'seed')).toBe(true);
+    expect(value.sessions.some(row => row.id === 'missing')).toBe(true);
+  });
+  it('a pending directory adopts a generated title for a retained session', () => {
+    const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [{ id: 'new', title: 'Generated', time: { updated: 30 } }] }], { active: true, pendingDirectories: ['/repo'] }), [{ ...prior('new'), title: '' }]);
+    expect(value.sessions.find(row => row.id === 'new')?.title).toBe('Generated');
   });
   it('one malformed directory preserves its prior rows while an unrelated complete directory adopts', () => {
     const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: null }, { directory: '/good', sessions: [row('new')] }]), [prior('keep')]);

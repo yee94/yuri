@@ -27,7 +27,7 @@ import { registerScheduledTaskSessionSkill } from '../scheduled-tasks/session-sk
 import { registerCustomizationSessionSkill, createCustomizationSkillInstaller } from '../gui-customization/session-skill.js';
 import { readSharedServiceRegistration, resolveSharedServiceRegistrationPath } from './shared-service.js';
 import { registerConversationRoutes } from '../conversations/routes.js';
-import { registerHistoryImportRoutes } from '../history-import/routes.js';
+import { registerOnboardingRoutes } from '../onboarding/routes.js';
 import { registerSessionTurnPageRoutes } from '../session-turn-pages/routes.js';
 import { registerAssistantRoutes } from '../assistants/routes.js';
 import { createProjectRegistry } from '../projects/registry.js';
@@ -102,7 +102,6 @@ export const createFeatureRoutesRuntime = (dependencies) => {
   };
 
   let assistantRoutesRuntime = null;
-  let historyImportRuntime = null;
   let sessionUnreadRuntime = null;
   let usageAnalyticsStore = null;
 
@@ -365,13 +364,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       }),
       onImported: (session) => sessionIndexService?.upsert(session),
     });
-    historyImportRuntime = registerHistoryImportRoutes(app, {
-      express, uiAuthController, dataDir: yuriDataDir,
-      createClient: () => makeOpenCodeV2Client({ baseUrl: buildOpenCodeUrl('/', ''), authHeaders: getOpenCodeAuthHeaders(), getRuntimeContract }),
-      getRuntimeIdentity: () => buildOpenCodeUrl('/', ''),
-      registerProject: (input) => projectRegistry.register(input),
-      onImported: (session) => sessionIndexService?.upsert(session),
-    });
+    registerOnboardingRoutes(app, { uiAuthController });
     const registerAssistantProject = async (input) => {
       const result = await projectRegistry.register(input);
       await refreshAssistantAllowedRoots();
@@ -655,6 +648,10 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       normalizeDirectoryPath,
       resolveProjectDirectory,
       resolveWorkspaceRoots,
+      listProjectPaths: async () => {
+        const settings = await readSettingsFromDiskMigrated();
+        return (sanitizeProjects(settings?.projects ?? []) || []).flatMap(getWorkspacePaths);
+      },
       buildAugmentedPath,
       resolveGitBinaryForSpawn,
       yuriUserConfigRoot,
@@ -675,7 +672,6 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       usageAnalyticsStore?.close();
       usageAnalyticsStore = null;
       await sessionUnreadRuntime?.close();
-      await historyImportRuntime?.close();
       await assistantRoutesRuntime?.close();
     },
   };

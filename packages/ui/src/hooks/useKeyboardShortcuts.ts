@@ -20,7 +20,8 @@ import { readEmbeddedThemeSearchParams } from '@/contexts/theme-embedded-bootstr
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
-import { getActiveChatInputSurface, isChatComposerMainTab } from '@/components/chat/activeChatInputSurface';
+import { getActiveChatInputSurface, getPanelChatInputShortcutScope, isChatComposerMainTab } from '@/components/chat/activeChatInputSurface';
+import { resolveChatInputSelectionVariantOptions } from '@/components/chat/chatInputSurface';
 import { createChatInputControllerWiring } from '@/components/chat/chatInputSurfaceWiring';
 import { getCycledPrimaryAgentName } from '@/components/chat/mobileControlsUtils';
 import { navigateAdjacentSession } from '@/sync/session-navigation';
@@ -297,9 +298,13 @@ export const useKeyboardShortcuts = () => {
       return Array.from(openDropdowns).some((element) => element.getClientRects().length > 0);
     };
 
-    const restoreChatInputFocus = () => {
+    const restoreChatInputFocus = (target: EventTarget | null) => {
       window.requestAnimationFrame(() => {
-        document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]:not([data-panel-composer] *)')?.focus({ preventScroll: true });
+        const panel = getPanelChatInputShortcutScope(target);
+        const input = panel === undefined
+          ? document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]:not([data-panel-composer] *)')
+          : panel?.form.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]');
+        input?.focus({ preventScroll: true });
       });
     };
 
@@ -317,8 +322,8 @@ export const useKeyboardShortcuts = () => {
 
     // Compact the active composer surface (primary session or Assistant) via
     // the same backend port as `/compact`, so chords are not primary-only.
-    const runLeaderCompact = async () => {
-      const surface = getActiveChatInputSurface();
+    const runLeaderCompact = async (panel: ReturnType<typeof getPanelChatInputShortcutScope>) => {
+      const surface = panel === undefined ? getActiveChatInputSurface() : panel?.getSurface();
       const wiring = surface ? createChatInputControllerWiring(surface) : null;
       if (wiring && surface) {
         try {
@@ -334,6 +339,7 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
+      if (panel !== undefined) return;
       const sessionId = useSessionUIStore.getState().currentSessionId;
       if (!sessionId) {
         return;
@@ -420,6 +426,7 @@ export const useKeyboardShortcuts = () => {
           isAgentSelectorOpen,
         } = useUIStore.getState();
         const canRunChatChord = isChatComposerMainTab(activeMainTab) && !hasBlockingOverlay();
+        const panel = getPanelChatInputShortcutScope(e.target);
 
         if (key === 'm' && canRunChatChord) {
           e.preventDefault();
@@ -431,7 +438,11 @@ export const useKeyboardShortcuts = () => {
           // let the chord's trailing "m" become its first query character.
           // Open after the current keyboard event has fully finished instead.
           window.requestAnimationFrame(() => {
-            setModelSelectorOpen(!isModelSelectorOpen, { instant: true });
+            if (panel === undefined) {
+              setModelSelectorOpen(!isModelSelectorOpen, { instant: true });
+            } else if (panel && getPanelChatInputShortcutScope(e.target) === panel) {
+              panel.toggleModelPicker();
+            }
           });
           return;
         }
@@ -442,7 +453,11 @@ export const useKeyboardShortcuts = () => {
           e.stopImmediatePropagation();
           consumeLeaderTextInput();
           clearLeaderKey();
-          setAgentSelectorOpen(!isAgentSelectorOpen, { instant: true });
+          if (panel === undefined) {
+            setAgentSelectorOpen(!isAgentSelectorOpen, { instant: true });
+          } else {
+            panel?.toggleAgentPicker();
+          }
           return;
         }
 
@@ -452,6 +467,7 @@ export const useKeyboardShortcuts = () => {
           e.stopImmediatePropagation();
           consumeLeaderTextInput();
           clearLeaderKey();
+          if (panel !== undefined) return;
           if (openRemoteDraft()) return;
           const surface = getActiveChatInputSurface();
           const wiring = surface ? createChatInputControllerWiring(surface) : null;
@@ -471,12 +487,12 @@ export const useKeyboardShortcuts = () => {
           e.stopImmediatePropagation();
           consumeLeaderTextInput();
           clearLeaderKey();
-          void runLeaderCompact();
-          restoreChatInputFocus();
+          void runLeaderCompact(panel);
+          restoreChatInputFocus(e.target);
           return;
         }
 
-        if ((key === 'p' || key === 'b') && canRunChatChord) {
+        if ((key === 'p' || key === 'b') && canRunChatChord && panel === undefined) {
           const sessionState = useSessionUIStore.getState();
           const onNewSessionDraft = Boolean(sessionState.newSessionDraft?.open || !sessionState.currentSessionId);
           if (onNewSessionDraft) {
@@ -499,7 +515,7 @@ export const useKeyboardShortcuts = () => {
         e.stopImmediatePropagation();
         consumeLeaderTextInput();
         clearLeaderKey();
-        restoreChatInputFocus();
+        restoreChatInputFocus(e.target);
         return;
       }
 
@@ -627,7 +643,7 @@ export const useKeyboardShortcuts = () => {
       }
     };
 
-    const cycleThinkingVariant = (): boolean => {
+    const cycleThinkingVariant = (target: EventTarget | null): boolean => {
       const {
         isSettingsDialogOpen,
         isCommandPaletteOpen,
@@ -646,9 +662,13 @@ export const useKeyboardShortcuts = () => {
         return false;
       }
 
-      const surface = getActiveChatInputSurface();
+      const panel = getPanelChatInputShortcutScope(target);
+      const surface = panel === undefined ? getActiveChatInputSurface() : panel?.getSurface();
       if (surface?.selection.change) {
-        const variants = surface.selection.catalog?.variants ?? [];
+        const { value, catalog } = surface.selection;
+        const variants = panel && value.providerID && value.modelID
+          ? resolveChatInputSelectionVariantOptions(value, catalog, value.providerID, value.modelID)
+          : catalog?.variants ?? [];
         if (variants.length === 0) {
           return false;
         }
@@ -662,6 +682,7 @@ export const useKeyboardShortcuts = () => {
         return true;
       }
 
+      if (panel !== undefined) return false;
       const configState = useConfigStore.getState();
       if (configState.getCurrentModelVariants().length === 0) {
         return false;
@@ -724,7 +745,7 @@ export const useKeyboardShortcuts = () => {
         && e.key.toLowerCase() === 't';
       if (isFocusedInputVariantShortcut) {
         e.preventDefault();
-        cycleThinkingVariant();
+        cycleThinkingVariant(e.target);
         return;
       }
 
@@ -735,8 +756,14 @@ export const useKeyboardShortcuts = () => {
       }
 
       if (eventMatchesShortcut(e, combo('open_timeline_dialog'))) {
+        if (e.target instanceof Element && e.target.closest('[role="dialog"]')) return;
         e.preventDefault();
-        setTimelineDialogOpen(true);
+        const panel = getPanelChatInputShortcutScope(e.target);
+        if (panel === undefined) {
+          setTimelineDialogOpen(true);
+        } else {
+          panel?.getSurface().openTimeline?.();
+        }
         return;
       }
 
@@ -887,7 +914,10 @@ export const useKeyboardShortcuts = () => {
 
       if (eventMatchesShortcut(e, combo('focus_input'))) {
         e.preventDefault();
-        const textarea = document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]:not([data-panel-composer] *)');
+        const panel = getPanelChatInputShortcutScope(e.target);
+        const textarea = panel === undefined
+          ? document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]:not([data-panel-composer] *)')
+          : panel?.form.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]');
         textarea?.focus();
         return;
       }
@@ -919,7 +949,8 @@ export const useKeyboardShortcuts = () => {
 
         // Route through the mounted composer surface so Assistant and primary
         // chat share one cycle path (including recent/session persistence).
-        const surface = getActiveChatInputSurface();
+        const panel = getPanelChatInputShortcutScope(e.target);
+        const surface = panel === undefined ? getActiveChatInputSurface() : panel?.getSurface();
         const wiring = surface ? createChatInputControllerWiring(surface) : null;
         if (wiring) {
           e.preventDefault();
@@ -927,6 +958,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
 
+        if (panel !== undefined) return;
         const configState = useConfigStore.getState();
         const nextAgentName = getCycledPrimaryAgentName(
           configState.getVisibleAgents(),
@@ -1164,13 +1196,18 @@ export const useKeyboardShortcuts = () => {
         }
 
         e.preventDefault();
-        setModelSelectorOpen(!isModelSelectorOpen, { instant: true });
+        const panel = getPanelChatInputShortcutScope(e.target);
+        if (panel === undefined) {
+          setModelSelectorOpen(!isModelSelectorOpen, { instant: true });
+        } else {
+          panel?.toggleModelPicker();
+        }
         return;
       }
 
       // Cmd/Ctrl+Shift+T: Cycle thinking variant (same gating as Shift+M)
       if (eventMatchesShortcut(e, combo('cycle_thinking_variant'))) {
-        if (cycleThinkingVariant()) {
+        if (cycleThinkingVariant(e.target)) {
           e.preventDefault();
         }
         return;
@@ -1198,7 +1235,9 @@ export const useKeyboardShortcuts = () => {
 
         const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen || isAboutDialogOpen;
         const isComposerActive = isChatComposerMainTab(activeMainTab);
-        const surface = getActiveChatInputSurface();
+        const panel = getPanelChatInputShortcutScope(e.target);
+        const surface = panel === undefined ? getActiveChatInputSurface() : panel?.getSurface();
+        if (panel !== undefined && !surface?.selection.change) return;
         const favoriteModels = surface?.selection.favorites?.models ?? storedFavoriteModels;
 
         if (hasOverlay || !isComposerActive || favoriteModels.length === 0) {

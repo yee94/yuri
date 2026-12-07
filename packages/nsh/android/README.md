@@ -26,9 +26,11 @@ bun run --cwd packages/nsh android:build
 `~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
 可用 `NSH_ANDROID_BUILD_OUTPUT` 指定独立的构建输出目录。
 脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
-使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 在原生层包含以下 Android 性能与交互补丁：
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从当前锁定的 NSH 提交生成的 SDK 在原生层包含以下 Android 性能与交互补丁。
 - `Mounter` 不再为任何 View 创建 `Backdrop`（`backdropFilter` 不生效），且强制 `decor.continuous = false`（禁用 `borderCurve: 'continuous'`，统一走硬件 `ViewOutlineProvider` 避免 `Box.drawInCorners()` 多遍离屏角区裁剪）；`Effects.read` 在完整读取协议字节后过滤所有 `blur > 0` 的模糊 `boxShadow`（保留 `blur <= 0` 的硬边焦点环如 `focus-visible:ring-*`）并清零 `filter: blur(...)` / `drop-shadow(...)`（保留色彩 `matrix`）。
 - `ScrollBox` 在 `setContentSize` 尺寸未变时跳过冗余 `layout()`，且惯性滚动不再使用逐帧重绘的 `Glide` 循环。
+- 多档底部 `Sheet` 与其纵向 `ScrollBox` 在原生触摸处理中交接。上滑先展开面板，再滚正文。下滑先滚回正文顶部，再收起面板。同一次拖动可跨过边界，停靠和关闭仍由 `Sheet` 处理。
+- `StackBox` 支持对标 iOS 26 的全内容区跟手右滑返回：任意二级页在允许侧滑（`popOnSwipe !== false` 且 `popOnBack !== false`）且无弹窗、无文本选区、无 JS responder / 向右 `panActivation` / 聚焦输入框 / 滑块 / 未到最左端的横向滚动容器拦截时，可在页面内容区任意位置单指水平右滑 1:1 拖动上层页面（下层视差滑入，并用纯色矩形绘制随进度淡出的轻量分层遮罩与左边界细线，无模糊与离屏缓冲）；松手按位移（≥ 30% 屏宽且无明显左向反甩）或向右轻甩速度（≥ 600 dp/s）完成原生退栈，否则平滑回弹，且与系统边缘 Predictive Back 和左滑会话切换器互斥无冲突。
 - `nsh-engine` 在 Android 适度提高引擎线程优先级（`nice -4`），`nsh-core` `List` 在快速滚动时优先补齐视口缺口并限制前瞻挂载上限（急迫 3 行/帧、平稳 1 行/帧），降低长对话向上惯性滚动（fling）掉帧。
 - `nsh-base` `Sheet` 在非最大停靠档位（如 72%）落位后为 body 设置 `settled_bottom_inset`，拖动与弹簧期间以及最大档位（98%）保持为 `0`，使多档半浮层（有无 `footer` 均适用）在低档可滚到末尾、高档滚到底无额外空白，且拖动过程零重排。
 - 全仓静态守卫：`android-surface-cost.test.ts` 拦截未对 Android 排除的模糊效果、连续圆角、内联 `boxShadow` 与 Tailwind `shadow-*` 模糊阴影类；`list-perf-guard.test.ts` 守卫全部生产 `<List>` 禁止在 cell 内使用破坏复用的单元素 `<Each of={[...]}>` 且要求带 `onScroll` 的 `<List>` 显式声明 `scrollEventThrottle`。
@@ -91,14 +93,14 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `NativeTerminalPreview`（不另建）。听写前先停止朗读
 （`VoiceRecognitionBridge.setBeforeCapture(speech::invalidate)`），退出时
 `SpeechPlaybackBridge.release()`。
-Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。
+Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。远程桌面与终端桥遵循同一生命周期：`invalidate()` 仅结束当前会话并允许重新建立，`shutdown()` 才在 Activity 销毁时标记不可用、注销网络监听并关闭线程池；`RelayTunnel` 为 `/api/remote-desktop/ws` 提供有界 32 条 / 1 MiB 队列，以承接真实 Host 在 `fallback` 抵达前的 `ready`/`offer`/ICE 突发消息。
 
 `onRequestPermissionsResult` 合并转发给 `VoiceRecognitionPermissions.dispatch`
 与 `NotificationBridge`；`onNewIntent` 的通知回执转交 `NotificationBridge.receiveTap`。
 
 资源预览注册 `yuri.resource.html` / `yuri.resource.presentation` /
 `yuri.resource.svgImage`，并转发 `ResourceBridge.SaveRequest`、`ResourceBridge.ShareRequest` 与
-`GuiPluginDeviceBridge.DocumentTarget` 的活动结果。GUI 浏览器 bundle 由构建脚本
+`GuiPluginDeviceBridge.DocumentTarget` 的活动结果。GUI 插件原生支持 HTML 保存、A4／Letter 分页 PDF 和 2 倍分辨率的 PNG 长图。HTML 与 PDF 通过系统文件选择器保存。PNG 在 Android 10 及以上保存到相册，Android 9 使用系统文件选择器。PDF 和 PNG 仅渲染插件提交的静态 HTML 快照，保留原生进度、取消与临时文件清理。GUI 浏览器 bundle 由构建脚本
 staging 到 APK `assets/gui-plugin-preview`，首次使用复制到 `files/gui-plugin-preview`。
 Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈现 WebView。
 匹配插件的文件预览共用该入口，库存和目录探测仍离屏执行。
@@ -111,7 +113,7 @@ Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈
 
 每次预览使用随机 `.localhost` origin 和原生设置的 HttpOnly 会话 cookie。监听校验精确 Host、Origin 和 cookie。预览 cookie、Yuri 凭据和浏览器转发头均不递交给目标应用。页面受限于该 origin，DOM storage、第三方 cookie、worker 和 HTTP 缓存关闭，IndexedDB 按每次预览的 origin 隔离。关闭、切 Host、退后台或五分钟到期时终止监听、通道和 WebView，并请求清除该 origin 的 cookie 与 Web Storage。WebView 的磁盘回收由平台负责。
 
-普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。通用 GUI 插件网络、SOCKS 或 HTTPS 动态转发需要单独的传输与 WebView 能力。
+普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。GUI 插件与非回环 HTML 预览通过离线固定 SHA-256 的 `libs/androidx-webkit-1.12.1-classes.jar`（`ProxyController`）与 `GuiNetworkGateway` / `GuiNetworkLeases` 装配回环 SOCKS5 代理，经本地或远程目标的 `/api/gui-network/ws`（直连或独立 E2EE Relay）访问 Host 视角网络（含 `http://` iframe、内网与 localhost 及 WebSocket）；最后一份租约释放、切 Host 或退后台时关闭监听并清除代理覆盖，不支持 `PROXY_OVERRIDE` 时回退直连 HTTPS。
 
 Passkey 的 RP 校验读取 manifest meta-data
 `com.yee94.yuri.nsh.associatedDomains`（逗号分隔 `webcredentials:<host>`）。
@@ -120,7 +122,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 ## 明确 unsupported / 受限项
 
-附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。系统文件选择器的结果与启动失败释放 presentation hold，取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
+附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。选择器启动时取得 presentation hold，NSH 合并 Activity 状态和窗口焦点后再应用该标记。选择结果与启动失败释放 hold，结果先于窗口回焦时由 `MainActivity` 保留 NSH 前台状态直到回焦或下一次暂停。取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
 
 会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮、独立搜索框、Toast、展开的 Select、输入候选和选择器半浮层使用当前主题纯色，不使用背景模糊。
 

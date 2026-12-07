@@ -6,8 +6,11 @@ import CryptoKit
 
 /// Synthetic in-memory bytes only. No RuntimeBridge, credentials or Host exists.
 @MainActor struct ResourceTransport {
+    nonisolated static let binaryLimit = 25 * 1024 * 1024
     let read: (String, Int) async throws -> (status: Int, mime: String, data: Data)
     let isCurrent: () -> Bool
+    var connectionID: String? = nil
+    var authorizationID: String? = nil
 }
 
 @main @MainActor final class SVGFixtureApp: UIResponder, UIApplicationDelegate {

@@ -179,13 +179,15 @@ describe('text flight geometry', () => {
     expect(previous).toBe(y);
   });
 
-  it('leaves an over-viewport message at its full natural height for scrolling', () => {
+  it('lets an over-viewport message rise from the composer with its top clipped', () => {
     const height = 4_400;
     const y = 600 - height;
     const bubble = { ...target, y, height };
     const plan = textPlan(22);
     expect(plan.measure(source, { ...sample, target: bubble })).toMatchObject({ kind: 'animate', landing: bubble });
-    expect(plan.flightOffset(source, bubble, surface)).toEqual({ dx: 0, dy: 0 });
+    const { dy } = plan.flightOffset(source, bubble, surface);
+    expect(dy).toBeGreaterThan(0);
+    expect(bubble.y + bubble.height + dy).toBeLessThanOrEqual(surface.y + surface.height);
   });
 
   it('bounds the flight from the native position after the List adopts its new footprint', () => {
@@ -194,7 +196,8 @@ describe('text flight geometry', () => {
     const measured = { ...target, y: 370, height: 260 };
     expect(plan.flightOffset(source, measured, visible).dy).toBe(10);
     expect(plan.flightOffset(source, { ...measured, y: 395 }, visible)).toEqual({ dx: 0, dy: 0 });
-    expect(plan.flightOffset(source, { ...measured, y: 35 }, visible)).toEqual({ dx: 0, dy: 0 });
+    // A top behind the header still launches, from no lower than the visible bottom edge.
+    expect(plan.flightOffset(source, { ...measured, y: 35 }, visible)).toEqual({ dx: -80, dy: visible.y + visible.height - 35 - 260 });
   });
 
   it.each([true, false])('keeps an attachment inside the composer boundary when capture succeeds=%s', (captured) => {
@@ -211,11 +214,11 @@ describe('text flight geometry', () => {
     if (placed.kind === 'animate') expect(placed.landing.y + placed.landing.dy + placed.landing.height).toBe(520);
   });
 
-  it.each([false, true])('reveals from the first measurement if the native content exceeds the surface (media=%s)', (media) => {
+  it.each([false, true])('reveals oversized media from the first measurement but still flies oversized text (media=%s)', (media) => {
     const plan = createSendFlightPlan({ ...config, media, capture: media });
     expect(plan.measure(source, { ...sample, target: { ...target, height: 540 }, surface }).kind).toBe(media ? 'wait' : 'animate');
     const oversized = createSendFlightPlan({ ...config, media, capture: media });
-    expect(oversized.measure(source, { ...sample, target: { ...target, height: 700 }, surface })).toEqual({ kind: 'reveal' });
+    expect(oversized.measure(source, { ...sample, target: { ...target, height: 700 }, surface }).kind).toBe(media ? 'reveal' : 'animate');
   });
 
   it('keeps a previous reply above the bubble when the long draft leaves little room for the push', () => {

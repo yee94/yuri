@@ -13,35 +13,23 @@ import { nativeLayoutDensity } from './native-density';
 import { sameRuntimeScope } from './runtime-scope';
 import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './native-font-projection';
 
-export const nativeAppearance = {
-  current: signal<AppliedNativeAppearance | null>(null),
-  error: signal(''),
-  saving: signal(false),
-};
-let refreshAppearance: ((afterCurrent?: () => boolean) => Promise<void>) | undefined;
-let activeSync: ReturnType<typeof createNativeAppearanceSync> | undefined;
-let writeRevision = 0;
-let mounted = false;
-let reconcileFontProjection: (() => void) | undefined;
+export const nativeAppearance = { current: signal<AppliedNativeAppearance | null>(null), showReasoningTraces: signal(false), error: signal(''), saving: signal(false) };
+let refreshAppearance: ((afterCurrent?: () => boolean) => Promise<void>) | undefined, activeSync: ReturnType<typeof createNativeAppearanceSync> | undefined;
+let writeRevision = 0, mounted = false, reconcileFontProjection: (() => void) | undefined;
+
 export const refreshNativeAppearance = (afterCurrent?: () => boolean) => refreshAppearance?.(afterCurrent) ?? Promise.resolve();
 export async function retryNativeAppearanceFonts(): Promise<void> {
-  const value = nativeAppearance.current(), connection = app.connection(), generation = epoch(), receipt = app.runtimeScope();
-  if (!value || !connection || !receipt || value.sourceHost?.hostID !== connection.id || value.sourceHost?.generation !== generation || lifecycle() !== 'active'
-    || value.fontRevision === undefined || value.fontTicket === undefined) return;
+  const v = nativeAppearance.current(), conn = app.connection(), gen = epoch(), receipt = app.runtimeScope();
+  if (!v || !conn || !receipt || v.sourceHost?.hostID !== conn.id || v.sourceHost?.generation !== gen || lifecycle() !== 'active' || v.fontRevision === undefined || v.fontTicket === undefined) return;
   try {
-    const result = nativeFontEvent(await native('appearance.fonts.retry', { hostID: connection.id, fontRevision: value.fontRevision, fontTicket: value.fontTicket }));
-    if (!result || generation !== epoch() || !sameRuntimeScope(receipt, app.runtimeScope()) || lifecycle() !== 'active'
-      || nativeAppearance.current()?.fontTicket !== value.fontTicket) return;
+    const res = nativeFontEvent(await native('appearance.fonts.retry', { hostID: conn.id, fontRevision: v.fontRevision, fontTicket: v.fontTicket }));
+    if (!res || gen !== epoch() || !sameRuntimeScope(receipt, app.runtimeScope()) || lifecycle() !== 'active' || nativeAppearance.current()?.fontTicket !== v.fontTicket) return;
     // Retry creates a new ticket; adopt it only while the old selection is current.
-    const current = nativeAppearance.current();
-    if (current) {
-      nativeAppearance.current.set(adoptNativeFontEvent({ ...current, fontTicket: result.fontTicket }, result, app.connection()?.id, generation));
-      reconcileFontProjection?.();
-    }
-  } catch {
-    if (generation === epoch() && sameRuntimeScope(receipt, app.runtimeScope())) nativeAppearance.error.set('Native font retry failed');
-  }
+    const cur = nativeAppearance.current();
+    if (cur) { nativeAppearance.current.set(adoptNativeFontEvent({ ...cur, fontTicket: res.fontTicket }, res, app.connection()?.id, gen)); reconcileFontProjection?.(); }
+  } catch { if (gen === epoch() && sameRuntimeScope(receipt, app.runtimeScope())) nativeAppearance.error.set('Native font retry failed'); }
 }
+
 /** Missing/unrecognized Host field is unknown; the formatter may explicitly choose locale-auto with `?? 'auto'`. */
 export const nativeTimeFormat = (): NativeTimeFormatPreference | null => nativeAppearance.current()?.timeFormatPreference ?? null;
 /** Read-only JS palette from the same Host snapshot; deliberately not part of the Swift override schema. */
@@ -56,39 +44,26 @@ export const nativeGuiThemeCSS = (generate: (theme: Theme) => string): string =>
 
 /** User-triggered canonical Host mutation; legacy local Storage `appearance` is deliberately not an input. */
 export async function saveNativeAppearanceMode(mode: NativeAppearanceMode, isCurrent: () => boolean, request?: ReturnType<typeof captureHostRequest>): Promise<void> {
-  if (!['light', 'dark', 'system'].includes(mode) || nativeAppearance.saving()) throw new Error(t('chat.chatInput.toast.reloadFailed'));
-  const connection = app.connection()?.id, captured = epoch(), sync = activeSync;
-  if (!request) throw new Error(t('chat.chatInput.toast.reloadFailed'));
-  const operation = ++writeRevision;
-  const current = () => operation === writeRevision && isCurrent() && captured === epoch() && connection === app.connection()?.id && lifecycle() === 'active';
+  if (!['light', 'dark', 'system'].includes(mode) || nativeAppearance.saving() || !request) throw new Error(t('chat.chatInput.toast.reloadFailed'));
+  const conn = app.connection()?.id, cap = epoch(), sync = activeSync, op = ++writeRevision;
+  const current = () => op === writeRevision && isCurrent() && cap === epoch() && conn === app.connection()?.id && lifecycle() === 'active';
   if (!current()) throw new Error(t('chat.chatInput.toast.reloadFailed'));
-  nativeAppearance.saving.set(true);
-  let failed = false;
+  nativeAppearance.saving.set(true); let failed = false;
   try {
-    await sync?.hold();
+    await sync?.hold(); if (!current()) return;
+    const settings = settingsObject(await request('/api/config/settings')), themes = () => request('/api/config/themes');
     if (!current()) return;
-    const settings = settingsObject(await request('/api/config/settings'));
-    if (!current()) return;
-    const themes = () => request('/api/config/themes');
-    const before = await appearanceFromSettings(settings, themes);
-    if (!current()) return;
+    const before = await appearanceFromSettings(settings, themes); if (!current()) return;
     const patch = nativeAppearanceModePatch(before, mode, nativeAppearance.current()?.systemColorScheme ?? colorScheme());
     // Validate the newly selected palette before changing the canonical Host preference.
-    await appearanceFromSettings({ ...settings, ...patch }, themes);
-    if (!current()) return;
+    await appearanceFromSettings({ ...settings, ...patch }, themes); if (!current()) return;
     settingsObject(await request('/api/config/settings', 'PUT', patch));
-    if (!current()) return;
-  } catch {
-    failed = current();
-  } finally {
-    if (current()) {
-      sync?.resume();
-      await sync?.refresh();
-      if (failed) nativeAppearance.error.set('Native appearance update failed');
-    }
-    if (operation === writeRevision) nativeAppearance.saving.set(false);
+  } catch { failed = current(); }
+  finally {
+    if (current()) { sync?.resume(); await sync?.refresh(); if (failed) nativeAppearance.error.set('Native appearance update failed'); }
+    if (op === writeRevision) nativeAppearance.saving.set(false);
   }
-  if (failed || current() && !!nativeAppearance.error()) throw new Error(t('chat.chatInput.toast.reloadFailed'));
+  if (failed || (current() && !!nativeAppearance.error())) throw new Error(t('chat.chatInput.toast.reloadFailed'));
 }
 
 /** Mount exactly once at the application root; never under chat or token consumers. */
@@ -96,121 +71,83 @@ export function NativeAppearanceSync() {
   if (mounted) throw new Error('NativeAppearanceSync already mounted');
   mounted = true;
   let pendingFonts: { event: NativeFontEvent; generation: number } | undefined;
-  reconcileFontProjection = () => {
-    if (pendingFonts?.generation === epoch() && lifecycle() === 'active') nativeAppearance.current.set(adoptNativeFontEvent(nativeAppearance.current(), pendingFonts.event, app.connection()?.id, epoch()));
-  };
-  const readers = (request: ReturnType<typeof captureHostRequest>) => ({
-    readSettings: () => request('/api/config/settings'),
-    readThemes: () => request('/api/config/themes'),
-  });
+  reconcileFontProjection = () => { if (pendingFonts?.generation === epoch() && lifecycle() === 'active') nativeAppearance.current.set(adoptNativeFontEvent(nativeAppearance.current(), pendingFonts.event, app.connection()?.id, epoch())); };
+  const readers = (request: ReturnType<typeof captureHostRequest>) => ({ readSettings: () => request('/api/config/settings'), readThemes: () => request('/api/config/themes') });
   const createSync = (request: ReturnType<typeof captureHostRequest>) => createNativeAppearanceSync({
     ...readers(request),
-    reset: async scope => {
-      const result = await native<{ revision: number }>('appearance.reset', { hostID: scope?.hostID ?? null });
-      return result.revision;
-    },
-    apply: (scope, revision, appearance) => native('appearance.apply', {
-      hostID: scope.hostID, revision, mode: appearance.mode, cssVars: appearance.cssVars, fonts: appearance.fonts,
-    }),
+    reset: async scope => (await native<{ revision: number }>('appearance.reset', { hostID: scope?.hostID ?? null })).revision,
+    apply: (scope, revision, a) => native('appearance.apply', { hostID: scope.hostID, revision, mode: a.mode, cssVars: a.cssVars, fonts: a.fonts }),
     changed: value => {
       let next: AppliedNativeAppearance | null = value ? { ...value, codeFontSize: deviceAppearance()?.codeFontSize ?? null } : null;
       if (next && pendingFonts?.generation === epoch()) next = adoptNativeFontEvent(next, pendingFonts.event, app.connection()?.id, epoch());
       if (!value) pendingFonts = undefined;
-      const previousMode = nativeAppearance.current()?.mode ?? 'system';
+      const prevMode = nativeAppearance.current()?.mode ?? 'system', mode = value?.mode ?? 'system';
       nativeAppearance.current.set(next);
-      const mode = value?.mode ?? 'system';
-      if (mode !== previousMode) setColorScheme(mode);
+      if (mode !== prevMode) setColorScheme(mode);
     },
-    failed: message => nativeAppearance.error.set(message),
+    reasoningChanged: enabled => nativeAppearance.showReasoningTraces.set(enabled),
+    failed: msg => nativeAppearance.error.set(msg),
   });
-  refreshAppearance = afterCurrent => {
-    const sync = activeSync;
-    if (!afterCurrent) return sync?.refresh() ?? Promise.resolve();
-    if (!sync) return Promise.reject(new Error(t('chat.chatInput.toast.reloadFailed')));
-    return sync.refreshAfterCurrent(afterCurrent).catch(() => { throw new Error(t('chat.chatInput.toast.reloadFailed')); });
-  };
+  refreshAppearance = afterCurrent => !afterCurrent ? activeSync?.refresh() ?? Promise.resolve()
+    : activeSync ? activeSync.refreshAfterCurrent(afterCurrent).catch(() => { throw new Error(t('chat.chatInput.toast.reloadFailed')); })
+    : Promise.reject(new Error(t('chat.chatInput.toast.reloadFailed')));
+
   // One root subscription projects device typography into the existing appearance signal.
   void loadDeviceAppearance().catch(() => {});
-  effect(() => {
-    const codeFontSize = deviceAppearance()?.codeFontSize ?? null;
-    untracked(() => {
-      const value = nativeAppearance.current();
-      if (value && value.codeFontSize !== codeFontSize) nativeAppearance.current.set({ ...value, codeFontSize });
-    });
-  });
+  effect(() => { const codeFontSize = deviceAppearance()?.codeFontSize ?? null; untracked(() => { const v = nativeAppearance.current(); if (v && v.codeFontSize !== codeFontSize) nativeAppearance.current.set({ ...v, codeFontSize }); }); });
   const stopErrors = host.on('appearance.error', () => nativeAppearance.error.set('Native appearance reset failed'));
   const stopFonts = host.on('appearance.fonts', payload => {
     const event = nativeFontEvent(payload);
     if (!event || lifecycle() !== 'active' || event.hostID !== app.connection()?.id || !app.runtimeScope()) return;
-    if (pendingFonts?.generation === epoch() && (event.fontRevision < pendingFonts.event.fontRevision
-      || event.fontRevision === pendingFonts.event.fontRevision && event.fontTicket < pendingFonts.event.fontTicket)) return;
-    pendingFonts = { event, generation: epoch() };
-    reconcileFontProjection?.();
+    if (pendingFonts?.generation === epoch() && (event.fontRevision < pendingFonts.event.fontRevision || (event.fontRevision === pendingFonts.event.fontRevision && event.fontTicket < pendingFonts.event.fontTicket))) return;
+    pendingFonts = { event, generation: epoch() }; reconcileFontProjection?.();
   });
-  let scopeKey: string | undefined;
-  let readerKey: string | undefined;
+
+  let scopeKey: string | undefined, readerKey: string | undefined;
   effect(() => {
-    const connection = app.connection(), active = lifecycle() === 'active', receipt = app.runtimeScope(), generation = epoch();
-    const scope = connection ? { hostID: connection.id, url: connection.url, generation } : null;
-    const admitted = active && !!scope && receipt?.hostID === scope.hostID;
+    const conn = app.connection(), active = lifecycle() === 'active', receipt = app.runtimeScope(), gen = epoch();
+    const scope = conn ? { hostID: conn.id, url: conn.url, generation: gen } : null, admitted = active && !!scope && receipt?.hostID === scope.hostID;
     untracked(() => {
-      const nextKey = JSON.stringify(connection ? [connection.id, connection.url, connection.authorizationID, connection.transportID] : null);
-      if (scopeKey !== nextKey) {
-        scopeKey = nextKey; readerKey = undefined;
-        activeSync?.setScope(null); activeSync = undefined;
-      }
-      const nextReaderKey = admitted ? JSON.stringify([receipt, generation]) : undefined;
-      if (!admitted || !scope || !receipt) {
-        readerKey = undefined; writeRevision++; nativeAppearance.saving.set(false); activeSync?.pause(); return;
-      }
+      const nextKey = JSON.stringify(conn ? [conn.id, conn.url, conn.authorizationID, conn.transportID] : null);
+      if (scopeKey !== nextKey) { scopeKey = nextKey; readerKey = undefined; activeSync?.setScope(null); activeSync = undefined; }
+      const nextReaderKey = admitted ? JSON.stringify([receipt, gen]) : undefined;
+      if (!admitted || !scope || !receipt) { readerKey = undefined; writeRevision++; nativeAppearance.saving.set(false); activeSync?.pause(); return; }
       if (!activeSync || readerKey !== nextReaderKey) {
         writeRevision++; nativeAppearance.saving.set(false);
-        const request = bindRequest(receipt);
-        if (!activeSync) { activeSync = createSync(request); activeSync.setScope(scope); }
-        else activeSync.rebind(false, { scope, ...readers(request) });
+        const req = bindRequest(receipt);
+        if (!activeSync) { activeSync = createSync(req); activeSync.setScope(scope); } else activeSync.rebind(false, { scope, ...readers(req) });
         readerKey = nextReaderKey;
       }
     });
-    const sync = activeSync, capturedReader = readerKey;
-    if (!admitted || !scope || !sync || !capturedReader) return;
+    const sync = activeSync, capReader = readerKey;
+    if (!admitted || !scope || !sync || !capReader) return;
     const currentReader = () => {
-      const selected = app.connection();
-      return activeSync === sync && readerKey === capturedReader && lifecycle() === 'active' && generation === epoch() && sameRuntimeScope(receipt, app.runtimeScope())
-        && selected?.id === connection?.id && selected?.url === connection?.url && selected?.authorizationID === connection?.authorizationID && selected?.transportID === connection?.transportID;
+      const s = app.connection();
+      return activeSync === sync && readerKey === capReader && lifecycle() === 'active' && gen === epoch() && sameRuntimeScope(receipt, app.runtimeScope())
+        && s?.id === conn?.id && s?.url === conn?.url && s?.authorizationID === conn?.authorizationID && s?.transportID === conn?.transportID;
     };
     untracked(() => { void sync.refresh(); });
     // Host appearance currently has no settings revision tip. Foreground-only bounded revalidation.
     const timer = setInterval(() => { if (currentReader()) void sync.refresh(); }, 30_000);
-    const stop = host.on('runtime.event', payload => {
-      const event = runtimeEventFrom(payload);
-      if (currentReader() && event?.key === 'global' && event.type === 'reconnected') void sync.refresh();
-    });
+    const stop = host.on('runtime.event', payload => { const e = runtimeEventFrom(payload); if (currentReader() && e?.key === 'global' && e.type === 'reconnected') void sync.refresh(); });
     return () => { clearInterval(timer); stop(); };
   });
-  cleanup(() => {
-    writeRevision++; nativeAppearance.saving.set(false);
-    mounted = false; refreshAppearance = undefined; reconcileFontProjection = undefined; stopErrors(); stopFonts();
-    activeSync?.setScope(null); activeSync = undefined;
-  });
+  cleanup(() => { writeRevision++; nativeAppearance.saving.set(false); mounted = false; refreshAppearance = undefined; reconcileFontProjection = undefined; stopErrors(); stopFonts(); activeSync?.setScope(null); activeSync = undefined; });
   return null;
 }
 
 /** Pass as `style={nativeChatTextStyle('markdown')}`; NSH tracks the signal read. */
 export function nativeChatTextStyle(role: SemanticTypographyKey | 'user' | 'assistant' | 'composer' = 'markdown'): Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } {
-  const value = nativeAppearance.current();
-  const semantic = role === 'user' || role === 'assistant' || role === 'composer' ? 'markdown' : role;
-  const style: Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } = nativeTypographyStyle(value, semantic);
-  if (role === 'assistant' && value) style.fontFamily = value.assistantFontFamilies[colorScheme()];
+  const v = nativeAppearance.current();
+  const style: Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } = nativeTypographyStyle(v, role === 'user' || role === 'assistant' || role === 'composer' ? 'markdown' : role);
+  if (role === 'assistant' && v) style.fontFamily = v.assistantFontFamilies[colorScheme()];
   // mobile.css's iOS input zoom floor wins over semantic percentages for composer input.
   if (role === 'composer' && platform?.desktop !== true) { style.fontSize = 16; style.lineHeight = 24; }
-  if (value && (role === 'user' || role === 'assistant')) style.color = value.cssVars[colorScheme()][`chat-${role}-foreground`];
+  if (v && (role === 'user' || role === 'assistant')) style.color = v.cssVars[colorScheme()][`chat-${role}-foreground`];
   return style;
 }
 
-export function nativeChatSurfaceStyle(role: 'user' | 'assistant'): ViewStyle {
-  const value = nativeAppearance.current();
-  return value ? { backgroundColor: value.cssVars[colorScheme()][`chat-${role}`] } : {};
-}
+export const nativeChatSurfaceStyle = (role: 'user' | 'assistant'): ViewStyle => { const v = nativeAppearance.current(); return v ? { backgroundColor: v.cssVars[colorScheme()][`chat-${role}`] } : {}; };
 
 /** Code parts only: the caller retains its body typography, colors and metadata. */
 export function nativeCodeTextViewStyles(): TextViewStyles {

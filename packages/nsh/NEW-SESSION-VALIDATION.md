@@ -16,6 +16,10 @@ receipt v1 向后兼容新增 `configuration.{model,agent}` 和 `admission`，�
 
 admission 保留 sending/unconfirmed/ACK 及 source 清理进度。先等待旧 flight 结束，再用本次捕获的新 token 运行 `reconcile()`；等待期间再换 token，则该次 reconcile 不会借更新权限。GET 查不到、请求失败或命令无法证明完成时继续保留 installed source，不清理未知输入。Goal/command/shell 的 unknown 不以普通 inbox 命中冒充完成。ACK 后本地清理失败只重试清理；本地清理成功会先记录 sourceCleared，再检查旧 operation，因此 Storage 返回与前后台切换交错也可继续 release。
 
+点击发送后，返回或打开另一会话只影响预览与导航。草稿已接受的首发持有原 Host operation 和 inputID，完成落盘、创建与投递。若 Chat 尚未挂载，后台复用相同的 admission；若 Chat 已接手，则保留这次 admission 至结束。在此期间重开同一草稿，会等待原 owner 结算后读取最新的持久记录。Host 授权或租约变化仍按原回执边界核对。
+
+草稿页在写入 Storage 之前绘制首条消息，并从发送时捕获的输入区或附件条执行飞行动画。创建与动画并行。创建回包赶在动画完成之前时，原页保留气泡至落地，再把同一份预览交给 Chat。准备与 admission 期间保留首条气泡，明确拒绝后恢复输入，未知结果保留以原 ID 核对。
+
 ### main 的最窄 application admission 接线
 
 1. 保留原 `createChat`、handoff、source 和 `createNewSessionAdmission` 实例。不要在 epoch 改变时重建它们。`handoff.owner.current()` 是源编辑 gate，transfer 后为 false，不能把它作为 Chat admission gate。
@@ -194,6 +198,7 @@ Main 窗口可用后：`new-session-ui-steps.ts` 的三个场景分别提供草�
 - 页面点击发送时立即显示首条消息，完成 staging/transfer 后，在同一 `NavPage` 内将稳定 inputID 和 handoff 交给 Chat。首发由 `new-session-admission.ts` 负责 single flight、一次自动尝试及明确 retry；已确认 admission 与源 CAS 清理分开，清理失败只重试清理。
 - Chat 销毁时等待进行中的 admission 再释放；覆盖、临时 inactive 不调用 release。首发未确认前允许继续编辑但不能另发一条，保留原 pending/新文本。
 - 生产接线后的定向引擎、UIKit、真实 Host 与输入性能验收仍待执行；不触发付费模型调用来凑验收。原各项 full parity 缺口不因接线自动关闭。
+- 2026-12-05 首发交接去闪动：提交即卸载项目/分支栏；预览行补齐不可点 footer 与 28pt 间距，几何与 Chat 一致；草稿页与 Chat 共用 `nativeSessionReplyStatus(..., establishing)`，首发全程「正在建立对话」；Chat 模型名用 `peekNewSessionProviders` 取种子。已跑 22 个相关 Vitest 文件，`nsh:check` 未在改动文件报错；UIKit、模拟器、真机交接录像未验证。
 
 ## 隔离 UIKit 拖删除复验
 

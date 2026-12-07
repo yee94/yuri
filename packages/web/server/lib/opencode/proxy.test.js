@@ -97,6 +97,58 @@ it.each([{ title: '远程会话' }, {}])('forwards a parsed streamed session cre
   }
 });
 
+describe('missing-directory catalog fallback', () => {
+  const withUpstream = async (handler, run) => {
+    const seen = [];
+    const upstream = createServer((req, res) => {
+      seen.push({ url: req.url, directory: req.headers['x-opencode-directory'] });
+      handler(req, res);
+    });
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const port = upstream.address().port;
+    const base = `http://127.0.0.1:${port}`;
+    const app = mountProxy({
+      getRuntime: () => ({ ...readyRuntime(), openCodeBaseUrl: base, openCodePort: port }),
+      buildOpenCodeUrl: path => `${base}${path}`,
+    });
+    try {
+      await run(app, seen);
+    } finally {
+      await new Promise(resolve => upstream.close(resolve));
+    }
+  };
+
+  it('retries GET /api/agent globally when OpenCode reports LocationNotFoundError', async () => {
+    await withUpstream((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (req.url.includes('location%5Bdirectory%5D') || req.url.includes('location[directory]')) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ _tag: 'LocationNotFoundError', message: 'Location not found' }));
+        return;
+      }
+      res.end(JSON.stringify({ data: [{ id: 'build', name: 'Build' }] }));
+    }, async (app, seen) => {
+      const response = await request(app)
+        .get('/api/agent?location%5Bdirectory%5D=%2Fdeleted%2Fworktree')
+        .expect(200);
+      expect(response.body.data[0].id).toBe('build');
+      expect(seen).toHaveLength(2);
+      expect(seen[1].url).toBe('/api/agent');
+    });
+  });
+
+  it('keeps non-location 404 responses and does not retry', async () => {
+    await withUpstream((_req, res) => {
+      res.statusCode = 404;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ _tag: 'NotFoundError' }));
+    }, async (app, seen) => {
+      await request(app).get('/api/command?location%5Bdirectory%5D=%2Frepo').expect(404);
+      expect(seen).toHaveLength(1);
+    });
+  });
+});
+
 describe('approved client provenance at the upstream boundary', () => {
   it.each(['/api/session/ses_1/message', '/api/agent', '/api/event', '/api/plugin/gui?id=fixture'])(
     'accepts approved native clients without relaxing auth or unknown-origin rejection on %s', async (route) => {

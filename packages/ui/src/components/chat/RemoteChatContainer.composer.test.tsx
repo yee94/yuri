@@ -19,7 +19,7 @@ import { getRemoteInputStore, remoteSessionDraftKey, requestRemoteComposerInput,
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import selectionArchive from '@/composer/fixtures/candidate-final-selection.json';
 import { ChatInput } from './ChatInput';
-import { getActiveChatInputSurface } from './activeChatInputSurface';
+import { getActiveChatInputSurface, getPanelChatInputShortcutScope } from './activeChatInputSurface';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useInputStore } from '@/sync/input-store';
 import { sessionDraftKey } from '@/sync/input-draft-types';
@@ -174,12 +174,13 @@ test('remote child panel keeps picker and shortcut ownership separate from prima
     await act(async () => root.render(
       <QueryClientProvider client={client}><I18nProvider><ThemeSystemProvider><RuntimeAPIContext.Provider value={runtime}>
         <ChatInput />
-        <div data-test-panel><RemoteChatContainer location={wire.location} sessionId="child" readOnly contextPanel={{ allowPromptingSubagentSessions: true }} /></div>
+        <aside data-context-panel="true"><RemoteChatContainer location={wire.location} sessionId="child" readOnly contextPanel={{ allowPromptingSubagentSessions: true }} /></aside>
       </RuntimeAPIContext.Provider></ThemeSystemProvider></I18nProvider></QueryClientProvider>,
     ));
-    const panel = node.querySelector('[data-test-panel]')!;
+    const panel = node.querySelector('[data-context-panel]')!;
     await vi.waitFor(() => expect(panel.querySelector('[data-panel-composer]')).not.toBeNull());
     expect(getActiveChatInputSurface()?.surfaceID).toBe('primary');
+    expect(getPanelChatInputShortcutScope(panel.querySelector('textarea'))?.getSurface().sessionID).toBe('child');
     const modelTrigger = panel.querySelector<HTMLElement>('.model-controls__model-trigger')!;
     await act(async () => {
       useUIStore.getState().setModelSelectorOpen(true);
@@ -193,7 +194,7 @@ test('remote child panel keeps picker and shortcut ownership separate from prima
       useUIStore.getState().setAgentSelectorOpen(false);
       useUIStore.getState().setExpandedInput(false);
     });
-    await act(async () => modelTrigger.click());
+    await act(async () => getPanelChatInputShortcutScope(modelTrigger)?.toggleModelPicker());
     await vi.waitFor(() => expect(modelTrigger.getAttribute('aria-expanded')).toBe('true'));
     expect(useUIStore.getState().isModelSelectorOpen).toBe(false);
     await vi.waitFor(() => expect(document.body.textContent).toContain('GPT-4.1 Mini'));
@@ -743,6 +744,59 @@ test.each([false, true])('raw catalog default → real picker (%s) → create �
     expect(wire.requests.filter((request) => request.path.endsWith('/prompt')).at(-1)?.body).toMatchObject({ text: 'preset through real composer\ninserted remotely' });
   } finally {
     await act(async () => root.unmount()); client.clear(); wire.close(); node.remove(); useSessionNavigationStore.getState().clearRemoteSession();
+  }
+});
+
+test.each(['preparation', 'create', 'prompt'])('remote first send survives Back and opening an existing session during %s', async (stage) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  fixture.wire = true;
+  const wire = wireHarness('background-first-send');
+  const project = { id: 'remote', path: '/repo', hubId: 'hub', hostId: 'host', label: 'Remote' };
+  useProjectsStore.setState({ projects: [project], activeProjectId: project.id });
+  const navigation = useSessionNavigationStore.getState();
+  navigation.openRemoteSession(project, wire.location, null);
+  const key = remoteSessionDraftKey(wire.location, null);
+  getRemoteInputStore(wire.location).getState().setDraftText(key, '');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const runtime = { runtime: { isWeb: true, isDesktop: false, isVSCode: false, isMobile: false, platform: 'web' } } as unknown as RuntimeAPIs;
+  const node = document.createElement('div'); document.body.append(node); const root = createRoot(node);
+  const network = vi.mocked(globalThis.fetch);
+  const normal = network.getMockImplementation()!;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let blocked = false;
+  network.mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.includes('/hosts/host/') && (stage === 'preparation' && path.endsWith('/config/skills')
+      || stage === 'create' && request.method === 'POST' && path.endsWith('/session')
+      || stage === 'prompt' && path.endsWith('/prompt'))) { blocked = true; await gate; }
+    return normal(input, init);
+  });
+  function Pane() {
+    const remote = useSessionNavigationStore((state) => state.remoteSession);
+    return remote ? <RemoteChatContainer location={remote.location} sessionId={remote.sessionId} /> : null;
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><I18nProvider><ThemeSystemProvider><RuntimeAPIContext.Provider value={runtime}><Pane /></RuntimeAPIContext.Provider></ThemeSystemProvider></I18nProvider></QueryClientProvider>));
+    const editor = node.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, 'Send before Back');
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => node.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await vi.waitFor(() => expect(blocked).toBe(true));
+    await act(async () => navigation.clearRemoteSession());
+    await act(async () => navigation.openRemoteSession(project, wire.location, 'same'));
+    await act(async () => release());
+    await vi.waitFor(() => expect(wire.requests.filter(request => request.path.endsWith('/prompt')))
+      .toEqual([expect.objectContaining({ path: expect.stringContaining('/background-first-send/prompt'), body: expect.objectContaining({ text: 'Send before Back' }) })]));
+    expect(wire.requests.filter(request => request.path.endsWith('/session') && request.method === 'POST')).toHaveLength(1);
+    expect(useSessionNavigationStore.getState().remoteSession?.sessionId).toBe('same');
+  } finally {
+    release();
+    await act(async () => root.unmount());
+    client.clear(); wire.close(); node.remove(); navigation.clearRemoteSession();
   }
 });
 

@@ -2,6 +2,7 @@ import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import type { QuestionAutoDelegateSnapshot, QuestionAutoDelegateMutationResult } from '../../../web/server/lib/question-auto-delegate/core';
+import { mergeQuestionDelegateData, type QuestionDelegateData } from './questionAutoDelegateData';
 import { runtimeFetch } from './runtime-fetch';
 import { queryClient } from './queryRuntime';
 import { getRuntimeGeneration, getRuntimeTransportIdentity, subscribeRuntimeEndpointChanged } from './runtime-switch';
@@ -18,30 +19,13 @@ const snapshotSchema = z.object({
   })),
 });
 
-export interface QuestionDelegateData {
-  snapshot: QuestionAutoDelegateSnapshot;
-  receivedAt: number;
-  sequence: number;
-  retiredEpochs: string[];
-}
+export { mergeQuestionDelegateData, type QuestionDelegateData };
 
 let sequence = 0;
 const capture = () => ({ transport: getRuntimeTransportIdentity(), generation: getRuntimeGeneration() });
 type Runtime = ReturnType<typeof capture>;
 const current = (runtime: Runtime) => runtime.transport === getRuntimeTransportIdentity() && runtime.generation === getRuntimeGeneration();
 const key = (runtime: Runtime) => [runtime.transport, 'question-auto-delegate', runtime.generation] as const;
-
-// Revisions order one host lifetime; request sequence and retired epochs guard host restarts.
-export function mergeQuestionDelegateData(previous: QuestionDelegateData | undefined, next: QuestionDelegateData): QuestionDelegateData {
-  if (!previous) return next;
-  if (previous.snapshot.epoch === next.snapshot.epoch) {
-    if (next.snapshot.revision < previous.snapshot.revision ||
-      (next.snapshot.revision === previous.snapshot.revision && next.sequence < previous.sequence)) return previous;
-    return { ...next, sequence: Math.max(previous.sequence, next.sequence), retiredEpochs: previous.retiredEpochs };
-  }
-  if (next.sequence < previous.sequence || previous.retiredEpochs.includes(next.snapshot.epoch)) return previous;
-  return { ...next, retiredEpochs: [...previous.retiredEpochs, previous.snapshot.epoch] };
-}
 
 const dataFrom = (snapshot: QuestionAutoDelegateSnapshot, requestSequence: number): QuestionDelegateData => ({
   snapshot, receivedAt: performance.now(), sequence: requestSequence, retiredEpochs: [],

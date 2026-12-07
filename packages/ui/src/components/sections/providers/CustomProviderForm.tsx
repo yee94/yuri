@@ -30,7 +30,7 @@ const waitForCatalog = (signal: AbortSignal) => new Promise<void>((resolve, reje
   if (signal.aborted) abort();
 });
 
-export function CustomProviderForm({ onCancel }: { onCancel?: () => void }) {
+export function CustomProviderForm({ onCancel, onConnected }: { onCancel?: () => void; onConnected?: (providerId: string) => void }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [draftId] = React.useState(() => crypto.randomUUID());
@@ -139,6 +139,7 @@ export function CustomProviderForm({ onCancel }: { onCancel?: () => void }) {
       void queryClient.invalidateQueries({ queryKey: options.queryKey, exact: true });
       void queryClient.invalidateQueries({ queryKey: providerSourceQueryOptions(directory).queryKey, exact: true });
       useConfigStore.getState().setSelectedProvider(providerId);
+      onConnected?.(providerId);
     } catch {
       if (isCurrent()) setError(t(providerId ? 'settings.providers.custom.refreshFailed' : 'settings.providers.custom.saveFailed'));
     } finally {

@@ -3,7 +3,7 @@ import { deleteManagedCredential, getManagedCredentialStatus, normalizers, readM
 import { fetchOpenCodeGoUsage } from './providers/opencode-go.js';
 import { fetchOllamaCloudUsage } from './providers/ollama-cloud.js';
 import { importCursorCredential, validateCursorCredential } from './providers/cursor.js';
-import { fetchMagpieQuotas } from './magpie.js';
+import { fetchMagpieQuotas, refreshMagpieQuota } from './magpie.js';
 
 const validators = {
   'opencode-go': fetchOpenCodeGoUsage,
@@ -33,6 +33,39 @@ export function registerQuotaRoutes(app, { getQuotaProviders, readSettingsFromDi
         manualURL: settings.magpieUsageUrl || '', refresh: req.query.refresh === '1' }));
     } catch {
       res.status(502).json({ error: 'Unable to discover Magpie quota sources' });
+    }
+  });
+  app.post('/api/quota/magpie/refresh', express.json({ limit: '16kb' }), async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const directory = typeof body.directory === 'string'
+        ? body.directory
+        : (typeof req.query.directory === 'string' ? req.query.directory : undefined);
+      const sourceId = typeof body.sourceId === 'string' ? body.sourceId.trim() : '';
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : '';
+      const user = typeof body.user === 'string' ? body.user : '';
+      if (!sourceId || !provider) {
+        return res.status(400).json({ code: 'INVALID_MAGPIE_REFRESH', error: 'Magpie sourceId and provider are required' });
+      }
+      const settings = await readSettingsFromDisk();
+      res.json(await refreshMagpieQuota({
+        directory,
+        manualURL: settings.magpieUsageUrl || '',
+        sourceId,
+        provider,
+        user,
+      }));
+    } catch (error) {
+      const status = typeof error?.status === 'number' ? error.status : 502;
+      const code = typeof error?.code === 'string' ? error.code : 'MAGPIE_REFRESH_FAILED';
+      const message = error instanceof Error && /^(Magpie |Invalid Magpie |The endpoint|This Magpie )/.test(error.message)
+        ? error.message
+        : 'Unable to refresh Magpie quota';
+      res.status(status).json({
+        code,
+        error: message,
+        ...(error?.clearPrevious ? { clearPrevious: true } : {}),
+      });
     }
   });
   app.get('/api/quota/providers', async (_req, res) => {

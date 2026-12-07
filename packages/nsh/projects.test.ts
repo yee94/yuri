@@ -70,6 +70,7 @@ beforeEach(() => {
      './projects-order-gesture': orderGesture,
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
+        './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
       '../ui/src/lib/time-format-core': timeCore,
@@ -88,7 +89,8 @@ beforeEach(() => {
         './projects-task-presentation': {},
         './projects-icon': {},
         './navigation-actions': {},
-       './glass-surface': { androidFloatingSurface: () => ({}) },
+       './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+       './confirm-dialog': { showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
   };
@@ -101,6 +103,16 @@ beforeEach(() => {
   imports['../ui/src/lib/worktrees/worktreeSourceBranchPreference'] = worktreeSourcePreference;
   vm.runInNewContext(ts.transpileModule(worktreeFormSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: worktreeFormExports, require: (id: string) => imports[id] });
   imports['./projects-worktree-form'] = worktreeFormExports;
+  const baseDir = path.dirname(fileURLToPath(import.meta.url));
+  const kitModules: Record<string, unknown> = {};
+  const kitRequire = (id: string) => id in kitModules ? kitModules[id] : imports[id.startsWith('../') ? `./${id.slice(3)}` : id];
+  for (const name of ['scope', 'store', 'primitives', 'query', 'form', 'index']) {
+    const out = {};
+    const src = readFileSync(path.join(baseDir, `kit/${name}.ts`), 'utf8');
+    vm.runInNewContext(ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: out, require: kitRequire, Date, setTimeout, clearTimeout, setInterval, clearInterval, console });
+    kitModules[`./${name}`] = out;
+  }
+  imports['./kit'] = kitModules['./index'];
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, Date, setTimeout, clearTimeout, console });
   module = exports as typeof module;
 });
@@ -191,6 +203,24 @@ describe('native projects authority', () => {
     expect(controller.buckets()['/other']?.indexed?.size).toBe(0);
     expect(controller.byDirectory().get('/other')?.map(row => row.id)).toEqual(['available']);
     expect(controller.indexReady()).toBe(true);
+  });
+  it.each([
+    ['pending', { active: true, pendingDirectories: ['/repo'] }],
+    ['failed', { failedDirectories: ['/repo'] }],
+  ])('adopts a generated title on a %s directory while preserving task membership', async (_, sync) => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    const task = { ...row('task'), title: '', time: { updated: 10, settled: 20 } };
+    let snapshot: unknown = { available: true, directories: [{ directory: '/repo', sessions: [task, row('kept')] }] };
+    handle = path => path === '/api/yuri/session-index' ? snapshot : normal(path);
+    await controller.refresh();
+    snapshot = { available: true, sync, directories: [{ directory: '/repo', sessions: [
+      { ...task, title: 'Generated', time: { updated: 30 } }, row('unlisted'),
+    ] }] };
+    await controller.refresh();
+    expect(controller.sessions().find(value => value.id === 'task')?.title).toBe('Generated');
+    expect(controller.byDirectory().get('/repo')?.map(value => value.id).sort()).toEqual(['kept', 'task']);
+    expect(controller.buckets()['/repo']?.indexed?.get('task')).toBe(20);
   });
   it('retains indexed execution time when a directory page replaces the display row', async () => {
     const controller = module.createProjectsController(() => true, true);

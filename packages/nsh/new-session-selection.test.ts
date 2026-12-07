@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-vi.mock('nsh', () => ({ signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); } }));
+vi.mock('nsh', () => ({ batch: <T>(work: () => T) => work(), untracked: <T>(work: () => T) => work(), signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); } }));
 vi.mock('./runtime', () => ({ request: vi.fn(), query: (directory: string) => `directory=${encodeURIComponent(directory)}` }));
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => vi.resetModules());
@@ -10,6 +10,23 @@ describe('new-session local picker catalog', () => {
     const catalog = createNewSessionCatalog('/work tree', () => true, send); expect(send).not.toHaveBeenCalled();
     await catalog.load('model'); expect(catalog.resolved()).toBe(true); expect(send.mock.calls.map(([path]) => path)).toEqual(['/api/config/catalog/providers?directory=%2Fwork%20tree', '/api/config/settings']);
     expect(send.mock.calls.every(call => call.length === 1)).toBe(true);
+  });
+  it('a complete catalog read elsewhere seeds the picker cache; partial, invalid or unscoped bodies do not', async () => {
+    const { peekNewSessionProviders, rememberNewSessionProviders } = await import('./new-session-selection');
+    const providers = [{ id: 'p', models: { m: { id: 'm', name: 'CC Model' } } }];
+    rememberNewSessionProviders('/repo', 'host:lease', { schemaVersion: 1, providers });
+    expect(peekNewSessionProviders('/repo', 'host:lease')).toEqual(providers);
+    for (const [directory, scope, body] of [
+      ['/partial', 'host:lease', { schemaVersion: 1, partial: true, providers }],
+      ['/incomplete', 'host:lease', { schemaVersion: 1, complete: false, providers }],
+      ['/failed', 'host:lease', { schemaVersion: 1, failed: true, providers }],
+      ['/schema', 'host:lease', { schemaVersion: 2, providers }],
+      ['/shape', 'host:lease', { schemaVersion: 1, providers: {} }],
+      ['/unscoped', undefined, { schemaVersion: 1, providers }],
+    ] as const) {
+      rememberNewSessionProviders(directory, scope, body);
+      expect(peekNewSessionProviders(directory, scope ?? 'host:lease')).toEqual([]);
+    }
   });
   it('Agent catalog keeps primary/all visible Agents only and never reads a session', async () => {
     const { createNewSessionCatalog } = await import('./new-session-selection');
@@ -53,5 +70,20 @@ describe('new-session local picker catalog', () => {
     expect(first.providers()).toBe(previous); expect(first.partial()).toBe(true); expect(first.refreshing()).toBe(true);
     first.setPreferences({ favoriteModels: [{ providerID: 'p', modelID: 'm' }] }); gate.resolve({ favoriteModels: [] }); await work;
     expect(first.preferences().favoriteModels).toHaveLength(1);
+  });
+  it('resets busy and refreshing when a background transition retires current() mid-flight', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    let current = true;
+    const gate = deferred<unknown>();
+    const send = vi.fn(async () => gate.promise);
+    const catalog = createNewSessionCatalog('/repo', () => current, send);
+    const pending = catalog.load('agent');
+    expect(catalog.busy()).toBe(true);
+    expect(catalog.refreshing()).toBe(true);
+    current = false;
+    gate.resolve({ data: [{ name: 'build', mode: 'primary' }] });
+    await pending;
+    expect(catalog.busy()).toBe(false);
+    expect(catalog.refreshing()).toBe(false);
   });
 });

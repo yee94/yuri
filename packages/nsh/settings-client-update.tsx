@@ -1,141 +1,156 @@
-import { effect, locale, openUrl, signal, Storage, untracked } from 'nsh';
-import { AlertDialog } from 'nsh/base';
+import { cleanup, effect, host, locale, openUrl, Storage, untracked } from 'nsh';
+import { showNativeConfirm } from './confirm-dialog';
 import { checkForPackage, checkForUpdate, downloadPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
+import { native } from './runtime';
+import { readReleaseNotes } from './settings-about-release';
 import { AboutUpdateSheet } from './settings-about-update-view';
-import type { ToastMessage } from './error-notice';
+import { NativeToast, type ToastMessage } from './error-notice';
+import { createKeySet, createStore } from './kit';
 
 type Offer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; update: AppUpdate };
 type Channel = 'stable' | 'beta';
-const preference = 'yuri.clientUpdate.channel';
-const channel = signal<Channel | null>(null);
-const phase = signal<'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'checkFailed' | 'downloadFailed'>('idle');
-const offer = signal<Offer | null>(null);
-const progress = signal<number | undefined>(undefined);
-let reading: Promise<Channel> | undefined;
+type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'current' | 'checkFailed' | 'downloadFailed';
+const prefKey = 'yuri.clientUpdate.channel', dismissedKey = 'yuri.clientUpdate.dismissedVersion';
+
+/** Pending version for the root ready toast when download finishes outside the update sheet. */
+/** Tracks currently visible update sheets across root notice and About page instances. */
+/** Display-only CHANGELOG fallback for signed manifests published without notes. */
+const [shared, setShared] = createStore({ channel: null as Channel | null, phase: 'idle' as Phase, offer: null as Offer | null, progress: undefined as number | undefined, reloadFailed: false, readyNoticeVersion: null as string | null, releaseNotes: null as { key: string; notes: string | null } | null });
+const visibleSheets = createKeySet<string>(), sheetVisible = () => visibleSheets.size() > 0;
+let reading: Promise<Channel> | undefined, sheetSerial = 0, launchChecked = false;
+const PHASE_STATUS: Partial<Record<Phase, Parameters<typeof t>[0]>> = { checking: 'settings.yuri.about.state.checking', current: 'settings.yuri.about.state.upToDate', downloading: 'updateDialog.status.downloading', restarting: 'updateDialog.status.updating', checkFailed: 'settings.yuri.about.toast.checkFailed', downloadFailed: 'updateDialog.error.updateFailed' };
 
 export function createSettingsClientUpdate(active: () => boolean, notify: (message: ToastMessage) => void, fixture = false) {
-  const shell = fixture ? null : shellInfo();
-  const supported = !!shell?.version;
-  const open = signal(false), showUnsupported = signal(false);
-  const busy = () => phase() === 'checking' || phase() === 'downloading';
-  function readChannel(): Promise<Channel> {
-    const current = channel();
-    if (current) return Promise.resolve(current);
-    return reading ??= Storage.getItem(preference).then(value => {
-      const selected = value === 'beta' || value == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable';
-      channel.set(selected);
-      return selected;
-    }).finally(() => { reading = undefined; });
-  }
+  const shell = fixture ? null : shellInfo(), supported = !!shell?.version, sheetKey = `sheet-${++sheetSerial}`;
+  const [local, setLocal] = createStore({ open: false, showUnsupported: false });
+  const syncSheet = (shown: boolean) => shown ? visibleSheets.add(sheetKey) : visibleSheets.delete(sheetKey);
+  const setOpen = (next: boolean) => { setLocal('open', next); syncSheet(next && active()); };
+  effect(() => { const shown = local.open() && active(); untracked(() => syncSheet(shown)); });
+  cleanup(() => syncSheet(false));
+
+  const busy = () => shared.phase() === 'checking' || shared.phase() === 'downloading' || shared.phase() === 'restarting';
+  const canRestart = () => !fixture && host.available() && host.params?.runtimeReload === true && !shared.reloadFailed();
+  const runningVersion = () => runningPackage()?.version ?? shell?.version ?? undefined;
+  const readChannel = (): Promise<Channel> => shared.channel() ? Promise.resolve(shared.channel()!) : (reading ??= Storage.getItem(prefKey).then(v => { const s: Channel = v === 'beta' || v == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable'; setShared('channel', s); return s; }).finally(() => { reading = undefined; }));
+  effect(() => { if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) setShared('phase', 'checkFailed'); }); }); });
+
+  const notesQuery = () => { const f = shared.offer(), c = shared.channel(), from = runningVersion(); return local.open() && active() && f && !f.update.notes && c && from ? { key: JSON.stringify([from, f.update.version, c]), from, to: f.update.version, channel: c } : null; };
   effect(() => {
-    if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) phase.set('checkFailed'); }); });
+    const q = notesQuery();
+    if (q) untracked(() => {
+      if (shared.releaseNotes()?.key === q.key) return;
+      setShared('releaseNotes', { key: q.key, notes: null });
+      void readReleaseNotes(q.from, q.to, q.channel).then(notes => { if (shared.releaseNotes()?.key === q.key) setShared('releaseNotes', { key: q.key, notes }); }, () => { if (shared.releaseNotes()?.key === q.key) setShared('releaseNotes', null); });
+    });
   });
 
-  async function check(next: Channel): Promise<Offer | null> {
-    const options = { channel: next === 'beta' ? next : undefined, locale: language() === 'system' ? locale() : language() };
-    const pkg = shell?.packages ? await checkForPackage(options) : null;
-    if (pkg) return { kind: 'package', update: pkg };
-    const app = await checkForUpdate(options);
-    return app ? { kind: 'installer', update: app } : null;
-  }
-
-  async function refresh(changeChannel?: Channel) {
-    if (busy() || phase() === 'ready' || !active()) return;
-    phase.set('checking');
-    offer.set(null);
-    const save = async (value: Channel) => {
-      await Storage.setItem(preference, value);
-      channel.set(value);
-    };
+  async function refresh(changeChannel?: Channel, silent = false) {
+    if (busy() || shared.phase() === 'ready' || !active() || (silent && !supported)) return;
+    setShared({ phase: 'checking', offer: null });
+    const saveChannel = async (v: Channel) => { await Storage.setItem(prefKey, v); setShared('channel', v); };
     try {
-      const previous = await readChannel();
-      if (!active()) { phase.set('idle'); return; }
-      const next = changeChannel ?? previous;
-      if (next !== previous) await save(next);
-      if (!supported) {
-        if (!changeChannel) showUnsupported.set(true);
-        phase.set('idle');
-        return;
-      }
-      const found = await check(next);
-      const rollback = changeChannel === 'stable' && previous === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
+      const prev = await readChannel();
+      if (!active()) { setShared('phase', 'idle'); return; }
+      const next = changeChannel ?? prev;
+      if (next !== prev) await saveChannel(next);
+      if (!supported) { if (!changeChannel) setLocal('showUnsupported', true); setShared('phase', 'idle'); return; }
+      const opts = { channel: next === 'beta' ? next : undefined, locale: language() === 'system' ? locale() : language() };
+      const pkg = shell?.packages ? await checkForPackage(opts) : null;
+      const appUpdate = pkg ? null : await checkForUpdate(opts);
+      const found: Offer | null = pkg ? { kind: 'package', update: pkg } : appUpdate ? { kind: 'installer', update: appUpdate } : null;
+      const rollback = changeChannel === 'stable' && prev === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
       if (rollback) {
-        let accepted = false;
-        try {
-          if (active()) accepted = (await AlertDialog.show({ title: t('settings.yuri.about.betaUpdates.rollback.title'),
-          description: t('settings.yuri.about.betaUpdates.rollback.description', { version: found.update.version }),
-          actions: [{ id: 'cancel', label: t('settings.yuri.about.betaUpdates.rollback.actions.cancel'), role: 'cancel' },
-            { id: 'confirm', label: t('settings.yuri.about.betaUpdates.rollback.actions.confirm') }] })).action === 'confirm';
-        } finally {
-          if (!accepted || !active()) await save(previous);
-        }
-        if (!accepted || !active()) { phase.set('idle'); return; }
+        let ok = false;
+        try { if (active()) ok = (await showNativeConfirm({ title: t('settings.yuri.about.betaUpdates.rollback.title'), description: t('settings.yuri.about.betaUpdates.rollback.description', { version: found.update.version }), actions: [{ id: 'cancel', label: t('settings.yuri.about.betaUpdates.rollback.actions.cancel'), role: 'cancel' }, { id: 'confirm', label: t('settings.yuri.about.betaUpdates.rollback.actions.confirm') }] })).action === 'confirm'; }
+        finally { if (!ok || !active()) await saveChannel(prev); }
+        if (!ok || !active()) { setShared('phase', 'idle'); return; }
       }
-      offer.set(found);
-      phase.set(found ? 'idle' : 'current');
-      if (rollback && found && active()) { open.set(true); await apply(found); }
-      else if (!changeChannel && !found && active()) notify({ kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
-    } catch {
-      phase.set('checkFailed');
-      if (active()) notify({ kind: 'error', title: t('settings.yuri.about.toast.checkFailed') });
-    }
+      setShared({ offer: found, phase: found ? 'idle' : 'current' });
+      if (rollback && found && active()) { setOpen(true); await apply(found); }
+      else if (!silent && !changeChannel && !found && active()) notify({ kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
+    } catch { setShared('phase', 'checkFailed'); if (!silent && active()) notify({ kind: 'error', title: t('settings.yuri.about.toast.checkFailed') }); }
   }
 
   async function apply(selected: Offer) {
-    if (busy() || phase() === 'ready' || offer() !== selected || !active()) return;
-    phase.set('downloading');
-    progress.set(undefined);
+    if (busy() || shared.phase() === 'ready' || shared.offer() !== selected || !active()) return;
+    setShared({ phase: 'downloading', progress: undefined });
     try {
-      if (selected.kind === 'installer') {
-        if (!/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable');
-        open.set(false);
-        phase.set('idle');
-        return;
-      }
-      await downloadPackage(({ received, total }) => {
-        if (total && total > 0) progress.set(Math.min(100, received * 100 / total));
-      });
-      phase.set('ready');
-    } catch { phase.set('downloadFailed'); }
+      if (selected.kind === 'installer') { if (!/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable'); setOpen(false); setShared('phase', 'idle'); return; }
+      await downloadPackage(({ received, total }) => { if (total && total > 0) setShared('progress', Math.min(100, received * 100 / total)); });
+      setShared({ reloadFailed: false, phase: 'ready', ...(!sheetVisible() ? { readyNoticeVersion: selected.update.version } : {}) });
+    } catch { setShared('phase', 'downloadFailed'); }
   }
 
-  async function pressUpdate() {
-    if (!active()) return;
-    if (offer() && phase() !== 'checking') open.set(true);
-    else await refresh();
+  async function restart() {
+    if (shared.phase() !== 'ready' || !canRestart()) return;
+    setShared({ phase: 'restarting', readyNoticeVersion: null });
+    try { if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable'); }
+    catch { const version = !sheetVisible() ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
   }
 
-  const status = () => {
-    switch (phase()) {
-      case 'checking': return t('settings.yuri.about.state.checking');
-      case 'current': return t('settings.yuri.about.state.upToDate');
-      case 'downloading': return t('updateDialog.status.downloading');
-      case 'ready': return t('settings.nsh.about.clientUpdateReady');
-      case 'checkFailed': return t('settings.yuri.about.toast.checkFailed');
-      case 'downloadFailed': return t('updateDialog.error.updateFailed');
-      default: return undefined;
-    }
-  };
-
+  const status = () => shared.phase() === 'ready' ? t(canRestart() ? 'settings.nsh.about.clientUpdateReadyRestart' : 'settings.nsh.about.clientUpdateReady') : PHASE_STATUS[shared.phase()] ? t(PHASE_STATUS[shared.phase()]!) : undefined;
   const actionLabel = () => {
-    const selected = offer();
-    if (phase() === 'checking') return t('settings.yuri.about.state.checking');
-    if (phase() === 'ready') return t('updateDialog.actions.openMobileUpdate');
-    if (selected) return t(selected.kind === 'installer' ? 'settings.yuri.about.actions.installNativeToVersion' : 'settings.yuri.about.actions.applyOtaToVersion', { version: selected.update.version });
-    return t('settings.yuri.about.actions.checkForUpdates');
+    const p = shared.phase(), sel = shared.offer();
+    return p === 'checking' || p === 'restarting' ? t(PHASE_STATUS[p]!) : p === 'ready' ? t(canRestart() ? 'updateDialog.actions.restartToUpdate' : 'settings.nsh.about.clientUpdated')
+      : sel ? t(sel.kind === 'installer' ? 'settings.yuri.about.actions.installNativeToVersion' : 'settings.yuri.about.actions.applyOtaToVersion', { version: sel.update.version }) : t('settings.yuri.about.actions.checkForUpdates');
+  };
+  const dialogAction = () => {
+    const sel = shared.offer(), p = shared.phase();
+    if (p === 'ready' || p === 'restarting') return canRestart()
+      ? { label: t(p === 'restarting' ? 'updateDialog.status.updating' : 'updateDialog.actions.restartToUpdate'), testID: 'about-client-restart', disabled: p === 'restarting', press: () => { void restart(); } }
+      : { label: t('settings.nsh.about.clientUpdated'), testID: 'about-client-done', press: () => setOpen(false) };
+    return sel && p !== 'downloading' ? { label: t(sel.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : 'settings.yuri.about.actions.update'), testID: 'about-client-confirm', press: () => { void apply(sel); } } : undefined;
   };
   const dialog = () => {
-    const selected = () => offer();
-    return <AboutUpdateSheet open={open() && active()} onClose={() => open.set(false)} title={t('updateDialog.header.updateAvailable')}
-      currentVersion={runningPackage()?.version ?? shell?.version ?? undefined} version={selected()?.update.version} notes={selected()?.update.notes}
-      busy={phase() === 'downloading'} status={phase() === 'downloadFailed' ? undefined : status()} progress={progress()}
-      progressID="about-client-progress" error={phase() === 'downloadFailed' ? status() : undefined}
-      action={selected() && phase() !== 'downloading' && phase() !== 'ready' ? {
-        label: t(selected()?.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : 'settings.yuri.about.actions.update'),
-        testID: 'about-client-confirm', press: () => { const found = selected(); if (found) void apply(found); },
-      } : undefined} />;
+    const sel = () => shared.offer(), fallbackNotes = () => { const q = notesQuery(), v = shared.releaseNotes(); return q && v?.key === q.key ? v.notes : null; };
+    return <AboutUpdateSheet open={local.open() && active()} onClose={() => setOpen(false)} title={t('updateDialog.header.updateAvailable')} currentVersion={runningVersion()} version={sel()?.update.version} notes={sel()?.update.notes || fallbackNotes()} busy={shared.phase() === 'downloading'} status={shared.phase() === 'downloadFailed' ? undefined : status()} progress={shared.progress()} progressID="about-client-progress" error={shared.phase() === 'downloadFailed' ? status() : undefined} action={dialogAction()} />;
   };
-  return { channel, busy, phase, status, offer, showUnsupported, actionLabel, dialog, pressUpdate,
-    changeChannel: (enabled: boolean) => refresh(enabled ? 'beta' : 'stable') };
+
+  return {
+    channel: shared.channel, busy, phase: shared.phase, status, offer: shared.offer, showUnsupported: local.showUnsupported, actionLabel, dialog, restart, canRestart,
+    pressUpdate: async () => { if (!active()) return; if (shared.phase() === 'ready' && canRestart()) await restart(); else if (shared.offer() && shared.phase() !== 'checking') setOpen(true); else await refresh(); },
+    checkSilently: async () => { await refresh(undefined, true); return shared.phase() === 'idle' ? shared.offer() : null; },
+    updateNow: () => { const f = shared.offer(); if (f && active() && !busy() && shared.phase() !== 'ready') { setOpen(true); void apply(f); } },
+    changeChannel: (enabled: boolean) => refresh(enabled ? 'beta' : 'stable'),
+  };
+}
+
+/** One silent check per process launch; the notice only offers what the About page would offer. */
+export function NativeClientUpdateNotice(props: { active: () => boolean; ready: () => boolean }) {
+  const [state, setState] = createStore({ notice: null as ToastMessage | null, kind: null as 'available' | 'ready' | null });
+  const client = createSettingsClientUpdate(props.active, () => {});
+  const clear = () => setState({ notice: null, kind: null });
+
+  effect(() => {
+    if (launchChecked || !props.active() || !props.ready()) return;
+    launchChecked = true;
+    untracked(() => { void (async () => {
+      const found = await client.checkSilently();
+      if (!found || !props.active() || shared.phase() !== 'idle' || sheetVisible()) return;
+      const version = found.update.version;
+      if (await Storage.getItem(dismissedKey).catch(() => null) === version || client.offer() !== found || !props.active() || shared.phase() !== 'idle' || sheetVisible()) return;
+      setState({ kind: 'available', notice: { kind: 'info', icon: 'download', title: t('mobileUpdate.toast.available.title'), description: t('mobileUpdate.ota.toast.available.description', { version }),
+        action: { label: t('settings.yuri.about.actions.update'), onPress: () => { clear(); client.updateNow(); } },
+        dismiss: { label: t('mobileUpdate.toast.actions.dismiss'), onPress: () => { clear(); void Storage.setItem(dismissedKey, version).catch(() => {}); } } } });
+    })(); });
+  });
+  effect(() => {
+    const shown = sheetVisible(), p = shared.phase(), version = shared.readyNoticeVersion(), active = props.active(), ready = props.ready();
+    untracked(() => {
+      if (shown) { setShared('readyNoticeVersion', null); clear(); return; }
+      if (state.kind() === 'available' && p !== 'idle') clear();
+      if (!version || !active || !ready) return;
+      setShared('readyNoticeVersion', null);
+      if (p !== 'ready') return;
+      const restartable = client.canRestart();
+      setState({ kind: 'ready', notice: { kind: 'success', icon: 'check', title: t('settings.nsh.about.clientUpdateReadyTitle'),
+        description: restartable ? t('settings.nsh.about.clientUpdateReadyDescription', { version }) : t('settings.nsh.about.clientUpdateReady'),
+        action: restartable ? { label: t('updateDialog.actions.restartToUpdate'), onPress: () => { clear(); void client.restart(); } } : { label: t('settings.nsh.about.clientUpdated'), onPress: clear },
+        dismiss: { label: t('updateDialog.actions.later'), onPress: clear } } });
+    });
+  });
+
+  const ClientDialog = client.dialog;
+  return <><NativeToast testID="client-update-notice" message={state.notice()} active={props.active()} /><ClientDialog /></>;
 }

@@ -316,9 +316,9 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     const current = mockNsh.signal(true);
     const active = mockNsh.signal(true);
     const readOnlyPrompt = mockNsh.signal(false);
-    const canExpandComposer = mockNsh.signal(true);
     const goalEnabled = mockNsh.signal(true);
     const editorFocused = mockNsh.signal(false);
+    const keyboardElsewhere = mockNsh.signal(false);
     const selectedQuote = mockNsh.signal<unknown>(null);
     const chromeDock = mockNsh.signal(0);
     const onGoalDisabled = vi.fn();
@@ -330,10 +330,10 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       current,
       active,
       readOnlyPrompt,
-      canExpandComposer,
       goalEnabled,
       onGoalDisabled,
       editorFocused,
+      keyboardElsewhere,
       selectedQuote,
       chromeDock,
       bodyRows: () => [],
@@ -346,15 +346,25 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       current,
       active,
       readOnlyPrompt,
-      canExpandComposer,
       goalEnabled,
       editorFocused,
+      keyboardElsewhere,
       selectedQuote,
       chromeDock,
       onGoalDisabled,
       onRevealSearchHit,
     };
   }
+
+  it('does not pin the composer for a keyboard owned by a question answer', () => {
+    const { coordinator, keyboardElsewhere } = setupOverlay();
+    mockNsh.keyboardFrame.set({ height: 300, duration: 250 });
+    expect(coordinator.composerPinned()).toBe(true);
+    keyboardElsewhere.set(true);
+    expect(coordinator.composerPinned()).toBe(false);
+    keyboardElsewhere.set(false);
+    mockNsh.keyboardFrame.set({ height: 0, duration: 0 });
+  });
 
   it('pins the editor only for editing surfaces and blocks swipe for all active overlays', () => {
     const { coordinator, editorFocused } = setupOverlay();
@@ -453,7 +463,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
   });
 
   it('enforces mutual exclusion in openHeaderOption and auto-closes panels on lifecycle/dock changes', async () => {
-    const { coordinator, goalEnabled, onGoalDisabled, chromeDock, canExpandComposer } = setupOverlay();
+    const { coordinator, goalEnabled, onGoalDisabled, chromeDock, readOnlyPrompt } = setupOverlay();
 
     coordinator.modelPicker.set('model');
     coordinator.statusPopovers.tasks(true);
@@ -496,19 +506,19 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
 
     coordinator.fullscreenComposer.set(true);
     coordinator.composerDragTop.set(80);
-    canExpandComposer.set(false);
+    readOnlyPrompt.set(true);
     expect(coordinator.fullscreenComposer()).toBe(false);
     expect(coordinator.composerDragTop()).toBeNull();
   });
 
-  it('blocks non-refresh header options for remote sessions', async () => {
+  it('allows remote file browsing and refresh while blocking the MCP panel', async () => {
     const { coordinator } = setupOverlay({ target: remoteTarget });
     const onFiles = vi.fn();
     const onRefresh = vi.fn();
 
     await coordinator.openHeaderOption('files', { onFiles });
     await coordinator.openHeaderOption('mcp');
-    expect(onFiles).not.toHaveBeenCalled();
+    expect(onFiles).toHaveBeenCalledTimes(1);
     expect(coordinator.mcpPanel()).toBe(false);
 
     await coordinator.openHeaderOption('refresh', { onRefresh });
@@ -538,7 +548,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       current: () => true,
       active: () => true,
       readOnlyPrompt: () => false,
-      canExpandComposer: () => true,
       goalEnabled: () => false,
       editorFocused: () => false,
       selectedQuote: () => null,
@@ -795,6 +804,35 @@ describe('chat-scroll-controller (createChatScrollController)', () => {
     searchOpen.set(true);
     expect(controller.followBottom()).toBe(false);
     expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+  });
+
+  it('keeps native end-following off for a reader who left the latest end until they follow again', () => {
+    const { controller, busy, editorFocused, scrollToEnd } = setupScroll();
+    busy.set(true);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_ACTIVE);
+
+    const latest = { offset: { x: 0, y: 400 }, size: { width: 400, height: 400 }, contentSize: { width: 400, height: 800 } };
+    const events = controller.listHistoryEvents();
+    events.onScroll(latest);
+    events.onScrollDragStart(latest);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+    // Released 20pt from the end: still within the native 40pt threshold, which must not re-capture the reader.
+    events.onScroll({ ...latest, offset: { x: 0, y: 380 } });
+    events.onScrollEnd({ offset: { y: 380 } });
+    expect(controller.following()).toBe(false);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+
+    editorFocused.set(true);
+    mockNsh.keyboardFrame.set({ height: 320, duration: 250 });
+    controller.composerHeight.set(260);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+
+    events.onScrollDragStart({ offset: { x: 0, y: 380 } });
+    events.onScroll(latest);
+    events.onScrollEnd({ offset: { y: 400 } });
+    expect(controller.following()).toBe(true);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_ACTIVE);
   });
 
   it('auto-scrolls to end (animated: false) when composerHeight or keyboard height grows while following', () => {

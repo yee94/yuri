@@ -28,7 +28,7 @@ export function createHost(options = {}, player) {
     const { path, method = 'GET', body } = input;
     if (options.firstSend) {
       if (path === '/api/session' && method === 'POST') return new Promise(resolve => setTimeout(() => resolve(ok({ data: firstSession })), 450));
-      if (path === `/api/session/ses_first${query}` && method === 'GET') return ok({ data: firstSession });
+      if ((path === '/api/session/ses_first' || path === `/api/session/ses_first${query}`) && method === 'GET') return ok({ data: firstSession });
       if (path === `/api/session/ses_first/message${query}&limit=20&order=desc`) return ok({ data: firstMessage ? [firstMessage] : [], cursor: { next: null }, complete: true });
       if (path.startsWith('/api/session/ses_first/message/') && method === 'GET') {
         return firstMessage && path === `/api/session/ses_first/message/${firstMessage.id}${query}` ? ok(firstMessage) : { status: 404, body: {} };

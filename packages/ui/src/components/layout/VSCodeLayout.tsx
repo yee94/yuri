@@ -31,15 +31,23 @@ import { useI18n } from '@/lib/i18n';
 import { toast } from '@/components/ui';
 import { showArchivedSessionsUndoToast } from '@/lib/sessionMutationUndo';
 import { UsageRingGrid } from '@/components/sections/usage/UsageRingGrid';
+import { MagpieQuotaRefreshButton, useMagpieQuotaRefreshAction } from '@/components/sections/usage/MagpieQuotaRefreshButton';
 import { SortableUsageItem, SortableUsageList, UsageProviderLogo } from '@/components/sections/usage/SortableUsageCards';
 import { Icon } from "@/components/icon/Icon";
 import { formatWindowLabel, isUnlimitedOnly, quotaProviders } from '@/lib/quota';
+import { tagWindowsWithAccount } from '@/lib/quota/accountGroups';
+import {
+  hasMultipleAccountSections,
+  isMagpieTargetRefreshing,
+  resolveMagpieAccountTargetForWindows,
+  resolveMagpieRefreshTarget,
+} from '@/lib/quota/magpieRefresh';
 import { useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { formatTimeForPreference } from '@/lib/timeFormat';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import type { Session } from '@/lib/opencode/v2-types';
-import type { UsageWindow } from '@/types';
+import type { ProviderResult, UsageWindow } from '@/types';
 import type { SessionContextUsage } from '@/stores/types/sessionTypes';
 import { useUIStore, type TimeFormatPreference } from '@/stores/useUIStore';
 
@@ -752,10 +760,12 @@ const VSCodeHeader: React.FC<VSCodeHeaderProps> = ({ title, showBack, onBack, on
     }
   }, [contextUsage, currentSessionId, isContextUsageResolvedForSession]);
 
+  const { refreshingMagpieKeys, refreshItem: refreshMagpieItem } = useMagpieQuotaRefreshAction();
   const rateLimitGroups = React.useMemo(() => {
     const groups: Array<{
       providerId: string;
       providerName: string;
+      result?: ProviderResult;
       entries: Array<[string, UsageWindow]>;
       error?: string;
     }> = [];
@@ -766,13 +776,13 @@ const VSCodeHeader: React.FC<VSCodeHeaderProps> = ({ title, showBack, onBack, on
       }
       const result = quotaResults.find((entry) => entry?.providerId === provider.id);
       const windows = (result?.usage?.windows ?? {}) as Record<string, UsageWindow>;
-      const entries = Object.entries(windows);
+      const entries = tagWindowsWithAccount(Object.entries(windows), result?.usage?.accounts);
       const error = (result && !result.ok && result.configured) ? result.error : undefined;
       if (!error && isUnlimitedOnly(entries.map(([, window]) => window))) {
         continue;
       }
       if (entries.length > 0 || error) {
-        groups.push({ providerId: provider.id, providerName: provider.name, entries, error });
+        groups.push({ providerId: provider.id, providerName: provider.name, result, entries, error });
       }
     }
 
@@ -916,11 +926,24 @@ const VSCodeHeader: React.FC<VSCodeHeaderProps> = ({ title, showBack, onBack, on
               </DropdownMenuItem>
             )}
             <SortableUsageList ids={rateLimitGroups.map((group) => group.providerId)}>
-            {rateLimitGroups.map((group, index) => (
+            {rateLimitGroups.map((group, index) => {
+              const multiAccount = hasMultipleAccountSections(group.entries.map(([, window]) => window));
+              const cardRefreshTarget = !multiAccount && group.result ? resolveMagpieRefreshTarget(group.result) : null;
+              return (
               <SortableUsageItem key={group.providerId} id={group.providerId}>
                 <DropdownMenuLabel className="flex items-center gap-2 bg-[var(--surface-elevated)] typography-ui-label text-foreground">
                   <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="h-4 w-4" />
-                  {group.providerName}
+                  <span className="min-w-0 flex-1 truncate">{group.providerName}</span>
+                  {cardRefreshTarget ? (
+                    <MagpieQuotaRefreshButton
+                      size="card"
+                      label={t('usageInsights.actions.refreshProvider', { provider: group.providerName })}
+                      refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, cardRefreshTarget)}
+                      onRefresh={() => {
+                        void refreshMagpieItem(cardRefreshTarget);
+                      }}
+                    />
+                  ) : null}
                 </DropdownMenuLabel>
                 {group.entries.length === 0 ? (
                   <DropdownMenuItem
@@ -949,12 +972,30 @@ const VSCodeHeader: React.FC<VSCodeHeaderProps> = ({ title, showBack, onBack, on
                       displayMode={quotaDisplayMode}
                       timeFormatPreference={timeFormatPreference}
                       showPace={showPredValues}
+                      renderSectionAction={multiAccount && group.result ? (section) => {
+                        const resolved = resolveMagpieAccountTargetForWindows(
+                          group.result,
+                          section.items.map((item) => item.window),
+                        );
+                        if (!resolved) return null;
+                        return (
+                          <MagpieQuotaRefreshButton
+                            size="account"
+                            label={t('usageInsights.actions.refreshAccount', { account: resolved.label })}
+                            refreshing={isMagpieTargetRefreshing(refreshingMagpieKeys, resolved.target)}
+                            onRefresh={() => {
+                              void refreshMagpieItem(resolved.target);
+                            }}
+                          />
+                        );
+                      } : undefined}
                     />
                   </DropdownMenuItem>
                 )}
                 {index < rateLimitGroups.length - 1 && <DropdownMenuSeparator />}
               </SortableUsageItem>
-            ))}
+              );
+            })}
             </SortableUsageList>
           </DropdownMenuContent>
         </DropdownMenu>

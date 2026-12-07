@@ -171,7 +171,7 @@ NSH_CHANGES_ENGINE=1 NSH_BIN="$NSH_BIN" bunx vitest run --config packages/nsh/vi
 
 生产组件 fixture 为 `packages/nsh/chat-changes-callback-fixture.tsx`，mock 为同目录 `chat-changes-callback-fixture-host.js`，独立 runner 为 `chat-changes-callback-engine.test.tsx`；它注入 fixture-only reader/lease，不启动主 App，不创建连接，不执行真实 Git 或模型，不在运行中清 Storage marker。
 
-UIKit 待验 IDs：`native-changes-sheet`、`changes-close`、`changes-back`、`changes-native-diff`、`changes-diff-actions`、`changes-open-preview`（图标）、`changes-wrap`（文本 diff）、`changes-layout`（文本 diff）；失败重试 `changes-diff-refresh` 只出现在错误行。已移除顶栏 `changes-first-change` 与 `changes-copy-diff`。列表 `changes-collapse-directories-true/false`、`changes-directory-{staged}-{path}`、`changes-view-mode`、`changes-load-deferred`；提交 `changes-generate`、`changes-commit-message`、`changes-highlights`、`changes-insert-highlights`、`changes-generation-error`、`changes-write-unknown`。
+UIKit 待验 IDs：`native-changes-sheet`、`changes-close`、`changes-back`、`changes-native-diff`、`changes-diff-actions`、`changes-open-preview`（图标）、`changes-wrap`（文本 diff）、`changes-layout`（文本 diff）；失败重试 `changes-diff-refresh` 只出现在可重试的失败横幅 `changes-diff-unavailable` 或已显示 diff 的错误行；轮次未记录差异的横幅不提供重试。已移除顶栏 `changes-first-change` 与 `changes-copy-diff`。列表 `changes-collapse-directories-true/false`、`changes-directory-{staged}-{path}`、`changes-view-mode`、`changes-load-deferred`；提交 `changes-generate`、`changes-commit-message`、`changes-highlights`、`changes-insert-highlights`、`changes-generation-error`、`changes-write-unknown`。
 
 UIKit 必须验证：单一停靠高度/拖关闭/真实 completion 后再预览、关闭中业务禁用、键盘和 IME/长路径/小屏 footer、workspace 长行固定 wrap、历史 wrap 切换及上下文展开、full-text 与稀疏 patch 的 targetLine、binary/图片分支、深浅色与 VoiceOver、oversized 加载前无文件构造、50 次草稿输入不读取 Git/重建目录。独立 mock 的绿色不代替生产 Chat 接线、Relay、真实 Host 或逐帧还原。
 

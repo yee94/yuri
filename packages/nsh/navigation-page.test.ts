@@ -29,6 +29,10 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
   const dependencies: Record<string, unknown> = {
     nsh: {
       context: createContext,
+      split: (props: Record<string, unknown>, keys: string[]) => [
+        Object.fromEntries(Object.entries(props).filter(([key]) => keys.includes(key))),
+        Object.fromEntries(Object.entries(props).filter(([key]) => !keys.includes(key))),
+      ],
       platform: { os, version: os === 'ios' ? '26.5' : '35' },
       host: { params: { fixedNavigationBack: installed }, call: hostCall },
       safeArea: () => ({ top: safeTop, bottom: 0, left: 0, right: 0 }),
@@ -39,7 +43,7 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
     './chat-header-layout': { androidChatHeaderLayout },
     './chat-chrome-native': { NativeChatBackButton: 'FixedBack' },
     './chat-haptics': { chatPressFeedback: haptic },
-    './glass-surface': { androidFloatingSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }) },
+    './glass-surface': { androidFloatingSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }), androidFlatSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }) },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },
     './navigation-inset': {

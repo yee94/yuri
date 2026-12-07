@@ -16,6 +16,7 @@ type PaintSample = {
   phase: string;
   frame: number;
   userPresent: boolean;
+  sameUser: boolean;
   userTop: number | null;
   userHeight: number | null;
   userVisibility: string | null;
@@ -170,6 +171,7 @@ describe('draft transcript handoff Chrome continuity', () => {
               const label = `${claimTiming}:${width}:${frame.phase}:${frame.frame}`;
               expect(frame.loadingPlaceholder, `${label} loading placeholder`).toBe(false);
               expect(frame.userPresent, `${label} user`).toBe(true);
+              expect(frame.sameUser, `${label} user identity`).toBe(true);
               expect(frame.headerPresent, `${label} header`).toBe(true);
               expect(frame.userVisibility, `${label} user visibility`).toBe('visible');
               expect(frame.headerVisibility, `${label} header visibility`).toBe('visible');

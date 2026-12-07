@@ -52,7 +52,20 @@ function boundary(staleStatus?: number) {
     switchHost(hostID: string) { scope = { hostID, generation: scope.generation + 1 }; },
     respond(work: typeof respond) { respond = work; } };
 }
-const base = { signal, computed: (work: () => unknown) => work, cleanup: () => {}, effect: () => {}, untracked: (work: () => unknown) => work(), t: (key: string) => key };
+const createStore = <T extends Record<string, unknown>>(initial: T) => {
+  const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+  const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+    if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+    else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+  };
+  return [entries, set];
+};
+const createKeySet = <K extends string = string>() => {
+  const members = new Set<K>();
+  return { has: (k: K) => members.has(k), add: (k: K) => { members.add(k); }, delete: (k: K) => { members.delete(k); }, toggle: (k: K) => { if (members.has(k)) { members.delete(k); return false; } members.add(k); return true; } };
+};
+const createActive = (active?: () => boolean) => () => (active ? active() : true);
+const base = { signal, computed: (work: () => unknown) => work, cleanup: () => {}, effect: () => {}, untracked: (work: () => unknown) => work(), t: (key: string) => key, createStore, createKeySet, createActive };
 
 describe('business production request owners: immutable Host lease (pure, no native bridge)', () => {
   it('migrated production surfaces cannot import the unbound runtime sender as a value', () => {
@@ -82,7 +95,7 @@ describe('business production request owners: immutable Host lease (pure, no nat
     };
     b.respond((path, method) => method === 'GET' && path.startsWith('/api/git/remotes?') ? [] : { success: true });
     const confirmation = deferred<{ action: string }>();
-    const make = owner('chat-changes-workspace.tsx', 'NativeWorkspaceChanges', 'actions, revert', { ...base, cleanup: (work: () => void) => cleanups.push(work), Storage, app: { runtimeScope: b.runtimeScope }, captureHostRequest: b.captureHostRequest, changesWriteJournal, createChangesActions, createChangesGeneration, changeGroups, AlertDialog: { show: () => confirmation.promise } });
+    const make = owner('chat-changes-workspace.tsx', 'NativeWorkspaceChanges', 'actions, revert', { ...base, cleanup: (work: () => void) => cleanups.push(work), Storage, app: { runtimeScope: b.runtimeScope }, captureHostRequest: b.captureHostRequest, changesWriteJournal, createChangesActions, createChangesGeneration, changeGroups, AlertDialog: { show: () => confirmation.promise }, showNativeConfirm: () => confirmation.promise });
     const writes = () => b.accepted.filter(request => request.method !== 'GET');
     try {
       const initial = await newOwner(), old = make({ owner: initial });
@@ -124,7 +137,7 @@ describe('business production request owners: immutable Host lease (pure, no nat
     b.respond(() => read.promise);
     const request = b.captureHostRequest();
     const make = productionFunction('new-session-selection.ts', 'createNewSessionCatalog', {
-      ...base, ...pickerModel, record, createNativeCatalogCache: () => ({ peek: () => undefined }),
+      ...base, ...pickerModel, record, createNativeCatalogCache: () => ({ peek: () => undefined }), catalogKey: (...parts: unknown[]) => JSON.stringify(parts),
     });
     // Deliberately permissive presentation fence: the immutable request is still mandatory.
     const catalog = make('/neutral', () => true, request);
@@ -155,7 +168,7 @@ describe('business production request owners: immutable Host lease (pure, no nat
     const createContextUsageRoute = vi.fn(() => ({ setActive: () => {}, dispose: () => {} }));
     const lane = { request: b.captureHostRequest(), current: () => true };
     const make = owner('context-usage-route.tsx', 'ContextUsageRoute', 'route', { ...base, effect: (work: () => void) => work(), untracked: (work: () => void) => work(), lifecycle: () => 'active', createPageOperations: () => ({ operation: () => lane }), createContextUsageRoute });
-    make({ appearance: null, chat: { messageScope: {} }, current: () => true });
+    make({ appearance: null, chat: { messageScope: {} }, target: { id: 'ses_1', directory: '/neutral' }, active: true, current: () => true });
     const read = createContextUsageRoute.mock.calls[0]![0].read;
     b.switchHost('B'); b.switchHost('A');
     await expect(read('/api/config/settings')).rejects.toThrow('runtime_stale');

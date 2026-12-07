@@ -42,7 +42,7 @@ const bundleID = svg ? 'example.yuri.resource-svg-image-uikit' : 'example.yuri.r
 const staging = path.join(output, `${name}.staging.app`);
 const app = path.join(output, `${name}.app`);
 await mkdir(staging);
-const sources = svg ? ['ios/RuntimeHostScope.swift', 'ios/ResourceBridge.swift', 'ios/ResourceWebPreviewBridge.swift', 'ios/ResourceWebPreviewView.swift', 'tests/resource-svg-image/probe-request.swift', 'tests/resource-svg-image/uikit-main.swift']
+const sources = svg ? ['ios/RuntimeHostScope.swift', 'ios/ResourceImageCache.swift', 'ios/ResourceBridge.swift', 'ios/ResourceWebPreviewBridge.swift', 'ios/ResourceWebPreviewView.swift', 'tests/resource-svg-image/probe-request.swift', 'tests/resource-svg-image/uikit-main.swift']
   : ['ios/RuntimeHostScope.swift', 'ios/ResourceWebPreviewBridge.swift', 'ios/ResourceWebPreviewView.swift', 'tests/resource-web-preview/uikit-main.swift'];
 const frameworks = ['UIKit', 'Foundation', 'Security', 'AVFoundation', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
 if (svg) frameworks.push('AVKit', 'QuickLook');

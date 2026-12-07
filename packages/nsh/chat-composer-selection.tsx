@@ -1,63 +1,50 @@
-import { cleanup, computed, effect, host, Keyboard, platform, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, reduceMotion, Text, token, untracked, View, type JSX } from 'nsh';
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { androidFloatingSurface } from './glass-surface';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from '../ui/src/lib/touch-gestures/tap';
 import { ChatModels } from './chat-models';
-import { compactVariantLabel, type ModelRef } from './chat-models-helpers';
+import { compactVariantLabel, variantHostID, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { createModelPickerSheet } from './model-picker-presentation';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { t } from './i18n';
-import { createPageOperations } from './page-operations';
+import { createRuntimeEvent, createScopeLane, createStore, createTimeout } from './kit';
 import { query, sessionPath } from './runtime';
-import { eventSessionID, list, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Row } from './model';
+import { eventSessionID, list, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { app, captureHostOperation } from './state';
 import { nativeCatalogCache } from './catalog-cache';
+import { catalogHydrationRevision, persistCatalogAgents, persistSessionSelection, stableCatalogScope } from './catalog-persistence';
 import { createNewSessionCatalog } from './new-session-selection';
 import { openModelVariantMemory } from './model-variant-memory';
 import { Icon } from './Icon';
 import { nativeDensity } from './appearance';
 import { nativeControlScale } from './native-density';
 import { createAgentPress, projectDraftAgent } from './new-session-ui-helpers';
-import type { JSX } from 'nsh';
 
 export function NativeComposerSelectionControls(props: {
-  agentID: string; modelID: string; labelID?: string;
-  agent: string; agentLabel: string; agentAccessibilityLabel: string; agentLabelVisible: boolean; agentDisabled: boolean;
-  model: ModelRef; modelLabel: string; modelLoading: boolean; modelUnavailable: boolean; modelDisabled: boolean; error?: string;
+  agentID: string; modelID: string; labelID?: string; agent: string; agentLabel: string; agentAccessibilityLabel: string; agentLabelVisible: boolean; agentDisabled: boolean;
+  model: ModelRef; modelLabel: string; modelLoading: boolean; modelUnavailable: boolean; modelDisabled: boolean; error?: string; active?: boolean;
   onCycle: () => void; onOpen: (mode: 'model' | 'agent') => void; children?: JSX.Element;
 }) {
-  const android = platform.os === 'android';
-  const controlHeight = (android ? 26 : 44) * nativeControlScale;
-  const logoSize = android ? 16 : 18;
-  const agentIconWidth = (android ? 24 : 32) * nativeControlScale;
-  const verticalHitSlop = { top: 5, bottom: 5 };
-  const effort = computed(() => compactVariantLabel(props.model.variant));
-  const press = createAgentPress({ enabled: () => !props.agentDisabled, cycle: () => props.onCycle(), open: () => props.onOpen('agent'),
-    schedule: work => setTimeout(work, LONG_PRESS_MS), cancelTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>) });
+  const android = platform.os === 'android', controlH = (android ? 26 : 44) * nativeControlScale, logo = android ? 16 : 18;
+  const agentW = (android ? 24 : 32) * nativeControlScale, vSlop = { top: 5, bottom: 5 }, effort = computed(() => compactVariantLabel(props.model.variant));
+  const holdTimer = createTimeout(), press = createAgentPress({ enabled: () => !props.agentDisabled, cycle: () => props.onCycle(), open: () => props.onOpen('agent'), schedule: work => { holdTimer.schedule(work, LONG_PRESS_MS); return holdTimer; }, cancelTimer: () => holdTimer.clear() });
   let origin: { x: number; y: number } | undefined;
-  effect(() => { if (props.agentDisabled) press.cancel(); });
-  cleanup(press.cancel);
+  effect(() => { if (props.agentDisabled) press.cancel(); }); cleanup(press.cancel);
   return <View class="flex-row items-center android:min-h-9" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
-    <View class="android:min-h-9 android:justify-center" focusable={false} onTouchStartCapture={event => { origin = { x: event.pageX, y: event.pageY }; }}
-      onTouchMoveCapture={event => { if (event.touches.length > 1 || origin && Math.hypot(event.pageX - origin.x, event.pageY - origin.y) > LONG_PRESS_MOVE_PX) press.cancel(); }} onTouchCancel={press.cancel} onMouseLeave={press.cancel}>
-      <Button testID={props.agentID} class="flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" style={{ height: controlHeight }} hitSlop={android ? verticalHitSlop : { left: 9, right: 3 }}
-        disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
-        <View class="items-center justify-center" style={{ width: agentIconWidth, height: controlHeight }}><If when={props.agent} else={<Icon name="user" size={logoSize} />}><NativeAgentAvatar name={props.agent} size={logoSize * nativeControlScale} /></If></View>
-        <View testID={props.agentLabelVisible ? props.labelID : undefined} accessibilityElementsHidden={!props.agentLabelVisible}
-          style={{ maxWidth: props.agentLabelVisible ? 160 : 0, opacity: props.agentLabelVisible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}>
-          <Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.agentLabel}</Text>
-        </View>
+    <View class="android:min-h-9 android:justify-center" focusable={false} onTouchStartCapture={e => { origin = { x: e.pageX, y: e.pageY }; }} onTouchMoveCapture={e => { if (e.touches.length > 1 || (origin && Math.hypot(e.pageX - origin.x, e.pageY - origin.y) > LONG_PRESS_MOVE_PX)) press.cancel(); }} onTouchCancel={press.cancel} onMouseLeave={press.cancel}>
+      <Button testID={props.agentID} class="flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" style={{ height: controlH }} hitSlop={android ? vSlop : { left: 9, right: 3 }} disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
+        <View class="items-center justify-center" style={{ width: agentW, height: controlH }}><If when={props.agent} else={<Icon name="user" size={logo} />}><NativeAgentAvatar name={props.agent} size={logo * nativeControlScale} /></If></View>
+        <View testID={props.agentLabelVisible ? props.labelID : undefined} accessibilityElementsHidden={!props.agentLabelVisible} style={{ maxWidth: props.agentLabelVisible ? 160 : 0, opacity: props.agentLabelVisible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.agentLabel}</Text></View>
       </Button>
     </View>
-    <Button testID={props.modelID} class="max-w-36 flex-row items-center gap-1 rounded-lg" style={{ height: controlHeight, flexShrink: 1, minWidth: 0 }} hitSlop={android ? verticalHitSlop : { left: 3, right: 3 }} disabled={props.modelDisabled}
-      accessibilityLabel={props.modelLoading || props.modelUnavailable ? t(props.modelLoading ? 'common.loading' : 'common.unavailable') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
-      <If when={props.modelLoading}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
-      <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logoSize * nativeControlScale} /></If>
-      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? props.modelLabel : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
+    <Button testID={props.modelID} class="flex-row items-center gap-1 rounded-lg" style={{ height: controlH, maxWidth: 192, flexShrink: 1, minWidth: 0 }} hitSlop={android ? vSlop : { left: 3, right: 3 }} disabled={props.modelDisabled} accessibilityLabel={props.modelLoading ? t('common.loading') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
+      <If when={props.modelLoading} else={<NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logo * nativeControlScale} />}><View class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
+      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 144, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLabel}</Text>
       <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
     </Button>
     {props.children}
@@ -65,181 +52,163 @@ export function NativeComposerSelectionControls(props: {
 }
 
 export function NativeComposerSelection(props: {
-  target: ChatTarget;
-  active: boolean;
-  open: 'model' | 'agent' | null;
-  onOpenChange: (value: 'model' | 'agent' | null) => void;
-  onSelection?: (authority: Row) => void;
-  onModelWrite?: (pending: Promise<boolean> | undefined) => void;
+  target: ChatTarget; active: boolean; open: 'model' | 'agent' | null; onOpenChange: (v: 'model' | 'agent' | null) => void; onClosed?: () => void;
+  /** The closed selector is leaving; follow-up work can overlap its exit. */
+  onDismissing?: () => void; onSelection?: (authority: Row) => void; onModelWrite?: (pending: Promise<boolean> | undefined) => void; onOpenProviders?: () => void; onNotify?: (message: ToastMessage) => void;
 }) {
-  const operations = createPageOperations(() => props.active, props.target.remote);
-  const selected = signal<Row>({}), agents = signal<Row[]>([]), error = signal('');
-  const catalog = signal<ReturnType<typeof createNewSessionCatalog> | null>(null);
-  const optimisticModel = signal<Row | null>(null);
-  const selectionLoading = signal(true);
-  const ready = signal(false), pending = signal(false), labelVisible = signal(false);
-  const scope = { ...props.target };
-  let catalogScope: string | undefined, selectionKey: string | undefined;
-  let modelWrites = Promise.resolve(true), preferencesWrites = Promise.resolve(), latestModelWrite = 0;
-  const sheet = createModelPickerSheet(() => props.onOpenChange(null), platform.os === 'android');
+  const operations = createScopeLane({ active: () => props.active, remote: props.target.remote }), scope = { ...props.target };
+  const [state, setState] = createStore({
+    selected: {} as Row, agents: [] as Row[], notice: null as ToastMessage | null, catalog: null as ReturnType<typeof createNewSessionCatalog> | null,
+    optimisticModel: null as Row | null, selectionLoading: true, ready: false, pending: false, labelVisible: false,
+    // A committed swipe closes the intent early; its content stays until the sheet is gone.
+    leaving: null as 'model' | 'agent' | null,
+  });
+  const notify = (m: ToastMessage) => { if (props.onNotify) props.onNotify(m); else setState('notice', m); };
+  const sheet = createModelPickerSheet(() => props.onOpenChange(null), platform.os === 'android'), labelTimer = createTimeout();
+  let catalogScope: string | undefined, selectionKey: string | undefined, modelWrite: Promise<boolean> | undefined, preferencesWrites = Promise.resolve();
+  let openProvidersAfterClose = false, alive = true, serial = 0, page = 0, mutation = 0, hydrated = false, needsAuthoritySync = false;
+  const shown = () => props.active ? props.open ?? state.leaving() : null, agentsKey = () => JSON.stringify([catalogScope, scope.directory, 'agents']);
   effect(() => { if (!sheet.native && props.open === null) sheet.reset(); });
-  let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false;
-  let timer: ReturnType<typeof setTimeout> | undefined, labelTimer: ReturnType<typeof setTimeout> | undefined;
   const current = (ticket = page) => alive && operations.current() && ticket === page && props.target.kind === scope.kind && props.target.id === scope.id && props.target.directory === scope.directory;
-  const clearLabel = () => { if (labelTimer) clearTimeout(labelTimer); labelTimer = undefined; labelVisible.set(false); };
+  const clearLabel = () => { labelTimer.clear(); setState('labelVisible', false); };
+
   function applyAuthority(authority: Row) {
-    const previous = text(selected().agent), next = text(authority.agent);
-    selected.set(authority);
+    const prev = text(state.selected().agent), next = text(authority.agent);
+    setState('selected', authority);
     if (selectionKey) {
-      const model = record(authority.model);
-      nativeCatalogCache.write(selectionKey, { id: scope.id, agent: next, model: { providerID: text(model.providerID), id: text(model.id), variant: text(model.variant) } });
+      const m = record(authority.model), snapshot = { id: scope.id, agent: next, model: { providerID: text(m.providerID), id: text(m.id), variant: text(m.variant) } };
+      nativeCatalogCache.write(selectionKey, snapshot); persistSessionSelection(catalogScope, selectionKey, snapshot);
     }
     props.onSelection?.(authority);
-    if (!hydrated) { hydrated = true; clearLabel(); return; }
-    if (!previous || !next) { clearLabel(); return; }
-    if (previous === next) return;
-    clearLabel(); labelVisible.set(true);
+    if (!hydrated || !prev || !next) { hydrated = true; clearLabel(); return; }
+    if (prev === next) return;
+    clearLabel(); setState('labelVisible', true);
     const ticket = page;
     // Same hold and symmetric expand/collapse duration as Web AgentCycleLabel.
-    labelTimer = setTimeout(() => { labelTimer = undefined; if (current(ticket)) labelVisible.set(false); }, 1000);
+    labelTimer.schedule(() => { if (current(ticket)) setState('labelVisible', false); }, 1000);
   }
+
   async function load(preserveError = false): Promise<boolean> {
-    if (!operations.current() || optimisticModel()) return false;
-    const lane = operations.capture(), request = lane.request;
-    const current = (ticket = page) => alive && lane.current() && ticket === page;
-    const attempt = ++serial, ticket = page;
-    if (!ready()) selectionLoading.set(true);
+    if (!operations.current() || state.optimisticModel()) return false;
+    const lane = operations.capture(), attempt = ++serial, ticket = page, valid = () => alive && lane.current() && ticket === page;
+    if (!state.ready()) setState('selectionLoading', true);
     try {
-      const value = await request(`/api/session/${encodeURIComponent(scope.id)}?${query(scope.directory)}`);
-      if (!current(ticket) || attempt !== serial) return false;
-      const authority = record(unwrap(value));
-      if (authority.id !== props.target.id) throw new Error(t('common.unavailable'));
-      applyAuthority(authority);
-      ready.set(true);
-      if (!preserveError) error.set('');
-      return true;
-    } catch (cause) {
-      if (current(ticket) && attempt === serial && !preserveError) error.set(cause instanceof Error ? cause.message : t('common.unavailable'));
-      return false;
-    } finally { if (current(ticket) && attempt === serial) selectionLoading.set(false); }
+      const authority = record(unwrap(await lane.request(`/api/session/${encodeURIComponent(scope.id)}?${query(scope.directory)}`)));
+      if (!valid() || attempt !== serial) return false;
+      if (authority.id !== props.target.id) throw new Error(t('native.feedback.operation'));
+      applyAuthority(authority); setState({ ready: true, ...(!preserveError ? { notice: null } : {}) }); return true;
+    } catch { return false; }
+    finally { if (valid() && attempt === serial) setState('selectionLoading', false); }
   }
+
+  function hydrateCache(reset: boolean) {
+    if (!catalogScope) return;
+    state.catalog()?.syncFromCache?.();
+    const cached = selectionKey ? nativeCatalogCache.peek<Row>(selectionKey) : undefined, cachedAgents = nativeCatalogCache.peek<Row[]>(agentsKey());
+    if (reset) {
+      setState({ optimisticModel: null, notice: null, selected: cached ?? {}, ready: !!cached, agents: cachedAgents ?? [] });
+      props.onModelWrite?.(undefined); if (cached) props.onSelection?.(cached);
+    } else {
+      if (cached && !state.ready()) { setState({ selected: cached, ready: true, selectionLoading: false }); props.onSelection?.(cached); }
+      if (state.agents().length === 0 && cachedAgents?.length) setState('agents', cachedAgents);
+    }
+  }
+  effect(() => { catalogHydrationRevision(); untracked(() => hydrateCache(false)); });
+
+  async function loadAgents(lane: ReturnType<typeof operations.capture>) {
+    try {
+      const value = unwrap(await lane.request(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(scope.directory)}`));
+      if (!lane.current() || !Array.isArray(value)) return;
+      const next = list(value).filter(a => a.hidden !== true && isPrimaryMode(typeof a.mode === 'string' ? a.mode : undefined) && text(a.name)).map(projectDraftAgent);
+      setState('agents', next);
+      if (catalogScope) { nativeCatalogCache.write(agentsKey(), next); persistCatalogAgents(catalogScope, scope.directory, next); }
+    } catch { /* preserve existing cached agents */ }
+  }
+
   effect(() => {
     const active = props.active && operations.current();
     untracked(() => {
-      page++; serial++; mutation++; hydrated = false; pending.set(false); clearLabel();
-      if (timer) clearTimeout(timer); timer = undefined;
-      catalog()?.dispose();
+      if (!active && (state.pending() || !!state.optimisticModel())) needsAuthoritySync = true;
+      page++; serial++; mutation++; setState('pending', false); clearLabel(); state.catalog()?.dispose();
       if (!active) { props.onOpenChange(null); return; }
       const lane = operations.capture();
-      const nextScope = JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
-      if (nextScope !== catalogScope) {
-        modelWrites = Promise.resolve(true); preferencesWrites = Promise.resolve(); latestModelWrite++;
-        optimisticModel.set(null); props.onModelWrite?.(undefined); error.set(''); agents.set([]);
-        catalogScope = nextScope;
-        selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]);
-        const cached = nativeCatalogCache.peek<Row>(selectionKey);
-        selected.set(cached ?? {}); ready.set(!!cached);
-        if (cached) props.onSelection?.(cached);
-      }
-      selectionLoading.set(!ready());
+      const nextScope = stableCatalogScope(app.connection(), scope.remote) ?? JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
+      if (nextScope !== catalogScope) { hydrated = false; needsAuthoritySync = false; modelWrite = undefined; preferencesWrites = Promise.resolve(); catalogScope = nextScope; selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]); hydrateCache(true); }
+      setState('selectionLoading', !state.ready());
       const modelCatalog = createNewSessionCatalog(scope.directory, lane.current, lane.request, catalogScope, !!scope.remote);
-      catalog.set(modelCatalog);
-      void modelCatalog.load('model');
-      void lane.request(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(scope.directory)}`).then(value => {
-        if (!lane.current() || !Array.isArray(unwrap(value))) return;
-        agents.set(list(unwrap(value)).filter(agent => agent.hidden !== true && isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined) && text(agent.name)).map(projectDraftAgent));
-      }).catch(() => {});
-      void load();
+      setState('catalog', modelCatalog);
+      // Only fetch cold metadata automatically; warm/persisted catalogs refresh via SWR when the user opens the sheet.
+      if (!modelCatalog.providersReady()) void modelCatalog.load('model');
+      if (state.agents().length === 0) void loadAgents(lane);
+      if (!state.ready() || needsAuthoritySync) { needsAuthoritySync = false; hydrated = false; void load(); }
     });
   });
-  const unsubscribe = host.on('runtime.event', payload => {
-    const event = runtimeEventFrom(payload);
-    if (!current() || timer || !event || event.directory && event.directory !== props.target.directory) return;
-    if (event.type !== 'reconnected' && (!/^session\.(updated|model\.|agent\.)/.test(event.type) || eventSessionID(event) !== props.target.id)) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (event.type === 'reconnected') void catalog()?.load('model');
-      void load();
-    }, 120);
-  });
-  cleanup(() => { alive = false; page++; serial++; mutation++; unsubscribe(); catalog()?.dispose(); if (timer) clearTimeout(timer); if (labelTimer) clearTimeout(labelTimer); });
-  const visibleSelection = () => optimisticModel() ? { ...selected(), model: optimisticModel() } : selected();
-  const model = () => record(visibleSelection().model);
-  const agent = () => text(selected().agent);
-  const primaryAgents = computed(() => agents().map(agent => ({ name: text(agent.name), mode: agent.mode === 'primary' ? 'primary' as const : agent.mode === 'all' ? 'all' as const : undefined })));
-  const agentLabel = () => agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent');
-  const modelID = () => text(model().id);
-  const providerID = () => text(model().providerID);
-  const displayName = () => getProviderModelDisplayName(catalog()?.providers().find(provider => provider.id === providerID()), modelID());
-  const modelLoading = () => selectionLoading() || catalog()?.busy() !== false;
-  const modelUnavailable = () => !ready() || !catalog()?.providersReady() || !catalog()?.preferencesReady();
-  function open(mode: 'model' | 'agent') {
+
+  createRuntimeEvent({
+    key: 'any', debounceMs: 120, active: () => current(),
+    match: e => (!e.directory || e.directory === props.target.directory) && ((e.type === 'reconnected' && !(state.ready() && state.catalog()?.providersReady() && state.agents().length > 0)) || (/^session\.(updated|model\.|agent\.)/.test(e.type) && eventSessionID(e) === props.target.id)),
+  }, events => {
     if (!current()) return;
-    Keyboard.dismiss();
-    if (sheet.native) sheet.reset();
-    chatPressFeedback();
-    if (!ready() && !selectionLoading()) void load();
-    props.onOpenChange(mode);
-  }
+    if (events.some(e => e.type === 'reconnected')) { if (!state.catalog()?.providersReady()) void state.catalog()?.load('model'); if (state.agents().length === 0) void loadAgents(operations.capture()); if (!state.ready()) void load(); }
+    if (events.some(e => e.type !== 'reconnected')) void load();
+  });
+  cleanup(() => { alive = false; page++; serial++; mutation++; state.catalog()?.dispose(); });
+
+  const visibleSelection = () => state.optimisticModel() ? { ...state.selected(), model: state.optimisticModel() } : state.selected();
+  const model = () => record(visibleSelection().model), agent = () => text(state.selected().agent), modelID = () => text(model().id), providerID = () => text(model().providerID);
+  const primaryAgents = computed(() => state.agents().map(a => ({ name: text(a.name), mode: a.mode === 'primary' ? 'primary' as const : a.mode === 'all' ? 'all' as const : undefined })));
+  const modelLoading = () => state.selectionLoading() || state.catalog()?.busy() !== false;
+
+  const open = (mode: 'model' | 'agent') => { if (!current()) return; if (sheet.native) sheet.reset(); chatPressFeedback(); if (!state.ready() && !state.selectionLoading()) void load(); props.onOpenChange(mode); };
   function chooseModel(ref: ModelRef) {
-    const modelCatalog = catalog(), hostOperation = captureHostOperation(scope.remote);
-    if (!current() || !ready() || !modelCatalog || !hostOperation.current()) return;
-    const next = { providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) };
-    const write = ++latestModelWrite, agentName = agent(), writeScope = catalogScope;
-    const memory = openModelVariantMemory(hostOperation.scope ? { hostID: scope.remote ? JSON.stringify([hostOperation.scope.hostID, scope.remote.hubId, scope.remote.hostId, scope.remote.instanceId]) : hostOperation.scope.hostID, directory: scope.directory, sessionID: scope.id } : null);
-    serial++; optimisticModel.set(next); error.set('');
-    modelWrites = modelWrites.then(async () => {
-      let confirmed = false;
-      try {
-        await hostOperation.request(`${sessionPath(scope.id, 'model')}?${query(scope.directory)}`, 'POST', { model: next });
-        confirmed = true;
-        if (alive && hostOperation.current()) applyAuthority({ ...selected(), model: next });
-        const persist = async () => {
-          if (!hostOperation.current()) return;
-          await Promise.all([memory.save(agentName, ref, hostOperation.current), modelCatalog.persistPreference('recent', ref, hostOperation.current, hostOperation.request)]);
-        };
-        preferencesWrites = preferencesWrites.then(persist).catch(() => {});
-      } catch { /* Reconcile with the last confirmed selection. */ }
-      if (alive && writeScope === catalogScope && write === latestModelWrite) {
-        optimisticModel.set(null);
-        props.onModelWrite?.(undefined);
-        if (current()) void load();
+    const modelCatalog = state.catalog(), hostOp = captureHostOperation(scope.remote);
+    if (!current() || !state.ready() || !modelCatalog || !hostOp.current()) return;
+    const next = wireModelOf(ref), agentName = agent();
+    serial++; setState({ optimisticModel: next, notice: null });
+    // The write starts at once; only the latest one is awaited by send and may settle the display.
+    const write = hostOp.request(`${sessionPath(scope.id, 'model')}?${query(scope.directory)}`, 'POST', { model: next }).then(() => true, () => false);
+    modelWrite = write; props.onModelWrite?.(write); props.onOpenChange(null);
+    void write.then(ok => {
+      if (!alive || modelWrite !== write) return;
+      modelWrite = undefined;
+      if (ok && hostOp.current()) {
+        applyAuthority({ ...state.selected(), model: next });
+        const memory = openModelVariantMemory(hostOp.scope ? { hostID: variantHostID(hostOp.scope.hostID, scope.remote), directory: scope.directory, sessionID: scope.id } : null);
+        preferencesWrites = preferencesWrites.then(async () => { if (hostOp.current()) await Promise.all([memory.save(agentName, ref, hostOp.current), modelCatalog.persistPreference('recent', ref, hostOp.current, hostOp.request)]); }).catch(() => {});
       }
-      return confirmed;
+      // A failed switch falls back to the Host's selection without a notice.
+      setState('optimisticModel', null); props.onModelWrite?.(undefined);
+      if (current()) void load();
     });
-    props.onModelWrite?.(modelWrites);
-    props.onOpenChange(null);
   }
   async function cycleAgent() {
-    if (!operations.current() || pending() || optimisticModel() || !ready() || props.open !== null) return;
+    if (!operations.current() || state.pending() || state.optimisticModel() || !state.ready() || props.open !== null) return;
     chatPressFeedback();
-    const lane = operations.capture(), request = lane.request;
-    const current = (ticket = page) => alive && lane.current() && ticket === page;
-    const next = getCycledPrimaryAgentName(primaryAgents(), agent());
-    if (!next) return;
-    const ticket = page, operation = ++mutation;
-    pending.set(true); error.set('');
+    const lane = operations.capture(), ticket = page, op = ++mutation, valid = () => alive && lane.current() && ticket === page && op === mutation;
+    if (primaryAgents().length === 0) { setState('pending', true); try { await loadAgents(lane); } finally { if (valid()) setState('pending', false); } if (!valid()) return; }
+    const next = getCycledPrimaryAgentName(primaryAgents(), agent()); if (!next) return;
+    setState({ pending: true, notice: null });
     try {
-      await request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: next });
-      if (!current(ticket) || operation !== mutation) return;
+      await lane.request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: next });
+      if (!valid()) return;
       // A completed write is not the display authority; always read it back.
-      if (!await load()) throw new Error(t('assistants.composer.selectionSaveFailed'));
-    } catch (cause) {
-      if (current(ticket) && operation === mutation) {
-        error.set(cause instanceof Error ? cause.message : String(cause));
-        await load(true);
-      }
-    } finally { if (current(ticket) && operation === mutation) pending.set(false); }
+      if (!await load()) throw new Error(t('common.unavailable'));
+    } catch { if (valid()) { notify({ kind: 'error', title: t('common.unavailable') }); await load(true); } }
+    finally { if (valid()) setState('pending', false); }
   }
+
   return <NativeComposerSelectionControls agentID="chat-agent-selection" modelID="chat-selection" labelID="chat-agent-cycle-label"
-    agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')} agentLabelVisible={labelVisible()}
-    agentDisabled={pending() || !!optimisticModel() || !ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
-    model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
-    modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
-    <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
-      onClose={() => { if (sheet.native && props.open === null) sheet.reset(); }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
-      <If when={props.open !== null && props.active}>
-        <ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
+    agent={agent()} agentLabel={agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent')} agentAccessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')} agentLabelVisible={state.labelVisible()}
+    agentDisabled={state.pending() || !!state.optimisticModel() || !state.ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
+    model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={getProviderModelDisplayName(state.catalog()?.providers().find(p => p.id === providerID()), modelID()) || t('chat.modelControls.selectModel')}
+    modelLoading={modelLoading()} modelUnavailable={!state.ready() || !state.catalog()?.providersReady()} modelDisabled={modelLoading()} active={props.active}>
+    <NativeToast testID="composer-selection-toast" active={props.active && !props.onNotify} message={state.notice()} />
+    <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={e => { if (!e.open) props.onOpenChange(null); }}
+      onDismissing={e => { if (e.interactive && props.open !== null) { setState('leaving', props.open); props.onOpenChange(null); } if (props.open === null) props.onDismissing?.(); }}
+      onClose={() => { setState('leaving', null); if (props.open !== null) return; if (sheet.native) sheet.reset(); const openProviders = openProvidersAfterClose; openProvidersAfterClose = false; props.onClosed?.(); if (openProviders && current()) props.onOpenProviders?.(); }}
+      popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
+      <If when={shown() !== null}>
+        <ChatModels target={props.target} initialTab={shown() || 'model'} embedded sheet={sheet} sessionSelection={shown() === 'model' ? { value: visibleSelection, ready: state.ready, loading: state.selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onOpenProviders={props.onOpenProviders ? () => { if (!current()) return; openProvidersAfterClose = true; props.onOpenChange(null); } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>
     </Sheet>
   </NativeComposerSelectionControls>;

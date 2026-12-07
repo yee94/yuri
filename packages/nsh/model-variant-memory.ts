@@ -4,16 +4,14 @@ import { modelKey, type ModelRef } from './chat-models-helpers';
 
 type MemoryScope = { hostID: string; directory: string; sessionID: string };
 const lanes = new Map<string, Promise<unknown>>();
-const storageKey = (scope: MemoryScope) => `model-variants-v1:${scope.hostID}`;
-const sessionKey = (scope: MemoryScope) => JSON.stringify([scope.directory, scope.sessionID]);
+const storageKey = (s: MemoryScope) => `model-variants-v1:${s.hostID}`, sessionKey = (s: MemoryScope) => JSON.stringify([s.directory, s.sessionID]);
 
 export function variantMemoryUpdate(rows: Row[], session: string, agent: string, ref: ModelRef): Row[] {
-  const prior = record(rows.find(row => row.session === session)?.agents);
-  const models = { ...record(prior[agent]) }, key = modelKey(ref);
+  const prior = record(rows.find(r => r.session === session)?.agents), models = { ...record(prior[agent]) }, key = modelKey(ref);
   if (ref.variant) models[key] = ref.variant; else delete models[key];
   const agents = { ...prior };
   if (Object.keys(models).length) agents[agent] = models; else delete agents[agent];
-  const rest = rows.filter(row => row.session !== session);
+  const rest = rows.filter(r => r.session !== session);
   return (Object.keys(agents).length ? [...rest, { session, agents }] : rest).slice(-150);
 }
 
@@ -31,25 +29,21 @@ export function openModelVariantMemory(scope: MemoryScope | null) {
     async read(): Promise<Row> {
       if (!scope) return {};
       await lanes.get(storageKey(scope));
-      return record((await readRows()).find(row => row.session === sessionKey(scope))?.agents);
+      return record((await readRows()).find(r => r.session === sessionKey(scope))?.agents);
     },
     async save(agent: string, ref: ModelRef, current: () => boolean): Promise<Row> {
       if (!scope || !agent) return {};
-      const key = storageKey(scope), previous = lanes.get(key) ?? Promise.resolve();
-      const flight = previous.catch(() => {}).then(async () => {
+      const key = storageKey(scope), flight = (lanes.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
         const rows = await readRows();
         if (!current()) return {};
         const next = variantMemoryUpdate(rows, sessionKey(scope), agent, ref);
         await Storage.setItem(key, JSON.stringify(next));
-        return record(next.find(row => row.session === sessionKey(scope))?.agents);
+        return record(next.find(r => r.session === sessionKey(scope))?.agents);
       });
       lanes.set(key, flight);
-      try { return await flight; }
-      finally { if (lanes.get(key) === flight) lanes.delete(key); }
+      try { return await flight; } finally { if (lanes.get(key) === flight) lanes.delete(key); }
     },
   };
 }
 
-export function rememberedModelVariant(memory: Row, agent: string, ref: ModelRef): string | undefined {
-  return text(record(memory[agent])[modelKey(ref)]) || undefined;
-}
+export const rememberedModelVariant = (memory: Row, agent: string, ref: ModelRef): string | undefined => text(record(memory[agent])[modelKey(ref)]) || undefined;

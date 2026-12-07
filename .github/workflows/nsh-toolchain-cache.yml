@@ -1,0 +1,70 @@
+name: Warm NSH release toolchain cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/actions/nsh-release-toolchain/action.yml
+      - .github/workflows/nsh-toolchain-cache.yml
+      - packages/nsh/scripts/build-ota-sdk.mjs
+      - packages/nsh/scripts/nsh-toolchain.mjs
+  workflow_dispatch:
+    inputs:
+      nightly_revision:
+        description: Full NSH nightly commit SHA to prewarm; blank uses the checked-in toolchain
+        type: string
+      nightly_source_sha256:
+        description: SHA-256 of the NSH source tarball for that commit
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: xcode-27
+          - platform: android
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Select the nightly for this cache run
+        if: inputs.nightly_revision != '' || inputs.nightly_source_sha256 != ''
+        env:
+          NIGHTLY_REVISION: ${{ inputs.nightly_revision }}
+          NIGHTLY_SOURCE_SHA256: ${{ inputs.nightly_source_sha256 }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+
+          const { NIGHTLY_REVISION: revision, NIGHTLY_SOURCE_SHA256: digest } = process.env;
+          if (!/^[0-9a-f]{40}$/.test(revision ?? '') || !/^[0-9a-f]{64}$/.test(digest ?? '')) {
+            throw new Error('Supply both the full nightly commit SHA and its source archive SHA-256');
+          }
+
+          for (const [file, line, replacement] of [
+            ['nsh-toolchain.mjs', /^export const nshRevision = '[0-9a-f]{40}';$/m, `export const nshRevision = '${revision}';`],
+            ['build-ota-sdk.mjs', /^const archiveHash = '[0-9a-f]{64}';$/m, `const archiveHash = '${digest}';`],
+          ]) {
+            const path = `packages/nsh/scripts/${file}`;
+            const source = readFileSync(path, 'utf8');
+            if (!line.test(source)) throw new Error(`Cannot locate the toolchain pin in ${path}`);
+            writeFileSync(path, source.replace(line, replacement));
+          }
+          console.log(`Prewarming NSH nightly ${revision} with the checked-out SDK patch recipe`);
+          NODE
+      - uses: ./.github/actions/nsh-release-toolchain
+        with:
+          platform: ${{ matrix.platform }}

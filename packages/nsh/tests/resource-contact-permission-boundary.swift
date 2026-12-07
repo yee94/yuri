@@ -14,11 +14,14 @@ import Foundation
     private var leases: [String: Lease] = [:], presenters: [String: Presenter] = [:]
     private var controller: UIViewController? = UIViewController()
     private var completion: Bool?, presentationID: UUID?, presented: String?, presentedOwner: String?
+    private var generation = 0
+    private var exports: [String: Task<Void, Never>] = [:]
     private var pendingRelease = Set<String>()
     private(set) var shows = 0, lastKey: String?
     private func failure(_ message: String) -> Error { RuntimeHostScopeFailure.invalid }
     private func retireLeaseObservers(_ key: String) {}
     private func closePresentation(_ result: Result<Any?, Error>) {}
+    private func materialize(key: String, lease: Lease) async throws { preconditionFailure("Contact fixtures do not materialize remote media") }
     private func show(key: String, lease: Lease, action: String, controller: UIViewController, id: UUID) async throws -> Any? {
         shows += 1; lastKey = key; return ["completed": false]
     }

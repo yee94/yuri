@@ -110,6 +110,7 @@ public final class VoiceRecognitionBridge {
         value.put("providers", List.of("local", "openai-compatible", "volcengine"));
         value.put("maximumSeconds", (long) VoiceRecognitionCore.MAXIMUM_SECONDS);
         value.put("maximumBytes", (long) VoiceRecognitionCore.MAXIMUM_BYTES);
+        value.put("streaming", true);
         return value;
     }
 

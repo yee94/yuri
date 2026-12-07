@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bottomScrollDelta } from './send-flight-plan';
@@ -135,6 +136,19 @@ describe('reply motion in reading order', () => {
     expect(await motion.displacement('reply')).toBe(20);
   });
 
+  it('holds only for a released reader whose motion is off', () => {
+    let following = true, reduced = false;
+    const motion = createSessionReplyMotion(() => following, key => positions.get(key), undefined, () => !following);
+    expect(motion.holding()).toBe(false);
+    following = false;
+    expect(motion.holding()).toBe(true);
+    native.reduceMotion = () => reduced;
+    reduced = true; following = true;
+    expect(motion.holding()).toBe(false);
+    native.reduceMotion = () => false;
+    expect(createSessionReplyMotion(() => false, key => positions.get(key)).holding()).toBe(false);
+  });
+
   it('keeps the media row free of reply displacement while applying it to earlier rows', async () => {
     const { motion } = setup(900);
     let paused = true;
@@ -148,5 +162,182 @@ describe('reply motion in reading order', () => {
     motion.schedule('later', 10, () => {});
     tick();
     expect(await motion.displacement('reply')).toBe(10);
+  });
+});
+
+type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+/** Renders the real motion box with tracked signals; NSH JSX is lowered to plain element records. */
+function reactiveMotionBox(options: { session: boolean }) {
+  let listener: (() => void) | undefined;
+  const created: Array<() => unknown> = [];
+  const signal = <T,>(initial: T) => {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    const read = () => { if (listener) listeners.add(listener); return value; };
+    created.push(read);
+    return Object.assign(read, { set(next: T) { if (Object.is(value, next)) return; value = next; for (const callback of [...listeners]) callback(); } });
+  };
+  const untracked = <T,>(read: () => T) => { const saved = listener; listener = undefined; try { return read(); } finally { listener = saved; } };
+  const effect = (apply: () => void) => {
+    const run = () => { const saved = listener; listener = run; try { apply(); } finally { listener = saved; } };
+    run();
+  };
+  const exports: Partial<typeof import('./session-reply-motion')> = {};
+  const values: ReturnType<typeof native.createAnimatedValue>[] = [];
+  const code = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'jsx',
+  } }).outputText;
+  runInNewContext(code, {
+    exports,
+    jsx: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children }),
+    requestAnimationFrame: (callback: FrameRequestCallback) => requestAnimationFrame(callback),
+    cancelAnimationFrame: (id: number) => cancelAnimationFrame(id),
+    require(id: string) {
+      if (id === 'nsh') return { ...native, createAnimatedValue: () => { const value = native.createAnimatedValue(); values.push(value); return value; }, signal, untracked, effect, View: 'View' };
+      if (id === './send-flight-plan') return { bottomScrollDelta };
+      throw new Error(`Unexpected import ${id}`);
+    },
+  });
+  const following = signal(true);
+  const motion = exports.createSessionReplyMotion!(
+    () => following(), key => positions.get(key), () => ({ contentHeight: 2_000, viewportHeight }),
+    options.session ? () => !following() : undefined,
+  );
+  const row = exports.SessionReplyMotionRow!({ motion, rowKey: 'reply', track: true, entering: false, gap: 0 }) as unknown as Element;
+  const first = created.length;
+  const box = (row.type as (props: Record<string, unknown>) => Element)(row.props);
+  const height = created[first] as () => number | undefined;
+  const content = (box.children[0] as Element).children[0] as Element;
+  const layout = (next: number) => (content.props.onLayout as (event: { bounds: { size: { width: number; height: number } } }) => void)({ bounds: { size: { width: 390, height: next } } });
+  return { following, height, layout, motion, values };
+}
+
+/** A scroll frame for a reader `distance` away from the end of a 2000pt transcript; a negative distance is overscroll. */
+const frame = (distance: number, contentHeight = 2_000) => ({ offset: contentHeight - viewportHeight - distance, contentHeight, viewportHeight });
+
+describe('reply footprint for a reader away from the latest end', () => {
+  it('keeps a released reader in place when the tail folds, and settles once they follow again', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    expect(box.height()).toBe(500);
+
+    box.following.set(false);
+    expect(box.height()).toBe(500);
+    box.layout(700);
+    expect(box.height()).toBe(700);
+    // The reasoning block or Activity folds, or the streaming floor is released: the footprint stays.
+    box.layout(300);
+    expect(box.height()).toBe(700);
+
+    box.following.set(true);
+    expect(box.height()).toBe(700);
+    tick();
+    expect(box.height()).toBe(300);
+  });
+
+  it('gives back only the footprint below the reader when the tail folds', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    box.following.set(false);
+    box.layout(700);
+    box.motion.scrolled(frame(0));
+    expect(box.motion.distance()).toBe(0);
+    box.motion.scrolled(frame(100));
+    expect(box.motion.distance()).toBe(100);
+    box.layout(300);
+    // 400 folds away; only 100 lies below the viewport, so the other 300 stays under the reader.
+    expect(box.height()).toBe(600);
+    expect(box.motion.distance()).toBe(0);
+  });
+
+  it('spends the room below the reader once across boxes', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    box.following.set(false);
+    box.layout(700);
+    box.motion.scrolled(frame(100));
+    box.motion.claim(60);
+    box.layout(300);
+    expect(box.height()).toBe(660);
+  });
+
+  it('trims the footprint unseen as the reader moves away from the end', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    box.following.set(false);
+    box.layout(700);
+    box.layout(300);
+    expect(box.height()).toBe(700);
+    box.motion.scrolled(frame(0));
+    expect(box.height()).toBe(700);
+    box.motion.scrolled(frame(100));
+    expect(box.height()).toBe(600);
+    box.motion.scrolled(frame(500));
+    expect(box.height()).toBe(300);
+  });
+
+  it('releases the held footprint when the reader pushes toward the end, compensating the rows', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    box.following.set(false);
+    box.layout(700);
+    box.layout(300);
+    box.motion.scrolled(frame(0));
+    tick();
+    expect(box.height()).toBe(700);
+    // Overscroll past the held end.
+    box.motion.scrolled(frame(-40));
+    expect(box.height()).toBe(700);
+    tick();
+    expect(box.height()).toBe(300);
+    const reply = box.values[0];
+    expect(reply.setOffset).toHaveBeenLastCalledWith(-400);
+    tick();
+    expect(reply.spring).toHaveBeenLastCalledWith(400, expect.anything());
+  });
+
+  it('releases on lift when a drag never moved the transcript, and not after a moving drag', () => {
+    const idle = reactiveMotionBox({ session: true });
+    idle.layout(500);
+    idle.following.set(false);
+    idle.layout(700);
+    idle.layout(300);
+    idle.motion.scrolled(frame(0));
+    idle.motion.dragStart();
+    idle.motion.scrolled(frame(0));
+    idle.motion.dragEnd();
+    tick();
+    expect(idle.height()).toBe(300);
+
+    const moved = reactiveMotionBox({ session: true });
+    moved.layout(500);
+    moved.following.set(false);
+    moved.layout(700);
+    moved.layout(300);
+    moved.motion.scrolled(frame(0));
+    moved.motion.dragStart();
+    moved.motion.scrolled(frame(100));
+    moved.motion.dragEnd();
+    tick();
+    expect(moved.height()).toBe(600);
+  });
+
+  it('does not release for a reader who follows the end', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    box.motion.scrolled(frame(0));
+    box.motion.scrolled(frame(-40));
+    box.motion.dragStart();
+    box.motion.dragEnd();
+    tick();
+    expect(box.height()).toBe(500);
+  });
+
+  it('leaves contact transcripts without a hold', () => {
+    const box = reactiveMotionBox({ session: false });
+    box.layout(500);
+    box.following.set(false);
+    expect(box.height()).toBeUndefined();
   });
 });

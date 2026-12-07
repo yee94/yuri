@@ -77,7 +77,9 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     'nsh/base': { Button: 'Button', Input: 'Input' }, './navigation-page': { NavPage: 'NavPage', hasFixedNavigationBack: () => false }, './Icon': { Icon: 'Icon' }, './i18n': { language: () => 'en', t: (key: string) => key },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
-    './glass-surface': { androidFloatingSurface: () => ({}) },
+    './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+    // Settings search never enables remote project results; the inert list keeps the local-only path under test.
+    './projects-remote-list': { createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
   };
   const pageOperationsSource = ts.transpileModule(readFileSync(path.join(root, 'page-operations.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -173,7 +175,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './model': model, './runtime': fixture.runtime, './state': { captureHostRequest: () => fixture.runtime.bindRequest(runtimeScope()), captureHostOperation, epoch: generation, app: { connection, runtimeScope } },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': settingsProtocol, './settings-collections-core': collectionsCore,
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collection-operations': collectionOperations, './settings-search-core': settingsSearch,
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,
@@ -183,6 +185,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     './settings-providers': { SettingsProviders: 'SettingsProviders' }, './settings-skill-files': { SettingsSkillFiles: 'SettingsSkillFiles' },
     './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
     './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' }, './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' }, './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
@@ -199,6 +202,19 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     vm.runInNewContext(source, { exports, jsx, Fragment: 'Fragment', If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected callback dependency: ' + id); return modules[id]; } });
     return exports;
   };
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   const controls = evaluate('settings-controls.tsx');
   const createLifetime = controls.settingsPageLifetime as (active?: () => boolean) => Lifetime;
   modules['./settings-controls'] = { ...controls, settingsPageLifetime: (current?: () => boolean) => { lifetime = createLifetime(current); return lifetime; } };

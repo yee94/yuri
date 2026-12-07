@@ -13,6 +13,7 @@ import * as collectionOperations from './settings-collection-operations';
 import * as collectionJSONC from './settings-collection-jsonc';
 import * as collectionScope from './settings-collection-scope';
 import * as settingsSearch from './settings-search-core';
+import * as pluginRuntime from './settings-plugin-runtime-core';
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -90,7 +91,7 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     './state': { captureHostRequest: () => request, captureHostOperation: () => ({ generation: 1, scope, current: () => true, request }), epoch: () => 1, app: { connection: () => ({ id: 'h', url: 'https://h.invalid', authorizationID: 'a' }), runtimeScope: () => scope } },
     './runtime-scope': runtimeScope,
     './Icon': { Icon: 'Icon' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collections-core': collectionsCore,
     './settings-collection-operations': collectionOperations,
@@ -107,7 +108,9 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
     './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' },
     './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' },
+    './settings-plugin-runtime-core': pluginRuntime,
     './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children });
   const evaluate = <T,>(filename: string): T => {
@@ -119,6 +122,19 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     vm.runInNewContext(code, { exports, jsx, If: 'If', Each: 'Each', Fragment: 'Fragment', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected dep ' + id); return modules[id]; } });
     return exports as T;
   };
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   modules['./settings-controls'] = evaluate('./settings-controls.tsx');
   const { SettingsCollection } = evaluate<typeof import('./settings-collections')>('./settings-collections.tsx');
 
@@ -159,14 +175,12 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
   expect(eachKeys()).toEqual([['environment']]);
   expect(commandInput()?.props.value).toBe(command);
 
-  const saveBtn = collectNodes(renderTree).find(n => {
-    const txt = collectNodes(n).find(c => c.type === 'Text');
-    return n.type === 'Button' && txt?.children?.[0] === 'settings.plugins.page.action.save';
-  });
+  // Save and Done are round SettingsConfirmButton actions identified by their label.
+  const saveBtn = collectNodes(renderTree).find(n => n.props.label === 'settings.plugins.page.action.save' && typeof n.props.onPress === 'function');
   expect(saveBtn?.props.disabled).toBe(false);
   (saveBtn!.props.onPress as () => void)();
   await vi.waitFor(() => {
-    expect(collectNodes(renderTree).some(n => n.type === 'Text' && n.children[0] === 'gitView.common.done')).toBe(true);
+    expect(collectNodes(renderTree).some(n => n.props.label === 'gitView.common.done')).toBe(true);
   });
   expect(posts.filter(p => p.method !== 'GET')).toMatchObject([{
     path: '/api/config/mcp/fixture-server',

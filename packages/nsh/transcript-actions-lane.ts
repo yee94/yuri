@@ -1,8 +1,7 @@
 import { signal } from 'nsh';
 
 type Owner = { kind: 'send' | 'history'; token: object };
-type Lane = { source: ReturnType<typeof signal<Owner | null>>; users: number };
-const lanes = new Map<string, Lane>();
+const lanes = new Map<string, { source: ReturnType<typeof signal<Owner | null>>; users: number }>();
 
 /** One synchronous ownership gate per runtime/session, shared by mounted pages. */
 export function openNativeHistoryLane(key: string) {
@@ -14,16 +13,12 @@ export function openNativeHistoryLane(key: string) {
   function setHistory(value: boolean) {
     if (!value) { if (historyOwner) release(historyOwner); historyOwner = undefined; return; }
     if (closed || lane.source()) throw new Error('Session history/send operation is pending');
-    historyOwner = { kind: 'history', token: {} }; lane.source.set(historyOwner);
+    lane.source.set(historyOwner = { kind: 'history', token: {} });
   }
   const historyBusy = Object.assign(() => lane.source()?.kind === 'history', { set: setHistory, update: (work: (value: boolean) => boolean) => setHistory(work(lane.source()?.kind === 'history')) });
   return {
     historyBusy,
-    acquireSend() {
-      if (closed || lane.source()) return null;
-      const owner: Owner = { kind: 'send', token: {} }; lane.source.set(owner);
-      return () => release(owner);
-    },
+    acquireSend() { if (closed || lane.source()) return null; const owner: Owner = { kind: 'send', token: {} }; lane.source.set(owner); return () => release(owner); },
     close() { if (closed) return; closed = true; lane.users--; collect(); },
   };
 }

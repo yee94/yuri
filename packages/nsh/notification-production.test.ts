@@ -45,10 +45,14 @@ it('retains all prior main owners and tears down through RuntimeBridge.stop, not
 });
 it('replaces only the Basic notification branch, puts confirmed-save controls first and preserves all eight Host flags', () => {
   const basics = read('settings-basics.tsx'), page = read('notification-settings.tsx');
-  expect(basics).toContain("if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} />");
+  expect(basics).toContain("if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} registerHeader={props.registerHeader} />");
   expect(basics).toContain("if (props.page === 'about') return <SettingsAbout");
   expect(basics).not.toMatch(/settings-notifications-focused|notificationTemplates|update\('notificationMode'/);
-  expect(page.indexOf('testID="notification-settings-header"')).toBeLessThan(page.indexOf('<SettingsNativeNotifications'));
+  expect(page).toContain('<SettingsPageActions register={props.registerHeader}>');
+  expect(page).toContain('settingsPageLifetime(() => props.active !== false)');
+  expect(page).not.toContain('settingsLifetime(');
+  expect(page).toContain('lifetime.observeOperation(');
+  expect(page.indexOf('testID="settings-notifications-save"')).toBeLessThan(page.indexOf('<SettingsNativeNotifications'));
   expect(page).toContain('permissionBusy() || state().syncPending');
   expect(page).toContain('read: nativeNotificationSettings.read, write: nativeNotificationSettings.write, synchronize: nativeNotificationSettings.synchronize');
   expect(page).not.toMatch(/SettingsInput|notificationTemplates|setNotificationMode/);
@@ -57,10 +61,16 @@ it('replaces only the Basic notification branch, puts confirmed-save controls fi
   expect(notificationEventFields).toEqual(flags.map(field => ({ key: field.key, title: field.title })));
 });
 it('keeps permission gating and native suppression in the actual production paths', () => {
-  const ui = read('notification.tsx'), swift = read('ios/NotificationBridge.swift');
+  const ui = read('notification.tsx'), swift = read('ios/NotificationBridge.swift'), controls = read('settings-controls.tsx');
   expect(ui.indexOf('requestNotificationEnable(call)')).toBeLessThan(ui.indexOf('if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true)'));
   expect(ui).toContain('(!status() && !props.enabled)'); expect(ui).toContain('!notificationAuthorized(status()!)');
+  expect(ui).toContain('finally { if (alive && turn === actionTurn) { busy.set(false); props.onBusyChange?.(false); } }');
+  expect(ui).toContain('<SettingsRow separated layout="stacked">');
+  expect(controls).toContain("const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';");
+  expect(controls).not.toContain('border-foreground/12 bg-foreground/10');
+  expect(controls).toContain('export const settingsActionCompact');
   expect(swift).toContain('test || (enabled && !active)');
+  expect(swift).toContain('if let configuration { onConfigure?(configuration) }');
   expect(swift).toContain('guard shouldPresent(entry) else'); expect(swift).toContain('let entry = entries[receipt], shouldPresent(entry)');
   expect(swift).toContain('"backgroundPush": hasBackgroundPush()'); expect(swift).not.toMatch(/registerForRemoteNotifications|beginBackgroundTask/);
   expect(swift).toContain('scope.isCurrent(), configuration == next, !lease.isEmpty');
@@ -105,6 +115,10 @@ it('mounts a single root in the production app and resolves real catalog identit
   expect(app).toContain('sessions: () => app.sessions()');
   expect(app).toContain("text(record(item.task).id) === identity.id");
   expect(app).toContain('assistantChatTarget(bot)');
+  expect(app).toContain('createNotificationOnboarding({');
+  expect(app).toContain('createNotificationOnboardingEnable({');
+  expect(app).toContain("host.on('notification.status'");
+  expect(app).toContain("homeSurface().phase === 'connected' && lifecycle() === 'active'");
   expect(app).not.toMatch(/host\.on\(['"]notification\.route|host\.on\(['"]runtime\.event/);
 });
 it('grounds prompt/Goal/contact adapters and scheduler exclusions in current Server contracts, not guessed event names', () => {

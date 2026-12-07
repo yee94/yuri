@@ -277,7 +277,7 @@ const formatDate = (value?: string) => {
 export type ModelControlsSelection = ControlledModelSelection & { variant?: string };
 
 export type ModelControlsSelectionAdapter = {
-    panelModelPicker?: { open: boolean; setOpen: (open: boolean) => void };
+    panelModelPicker?: { open: boolean; setOpen: (open: boolean) => void; agentOpen: boolean; setAgentOpen: (open: boolean) => void };
     includeSubagents?: boolean;
     requestCatalog?: (open: boolean) => void;
     favorites?: ChatInputModelFavorites;
@@ -407,13 +407,12 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const addRecentAgent = useUIStore((state) => state.addRecentAgent);
     const addRecentEffort = useUIStore((state) => state.addRecentEffort);
     const panelModelPicker = selectionAdapter?.panelModelPicker;
-    const [panelAgentOpen, setPanelAgentOpen] = React.useState(false);
     const globalModelOpen = useUIStore((state) => !panelModelPicker && state.isModelSelectorOpen);
     const globalAgentOpen = useUIStore((state) => !panelModelPicker && state.isAgentSelectorOpen);
     const isModelSelectorOpen = panelModelPicker?.open ?? globalModelOpen;
     const setModelSelectorOpen = panelModelPicker?.setOpen ?? useUIStore.getState().setModelSelectorOpen;
-    const isAgentSelectorOpen = panelModelPicker ? panelAgentOpen : globalAgentOpen;
-    const setAgentSelectorOpen = panelModelPicker ? setPanelAgentOpen : useUIStore.getState().setAgentSelectorOpen;
+    const isAgentSelectorOpen = panelModelPicker?.agentOpen ?? globalAgentOpen;
+    const setAgentSelectorOpen = panelModelPicker?.setAgentOpen ?? useUIStore.getState().setAgentSelectorOpen;
     const isModelSelectorInstant = useUIStore((state) => !panelModelPicker && state.isModelSelectorInstant);
     const isAgentSelectorInstant = useUIStore((state) => !panelModelPicker && state.isAgentSelectorInstant);
     const setSettingsDialogOpen = useUIStore((state) => state.setSettingsDialogOpen);
@@ -531,7 +530,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     // unmount; onOpenChangeComplete runs a deferred backup once FloatingFocusManager
     // is fully gone (a bare microtask is too early and loses the race in WebKit).
     const isSelectorOpen = useEvent((selector: 'model' | 'agent') => {
-        if (panelModelPicker) return selector === 'model' ? panelModelPicker.open : panelAgentOpen;
+        if (panelModelPicker) return selector === 'model' ? panelModelPicker.open : panelModelPicker.agentOpen;
         const state = useUIStore.getState();
         return selector === 'model' ? state.isModelSelectorOpen : state.isAgentSelectorOpen;
     });

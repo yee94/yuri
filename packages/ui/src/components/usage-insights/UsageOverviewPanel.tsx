@@ -1,10 +1,10 @@
 import React from 'react';
-import { useEvent } from '@reactuses/core';
 import { Icon } from '@/components/icon/Icon';
-import { Button } from '@/components/ui/button';
+import { ModelLogo } from '@/components/ui/ModelLogo';
+import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { useI18n } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
 import type {
+  UsageAnalyticsBucket,
   UsageAnalyticsCurrency,
   UsageAnalyticsGroupBy,
   UsageAnalyticsHeatmapCell,
@@ -16,20 +16,15 @@ import {
   formatCurrencyAmount,
   formatDeltaPercent,
   formatPercentShare,
-  getHeatmapCellColor,
+  getSeriesColor,
 } from './UsageFormatters';
-import {
-  AnimatedBarPlot,
-  AnimatedNumber,
-  StaggerCard,
-  UsageSegmentedControl,
-} from './UsageMotion';
+import { AnimatedNumber, UsageBarPlot } from './UsageMotion';
 
 interface UsageOverviewPanelProps {
   data: UsageAnalyticsResponse | undefined;
   isLoading: boolean;
-  isFetching: boolean;
   error: Error | null;
+  isIos: boolean;
   range: UsageAnalyticsRange;
   onRangeChange: (next: UsageAnalyticsRange) => void;
   groupBy: UsageAnalyticsGroupBy;
@@ -46,33 +41,31 @@ interface UsageOverviewPanelProps {
   onRetry: () => void;
 }
 
-function DeltaPill({
-  delta,
-  ariaLabel,
-}: {
-  delta: number | null | undefined;
-  ariaLabel: string;
-}): React.ReactElement | null {
+const RANGE_KEYS = ['24h', '7d', '30d', '90d'] as const;
+const GROUP_KEYS = ['total', 'provider', 'model', 'project'] as const;
+const IOS_HEATMAP_WEEKS = 18;
+
+const formatInt = (value: number): string => Math.round(value).toLocaleString();
+
+function buildHeatmapWeeks(cells: UsageAnalyticsHeatmapCell[]): Array<Array<UsageAnalyticsHeatmapCell | null>> {
+  if (cells.length === 0) return [];
+  const leading = new Date(`${cells[0].date}T00:00:00Z`).getUTCDay();
+  const slots: Array<UsageAnalyticsHeatmapCell | null> = [...Array<null>(leading).fill(null), ...cells];
+  while (slots.length % 7) slots.push(null);
+  return Array.from({ length: slots.length / 7 }, (_, idx) => slots.slice(idx * 7, idx * 7 + 7));
+}
+
+function DeltaLine({ delta, label }: { delta: number | null | undefined; label: string }): React.ReactElement | null {
   const formatted = formatDeltaPercent(delta);
   if (!formatted) return null;
-  const isUp = (delta ?? 0) > 0;
-  const isDown = (delta ?? 0) < 0;
-
+  const isUp = (delta ?? 0) >= 0;
   return (
-    <span
-      aria-label={ariaLabel}
-      className={cn(
-        'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums',
-        isUp
-          ? 'bg-[var(--status-warning)]/14 text-[var(--status-warning)]'
-          : isDown
-            ? 'bg-[var(--status-success)]/14 text-[var(--status-success)]'
-            : 'bg-[var(--surface-muted)] text-[var(--surface-mutedForeground)]',
-      )}
-    >
-      {isUp ? <Icon name="arrow-up" className="size-3" /> : isDown ? <Icon name="arrow-down" className="size-3" /> : null}
-      <span>{formatted}</span>
-    </span>
+    <div className={`us-delta ${isUp ? 'is-up' : 'is-down'}`}>
+      {isUp
+        ? <Icon name="arrow-right-up" className="size-[13px]" />
+        : <Icon name="arrow-right-down" className="size-[13px]" />}
+      <span>{label} {formatted}</span>
+    </div>
   );
 }
 
@@ -80,130 +73,187 @@ function ActivityHeatmapCard({
   cells,
   activeDays,
   currentStreakDays,
-  longestStreakDays,
   backfilling,
   currency,
+  isIos,
 }: {
   cells: UsageAnalyticsHeatmapCell[];
   activeDays: number;
   currentStreakDays: number;
-  longestStreakDays: number;
   backfilling: boolean;
   currency: UsageAnalyticsCurrency;
+  isIos: boolean;
 }): React.ReactElement {
-  const { t } = useI18n();
-  const [hovered, setHovered] = React.useState<UsageAnalyticsHeatmapCell | null>(null);
+  const { t, locale } = useI18n();
+  const cardRef = React.useRef<HTMLElement | null>(null);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const scrubRef = React.useRef({ x: 0, y: 0, active: false, canScrub: false, lastDate: '' });
+  const [hover, setHover] = React.useState<{ cell: UsageAnalyticsHeatmapCell; x: number; y: number } | null>(null);
 
   const weeks = React.useMemo(() => {
-    const result: UsageAnalyticsHeatmapCell[][] = [];
-    for (let i = 0; i < cells.length; i += 7) {
-      result.push(cells.slice(i, i + 7));
+    const all = buildHeatmapWeeks(cells);
+    return isIos ? all.slice(-IOS_HEATMAP_WEEKS) : all;
+  }, [cells, isIos]);
+  const cellByDate = React.useMemo(() => {
+    const map = new Map<string, UsageAnalyticsHeatmapCell>();
+    for (const cell of cells) map.set(cell.date, cell);
+    return map;
+  }, [cells]);
+  const monthFormatter = React.useMemo(
+    () => new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' }),
+    [locale],
+  );
+  const showCellElement = (target: HTMLElement, cell: UsageAnalyticsHeatmapCell) => {
+    const card = cardRef.current;
+    if (!card) return;
+    const cardRect = card.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    const half = 92;
+    const x = Math.max(half, Math.min(cardRect.width - half, rect.left - cardRect.left + rect.width / 2));
+    setHover({ cell, x, y: rect.top - cardRect.top - 8 });
+  };
+  const showCell = (event: React.SyntheticEvent<HTMLElement>, cell: UsageAnalyticsHeatmapCell) => {
+    showCellElement(event.currentTarget, cell);
+  };
+  const scrubAtPoint = (clientX: number, clientY: number) => {
+    const hit = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-hm-date]');
+    const date = hit?.dataset.hmDate;
+    if (!hit || !date || date === scrubRef.current.lastDate) return;
+    const cell = cellByDate.get(date);
+    if (!cell) return;
+    scrubRef.current.lastDate = date;
+    showCellElement(hit, cell);
+  };
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const scrollEl = scrollRef.current;
+    scrubRef.current.x = touch.clientX;
+    scrubRef.current.y = touch.clientY;
+    scrubRef.current.active = false;
+    scrubRef.current.canScrub = !scrollEl || scrollEl.scrollWidth <= scrollEl.clientWidth + 2;
+    scrubRef.current.lastDate = hover?.cell.date ?? '';
+  };
+  const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (!scrubRef.current.canScrub || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (!scrubRef.current.active) {
+      const dx = Math.abs(touch.clientX - scrubRef.current.x);
+      const dy = Math.abs(touch.clientY - scrubRef.current.y);
+      if (dx <= 6 || dx <= dy) return;
+      scrubRef.current.active = true;
     }
-    return result;
+    scrubAtPoint(touch.clientX, touch.clientY);
+  };
+  const handleTouchEnd = () => {
+    scrubRef.current.active = false;
+  };
+  const peak = React.useMemo(() => {
+    let best: UsageAnalyticsHeatmapCell | null = null;
+    for (const cell of cells) {
+      if (cell.totalTokens > 0 && (!best || cell.totalTokens > best.totalTokens)) best = cell;
+    }
+    return best;
   }, [cells]);
 
   return (
-    <StaggerCard index={4} className="p-5">
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-[14px] font-semibold tracking-tight text-[var(--surface-foreground)]">
-            {t('usageInsights.heatmap.title')}
-          </h3>
-          <p className="mt-0.5 text-xs text-[var(--surface-mutedForeground)]">
-            {t('usageInsights.heatmap.subtitle')}
-          </p>
+    <section ref={cardRef} className="us-card us-heatmap-card us-enter" style={{ animationDelay: '290ms' }}>
+      <header className="us-hm-head">
+        <div className="us-hm-title">
+          <h3>{t('usageInsights.heatmap.title')}</h3>
         </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+        <div className="us-hm-stats">
           {backfilling ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--primary-base)]/30 bg-[var(--primary-base)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary-base)]">
-              <Icon name="refresh" className="size-3 motion-safe:animate-spin" />
-              <span>{t('usageInsights.status.backfilling')}</span>
+            <span className="us-hm-backfill">
+              <Icon name="refresh" className="us-spin size-3" />
+              {t('usageInsights.status.backfilling')}
             </span>
           ) : null}
-          <span className="text-[var(--surface-mutedForeground)]">
-            {t('usageInsights.heatmap.activeDays')}{' '}
-            <strong className="font-semibold text-[var(--surface-foreground)]">{activeDays}</strong>
+          <span>
+            <Icon name="calendar" className="size-3" />
+            {t('usageInsights.heatmap.activeDays')} <b>{activeDays}</b>
           </span>
-          <span className="text-[var(--surface-mutedForeground)]">
-            {t('usageInsights.heatmap.currentStreak')}{' '}
-            <strong className="font-semibold text-[var(--surface-foreground)]">
-              {currentStreakDays}d
-            </strong>
+          <span>
+            <Icon name="fire" className="us-warn-text size-3" />
+            {t('usageInsights.heatmap.currentStreak')} <b>{currentStreakDays}</b>
           </span>
-          <span className="text-[var(--surface-mutedForeground)]">
-            {t('usageInsights.heatmap.longestStreak')}{' '}
-            <strong className="font-semibold text-[var(--surface-foreground)]">
-              {longestStreakDays}d
-            </strong>
-          </span>
-        </div>
-      </div>
-
-      <div className="overflow-x-auto pb-1">
-        <div
-          className="inline-grid min-w-full grid-flow-col gap-[3px]"
-          style={{ gridTemplateColumns: `repeat(${Math.max(1, weeks.length)}, minmax(9px, 1fr))` }}
-          onMouseLeave={() => setHovered(null)}
-        >
-          {weeks.map((week, wIdx) => (
-            <div key={week[0]?.date ?? wIdx} className="grid grid-rows-7 gap-[3px]">
-              {week.map((cell) => (
-                <button
-                  key={cell.date}
-                  type="button"
-                  onMouseEnter={() => setHovered(cell)}
-                  onFocus={() => setHovered(cell)}
-                  aria-label={`${cell.date}: ${formatCompactNumber(cell.totalTokens)} tokens`}
-                  className={cn(
-                    'aspect-square w-full min-w-[9px] rounded-[3px] transition-transform duration-150 hover:scale-125 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--primary-base)]',
-                    hovered?.date === cell.date ? 'ring-1 ring-[var(--surface-foreground)]/60' : '',
-                  )}
-                  style={{ backgroundColor: getHeatmapCellColor(cell.level) }}
-                />
-              ))}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--surface-mutedForeground)]">
-        <div className="min-h-[16px] tabular-nums">
-          {hovered ? (
+          {!isIos && peak ? (
             <span>
-              <strong className="font-semibold text-[var(--surface-foreground)]">{hovered.date}</strong>
-              {' · '}
-              {formatCurrencyAmount(hovered.costUsd, currency)}
-              {' · '}
-              {formatCompactNumber(hovered.totalTokens)} {t('usageInsights.units.tokens')}
-              {' · '}
-              {hovered.sessions} {t('usageInsights.units.sessions')}
+              {t('usageInsights.heatmap.peak')} <b>{peak.date}</b> ({formatCompactNumber(peak.totalTokens)})
             </span>
-          ) : (
-            <span>{t('usageInsights.heatmap.hoverHint')}</span>
-          )}
+          ) : null}
         </div>
-        <div className="flex items-center gap-1.5">
-          <span>{t('usageInsights.heatmap.less')}</span>
-          {([0, 1, 2, 3, 4] as const).map((lvl) => (
-            <span
-              key={lvl}
-              className="size-2.5 rounded-[2px]"
-              style={{ backgroundColor: getHeatmapCellColor(lvl) }}
-            />
-          ))}
-          <span>{t('usageInsights.heatmap.more')}</span>
+      </header>
+
+      <div ref={scrollRef} className="us-hm-scroll" onScroll={() => setHover(null)}>
+        <div
+          className="us-hm-grid"
+          style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
+          onMouseLeave={() => setHover(null)}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+        >
+          {weeks.map((week, weekIdx) => {
+            const monthStart = weekIdx < weeks.length - 2 ? week.find((cell) => cell?.date.endsWith('-01')) : undefined;
+            return (
+              <div key={week.find(Boolean)?.date ?? weekIdx} className="us-hm-week">
+                {week.map((cell, dayIdx) => (cell ? (
+                  <button
+                    key={cell.date}
+                    type="button"
+                    data-hm-date={cell.date}
+                    className={`us-hm-cell us-hm-l${cell.level}${hover?.cell.date === cell.date ? ' is-active' : ''}`}
+                    aria-label={`${cell.date}: ${formatCompactNumber(cell.totalTokens)} ${t('usageInsights.units.tokens')}`}
+                    onMouseEnter={(event) => showCell(event, cell)}
+                    onFocus={(event) => showCell(event, cell)}
+                    onBlur={() => setHover(null)}
+                    onClick={(event) => showCell(event, cell)}
+                  />
+                ) : (
+                  <span key={`pad-${dayIdx}`} className="us-hm-pad" aria-hidden="true" />
+                )))}
+                <span className="us-hm-month">
+                  {monthStart ? monthFormatter.format(new Date(`${monthStart.date}T00:00:00Z`)) : ''}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </div>
-    </StaggerCard>
+
+      {hover ? (
+        <div className="us-hm-tip" role="tooltip" style={{ left: hover.x, top: hover.y }}>
+          <span>{hover.cell.date}</span>
+          <strong>{formatCompactNumber(hover.cell.totalTokens)} {t('usageInsights.units.tokens')}</strong>
+          <small>
+            {formatCurrencyAmount(hover.cell.costUsd, currency)} · {hover.cell.sessions} {t('usageInsights.units.sessions')}
+          </small>
+        </div>
+      ) : null}
+
+      <footer className="us-hm-foot">
+        <span>{t('usageInsights.heatmap.hoverHint')}</span>
+        <div className="us-hm-scale" aria-hidden="true">
+          <small>{t('usageInsights.heatmap.less')}</small>
+          <i className="us-hm-l0" />
+          <i className="us-hm-l1" />
+          <i className="us-hm-l2" />
+          <i className="us-hm-l3" />
+          <i className="us-hm-l4" />
+          <small>{t('usageInsights.heatmap.more')}</small>
+        </div>
+      </footer>
+    </section>
   );
 }
 
 export function UsageOverviewPanel({
   data,
   isLoading,
-  isFetching,
   error,
+  isIos,
   range,
   onRangeChange,
   groupBy,
@@ -220,463 +270,299 @@ export function UsageOverviewPanel({
   onRetry,
 }: UsageOverviewPanelProps): React.ReactElement {
   const { t } = useI18n();
-  const [spendChartMode, setSpendChartMode] = React.useState<'cost' | 'tokens'>('cost');
-  const [activityChartMode, setActivityChartMode] = React.useState<'sessions' | 'turns'>('turns');
+  const [soloKey, setSoloKey] = React.useState<string | null>(null);
+  const [hoveredKey, setHoveredKey] = React.useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
 
   const hasActiveFilters = Boolean(provider || model || project);
-
-  const rangeOptions = React.useMemo(
-    () => [
-      { value: '24h' as const, label: t('usageInsights.range.24h') },
-      { value: '7d' as const, label: t('usageInsights.range.7d') },
-      { value: '30d' as const, label: t('usageInsights.range.30d') },
-      { value: '90d' as const, label: t('usageInsights.range.90d') },
-    ],
-    [t],
-  );
-
-  const groupByOptions = React.useMemo(
-    () => [
-      { value: 'total' as const, label: t('usageInsights.groupBy.total') },
-      { value: 'provider' as const, label: t('usageInsights.groupBy.provider') },
-      { value: 'model' as const, label: t('usageInsights.groupBy.model') },
-      { value: 'project' as const, label: t('usageInsights.groupBy.project') },
-    ],
-    [t],
-  );
-
-  const formatCost = useEvent((val: number) => formatCurrencyAmount(val, currency));
-  const formatTokens = useEvent((val: number) => formatCompactNumber(val));
-  const formatInt = useEvent((val: number) => Math.round(val).toLocaleString());
-
-  const handleSelectModel = useEvent((modelId: string) => {
-    onModelChange(model === modelId ? null : modelId);
-  });
-
-  const handleSelectProject = useEvent((projectDir: string) => {
-    onProjectChange(project === projectDir ? null : projectDir);
-  });
-
   const summary = data?.summary;
   const previous = data?.previousPeriod;
-  const tokenBreakdown = React.useMemo(() => {
-    if (!summary || summary.totalTokens <= 0) return [];
-    const total = summary.totalTokens;
-    return [
-      { key: 'input', label: t('usageInsights.tokens.input'), value: summary.inputTokens, pct: (summary.inputTokens / total) * 100, color: 'var(--primary-base)' },
-      { key: 'output', label: t('usageInsights.tokens.output'), value: summary.outputTokens, pct: (summary.outputTokens / total) * 100, color: 'var(--status-info)' },
-      { key: 'reasoning', label: t('usageInsights.tokens.reasoning'), value: summary.reasoningTokens, pct: (summary.reasoningTokens / total) * 100, color: 'var(--status-warning)' },
-      { key: 'cacheRead', label: t('usageInsights.tokens.cacheRead'), value: summary.cacheReadTokens, pct: (summary.cacheReadTokens / total) * 100, color: 'var(--status-success)' },
-    ].filter((item) => item.value > 0);
-  }, [summary, t]);
+  const formatCost = (value: number) => formatCurrencyAmount(value, currency);
+  const deltaLabel = t('usageInsights.delta.vsPreviousShort');
 
-  const animKey = `${range}-${groupBy}-${provider ?? ''}-${model ?? ''}-${project ?? ''}-${spendChartMode}`;
+  const changeGroupBy = (next: UsageAnalyticsGroupBy) => {
+    setSoloKey(null);
+    onGroupByChange(next);
+  };
+
+  const describeCostBucket = (bucket: UsageAnalyticsBucket) => (
+    `${formatCost(bucket.totalCostUsd)} · ${formatCompactNumber(bucket.totalTokens)}`
+  );
+  const describeSessionBucket = (bucket: UsageAnalyticsBucket) => (
+    `${formatInt(bucket.sessions)} ${t('usageInsights.units.sessions')} · ${formatInt(bucket.turns)} ${t('usageInsights.units.turns')}`
+  );
+
+  const plotSharedProps = {
+    currentSuffix: ` · ${t('usageInsights.range.current')}`,
+    emptyLabel: t('usageInsights.empty.noRangeData'),
+    soloKey,
+    onSoloChange: setSoloKey,
+    hoveredKey,
+    onHoveredChange: setHoveredKey,
+    activeIndex,
+    onActiveIndexChange: setActiveIndex,
+  };
 
   return (
-    <div className="space-y-4">
-      {/* macOS Filter Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--interactive-border)]/70 bg-[var(--surface-elevated)]/80 px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <UsageSegmentedControl
-            options={rangeOptions}
-            value={range}
-            onChange={onRangeChange}
-            layoutId="usage-range-pill"
-            size="sm"
-            ariaLabel={t('usageInsights.filters.range')}
-          />
-
-          <select
-            aria-label={t('usageInsights.filters.provider')}
-            value={provider ?? ''}
-            onChange={(e) => onProviderChange(e.target.value || null)}
-            className="h-8 rounded-xl border border-[var(--interactive-border)]/75 bg-[var(--surface-background)] px-2.5 text-xs font-medium text-[var(--surface-foreground)] outline-none transition-colors hover:border-[var(--interactive-border)] focus:ring-2 focus:ring-[var(--primary-base)]"
-          >
-            <option value="">{t('usageInsights.filters.allProviders')}</option>
-            {(data?.availableFilters.providers ?? []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
+    <div className="us-stack">
+      <div className="us-controls us-enter" style={{ animationDelay: '30ms' }}>
+        <div className="us-filter-pills">
+          <div className="us-pill-group" role="group" aria-label={t('usageInsights.filters.range')}>
+            {RANGE_KEYS.map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={`us-chip-btn${range === key ? ' is-on' : ''}`}
+                aria-pressed={range === key}
+                onClick={() => {
+                  if (range === key) return;
+                  setActiveIndex(null);
+                  onRangeChange(key);
+                }}
+              >
+                {t(`usageInsights.range.${key}`)}
+              </button>
             ))}
-          </select>
+          </div>
 
-          <select
-            aria-label={t('usageInsights.filters.project')}
-            value={project ?? ''}
-            onChange={(e) => onProjectChange(e.target.value || null)}
-            className="h-8 max-w-[180px] rounded-xl border border-[var(--interactive-border)]/75 bg-[var(--surface-background)] px-2.5 text-xs font-medium text-[var(--surface-foreground)] outline-none transition-colors hover:border-[var(--interactive-border)] focus:ring-2 focus:ring-[var(--primary-base)]"
-          >
-            <option value="">{t('usageInsights.filters.allProjects')}</option>
-            {(data?.availableFilters.projects ?? []).map((p) => (
-              <option key={p.dir} value={p.dir}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          <div className="us-filter-scroll">
+            <label className={`us-select-pill${provider ? ' is-active' : ''}`}>
+              <select
+                aria-label={t('usageInsights.filters.provider')}
+                value={provider ?? ''}
+                onChange={(event) => {
+                  setSoloKey(null);
+                  onProviderChange(event.target.value || null);
+                }}
+              >
+                <option value="">{t('usageInsights.filters.allProviders')}</option>
+                {(data?.availableFilters.providers ?? []).map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+              <Icon name="arrow-down-s" className="us-select-caret" />
+            </label>
 
-          {model ? (
+            <label className={`us-select-pill${project ? ' is-active' : ''}`}>
+              <select
+                aria-label={t('usageInsights.filters.project')}
+                value={project ?? ''}
+                onChange={(event) => {
+                  setSoloKey(null);
+                  onProjectChange(event.target.value || null);
+                }}
+              >
+                <option value="">{t('usageInsights.filters.allProjects')}</option>
+                {(data?.availableFilters.projects ?? []).map((item) => (
+                  <option key={item.dir} value={item.dir}>{item.label}</option>
+                ))}
+              </select>
+              <Icon name="arrow-down-s" className="us-select-caret" />
+            </label>
+
             <button
               type="button"
-              onClick={() => onModelChange(null)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--primary-base)]/45 bg-[var(--primary-base)]/10 px-2.5 text-xs font-medium text-[var(--primary-base)] transition-colors hover:bg-[var(--primary-base)]/18"
+              className="us-pill-toggle"
+              aria-label={t('usageInsights.filters.currency')}
+              onClick={() => onCurrencyChange(currency === 'USD' ? 'CNY' : 'USD')}
             >
-              <span className="max-w-[140px] truncate">{model}</span>
-              <Icon name="close" className="size-3" />
+              <Icon name="wallet-3" className="size-3" />
+              <span>{currency === 'USD' ? 'USD $' : 'CNY ¥'}</span>
             </button>
-          ) : null}
 
-          {hasActiveFilters ? (
-            <button
-              type="button"
-              onClick={onResetFilters}
-              className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-xs font-medium text-[var(--surface-mutedForeground)] transition-colors hover:bg-[var(--interactive-hover)] hover:text-[var(--surface-foreground)]"
-            >
-              <Icon name="close" className="size-3.5" />
-              <span>{t('usageInsights.filters.reset')}</span>
-            </button>
-          ) : null}
+            {hasActiveFilters ? (
+              <button type="button" className="us-clear-pill" onClick={onResetFilters}>
+                <Icon name="close" className="size-3" />
+                <span>{t('usageInsights.filters.reset')}</span>
+              </button>
+            ) : null}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <UsageSegmentedControl
-            options={groupByOptions}
-            value={groupBy}
-            onChange={onGroupByChange}
-            layoutId="usage-groupby-pill"
-            size="sm"
-            ariaLabel={t('usageInsights.filters.groupBy')}
-          />
-
-          <div
-            className="inline-flex items-center rounded-xl border border-[var(--interactive-border)]/65 bg-[var(--surface-muted)]/80 p-0.5"
-            role="group"
-            aria-label={t('usageInsights.filters.currency')}
-          >
-            {(['USD', 'CNY'] as const).map((code) => (
+        <div className="us-group-control" role="group" aria-label={t('usageInsights.filters.groupBy')}>
+          {!isIos ? <span className="us-group-label">{t('usageInsights.filters.groupBy')}</span> : null}
+          <div className="us-mini-seg">
+            {GROUP_KEYS.map((key) => (
               <button
-                key={code}
+                key={key}
                 type="button"
-                onClick={() => onCurrencyChange(code)}
-                className={cn(
-                  'h-7 rounded-[9px] px-2 text-[11px] font-semibold transition-colors',
-                  currency === code
-                    ? 'bg-[var(--surface-elevated)] text-[var(--surface-foreground)] shadow-xs'
-                    : 'text-[var(--surface-mutedForeground)] hover:text-[var(--surface-foreground)]',
-                )}
+                className={groupBy === key ? 'is-on' : ''}
+                aria-pressed={groupBy === key}
+                onClick={() => changeGroupBy(key)}
               >
-                {code === 'USD' ? '$ USD' : '¥ CNY'}
+                {t(`usageInsights.groupBy.${key}`)}
               </button>
             ))}
           </div>
         </div>
       </div>
 
-      {/* Preserve previous data if a refresh fails */}
-      {error ? (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--status-error)]/35 bg-[var(--status-error)]/10 px-4 py-3 text-xs text-[var(--status-error)]"
-        >
-          <div className="flex items-center gap-2">
-            <Icon name="alert" className="size-4 shrink-0" />
-            <span>{t('usageInsights.error.analyticsFailed')}</span>
-          </div>
-          <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-            {t('usageInsights.actions.retry')}
-          </Button>
+      {model ? (
+        <div className="us-active-banner us-enter" style={{ animationDelay: '50ms' }}>
+          <span>{t('usageInsights.filters.modelOnly', { model })}</span>
+          <button type="button" onClick={() => onModelChange(null)}>
+            {t('usageInsights.filters.reset')}
+          </button>
         </div>
       ) : null}
 
-      {/* Initial loading skeleton */}
-      {isLoading && !data ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {[0, 1].map((idx) => (
-            <div
-              key={idx}
-              className="h-[310px] animate-pulse rounded-2xl border border-[var(--interactive-border)]/60 bg-[var(--surface-elevated)]/60 p-5"
-            />
-          ))}
+      {error ? (
+        <div className="us-alert" role="alert">
+          <span>{t('usageInsights.error.analyticsFailed')}</span>
+          <button type="button" onClick={onRetry}>{t('usageInsights.actions.retry')}</button>
         </div>
+      ) : null}
+
+      {isLoading && !data ? (
+        <>
+          <div className="us-skeleton" />
+          <div className="us-skeleton" />
+        </>
       ) : data && data.meta.emptyReason === 'no_opencode_db' ? (
-        <StaggerCard index={0} className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
-          <div className="flex size-11 items-center justify-center rounded-2xl bg-[var(--surface-muted)] text-[var(--surface-mutedForeground)]">
-            <Icon name="database-2" className="size-5" />
-          </div>
-          <h3 className="mt-1 text-sm font-semibold text-[var(--surface-foreground)]">
-            {t('usageInsights.empty.noDbTitle')}
-          </h3>
-          <p className="max-w-md text-xs text-[var(--surface-mutedForeground)]">
-            {t('usageInsights.empty.noDbDescription')}
-          </p>
-        </StaggerCard>
+        <section className="us-card us-empty us-enter">
+          <span className="us-empty-icon"><Icon name="database-2" className="size-5" /></span>
+          <h3>{t('usageInsights.empty.noDbTitle')}</h3>
+          <p>{t('usageInsights.empty.noDbDescription')}</p>
+        </section>
       ) : data && summary ? (
         <>
-          {/* Two Hero Measure Cards (Spend & Tokens + Sessions & Turns) */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* Hero 1: Spend & Tokens */}
-            <StaggerCard index={0} className={cn('p-5 transition-opacity', isFetching ? 'opacity-90' : 'opacity-100')}>
-              <div className="mb-4 flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-[var(--surface-mutedForeground)]">
-                      {t('usageInsights.cards.spendAndTokens')}
-                    </span>
-                    <DeltaPill
-                      delta={spendChartMode === 'cost' ? previous?.costDeltaPct : previous?.tokensDeltaPct}
-                      ariaLabel={t('usageInsights.delta.vsPrevious')}
-                    />
-                  </div>
-                  <div className="mt-1.5 flex items-baseline gap-2.5">
-                    <AnimatedNumber
-                      value={spendChartMode === 'cost' ? summary.costUsd : summary.totalTokens}
-                      format={spendChartMode === 'cost' ? formatCost : formatTokens}
-                      className="text-[28px] font-semibold leading-none tracking-tight text-[var(--surface-foreground)]"
-                    />
-                    <span className="text-xs font-medium tabular-nums text-[var(--surface-mutedForeground)]">
-                      {spendChartMode === 'cost'
-                        ? `${formatCompactNumber(summary.totalTokens)} ${t('usageInsights.units.tokens')}`
-                        : formatCurrencyAmount(summary.costUsd, currency)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="inline-flex items-center rounded-lg border border-[var(--interactive-border)]/60 bg-[var(--surface-muted)]/75 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setSpendChartMode('cost')}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
-                      spendChartMode === 'cost'
-                        ? 'bg-[var(--surface-elevated)] text-[var(--surface-foreground)] shadow-xs'
-                        : 'text-[var(--surface-mutedForeground)] hover:text-[var(--surface-foreground)]',
-                    )}
-                  >
-                    {t('usageInsights.metrics.cost')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSpendChartMode('tokens')}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
-                      spendChartMode === 'tokens'
-                        ? 'bg-[var(--surface-elevated)] text-[var(--surface-foreground)] shadow-xs'
-                        : 'text-[var(--surface-mutedForeground)] hover:text-[var(--surface-foreground)]',
-                    )}
-                  >
-                    {t('usageInsights.metrics.tokens')}
-                  </button>
-                </div>
+          <section className="us-card us-measure us-enter" style={{ animationDelay: '70ms' }}>
+            <div className="us-measure-lead">
+              <div className="us-measure-eyebrow">
+                <span>{t('usageInsights.cards.spendAndTokens')}</span>
+                <span className="us-meta-tag">{t(`usageInsights.range.${range === 'all' ? '90d' : range}`)}</span>
               </div>
-
-              <AnimatedBarPlot
-                buckets={data.buckets}
-                series={data.series}
-                metric={spendChartMode}
-                formatValue={spendChartMode === 'cost' ? formatCost : formatTokens}
-                emptyLabel={t('usageInsights.empty.noRangeData')}
-                animationKey={animKey}
-              />
-
-              {/* Compact token composition bar */}
-              {tokenBreakdown.length > 0 ? (
-                <div className="mt-4 space-y-2 border-t border-[var(--interactive-border)]/55 pt-3">
-                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
-                    {tokenBreakdown.map((seg) => (
-                      <div
-                        key={seg.key}
-                        style={{ width: `${Math.max(1, seg.pct)}%`, backgroundColor: seg.color }}
-                        className="h-full transition-all duration-300"
-                      />
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--surface-mutedForeground)]">
-                    <div className="flex flex-wrap items-center gap-3">
-                      {tokenBreakdown.map((seg) => (
-                        <span key={seg.key} className="inline-flex items-center gap-1">
-                          <span className="size-1.5 rounded-full" style={{ backgroundColor: seg.color }} />
-                          <span>{seg.label}</span>
-                          <strong className="font-medium text-[var(--surface-foreground)]">
-                            {formatCompactNumber(seg.value)}
-                          </strong>
-                        </span>
-                      ))}
-                    </div>
-                    <span>
-                      {t('usageInsights.tokens.cacheHit')}{' '}
-                      <strong className="font-semibold text-[var(--status-success)]">
-                        {Math.round(summary.cacheHitRate * 100)}%
-                      </strong>
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-            </StaggerCard>
-
-            {/* Hero 2: Sessions & Turns */}
-            <StaggerCard index={1} className={cn('p-5 transition-opacity', isFetching ? 'opacity-90' : 'opacity-100')}>
-              <div className="mb-4 flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-[var(--surface-mutedForeground)]">
-                      {t('usageInsights.cards.sessionsAndTurns')}
-                    </span>
-                    <DeltaPill
-                      delta={activityChartMode === 'turns' ? previous?.turnsDeltaPct : previous?.sessionsDeltaPct}
-                      ariaLabel={t('usageInsights.delta.vsPrevious')}
-                    />
-                  </div>
-                  <div className="mt-1.5 flex items-baseline gap-2.5">
-                    <AnimatedNumber
-                      value={activityChartMode === 'turns' ? summary.turns : summary.sessions}
-                      format={formatInt}
-                      className="text-[28px] font-semibold leading-none tracking-tight text-[var(--surface-foreground)]"
-                    />
-                    <span className="text-xs font-medium tabular-nums text-[var(--surface-mutedForeground)]">
-                      {activityChartMode === 'turns'
-                        ? `${summary.sessions.toLocaleString()} ${t('usageInsights.units.sessions')}`
-                        : `${summary.turns.toLocaleString()} ${t('usageInsights.units.turns')}`}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="inline-flex items-center rounded-lg border border-[var(--interactive-border)]/60 bg-[var(--surface-muted)]/75 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setActivityChartMode('turns')}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
-                      activityChartMode === 'turns'
-                        ? 'bg-[var(--surface-elevated)] text-[var(--surface-foreground)] shadow-xs'
-                        : 'text-[var(--surface-mutedForeground)] hover:text-[var(--surface-foreground)]',
-                    )}
-                  >
-                    {t('usageInsights.metrics.turns')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActivityChartMode('sessions')}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
-                      activityChartMode === 'sessions'
-                        ? 'bg-[var(--surface-elevated)] text-[var(--surface-foreground)] shadow-xs'
-                        : 'text-[var(--surface-mutedForeground)] hover:text-[var(--surface-foreground)]',
-                    )}
-                  >
-                    {t('usageInsights.metrics.sessions')}
-                  </button>
-                </div>
-              </div>
-
-              <AnimatedBarPlot
-                buckets={data.buckets}
-                series={data.series}
-                metric={activityChartMode}
-                formatValue={formatInt}
-                emptyLabel={t('usageInsights.empty.noRangeData')}
-                animationKey={`${animKey}-${activityChartMode}`}
-              />
-
-              {/* Efficiency metrics footer */}
-              <div className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--interactive-border)]/55 pt-3 text-xs tabular-nums">
-                <div>
-                  <div className="text-[11px] text-[var(--surface-mutedForeground)]">
-                    {t('usageInsights.metrics.avgTokensPerTurn')}
-                  </div>
-                  <div className="mt-0.5 font-semibold text-[var(--surface-foreground)]">
-                    {formatCompactNumber(summary.avgTokensPerTurn)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[var(--surface-mutedForeground)]">
-                    {t('usageInsights.metrics.avgCostPerSession')}
-                  </div>
-                  <div className="mt-0.5 font-semibold text-[var(--surface-foreground)]">
-                    {formatCurrencyAmount(summary.avgCostPerSession, currency)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[var(--surface-mutedForeground)]">
-                    {t('usageInsights.metrics.activeProviders')}
-                  </div>
-                  <div className="mt-0.5 font-semibold text-[var(--surface-foreground)]">
-                    {data.providers.length}
-                  </div>
-                </div>
-              </div>
-            </StaggerCard>
-          </div>
-
-          {/* Drilldown Leaderboards: Models & Projects */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* Models leaderboard */}
-            <StaggerCard index={2} className="p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-[14px] font-semibold tracking-tight text-[var(--surface-foreground)]">
-                    {t('usageInsights.leaderboards.models')}
-                  </h3>
-                  <p className="text-xs text-[var(--surface-mutedForeground)]">
-                    {t('usageInsights.leaderboards.clickToFilter')}
-                  </p>
-                </div>
-                <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--surface-mutedForeground)]">
-                  {data.models.length}
+              <div className="us-hero-num">
+                <b><AnimatedNumber value={summary.costUsd} format={formatCost} /></b>
+                <span>
+                  <AnimatedNumber value={summary.totalTokens} format={formatCompactNumber} /> {t('usageInsights.units.tokens')}
                 </span>
               </div>
+              <DeltaLine delta={previous?.costDeltaPct} label={deltaLabel} />
+              <div className="us-facts">
+                <div>
+                  <small>{t('usageInsights.tokens.input')}</small>
+                  <b>{formatCompactNumber(summary.inputTokens)}</b>
+                </div>
+                <div>
+                  <small>{t('usageInsights.tokens.output')}</small>
+                  <b>{formatCompactNumber(summary.outputTokens)}</b>
+                </div>
+                <div>
+                  <small>{t('usageInsights.tokens.reasoning')}</small>
+                  <b>{formatCompactNumber(summary.reasoningTokens)}</b>
+                </div>
+                <div>
+                  <small>{t('usageInsights.tokens.cacheHit')}</small>
+                  <b className="us-good-text">{(summary.cacheHitRate * 100).toFixed(1)}%</b>
+                </div>
+              </div>
+            </div>
+            <div className="us-measure-chart">
+              <UsageBarPlot
+                {...plotSharedProps}
+                buckets={data.buckets}
+                series={data.series}
+                metric="cost"
+                formatValue={formatCost}
+                describeBucket={describeCostBucket}
+              />
+            </div>
+          </section>
 
+          <section className="us-card us-measure us-enter" style={{ animationDelay: '130ms' }}>
+            <div className="us-measure-lead">
+              <div className="us-measure-eyebrow">
+                <span>{t('usageInsights.cards.sessionsAndTurns')}</span>
+              </div>
+              <div className="us-hero-num">
+                <b><AnimatedNumber value={summary.sessions} format={formatInt} /></b>
+                <span>
+                  {t('usageInsights.units.sessions')} · <AnimatedNumber value={summary.turns} format={formatInt} /> {t('usageInsights.units.turns')}
+                </span>
+              </div>
+              <DeltaLine delta={previous?.sessionsDeltaPct} label={deltaLabel} />
+              <div className="us-facts">
+                <div>
+                  <small>{t('usageInsights.metrics.avgTurnsPerSession')}</small>
+                  <b>{summary.sessions > 0 ? (summary.turns / summary.sessions).toFixed(1) : '0'}</b>
+                </div>
+                <div>
+                  <small>{t('usageInsights.metrics.errors')}</small>
+                  <b className={summary.errors > 0 ? 'us-warn-text' : undefined}>{formatInt(summary.errors)}</b>
+                </div>
+                <div>
+                  <small>{t('usageInsights.metrics.avgCostPerSession')}</small>
+                  <b>{formatCost(summary.avgCostPerSession)}</b>
+                </div>
+              </div>
+            </div>
+            <div className="us-measure-chart">
+              <UsageBarPlot
+                {...plotSharedProps}
+                buckets={data.buckets}
+                series={data.series}
+                metric="sessions"
+                formatValue={formatInt}
+                describeBucket={describeSessionBucket}
+              />
+            </div>
+          </section>
+
+          <div className="us-split-grid">
+            <section className="us-card us-list-card us-enter" style={{ animationDelay: '190ms' }}>
+              <header className="us-card-head">
+                <div>
+                  <h3>{t('usageInsights.leaderboards.models')}</h3>
+                </div>
+                <span className="us-count-pill">
+                  {t('usageInsights.leaderboards.modelCount', { count: data.models.length })}
+                </span>
+              </header>
               {data.models.length === 0 ? (
-                <p className="py-8 text-center text-xs text-[var(--surface-mutedForeground)]">
-                  {t('usageInsights.empty.noRangeData')}
-                </p>
+                <p className="us-rank-empty">{t('usageInsights.empty.noRangeData')}</p>
               ) : (
-                <div className="space-y-1.5">
-                  {data.models.slice(0, 8).map((row) => {
-                    const selected = model === row.id;
+                <div className="us-rank-list">
+                  {data.models.slice(0, 8).map((row, idx) => {
+                    const isPicked = model === row.id;
+                    const cacheDenom = row.inputTokens + row.cacheReadTokens;
+                    const cacheHit = cacheDenom > 0 ? Math.round((row.cacheReadTokens / cacheDenom) * 100) : 0;
                     return (
                       <button
                         key={`${row.providerId}:${row.id}`}
                         type="button"
-                        onClick={() => handleSelectModel(row.id)}
-                        className={cn(
-                          'group relative flex w-full flex-col gap-1.5 overflow-hidden rounded-xl border px-3 py-2 text-left transition-colors',
-                          selected
-                            ? 'border-[var(--primary-base)]/55 bg-[var(--interactive-selection)]/80'
-                            : 'border-transparent bg-[var(--surface-subtle)]/55 hover:border-[var(--interactive-border)]/70 hover:bg-[var(--interactive-hover)]/65',
-                        )}
+                        className={`us-rank-row${isPicked ? ' is-picked' : ''}`}
+                        onClick={() => onModelChange(isPicked ? null : row.id)}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="truncate text-xs font-semibold text-[var(--surface-foreground)]">
-                              {row.label}
+                        <div className="us-rank-top">
+                          <div className="us-rank-id">
+                            <span className="us-logo us-logo-sm" aria-hidden="true">
+                              <ModelLogo
+                                modelId={row.id}
+                                providerId={row.providerId}
+                                className="us-logo-mark"
+                                fallback={<ProviderLogo providerId={row.providerId} className="us-logo-mark" />}
+                              />
                             </span>
-                            <span className="shrink-0 rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--surface-mutedForeground)]">
-                              {row.providerLabel}
-                            </span>
+                            <div className="us-rank-name">
+                              <strong>{row.label}</strong>
+                              <small>
+                                {row.providerLabel} · {formatInt(row.turns)} {t('usageInsights.units.turns')} · {t('usageInsights.tokens.cacheHit')} {cacheHit}%
+                              </small>
+                            </div>
                           </div>
-                          <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
-                            <span className="font-semibold text-[var(--surface-foreground)]">
-                              {formatCurrencyAmount(row.costUsd, currency)}
-                            </span>
-                            <span className="w-8 text-right text-[11px] text-[var(--surface-mutedForeground)]">
-                              {formatPercentShare(row.share)}
-                            </span>
+                          <div className="us-rank-val">
+                            <strong>{formatCost(row.costUsd)}</strong>
+                            <small>{formatCompactNumber(row.totalTokens)} · {formatPercentShare(row.share)}</small>
                           </div>
                         </div>
-
-                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--surface-mutedForeground)]">
-                          <span>
-                            {formatCompactNumber(row.totalTokens)} {t('usageInsights.units.tokens')} · {row.turns}{' '}
-                            {t('usageInsights.units.turns')}
-                          </span>
-                          <span>
-                            {row.sessions} {t('usageInsights.units.sessions')}
-                          </span>
-                        </div>
-
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
-                          <div
-                            className="h-full rounded-full bg-[var(--primary-base)]/80 transition-all duration-300"
-                            style={{ width: `${Math.max(2, Math.round(row.share * 100))}%` }}
+                        <div className="us-share-track">
+                          <u
+                            style={{
+                              width: `${Math.max(3, Math.round(row.share * 100))}%`,
+                              background: getSeriesColor(idx),
+                              animationDelay: `${220 + idx * 45}ms`,
+                            }}
                           />
                         </div>
                       </button>
@@ -684,73 +570,55 @@ export function UsageOverviewPanel({
                   })}
                 </div>
               )}
-            </StaggerCard>
+            </section>
 
-            {/* Projects leaderboard */}
-            <StaggerCard index={3} className="p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
+            <section className="us-card us-list-card us-enter" style={{ animationDelay: '240ms' }}>
+              <header className="us-card-head">
                 <div>
-                  <h3 className="text-[14px] font-semibold tracking-tight text-[var(--surface-foreground)]">
-                    {t('usageInsights.leaderboards.projects')}
-                  </h3>
-                  <p className="text-xs text-[var(--surface-mutedForeground)]">
-                    {t('usageInsights.leaderboards.clickToFilter')}
-                  </p>
+                  <h3>{t('usageInsights.leaderboards.projects')}</h3>
                 </div>
-                <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--surface-mutedForeground)]">
-                  {data.projects.length}
+                <span className="us-count-pill">
+                  {t('usageInsights.leaderboards.projectCount', { count: data.projects.length })}
                 </span>
-              </div>
-
+              </header>
               {data.projects.length === 0 ? (
-                <p className="py-8 text-center text-xs text-[var(--surface-mutedForeground)]">
-                  {t('usageInsights.empty.noRangeData')}
-                </p>
+                <p className="us-rank-empty">{t('usageInsights.empty.noRangeData')}</p>
               ) : (
-                <div className="space-y-1.5">
-                  {data.projects.slice(0, 8).map((row) => {
-                    const selected = project === row.dir;
+                <div className="us-rank-list">
+                  {data.projects.slice(0, 8).map((row, idx) => {
+                    const isPicked = project === row.dir;
                     return (
                       <button
                         key={row.dir || '__unknown__'}
                         type="button"
                         disabled={!row.dir}
-                        onClick={() => row.dir && handleSelectProject(row.dir)}
-                        className={cn(
-                          'group relative flex w-full flex-col gap-1.5 overflow-hidden rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-default',
-                          selected
-                            ? 'border-[var(--primary-base)]/55 bg-[var(--interactive-selection)]/80'
-                            : 'border-transparent bg-[var(--surface-subtle)]/55 hover:border-[var(--interactive-border)]/70 hover:bg-[var(--interactive-hover)]/65',
-                        )}
+                        className={`us-rank-row${isPicked ? ' is-picked' : ''}`}
+                        onClick={() => row.dir && onProjectChange(isPicked ? null : row.dir)}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <Icon name="folder-open" className="size-3.5 shrink-0 text-[var(--surface-mutedForeground)]" />
-                            <span className="truncate text-xs font-semibold text-[var(--surface-foreground)]">
-                              {row.label}
+                        <div className="us-rank-top">
+                          <div className="us-rank-id">
+                            <span className="us-folder-badge" aria-hidden="true">
+                              <Icon name="folder" className="size-[13px]" />
                             </span>
+                            <div className="us-rank-name">
+                              <strong>{row.label || t('usageInsights.leaderboards.unknownProject')}</strong>
+                              <small>
+                                {formatInt(row.sessions)} {t('usageInsights.units.sessions')} · {formatInt(row.turns)} {t('usageInsights.units.turns')}
+                              </small>
+                            </div>
                           </div>
-                          <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
-                            <span className="font-semibold text-[var(--surface-foreground)]">
-                              {formatCurrencyAmount(row.costUsd, currency)}
-                            </span>
-                            <span className="w-8 text-right text-[11px] text-[var(--surface-mutedForeground)]">
-                              {formatPercentShare(row.share)}
-                            </span>
+                          <div className="us-rank-val">
+                            <strong>{formatCost(row.costUsd)}</strong>
+                            <small>{formatCompactNumber(row.totalTokens)} · {formatPercentShare(row.share)}</small>
                           </div>
                         </div>
-
-                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--surface-mutedForeground)]">
-                          <span className="truncate">{row.dir || t('usageInsights.leaderboards.unknownProject')}</span>
-                          <span className="shrink-0">
-                            {formatCompactNumber(row.totalTokens)} · {row.sessions} {t('usageInsights.units.sessions')}
-                          </span>
-                        </div>
-
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
-                          <div
-                            className="h-full rounded-full bg-[var(--status-info)]/85 transition-all duration-300"
-                            style={{ width: `${Math.max(2, Math.round(row.share * 100))}%` }}
+                        <div className="us-share-track">
+                          <u
+                            style={{
+                              width: `${Math.max(3, Math.round(row.share * 100))}%`,
+                              background: getSeriesColor(idx + 2),
+                              animationDelay: `${260 + idx * 45}ms`,
+                            }}
                           />
                         </div>
                       </button>
@@ -758,17 +626,16 @@ export function UsageOverviewPanel({
                   })}
                 </div>
               )}
-            </StaggerCard>
+            </section>
           </div>
 
-          {/* 53-week Activity Heatmap */}
           <ActivityHeatmapCard
             cells={data.heatmap}
             activeDays={summary.activeDays}
             currentStreakDays={summary.currentStreakDays}
-            longestStreakDays={summary.longestStreakDays}
             backfilling={data.meta.backfilling}
             currency={currency}
+            isIos={isIos}
           />
         </>
       ) : null}

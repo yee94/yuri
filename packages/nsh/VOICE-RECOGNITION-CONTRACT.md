@@ -64,8 +64,8 @@ Capability 异步返回后也要检查页面/Host scope；若已失效，立即 
 
 | 调用 | 严格字段 | 响应 |
 | --- | --- | --- |
-| `voiceRecognition.capabilities` | `{}` | `{providers:['local','openai-compatible','volcengine'], maximumSeconds:60, maximumBytes:1920000}` |
-| `voiceRecognition.start` | `{owner,revision,provider,expectedHost:{hostID,lease}}` | `{owner,revision,provider}` |
+| `voiceRecognition.capabilities` | `{}` | `{providers:['local','openai-compatible','volcengine'], maximumSeconds:60, maximumBytes:1920000, streaming:true}`，旧原生版本可省略 `streaming` |
+| `voiceRecognition.start` | `{owner,revision,provider,expectedHost:{hostID,lease}}`，输入框在原生声明支持时附加 `streaming:true` | `{owner,revision,provider}` |
 | `voiceRecognition.finish` | `{owner,revision}` | `{text:string}`，空字符串是成功静音 |
 | `voiceRecognition.cancel` | `{owner,revision}` | `null`，幂等且只取消该 lease |
 
@@ -76,7 +76,7 @@ Capability 异步返回后也要检查页面/Host scope；若已失效，立即 
 ## 真实路由与限制
 
 - `local` / `volcengine`：Host `/api/dictation/ws`。200 ms 16 kHz mono PCM16LE，`start` / `chunk(seq,audio)` / `finish(finalSeq)`，等待 `ready`、`ack(-1)` 和显式 `final`；partial 可实时显示。Host `service.js` 读取已保存 provider、key、资源及语境。网络失败后仅显式 retry 用保留的同一 PCM 重建会话，不重新录音。
-- `openai-compatible`：受限 WAV 文件接口；不伪造实时 partial。
+- `openai-compatible`：设置测试默认走受限 WAV 文件接口。输入框以 `streaming:true` 请求时走 `/api/dictation/ws`，沿用 Host 与 WebView 相同的分段提交，仅在识别供应商返回结果后更新字幕。
 - 豆包 **不**调用文件接口：当前 `/api/stt/transcribe` 的豆包分支是 Flash `volc.bigasr.auc_turbo`，不能验证用户配置的流式资源权限。设置测试只走实际 Host streaming service；不同于当前 Web 客户端的 direct JWT 路径，但仍使用 Host 保存的流式 provider/resource/context，凭据不离开 Swift/Host。
 - 60 秒 / 1,920,000 PCM bytes 录音上限；越界、中断、Host 失效销毁音频，不把未知 transcript 当成功。识别遵循 Host `finish_accepted` 的实际有界处理预算，不缩短有效本地 ASR 工作。`finish` 立即停录、flush、识别；`cancel` 不识别、清理 pending tasks/socket/临时文件/PCM，删除/音频清理失败保留精确 lease 供重试且阻止新录音。成功文本被缓存到 cancel，以免 cleanup 重试重复计费。
 - Host 目前**没有 ASR settings revision/CAS 或 streaming-ready provider echo**；GET 校验与 Host 接纳 start/POST 间仍有配置竞争窗口，secret 轮换也不能从 redacted GET 检出。若要求跨设备配置变更严格原子一致，需要 Host 新增 opaque settingsRevision，并由 POST/start 条件检查及 ready 回传确认。不可把 JS 的 draftRevision 当 Host revision，也不能宣称已解决此 API 缺口。

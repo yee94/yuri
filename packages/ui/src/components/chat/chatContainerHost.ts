@@ -8,6 +8,10 @@ import type { Message, Part } from '@/lib/opencode/v2-types';
 
 type SessionMessageRecord = { info: Message; parts: Part[] };
 
+export const isPendingPresentation = (message: SessionMessageRecord): boolean => (
+  message.parts.some((part) => (part as { __yuriOptimistic?: boolean }).__yuriOptimistic === true)
+);
+
 /**
  * Fold retained pending rows into an authoritative transcript.
  * Rows the transcript does not have yet are appended. A row it has but whose
@@ -24,7 +28,7 @@ export const mergePendingUserMessagePresentations = (
   const pendingByID = new Map(pending.map((message) => [message.info.id, message]));
   let substituted = false;
   const reconciled = messages.map((message) => {
-    if (hasUserDisplayableParts(message.parts)) return message;
+    if (!isPendingPresentation(message) && hasUserDisplayableParts(message.parts)) return message;
     const standIn = pendingByID.get(message.info.id);
     if (!standIn) return message;
     substituted = true;

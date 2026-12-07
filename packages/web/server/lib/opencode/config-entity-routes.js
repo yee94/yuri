@@ -90,19 +90,35 @@ const activationErrorText = (error) => {
 const isPluginActivationPendingError = (error) =>
   activationErrorText(error).includes(PLUGIN_ACTIVATION_PENDING);
 
+const isMissingDirectoryError = (error) =>
+  error === 'Directory not found' || error === 'Directory parameter or active project is required';
+
+const isLocationNotFoundError = (error) => {
+  const visit = (value, depth) => {
+    if (depth > 4 || !value || typeof value !== 'object') return false;
+    if (value._tag === 'LocationNotFoundError') return true;
+    return visit(value.cause, depth + 1) || visit(value.error, depth + 1) || visit(value.data, depth + 1);
+  };
+  return visit(error, 0) || activationErrorText(error).includes('LocationNotFoundError');
+};
+
 const loadProviderCatalogUpstream = async (client, location, wait) => {
+  const request = location ? { location } : undefined;
   const delays = PLUGIN_ACTIVATION_RETRY_DELAYS_MS;
   let lastError;
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
     try {
       const [providersResult, modelsResult, defaultResult] = await Promise.all([
-        client.provider.list({ location }),
-        client.model.list({ location }),
-        client.model.default({ location }).catch(() => undefined),
+        client.provider.list(request),
+        client.model.list(request),
+        client.model.default(request).catch(() => undefined),
       ]);
       return { providersResult, modelsResult, defaultResult };
     } catch (error) {
       lastError = error;
+      if (location && isLocationNotFoundError(error)) {
+        return loadProviderCatalogUpstream(client, undefined, wait);
+      }
       if (!isPluginActivationPendingError(error) || attempt === delays.length) throw error;
       await wait(delays[attempt]);
     }
@@ -214,7 +230,7 @@ export const registerConfigEntityRoutes = (app, dependencies) => {
   app.get('/api/config/catalog/providers', async (req, res) => {
     try {
       const { directory, error } = await resolveProjectDirectory(req);
-      if (!directory) {
+      if (!directory && !isMissingDirectoryError(error)) {
         return res.status(400).json({ error });
       }
       // Gate on managed-OpenCode readiness like the generic proxy: without this
@@ -231,7 +247,9 @@ export const registerConfigEntityRoutes = (app, dependencies) => {
         // silently stripped auth and produced spurious upstream 401s.
         fetch: (request, init) => fetch(request, { ...init, signal: AbortSignal.timeout(8_000) }),
       });
-      const location = { directory };
+      // A deleted worktree still has an openable session and live global models;
+      // degrade missing-directory reads to OpenCode's global catalog instead of 400.
+      const location = directory ? { directory } : undefined;
       const { providersResult, modelsResult, defaultResult } = await loadProviderCatalogUpstream(
         client,
         location,
@@ -480,7 +498,7 @@ export const registerConfigEntityRoutes = (app, dependencies) => {
   app.get('/api/config/mcp', async (req, res) => {
     try {
       const { directory, error } = await resolveOptionalProjectDirectory(req);
-      if (error) {
+      if (error && error !== 'Directory not found') {
         return res.status(400).json({ error });
       }
       const configs = listMcpConfigs(directory);
@@ -571,7 +589,8 @@ export const registerConfigEntityRoutes = (app, dependencies) => {
   app.post('/api/config/commands/metadata', async (req, res) => {
     try {
       const { directory, error } = await resolveProjectDirectory(req);
-      if (!directory) {
+      const allowGlobalFallback = req.body?.catalog === true && !directory && isMissingDirectoryError(error);
+      if (!directory && !allowGlobalFallback) {
         return res.status(400).json({ error });
       }
       if (req.body?.catalog === true) {
@@ -588,7 +607,16 @@ export const registerConfigEntityRoutes = (app, dependencies) => {
               : AbortSignal.timeout(8_000),
           }),
         });
-        const response = await client.command.list({ location: { directory } });
+        let response;
+        try {
+          response = await client.command.list(directory ? { location: { directory } } : undefined);
+        } catch (commandError) {
+          if (directory && isLocationNotFoundError(commandError)) {
+            response = await client.command.list(undefined);
+          } else {
+            throw commandError;
+          }
+        }
         if (!Array.isArray(response?.data)) {
           console.error('Command catalog upstream response failed');
           return res.status(502).json({ error: 'Command catalog is unavailable' });

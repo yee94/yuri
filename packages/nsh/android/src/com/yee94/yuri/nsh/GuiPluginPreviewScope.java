@@ -7,6 +7,8 @@ import java.util.Map;
 
 /** Scoped plugin document: scheme, entry, asset paths and response headers. */
 final class GuiPluginPreviewScope {
+    enum NetworkMode { NONE, DIRECT, PROXIED }
+
     static final String SCHEME = "yuri-plugin";
     static final String ENTRY = "/index.html";
     static final int LIMIT = ResourceWebPreviewScope.RESPONSE_LIMIT;
@@ -20,6 +22,10 @@ final class GuiPluginPreviewScope {
             + "style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' https: data:; "
             + "connect-src 'self' https: wss:; frame-src 'self' https: blob:; media-src 'self' https: blob:; "
             + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    private static final String PROXIED_POLICY = "default-src 'none'; script-src 'self' http: https: blob: 'unsafe-eval' 'unsafe-inline'; "
+            + "style-src 'self' http: https: 'unsafe-inline'; img-src 'self' http: https: data: blob:; font-src 'self' http: https: data:; "
+            + "connect-src 'self' http: https: ws: wss:; frame-src 'self' http: https: blob:; media-src 'self' http: https: blob:; "
+            + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     // Resource documents execute scripts in an opaque sandbox origin: omitting
     // allow-same-origin keeps a same-origin child from reaching parent eval.
     static final String RESOURCE_POLICY = "default-src 'none'; sandbox allow-scripts allow-modals allow-downloads; "
@@ -31,16 +37,32 @@ final class GuiPluginPreviewScope {
             + "img-src yuri-plugin: https: data: blob:; font-src yuri-plugin: https: data:; connect-src yuri-plugin: https: wss:; "
             + "frame-src yuri-plugin: https: blob:; media-src yuri-plugin: https: blob:; worker-src 'none'; object-src 'none'; "
             + "base-uri 'none'; form-action 'none'";
+    private static final String PROXIED_RESOURCE_POLICY = "default-src 'none'; sandbox allow-scripts allow-modals allow-downloads; "
+            + "script-src yuri-plugin: http: https: blob: 'unsafe-eval' 'unsafe-inline'; style-src yuri-plugin: http: https: 'unsafe-inline'; "
+            + "img-src yuri-plugin: http: https: data: blob:; font-src yuri-plugin: http: https: data:; connect-src yuri-plugin: http: https: ws: wss:; "
+            + "frame-src yuri-plugin: http: https: blob:; media-src yuri-plugin: http: https: blob:; worker-src 'none'; object-src 'none'; "
+            + "base-uri 'none'; form-action 'none'";
 
     private GuiPluginPreviewScope() {}
 
     static Map<String, String> responseHeaders(GuiPluginPreviewBridge.Response response, boolean applicationDocument,
             boolean directNetwork, String origin) {
+        return responseHeaders(response, applicationDocument, directNetwork ? NetworkMode.DIRECT : NetworkMode.NONE, origin);
+    }
+
+    static Map<String, String> responseHeaders(GuiPluginPreviewBridge.Response response, boolean applicationDocument,
+            NetworkMode networkMode, String origin) {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Content-Type", response.mime);
-        String policy = applicationDocument
-                ? (directNetwork ? DIRECT_POLICY : POLICY)
-                : (directNetwork ? DIRECT_RESOURCE_POLICY : RESOURCE_POLICY).replace("yuri-plugin:", origin);
+        String policy;
+        if (applicationDocument) {
+            policy = networkMode == NetworkMode.PROXIED ? PROXIED_POLICY
+                    : networkMode == NetworkMode.DIRECT ? DIRECT_POLICY : POLICY;
+        } else {
+            String raw = networkMode == NetworkMode.PROXIED ? PROXIED_RESOURCE_POLICY
+                    : networkMode == NetworkMode.DIRECT ? DIRECT_RESOURCE_POLICY : RESOURCE_POLICY;
+            policy = raw.replace("yuri-plugin:", origin);
+        }
         headers.put("Content-Security-Policy", policy
                 + (response.headers.containsKey("content-security-policy") ? ", " + response.headers.get("content-security-policy") : ""));
         headers.put("Cache-Control", "no-store");
@@ -51,6 +73,14 @@ final class GuiPluginPreviewScope {
             headers.put("Cross-Origin-Resource-Policy", "cross-origin");
         }
         return headers;
+    }
+
+    static boolean proxiedHttpOrHttps(String value) {
+        RuntimeHostUri.Parts parts = RuntimeHostUri.parse(value);
+        if (parts == null || !parts.authority || parts.host == null || parts.userInfo != null) return false;
+        if (!"http".equals(parts.scheme) && !"https".equals(parts.scheme)) return false;
+        String host = parts.host.toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
+        return !host.isEmpty() && !host.endsWith(".invalid");
     }
 
     static boolean externalHttps(String value) {

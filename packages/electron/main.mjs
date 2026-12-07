@@ -45,6 +45,7 @@ import { sanitizeRuntimeRequestHeaders } from './runtime-request-headers.mjs';
 import { resolveQuitInterception } from './quit-confirmation.mjs';
 import { createQuitShortcut, QUIT_SHORTCUT_INTERVAL_MS } from './quit-shortcut.mjs';
 import { isRemoteIpcCommandAllowed } from './ipc-command-gate.mjs';
+import { checkGitHubStar, starGitHubRepository } from './github-star.mjs';
 import { getMenuLabels, normalizeMenuLocale } from './menu-i18n.mjs';
 let desktopBackendPromise;
 const getDesktopBackend = () => desktopBackendPromise ??= loadDesktopBackend(desktopOta?.backendDirectory);
@@ -66,6 +67,7 @@ import { createPreviewLoopbackGateway } from './preview-loopback-gateway.mjs';
 import { createGuiPluginMainHost } from './gui-plugin-host.mjs';
 import { createPluginDockIcons } from './plugin-dock-icons.mjs';
 import { isGuiPluginUiUrl } from './gui-plugin-origin.mjs';
+import { createSetupTourWindowHost, requiresStartupSetupTour } from './setup-tour-window.mjs';
 import { createViewExportHost, isViewExportSender } from './view-export.mjs';
 import { createMenuShortcuts, isMenuShortcutSender } from './menu-shortcuts.mjs';
 
@@ -192,14 +194,9 @@ if (isDev) {
 // provider auth without a one-time seed copy. Dev still isolates XDG so local
 // HMR work does not write into the user's production OpenCode DB.
 if (isPreviewDesktop || isDev) {
-  const isolatedRoot = path.join(app.getPath('userData'), 'yuri-data');
-  if (!process.env.YURI_DATA_DIR?.trim()) {
-    process.env.YURI_DATA_DIR = isolatedRoot;
-  }
-  const dataDir = process.env.YURI_DATA_DIR;
-  if (!process.env.YURI_MANAGED_PROCESS_REGISTRY?.trim()) {
-    process.env.YURI_MANAGED_PROCESS_REGISTRY = path.join(dataDir, 'managed-opencode');
-  }
+  const dataDir = path.join(app.getPath('userData'), 'yuri-data');
+  process.env.YURI_DATA_DIR = dataDir;
+  process.env.YURI_MANAGED_PROCESS_REGISTRY = path.join(dataDir, 'managed-opencode');
   if (isDev) {
     if (!process.env.XDG_DATA_HOME?.trim()) {
       process.env.XDG_DATA_HOME = path.join(dataDir, 'xdg-data');
@@ -1514,7 +1511,7 @@ const maybeShowNativeNotification = (rawInput, sourceWindow) => {
   // In-process backend notifications belong to the local host, even when the
   // main window is displaying a remote instance. IPC notifications own a window.
   const owner = sourceWindow ?? BrowserWindow.getAllWindows().find((window) =>
-    !window.isDestroyed() && window.__yuriMiniChat !== true
+    !window.isDestroyed() && window.__yuriMiniChat !== true && !window.__yuriSetupTour
     && !window.__yuriRuntimeConfig?.relayHostId
     && sameOrigin(window.__yuriRuntimeConfig?.apiBaseUrl || state.localOrigin, state.sidecarUrl));
   const ownerRuntime = owner?.__yuriRuntimeConfig;
@@ -2186,7 +2183,7 @@ const resolveMainWindowTarget = () => {
   // broadcasts keep landing on exactly one surface (succession by creation
   // order — BrowserWindow.getAllWindows() returns windows in creation order).
   const successor = BrowserWindow.getAllWindows().find(
-    (window) => !window.isDestroyed() && window.__yuriMiniChat !== true,
+    (window) => !window.isDestroyed() && window.__yuriMiniChat !== true && !window.__yuriSetupTour,
   );
   state.mainWindow = successor || null;
   return state.mainWindow;
@@ -2295,6 +2292,8 @@ const pendingDeepLinks = [];
 // Let the normal startup path own that first initialization so it cannot race
 // a second `openMainWindow()` call and bind the server port twice.
 let initialStartupComplete = false;
+let startupSetupPending = false;
+let startupSetupHandoff = null;
 let pendingDeepLinkFlushTimer = null;
 
 // Resolve a workspace path from OpenCode-aligned query keys (`directory`),
@@ -3129,7 +3128,14 @@ const createBrowserWindow = ({ label, restoreGeometry, savedState, url, runtimeC
   browserWindow.webContents.on('did-finish-load', () => {
     log.warn('[refresh-debug] did-finish-load', {
       window: browserWindow.__yuriLabel,
-      url: browserWindow.webContents.getURL(),
+      route: (() => {
+        try {
+          const url = new URL(browserWindow.webContents.getURL());
+          return url.protocol === 'data:' ? url.protocol : url.pathname;
+        } catch {
+          return 'invalid';
+        }
+      })(),
     });
     // Navigation/reload resets Chromium zoom — re-apply the session factor.
     applyWebviewZoomFactor(browserWindow.webContents, state.webviewZoomFactor);
@@ -3176,6 +3182,10 @@ const createBrowserWindow = ({ label, restoreGeometry, savedState, url, runtimeC
 };
 
 const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig = {}) => {
+  if (startupSetupPending) {
+    setupTourWindowHost.focusStartup();
+    return null;
+  }
   state.localOrigin = localOrigin;
   state.apiBaseUrl = typeof runtimeConfig.apiBaseUrl === 'string' ? runtimeConfig.apiBaseUrl : state.apiBaseUrl;
   state.clientToken = typeof runtimeConfig.clientToken === 'string' ? runtimeConfig.clientToken : '';
@@ -3219,6 +3229,10 @@ const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig =
 };
 
 const openMainWindow = async () => {
+  if (startupSetupPending || state.quitRequested) {
+    setupTourWindowHost.focusStartup();
+    return null;
+  }
   if (!state.localOrigin) {
     const { initialUrl, localOrigin, bootOutcome, apiBaseUrl, clientToken, requestHeaders } = await resolveInitialUrl();
     return activateMainWindow(initialUrl, localOrigin, bootOutcome, { apiBaseUrl, clientToken, requestHeaders });
@@ -3250,6 +3264,10 @@ const openMainWindow = async () => {
 };
 
 const createAdditionalWindow = async (url, runtimeConfig = {}) => {
+  if (startupSetupPending) {
+    setupTourWindowHost.focusStartup();
+    return null;
+  }
   if (!state.localOrigin) {
     return null;
   }
@@ -3298,6 +3316,10 @@ const getWindowRuntimeConfig = (browserWindow) => {
 };
 
 const createMiniChatWindow = async ({ mode, sessionId = '', assistantID = '', directory = '', projectId = '', runtimeConfig = {} } = {}) => {
+  if (startupSetupPending) {
+    setupTourWindowHost.focusStartup();
+    return null;
+  }
   const effectiveRuntimeConfig = {
     apiBaseUrl: normalizeHostUrl(runtimeConfig.apiBaseUrl || state.apiBaseUrl || state.localOrigin || state.sidecarUrl || ''),
     clientToken: sanitizeClientTokenForStorage(runtimeConfig.clientToken ?? state.clientToken ?? ''),
@@ -4789,6 +4811,9 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       if (local ? apiBaseUrl && !isLocalRuntimeUrl(apiBaseUrl) : !relay && apiBaseUrl !== normalizeHostUrl(host.apiUrl || host.url)) {
         throw new Error('Window endpoint does not match saved host');
       }
+      if (browserWindow.__yuriHostId !== hostId || browserWindow.__yuriRuntimeConfig?.apiBaseUrl !== apiBaseUrl) {
+        setupTourWindowHost.close(browserWindow);
+      }
       guiPluginHost.invalidateWindow(browserWindow.webContents);
       browserWindow.__yuriHostId = hostId;
       browserWindow.__yuriRuntimeConfig = {
@@ -5839,6 +5864,72 @@ const isGuiPluginWindow = (event) => Boolean(event.senderFrame && event.senderFr
   && BrowserWindow.fromWebContents(event.sender)
   && isGuiPluginUiUrl(event.sender.getURL(), [state.localOrigin, state.localUiOrigin, state.sidecarUrl]));
 
+const setupTourWindowHost = createSetupTourWindowHost({
+  BrowserWindow,
+  shell,
+  authorize: (event) => process.platform === 'darwin' && isGuiPluginWindow(event) && isLocalSender(event.sender),
+  fromOwner: (owner) => {
+    const base = state.localUiOrigin || state.localOrigin || state.sidecarUrl;
+    const url = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : new URL('/index.html', base).href;
+    return {
+      url,
+      title: app.getName(),
+      backgroundColor: '#050508',
+      preload: isDev ? path.join(__dirname, 'preload.mjs') : path.join(app.getAppPath(), 'preload.mjs'),
+      runtime: owner
+        ? { ...getWindowRuntimeConfig(owner), relayHostId: owner.__yuriRuntimeConfig?.relayHostId }
+        : { apiBaseUrl: state.sidecarUrl, clientToken: readDesktopLocalClientToken(), requestHeaders: {} },
+      bootOutcome: owner?.__yuriBootOutcome ?? state.bootOutcome,
+      additionalArguments: [
+        '--yuri-setup-tour=1',
+        '--yuri-mac-vibrancy=0',
+        `--yuri-packaged=${app.isPackaged ? '1' : '0'}`,
+        `--yuri-application-id=${APP_USER_MODEL_ID}`,
+      ],
+    };
+  },
+});
+ipcMain.handle('yuri:setup-tour', (event, action, input) => {
+  if (action === 'take-startup-handoff') {
+    if (!state.mainWindow || state.mainWindow.__yuriHostId !== LOCAL_HOST_ID || event.sender !== state.mainWindow.webContents
+      || !isGuiPluginWindow(event) || !isLocalSender(event.sender)) return null;
+    const handoff = startupSetupHandoff;
+    startupSetupHandoff = null;
+    return handoff;
+  }
+  return setupTourWindowHost.dispatch(event, action, input);
+});
+
+const completeStartupSetup = async (handoff) => {
+  if (handoff.kind === 'remote') {
+    const url = normalizeHostUrl(handoff.url);
+    if (!url) throw new Error('Select a remote Host first');
+    const redeemUrl = handoff.redeemUrl ? new URL(handoff.redeemUrl) : null;
+    if (redeemUrl && (!sameOrigin(redeemUrl.href, url)
+      || redeemUrl.pathname.replace(/\/+$/, '') !== '/connect' || !redeemUrl.searchParams.has('t'))) {
+      throw new Error('Invalid Host connection link');
+    }
+    const probe = await probeHostWithTimeout(url, 8_000);
+    if (!['ok', 'update-recommended', 'auth'].includes(probe.status)) throw new Error('The remote Host is not available');
+    const hostId = `host-${globalThis.crypto.randomUUID()}`;
+    await mutateSettingsRoot((root) => {
+      const hosts = Array.isArray(root.desktopHosts) ? root.desktopHosts : [];
+      root.desktopHosts = [...hosts, { id: hostId, label: handoff.label || url, url, apiUrl: url }];
+      root.desktopDefaultHostId = hostId;
+      root.desktopInitialHostChoiceCompleted = true;
+    });
+    return { kind: 'remote', hostId, redeemUrl: redeemUrl?.href };
+  }
+
+  const health = await requestJsonWithTimeout(new URL('/health', state.sidecarUrl).href);
+  if (!health.ok || health.data?.openCodeRunning !== true) throw new Error('OpenCode is not ready');
+  await mutateSettingsRoot((root) => {
+    root.desktopDefaultHostId = LOCAL_HOST_ID;
+    root.desktopInitialHostChoiceCompleted = true;
+  });
+  return handoff;
+};
+
 const guiPluginHost = createGuiPluginMainHost({
   getClient: () => {
     if (!state.serverHandle?.getGuiPluginClient) throw Object.assign(new Error('Local GUI plugin service unavailable'), { code: 'GUI_PLUGIN_UNAVAILABLE' });
@@ -5915,6 +6006,22 @@ ipcMain.on('yuri:window-runtime', (event) => {
   } finally {
     event.returnValue = snapshot;
   }
+});
+
+ipcMain.handle('yuri:github-star', (event, action) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win?.__yuriLabel?.startsWith('main') || win.__yuriMiniChat === true
+    || !isGuiPluginWindow(event) || !isLocalSender(event.sender)
+    || !state.sidecarUrl || desktopWindowHostId(win) !== LOCAL_HOST_ID
+    || win.__yuriRuntimeConfig?.relayHostId
+    || (win.__yuriRuntimeConfig?.apiBaseUrl && !isLocalRuntimeUrl(win.__yuriRuntimeConfig.apiBaseUrl))) {
+    throw new Error('GitHub Star requires the local desktop application frame');
+  }
+  if (action === 'check') return checkGitHubStar();
+  if ((action === 'star' || action === 'open') && win.isFocused()) {
+    return starGitHubRepository(action === 'star', (url) => shell.openExternal(url));
+  }
+  throw new Error('GitHub Star requires an action in the focused desktop window');
 });
 
 ipcMain.handle('yuri:invoke', async (event, command, args) => {
@@ -6521,15 +6628,23 @@ app.whenReady().then(async () => {
   }
 
   const savedWindows = process.env.YURI_SERVER_URL ? [] : readWindowStates();
+  if (process.platform === 'darwin' && !process.env.YURI_SERVER_URL && savedWindows.length === 0) {
+    try {
+      startupSetupPending = requiresStartupSetupTour(settingsStore.readRoot({ strict: true }));
+    } catch {
+      log.warn('[electron] unable to read settings for the first-run guide');
+    }
+  }
   restoringWindowSession = true;
-  const startupWindows = (savedWindows.length > 0 ? savedWindows : [null]).map((entry, index) => createBrowserWindow({
+  const startupEntries = startupSetupPending ? [] : savedWindows.length > 0 ? savedWindows : [null];
+  const startupWindows = startupEntries.map((entry, index) => createBrowserWindow({
     label: nextWindowLabel(),
     restoreGeometry: index === 0,
     savedState: entry,
     url: null,
     runtimeConfig: { hostId: entry?.hostId },
   }));
-  state.mainWindow = startupWindows[0];
+  state.mainWindow = startupWindows[0] ?? null;
 
   const initial = extractInitialDeepLinks();
   if (initial.length > 0) handleDeepLinks(initial);
@@ -6537,6 +6652,18 @@ app.whenReady().then(async () => {
   const initialTarget = await resolveInitialUrl({ deferWindowRestore: true });
   const { localOrigin, localUiUrl } = initialTarget;
   state.localOrigin = localOrigin;
+  const local = { localUrl: state.sidecarUrl, localUiUrl, localOrigin };
+  let firstRunTarget = null;
+  if (startupSetupPending) {
+    const handoff = await setupTourWindowHost.openStartup(completeStartupSetup);
+    if (!handoff || state.quitRequested) {
+      app.quit();
+      return;
+    }
+    firstRunTarget = await resolveDesktopStartupTarget(handoff.kind === 'remote' ? handoff.hostId : LOCAL_HOST_ID, local);
+    if (handoff.kind === 'remote' && handoff.redeemUrl) firstRunTarget.initialUrl = handoff.redeemUrl;
+    if (handoff.kind === 'chat') startupSetupHandoff = handoff;
+  }
   if (desktopOta?.state.trial) {
     desktopOtaReadyTimer = setTimeout(() => {
       if (!desktopOta.state.trial || state.quitRequested) return;
@@ -6549,7 +6676,6 @@ app.whenReady().then(async () => {
     }, 60_000);
     desktopOtaReadyTimer.unref();
   }
-  const local = { localUrl: state.sidecarUrl, localUiUrl, localOrigin };
   const activateFirstWindow = async () => {
     const first = startupWindows[0];
     if (first.isDestroyed() || state.quitRequested) return;
@@ -6561,10 +6687,15 @@ app.whenReady().then(async () => {
     const mainUrl = mainRoute ? new URL(shouldUsePackagedUi() ? buildPackagedUiUrl(mainRoute) : mainRoute, target.initialUrl).toString() : target.initialUrl;
     await activateMainWindow(mainUrl, localOrigin, target.bootOutcome, target);
   };
-  await Promise.all([
-    activateFirstWindow(),
-    restoreAdditionalDesktopWindows(savedWindows.slice(1), local, startupWindows.slice(1)),
-  ]);
+  if (firstRunTarget) {
+    startupSetupPending = false;
+    await activateMainWindow(firstRunTarget.initialUrl, localOrigin, firstRunTarget.bootOutcome, firstRunTarget);
+  } else {
+    await Promise.all([
+      activateFirstWindow(),
+      restoreAdditionalDesktopWindows(savedWindows.slice(1), local, startupWindows.slice(1)),
+    ]);
+  }
   restoringWindowSession = false;
   await writeWindowState(state.mainWindow);
   initialStartupComplete = true;

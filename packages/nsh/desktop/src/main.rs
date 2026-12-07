@@ -8,6 +8,7 @@ mod os;
 mod relay;
 mod store;
 mod stream;
+mod voice;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

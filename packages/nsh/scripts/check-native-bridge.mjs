@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // Run the production Swift bridge against a local fixture, without a simulator or Keychain writes.
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -20,12 +21,15 @@ let directAttachments = 0;
 let remoteAttachments = 0;
 let redemptions = 0;
 let networkRequests = 0;
+let relayUpgrades = 0;
 let trustedOriginReads = 0;
 const sockets = new Set();
+const blackhole = createTcpServer(socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+await new Promise(resolve => blackhole.listen(0, '127.0.0.1', resolve));
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   function json(value, status = 200) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); }
-  if (url.pathname === '/fixture-audit') return json({ requests: networkRequests });
+  if (url.pathname === '/fixture-audit') return json({ requests: networkRequests, relayUpgrades });
   networkRequests += 1;
   if (url.pathname === '/health') return json({ serverId: 'native_fixture' });
   if (url.pathname === '/api/client-auth/pairing/redeem') { redemptions += 1; return json({ clientToken: credential, server: { label: 'Relay fixture' } }); }
@@ -195,7 +199,10 @@ const keys = await generateEcdhKeyPair();
 const wire = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(req, instance) {
-    if (instance.upgrade(req, { data: { handshake: createHostHandshake(keys.privateKey), incoming: Promise.resolve(), outgoing: Promise.resolve(), streams: new Map() } })) return;
+    if (instance.upgrade(req, { data: { handshake: createHostHandshake(keys.privateKey), incoming: Promise.resolve(), outgoing: Promise.resolve(), streams: new Map() } })) {
+      relayUpgrades += 1;
+      return;
+    }
     return new Response('Expected WebSocket', { status: 400 });
   },
   websocket: {
@@ -237,7 +244,7 @@ const wire = Bun.serve({
   },
 });
 const relayPayload = { v: 2, pairingId: 'native_fixture_pair', secret: 'fixture-one-time-secret', candidates: [
-  { type: 'lan', url: 'http://127.0.0.1:1', priority: 1 },
+  { type: 'lan', url: `http://127.0.0.1:${blackhole.address().port}`, priority: 1 },
   { type: 'relay', relayUrl: `ws://127.0.0.1:${wire.port}`, serverId: 'native_fixture', hostEncPubJwk: await exportPublicKeyJwk(keys.publicKey), priority: 30 },
 ] };
 const relayLink = `yuri://connect?v=2&p=${Buffer.from(JSON.stringify(relayPayload)).toString('base64url')}`;
@@ -513,8 +520,18 @@ final class ProbeProtocol: URLProtocol {
         try await eventually("replacement stream did not emit", { app.events.contains { ($0.1["data"] as? String)?.contains("new") == true } })
         try require(!app.events.contains { ($0.1["data"] as? String)?.contains("old") == true }, "replaced stream emitted stale data")
         try require(app.events.contains { ($0.1["data"] as? String)?.contains("new") == true }, "replacement stream did not emit: \\(app.events)")
+        func relayUpgradeCount() async throws -> Int {
+            let (data, response) = try await URLSession.shared.data(from: URL(string: origin + "/fixture-audit")!)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let count = body["relayUpgrades"] as? Int else { throw NativeFailure.message("Invalid synthetic relay audit") }
+            return count
+        }
         bridge.stop()
+        let pairingStarted = Date()
         _ = try await call("connection.connect", ["pairingLink": CommandLine.arguments[2]])
+        let pairingElapsed = Date().timeIntervalSince(pairingStarted)
+        try require(pairingElapsed < 4.0, "Relay pairing waited too long on blackholed LAN candidate: \\(pairingElapsed)s")
         let relayID = store.selected!.id
         let preservedRecords = try JSONDecoder().decode(ConnectionEditorRecords.self, from: store.persisted)
         try require(preservedRecords.connections.count == 2 && preservedRecords.connections.contains { $0.id == savedID } && preservedRecords.selected == relayID, "Relay pairing discarded the saved direct connection")
@@ -524,6 +541,7 @@ final class ProbeProtocol: URLProtocol {
         try require(persistedRelay.relay == store.selected?.relay, "relay trust anchor did not round-trip")
         let relayFile = try await call("runtime.request", ["path": "/api/fs/read?path=fixture"]) as? [String: Any]
         try require(relayFile?["body"] as? String == "native fixture 文本", "relay file text failed")
+        try require(try await relayUpgradeCount() == 1, "Relay pairing tunnel was not adopted for subsequent runtime requests")
         try await verifyRemote("relay")
         let relayUploadScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
         _ = try await bridge.uploadStagedAttachment(relayUploadScope, nil, Data("relay attachment".utf8), "附件 #.txt", "text/plain")
@@ -588,6 +606,7 @@ final class ProbeProtocol: URLProtocol {
 } finally {
   wire.stop(true);
   for (const socket of sockets) socket.destroy();
+  blackhole.close();
   server.close();
   await rm(temporary, { recursive: true, force: true });
 }

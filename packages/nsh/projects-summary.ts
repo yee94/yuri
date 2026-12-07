@@ -10,16 +10,13 @@ export type ProjectHomeSummary = { count: number; latest: number; partial: boole
 export function nativeProjectHomeSummaries(projects: readonly Project[], sessions: Session[], worktrees: Readonly<Record<string, readonly { path: string }[]>>, buckets: Readonly<Record<string, { hasMore: boolean }>>, issues?: { failedDirectories: readonly string[]; pendingDirectories: readonly string[] }, projection?: SessionOwnershipIndex<Session>): Map<string, ProjectHomeSummary> {
   const trees = new Map(Object.entries(worktrees).map(([root, rows]) => [root, [...rows]]));
   const pathsByRoot = new Map([...trees].map(([root, rows]) => [normalizePath(root), rows.map(tree => tree.path)]));
-  const ownership = projection ?? createSessionOwnershipIndex(sessions, projects.map(project => ({ id: project.id, normalizedPath: project.path, paths: project.paths })), trees, false);
-  const pages = new Map(Object.entries(buckets).map(([directory, value]) => [normalizePath(directory), value]));
+  const ownership = projection ?? createSessionOwnershipIndex(sessions, projects.map(p => ({ id: p.id, normalizedPath: p.path, paths: p.paths })), trees, false);
+  const pages = new Map(Object.entries(buckets).map(([d, v]) => [normalizePath(d), v]));
   const incomplete = new Set([...(issues?.failedDirectories ?? []), ...(issues?.pendingDirectories ?? [])].map(normalizePath));
-  const result = new Map<string, ProjectHomeSummary>();
-  for (const project of projects) {
+  return new Map(projects.map(project => {
     const rows = ownership.sessionsByProject.get(project.id) ?? [];
-    let latest = 0;
-    for (const row of rows) if (Number.isFinite(row.updated) && row.updated > latest) latest = row.updated;
-    const paths = [...getWorkspacePaths(project), ...(pathsByRoot.get(normalizePath(project.path)) ?? []), ...rows.map(row => row.directory)];
-    result.set(project.id, { count: rows.length, latest, partial: paths.some(path => pages.get(normalizePath(path))?.hasMore === true || incomplete.has(normalizePath(path))) });
-  }
-  return result;
+    const latest = rows.reduce((max, r) => Number.isFinite(r.updated) && r.updated > max ? r.updated : max, 0);
+    const paths = [...getWorkspacePaths(project), ...(pathsByRoot.get(normalizePath(project.path)) ?? []), ...rows.map(r => r.directory)];
+    return [project.id, { count: rows.length, latest, partial: paths.some(p => pages.get(normalizePath(p))?.hasMore === true || incomplete.has(normalizePath(p))) }];
+  }));
 }

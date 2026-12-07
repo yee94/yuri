@@ -644,7 +644,7 @@ fn handle_storage_prompt(
                 if scheme != "http" && scheme != "https" && scheme != "mailto" {
                     return Err((403, "GUI_PLUGIN_UNSUPPORTED_SCHEME".to_owned()));
                 }
-                open_in_external_app(url_str, None)
+                open_in_external_app(url_str, None, None)
                     .map_err(|_| (500, "GUI_PLUGIN_OPEN_FAILED".to_owned()))?;
                 return Ok(json!({ "ok": true, "value": true }));
             }

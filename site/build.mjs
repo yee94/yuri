@@ -66,7 +66,7 @@ for (const page of pages) {
     .replaceAll('{{base}}', page.base)
     .replaceAll('{{switchHref}}', page.switchHref)
     .replaceAll('{{docsHref}}', page.lang === 'zh' ? '/docs/' : '/en/docs/')
-    .replaceAll('{{statsNav}}', statsLink ? `<a href="${escapeHtml(statsLink.href)}">${escapeHtml(text('nav.stats'))}</a>` : '')
+    .replaceAll('{{statsNav}}', statsLink ? `<a class="yuri-site-stats" href="${escapeHtml(statsLink.href)}">${escapeHtml(text('nav.stats'))}</a>` : '')
     .replace(/(src|href)="((?:\.\.\/)?assets\/[^"?]+)"/g, (_, attr, url) => {
       const file = path.join(root, url.replace(/^\.\.\//, ''));
       assets.add(url.replace(/^\.\.\//, ''));

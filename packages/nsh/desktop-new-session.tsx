@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, locale, platform, signal, Text, untracked, View } from 'nsh';
+import { cleanup, computed, effect, platform, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
@@ -7,10 +7,21 @@ import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
 import { ChatModels } from './chat-models';
 import { compactVariantLabel, variantLabel } from './chat-models-helpers';
 import { Icon } from './Icon';
-import { language, t } from './i18n';
+import { t } from './i18n';
 import { list, record, text, unwrap, type Attachment, type Project, type Row } from './model';
 import type { NativeNewSessionSelection } from './new-session';
-import { agentDraftSelection, projectDraftAgent } from './new-session-ui-helpers';
+import {
+  agentDraftSelection,
+  BUILTIN_STARTERS,
+  DEFAULT_GLOBAL_STARTERS,
+  getBuiltInStarter,
+  globalStarterRefs,
+  normalizeStarterLabel,
+  projectDraftAgent,
+  resolveStarters,
+  starterKey,
+  type DraftStarterRef,
+} from './new-session-ui-helpers';
 import { NativeProjectIcon } from './projects-icon';
 import { native, query, sessionPath } from './runtime';
 import { app, captureHostRequest, createSession, refresh, run } from './state';
@@ -40,39 +51,50 @@ import {
 import {
   DESKTOP_GEOMETRY,
   desktopGlassActiveFill,
+  desktopGlassDividerColor,
+  desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
+import {
+  createDesktopDictation,
+  DesktopDictationButton,
+  desktopDictationAvailable,
+  desktopVoiceInputPlaceholder,
+} from './desktop-voice';
 
-type StarterChip = {
-  id: string;
-  icon: 'compass-3' | 'git-branch' | 'bug' | 'list-check-2';
+type StarterPickerSection = 'built-in' | 'command' | 'skill';
+
+type StarterPickerEntry = {
+  ref: DraftStarterRef;
+  key: string;
   label: string;
-  prompt: string;
+  icon: typeof BUILTIN_STARTERS[number]['icon'] | 'terminal-box' | 'book-open';
+  section: StarterPickerSection;
 };
 
-const STARTER_PROMPTS_EN: StarterChip[] = [
-  { id: 'explain', icon: 'compass-3', label: 'Explain this codebase', prompt: 'Give me a concise architectural overview of this repository.' },
-  { id: 'review', icon: 'git-branch', label: 'Review uncommitted changes', prompt: 'Review the current uncommitted git diff and flag any issues.' },
-  { id: 'fix', icon: 'bug', label: 'Find & fix bugs', prompt: 'Inspect recent errors or failing tests and propose a clean fix.' },
-  { id: 'plan', icon: 'list-check-2', label: 'Plan a feature', prompt: 'Help me design an implementation plan before editing code.' },
-];
-
-const STARTER_PROMPTS_ZH: StarterChip[] = [
-  { id: 'explain', icon: 'compass-3', label: '解释这个代码库', prompt: '简明扼要地梳理这个项目的整体架构和关键模块。' },
-  { id: 'review', icon: 'git-branch', label: '审查未提交改动', prompt: '检查当前未提交的 git diff，指出潜在问题和改进建议。' },
-  { id: 'fix', icon: 'bug', label: '排查并修复问题', prompt: '检查近期报错或失败的测试，定位根因并给出简洁修复方案。' },
-  { id: 'plan', icon: 'list-check-2', label: '规划新功能', prompt: '在动手改代码前，先帮我梳理清晰的实现方案与边界条件。' },
-];
-
-const STARTER_PROMPTS = () => {
-  const active = String(language() === 'system' ? locale() : language());
-  return active.toLowerCase().startsWith('zh') ? STARTER_PROMPTS_ZH : STARTER_PROMPTS_EN;
+type BranchWorktreeEntry = {
+  path: string;
+  branch: string;
+  name: string;
 };
+
+const STARTER_PICKER_SECTIONS: ReadonlyArray<{
+  key: StarterPickerSection;
+  headingKey:
+    | 'chat.draftStarters.sectionBuiltIn'
+    | 'chat.draftStarters.sectionCommands'
+    | 'chat.draftStarters.sectionSkills';
+}> = [
+  { key: 'built-in', headingKey: 'chat.draftStarters.sectionBuiltIn' },
+  { key: 'command', headingKey: 'chat.draftStarters.sectionCommands' },
+  { key: 'skill', headingKey: 'chat.draftStarters.sectionSkills' },
+];
 
 export function DesktopNewSessionWelcome() {
   const p = () => desktopPalette();
+  const asrSupported = () => desktopDictationAvailable();
   const draftText = signal('');
   const submitting = signal(false);
   const attachments = signal<Attachment[]>([]);
@@ -80,6 +102,20 @@ export function DesktopNewSessionWelcome() {
   const userManuallyPickedModel = signal(false);
   const userManuallyPickedAgent = signal(false);
   const pickerOpen = signal<'model' | 'agent' | null>(null);
+  const branchPickerOpen = signal(false);
+  const branchSearch = signal('');
+  const currentBranch = signal('');
+  const gitBranches = signal<string[]>([]);
+  const gitWorktrees = signal<BranchWorktreeEntry[]>([]);
+  const branchCheckingOut = signal(false);
+  const projectHovered = signal(false);
+  const branchHovered = signal(false);
+  const starterRefs = signal<DraftStarterRef[]>([...DEFAULT_GLOBAL_STARTERS]);
+  const starterCommands = signal<Row[]>([]);
+  const starterSkills = signal<Row[]>([]);
+  const starterPickerOpen = signal(false);
+  const starterSearch = signal('');
+  const savingStarters = signal(false);
   const catalogModels = signal<DesktopCatalogModel[]>([]);
   const catalogProviders = signal<Row[]>([]);
   const catalogAgents = signal<Row[]>([]);
@@ -88,11 +124,13 @@ export function DesktopNewSessionWelcome() {
 
   let alive = true;
   let hydrateSerial = 0;
+  let branchHydrateSerial = 0;
   let actionToastTimer: ReturnType<typeof setTimeout> | undefined;
   let pickerOpenTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => {
     alive = false;
     hydrateSerial++;
+    branchHydrateSerial++;
     if (actionToastTimer !== undefined) {
       clearTimeout(actionToastTimer);
       actionToastTimer = undefined;
@@ -114,6 +152,13 @@ export function DesktopNewSessionWelcome() {
       if (alive) actionToast.set(null);
     }, 2400);
   }
+
+  const dictation = createDesktopDictation({
+    getText: () => draftText(),
+    setText: next => draftText.set(next),
+    disabled: () => submitting(),
+    onError: msg => showActionToast(msg, 'error'),
+  });
 
   const hostScope = computed(() => {
     const conn = app.connection();
@@ -142,6 +187,8 @@ export function DesktopNewSessionWelcome() {
     if (previousHostScope !== undefined && previousHostScope !== scopeKey) {
       untracked(() => {
         hydrateSerial++;
+        branchHydrateSerial++;
+        dictation.cancel();
         catalogModels.set([]);
         catalogProviders.set([]);
         catalogAgents.set([]);
@@ -152,12 +199,81 @@ export function DesktopNewSessionWelcome() {
         draftText.set('');
         attachments.set([]);
         pickerOpen.set(null);
+        branchPickerOpen.set(false);
+        branchSearch.set('');
+        currentBranch.set('');
+        gitBranches.set([]);
+        gitWorktrees.set([]);
+        starterRefs.set([...DEFAULT_GLOBAL_STARTERS]);
+        starterCommands.set([]);
+        starterSkills.set([]);
+        starterPickerOpen.set(false);
+        starterSearch.set('');
       });
     }
     previousHostScope = scopeKey;
   });
 
-  // Hydrate model display names, primary agents, /api/config, and Electron-aligned default model/agent
+  function hydrateGitBranches(dir: string, scopeKey: string) {
+    const serial = ++branchHydrateSerial;
+    if (!dir || !scopeKey) {
+      currentBranch.set('');
+      gitBranches.set([]);
+      gitWorktrees.set([]);
+      return;
+    }
+    const req = captureHostRequest();
+    void Promise.allSettled([
+      req(`/api/git/branches?${query(dir)}`),
+      req(`/api/git/worktrees?${query(dir)}`),
+    ]).then(([branchRes, worktreeRes]) => {
+      if (!alive || serial !== branchHydrateSerial || hostScope() !== scopeKey) return;
+      if (branchRes.status === 'fulfilled') {
+        const data = record(branchRes.value);
+        const all = Array.isArray(data.all)
+          ? [
+              ...new Set(
+                data.all
+                  .filter(
+                    (value): value is string =>
+                      typeof value === 'string' &&
+                      value.length > 0 &&
+                      !value.startsWith('-') &&
+                      !/^remotes\/.+\/HEAD$/.test(value),
+                  )
+                  .map(value => (value.startsWith('remotes/') ? value.slice(8) : value)),
+              ),
+            ]
+          : [];
+        currentBranch.set(typeof data.current === 'string' ? data.current.trim() : '');
+        gitBranches.set(all);
+      } else {
+        currentBranch.set('');
+        gitBranches.set([]);
+      }
+      if (worktreeRes.status === 'fulfilled' && Array.isArray(worktreeRes.value)) {
+        gitWorktrees.set(
+          list(worktreeRes.value)
+            .map(item => ({
+              path: text(item.path),
+              branch: text(item.branch).trim(),
+              name: text(item.name),
+            }))
+            .filter(item => !!item.path),
+        );
+      } else {
+        gitWorktrees.set([]);
+      }
+    });
+  }
+
+  effect(() => {
+    const dir = directory();
+    const scopeKey = hostScope();
+    untracked(() => hydrateGitBranches(dir, scopeKey));
+  });
+
+  // Hydrate model display names, primary agents, /api/config, starters, commands, skills, and Electron-aligned default model/agent
   effect(() => {
     const dir = directory();
     const project = selectedProject();
@@ -181,7 +297,9 @@ export function DesktopNewSessionWelcome() {
         req('/api/config/settings'),
         req(`/api/agent${dir ? `?${query(dir)}` : ''}`),
         req(`/api/config${dir ? `?${query(dir)}` : ''}`),
-      ]).then(([catalogRes, settingsRes, agentsRes, configRes]) => {
+        req(`/api/command${dir ? `?${query(dir)}` : ''}`),
+        req(`/api/config/skills?summary=true${dir ? `&${query(dir)}` : ''}`),
+      ]).then(([catalogRes, settingsRes, agentsRes, configRes, commandsRes, skillsRes]) => {
         if (!alive || serial !== hydrateSerial || hostScope() !== capturedScope) return;
 
         let rawProviders = catalogProviders();
@@ -216,7 +334,30 @@ export function DesktopNewSessionWelcome() {
           }
         }
 
+        if (commandsRes.status === 'fulfilled') {
+          const rawCommands = unwrap(commandsRes.value);
+          const cmdRows = Array.isArray(rawCommands)
+            ? list(rawCommands)
+            : Array.isArray(record(commandsRes.value).commands)
+              ? list(record(commandsRes.value).commands)
+              : [];
+          starterCommands.set(cmdRows);
+        }
+
+        if (skillsRes.status === 'fulfilled') {
+          const skillObj = record(skillsRes.value);
+          const rawSkills = Array.isArray(skillObj.skills)
+            ? skillObj.skills
+            : unwrap(skillsRes.value);
+          if (Array.isArray(rawSkills)) {
+            starterSkills.set(list(rawSkills));
+          }
+        }
+
         const settings = settingsRes.status === 'fulfilled' ? record(settingsRes.value) : {};
+        if (settingsRes.status === 'fulfilled') {
+          starterRefs.set(globalStarterRefs(settings));
+        }
         const opencode = configRes.status === 'fulfilled' ? parseOpencodeConfig(configRes.value) : {};
         const resolved = resolveNewSessionDefaultSelection({
           project,
@@ -368,10 +509,13 @@ export function DesktopNewSessionWelcome() {
         } else if (cmd === 'open-draft-project-picker') {
           openProjectPicker();
         } else if (cmd === 'open-draft-branch-picker') {
-          showActionToast(
-            `${t('mobile.header.metadata.branch')}: ${t('gitView.branch.currentBranchFallback')}`,
-            'info',
-          );
+          if (branchPickerOpen()) {
+            branchPickerOpen.set(false);
+          } else {
+            branchSearch.set('');
+            branchPickerOpen.set(true);
+            hydrateGitBranches(directory(), hostScope());
+          }
         } else if (cmd === 'compact-session') {
           showActionToast(t('chat.chatInput.toast.openSessionFirst'), 'info');
         }
@@ -545,7 +689,184 @@ export function DesktopNewSessionWelcome() {
     }
   }
 
+  const filteredBranches = computed(() => {
+    const q = branchSearch().trim().toLowerCase();
+    const all = gitBranches();
+    if (!q) return all.slice(0, 60);
+    return all.filter(name => name.toLowerCase().includes(q)).slice(0, 60);
+  });
+
+  async function selectBranch(branchName: string) {
+    const dir = directory();
+    const capturedScope = hostScope();
+    if (!dir || !branchName || branchCheckingOut()) return;
+    if (branchName === currentBranch()) {
+      branchPickerOpen.set(false);
+      return;
+    }
+    const existingWorktree = gitWorktrees().find(
+      tree => tree.branch === branchName && tree.path !== dir,
+    );
+    if (existingWorktree) {
+      desktopState.draftDirectory.set(existingWorktree.path);
+      branchPickerOpen.set(false);
+      showActionToast(
+        t('chat.chatInput.branchSwitch.usingExistingWorktree', { branch: branchName }),
+        'success',
+      );
+      return;
+    }
+    branchCheckingOut.set(true);
+    try {
+      const req = captureHostRequest();
+      const result = record(
+        await req(`/api/git/checkout?${query(dir)}`, 'POST', { branch: branchName }),
+      );
+      if (!alive || hostScope() !== capturedScope) return;
+      if (result.success === false) {
+        throw new Error('checkout-failed');
+      }
+      currentBranch.set(branchName);
+      branchPickerOpen.set(false);
+      hydrateGitBranches(dir, capturedScope);
+      showActionToast(t('gitView.toast.checkedOut', { name: branchName }), 'success');
+    } catch {
+      if (alive && hostScope() === capturedScope) {
+        showActionToast(t('gitView.toast.checkoutFailed', { name: branchName }), 'error');
+      }
+    } finally {
+      if (alive) branchCheckingOut.set(false);
+    }
+  }
+
+  const resolvedStarters = computed(() =>
+    resolveStarters(starterRefs(), 'global', starterCommands(), starterSkills(), t),
+  );
+
+  const pinnedStarterKeys = computed(() => new Set(starterRefs().map(starterKey)));
+
+  const starterPickerEntries = computed<StarterPickerEntry[]>(() => {
+    const q = starterSearch().trim().toLowerCase();
+    const entries: StarterPickerEntry[] = [];
+    const seen = new Set<string>();
+
+    for (const builtin of BUILTIN_STARTERS) {
+      const ref: DraftStarterRef = { type: 'command', name: builtin.name };
+      const key = starterKey(ref);
+      seen.add(key);
+      entries.push({
+        ref,
+        key,
+        label: t(builtin.labelKey),
+        icon: builtin.icon,
+        section: 'built-in',
+      });
+    }
+
+    for (const cmd of starterCommands()) {
+      const name = text(cmd.name).trim();
+      if (!name || cmd.isBuiltIn === true || cmd.source === 'skill' || getBuiltInStarter(name)) {
+        continue;
+      }
+      const ref: DraftStarterRef = { type: 'command', name };
+      const key = starterKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        ref,
+        key,
+        label: normalizeStarterLabel(name),
+        icon: 'terminal-box',
+        section: 'command',
+      });
+    }
+
+    for (const skill of starterSkills()) {
+      const name = text(skill.name).trim();
+      if (!name) continue;
+      const ref: DraftStarterRef = { type: 'skill', name };
+      const key = starterKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        ref,
+        key,
+        label: normalizeStarterLabel(name),
+        icon: 'book-open',
+        section: 'skill',
+      });
+    }
+
+    if (!q) return entries;
+    return entries.filter(
+      entry =>
+        entry.label.toLowerCase().includes(q) || entry.ref.name.toLowerCase().includes(q),
+    );
+  });
+
+  async function togglePinnedStarter(entry: StarterPickerEntry) {
+    if (savingStarters()) return;
+    const capturedScope = hostScope();
+    if (!capturedScope) return;
+    const previous = starterRefs();
+    const exists = previous.some(ref => starterKey(ref) === entry.key);
+    const next = exists
+      ? previous.filter(ref => starterKey(ref) !== entry.key)
+      : [...previous, entry.ref];
+    starterRefs.set(next);
+    savingStarters.set(true);
+    try {
+      const req = captureHostRequest();
+      const result = record(await req('/api/config/settings', 'PUT', { draftStarters: next }));
+      if (!alive || hostScope() !== capturedScope) return;
+      if (result.ok === false || result.success === false) {
+        throw new Error('save-failed');
+      }
+    } catch {
+      if (alive && hostScope() === capturedScope) {
+        starterRefs.set(previous);
+        showActionToast(t('common.unavailable'), 'error');
+      }
+    } finally {
+      if (alive) savingStarters.set(false);
+    }
+  }
+
+  function refreshStarterCatalog() {
+    const dir = directory();
+    const capturedScope = hostScope();
+    if (!capturedScope) return;
+    const req = captureHostRequest();
+    void Promise.allSettled([
+      req(`/api/command${dir ? `?${query(dir)}` : ''}`),
+      req(`/api/config/skills?summary=true${dir ? `&${query(dir)}` : ''}`),
+    ]).then(([commandsRes, skillsRes]) => {
+      if (!alive || hostScope() !== capturedScope) return;
+      if (commandsRes.status === 'fulfilled') {
+        const rawCommands = unwrap(commandsRes.value);
+        const cmdRows = Array.isArray(rawCommands)
+          ? list(rawCommands)
+          : Array.isArray(record(commandsRes.value).commands)
+            ? list(record(commandsRes.value).commands)
+            : [];
+        starterCommands.set(cmdRows);
+      }
+      if (skillsRes.status === 'fulfilled') {
+        const skillObj = record(skillsRes.value);
+        const rawSkills = Array.isArray(skillObj.skills)
+          ? skillObj.skills
+          : unwrap(skillsRes.value);
+        if (Array.isArray(rawSkills)) {
+          starterSkills.set(list(rawSkills));
+        }
+      }
+    });
+  }
+
   const canSend = () => (draftText().trim().length > 0 || attachments().length > 0) && !submitting();
+
+  const emptySendFill = () =>
+    p().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)';
 
   return (
     <View
@@ -560,7 +881,7 @@ export function DesktopNewSessionWelcome() {
         paddingBottom: 56,
       }}
     >
-      <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, gap: 14 }}>
+      <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth }}>
         <Text
           style={{
             fontSize: 30,
@@ -573,13 +894,23 @@ export function DesktopNewSessionWelcome() {
           {headingText()}
         </Text>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 }}>
+        {/* Top-left context row above composer: Project + Git Branch (1:1 with Electron) */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 14,
+            paddingHorizontal: 6,
+            marginBottom: 8,
+          }}
+        >
           <Button
             testID="desktop-draft-project-chip"
             style={{
-              height: 26,
-              paddingHorizontal: 8,
-              borderRadius: 8,
+              paddingHorizontal: 6,
+              paddingVertical: 4,
+              borderRadius: 6,
+              borderWidth: 0,
               flexDirection: 'row',
               alignItems: 'center',
               gap: 6,
@@ -588,28 +919,252 @@ export function DesktopNewSessionWelcome() {
             }}
             hoverStyle={{ backgroundColor: p().hover }}
             activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            onMouseEnter={() => projectHovered.set(true)}
+            onMouseLeave={() => projectHovered.set(false)}
             onPress={openProjectPicker}
           >
             <If when={!!selectedProject()}>
               <NativeProjectIcon
                 project={selectedProject()!}
                 active={false}
-                size={13}
-                fallback={<Icon name="folder" size={13} color={p().mutedForeground} />}
+                size={14}
+                fallback={
+                  <Icon
+                    name="folder"
+                    size={14}
+                    color={projectHovered() ? p().foreground : p().mutedForeground}
+                  />
+                }
               />
             </If>
             <If when={!selectedProject()}>
-              <Icon name="folder" size={13} color={p().mutedForeground} />
+              <Icon
+                name="folder"
+                size={14}
+                color={projectHovered() ? p().foreground : p().mutedForeground}
+              />
             </If>
-            <Text style={{ fontSize: 12, color: p().foreground }}>
+            <Text
+              style={{
+                fontSize: 13,
+                color: projectHovered() ? p().foreground : p().mutedForeground,
+              }}
+            >
               {selectedProject()?.name ?? t('sessions.sidebar.header.actions.addProject')}
             </Text>
-            <Icon name="arrow-down-s" size={12} color={p().mutedForeground} />
           </Button>
+
+          <If when={!!currentBranch() || gitBranches().length > 0}>
+            <Popover
+              open={branchPickerOpen()}
+              placement="bottom"
+              align="start"
+              offset={6}
+              margin={12}
+              closeOnEscape
+              closeOnPressOutside
+              onOpenChange={e => {
+                branchPickerOpen.set(e.open);
+                if (e.open) {
+                  branchSearch.set('');
+                  hydrateGitBranches(directory(), hostScope());
+                }
+              }}
+              popupStyle={{
+                ...desktopGlassPopoverStyle(14),
+                width: 280,
+                maxWidth: '90%',
+                maxHeight: 340,
+                overflow: 'hidden',
+                flexDirection: 'column',
+                transformOrigin: 'top left',
+                transitionProperty: 'opacity, transform',
+                transitionDuration: '150ms',
+                transitionTimingFunction: 'ease-out',
+              }}
+              popupStartingClass="opacity-0 scale-95"
+              popupEndingClass="opacity-0 scale-95"
+              trigger={
+                <View
+                  testID="desktop-draft-branch-chip"
+                  role="button"
+                  accessibilityLabel={t('mobile.header.metadata.branch')}
+                  style={{
+                    paddingHorizontal: 6,
+                    paddingVertical: 4,
+                    borderRadius: 6,
+                    borderWidth: 0,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    backgroundColor: branchPickerOpen() ? p().hover : 'transparent',
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={{ backgroundColor: p().hover }}
+                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                  onMouseEnter={() => branchHovered.set(true)}
+                  onMouseLeave={() => branchHovered.set(false)}
+                >
+                  <Icon
+                    name="git-branch"
+                    size={14}
+                    color={
+                      branchHovered() || branchPickerOpen()
+                        ? p().foreground
+                        : p().mutedForeground
+                    }
+                  />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      color:
+                        branchHovered() || branchPickerOpen()
+                          ? p().foreground
+                          : p().mutedForeground,
+                      maxWidth: 220,
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {currentBranch() || t('gitView.branch.detachedHead')}
+                  </Text>
+                </View>
+              }
+            >
+              <View
+                testID="desktop-draft-branch-popover"
+                style={{ width: '100%', flexDirection: 'column', padding: 8, gap: 6 }}
+              >
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 8,
+                    height: 30,
+                    borderRadius: 8,
+                    backgroundColor: desktopGlassInsetFill(),
+                  }}
+                >
+                  <Icon name="search" size={13} color={p().mutedForeground} />
+                  <Input
+                    testID="desktop-draft-branch-search"
+                    autoFocus
+                    value={branchSearch()}
+                    onChange={e => branchSearch.set(e.value)}
+                    placeholder={t('chat.chatInput.draftPicker.searchBranches')}
+                    style={{
+                      flex: 1,
+                      fontSize: 12.5,
+                      color: p().foreground,
+                      padding: 0,
+                      borderWidth: 0,
+                      backgroundColor: 'transparent',
+                    }}
+                  />
+                </View>
+                <View
+                  style={{
+                    height: 0.5,
+                    backgroundColor: desktopGlassDividerColor(),
+                  }}
+                />
+                <Scroll style={{ maxHeight: 260 }}>
+                  <View style={{ flexDirection: 'column', gap: 2 }}>
+                    <If when={filteredBranches().length === 0}>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          color: p().mutedForeground,
+                          paddingHorizontal: 8,
+                          paddingVertical: 10,
+                          textAlign: 'center',
+                        }}
+                      >
+                        {t('gitView.branch.empty')}
+                      </Text>
+                    </If>
+                    <Each of={filteredBranches()} key={name => name}>
+                      {branch => {
+                        const isCurrent = () => branch() === currentBranch();
+                        return (
+                          <Button
+                            testID={`desktop-draft-branch-item-${branch()}`}
+                            disabled={branchCheckingOut()}
+                            style={{
+                              paddingHorizontal: 8,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              borderWidth: 0,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              backgroundColor: isCurrent()
+                                ? desktopGlassActiveFill()
+                                : 'transparent',
+                              ...DESKTOP_BTN_TRANSITION,
+                            }}
+                            hoverStyle={{
+                              backgroundColor: isCurrent()
+                                ? desktopGlassActiveFill()
+                                : desktopGlassHoverFill(),
+                            }}
+                            onPress={() => {
+                              void selectBranch(branch());
+                            }}
+                          >
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 6,
+                                flex: 1,
+                                minWidth: 0,
+                              }}
+                            >
+                              <Icon
+                                name="git-branch"
+                                size={13}
+                                color={isCurrent() ? p().foreground : p().mutedForeground}
+                              />
+                              <Text
+                                style={{
+                                  flex: 1,
+                                  fontSize: 12.5,
+                                  color: p().foreground,
+                                  fontWeight: isCurrent() ? '500' : '400',
+                                  numberOfLines: 1,
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                {branch()}
+                              </Text>
+                            </View>
+                            <If when={isCurrent()}>
+                              <Icon name="check" size={13} color={p().primary} />
+                            </If>
+                          </Button>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </Scroll>
+              </View>
+            </Popover>
+          </If>
         </View>
 
         <If when={attachments().length > 0}>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 2 }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              gap: 6,
+              paddingHorizontal: 2,
+              marginBottom: 8,
+            }}
+          >
             <Each of={attachments()} key={att => (att.kind === 'contact' ? att.attachmentID : att.uri)}>
               {att => (
                 <View
@@ -662,25 +1217,25 @@ export function DesktopNewSessionWelcome() {
         <View
           testID="desktop-new-session-composer"
           style={{
-            borderRadius: 22,
-            borderWidth: 0.5,
-            borderColor: p().composerBorder,
+            borderRadius: 20,
+            borderWidth: 0,
             backgroundColor: p().composerSurface,
-            paddingHorizontal: 14,
-            paddingTop: 12,
-            paddingBottom: 8,
+            paddingHorizontal: 16,
+            paddingTop: 14,
+            paddingBottom: 10,
             gap: 8,
             ...(platform.os === 'android'
               ? {}
               : {
                   boxShadow: p().dark
-                    ? '0 4px 20px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.16)'
-                    : '0 4px 18px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
+                    ? '0 6px 24px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
+                    : '0 4px 20px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
                 }),
           }}
         >
           <Input
             testID="desktop-new-session-input"
+            autoFocus
             multiline
             submitBehavior="submit"
             disabled={submitting()}
@@ -697,27 +1252,27 @@ export function DesktopNewSessionWelcome() {
             }}
             onChange={e => draftText.set(e.value)}
             onSubmit={() => { void submitPrompt(); }}
-            placeholder={t('chat.chatInput.placeholder.chat')}
+            placeholder={desktopVoiceInputPlaceholder(asrSupported())}
             style={{
               minHeight: 44,
               maxHeight: 192,
               fontSize: 14,
               lineHeight: 22,
               color: p().foreground,
-              paddingHorizontal: 4,
+              paddingHorizontal: 2,
             }}
           />
 
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
-            {/* Left rail: paperclip attach (matching Electron ChatInput left rail) */}
+            {/* Left rail: paperclip attach + voice dictation mic (matching Electron ChatInput left rail) */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               <Button
                 testID="desktop-new-session-attach"
                 accessibilityLabel={t('chat.chatInput.actions.addAttachment')}
                 disabled={submitting()}
                 style={{
-                  width: 26,
-                  height: 26,
+                  width: 28,
+                  height: 28,
                   borderRadius: 7,
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -727,11 +1282,18 @@ export function DesktopNewSessionWelcome() {
                 activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                 onPress={() => { void handlePickAttachment(); }}
               >
-                <Icon name="attachment-2" size={15} color={p().mutedForeground} />
+                <Icon name="attachment-2" size={16} color={p().mutedForeground} />
               </Button>
+              <If when={asrSupported()}>
+                <DesktopDictationButton
+                  testID="desktop-new-session-dictation"
+                  dictation={dictation}
+                  disabled={submitting()}
+                />
+              </If>
             </View>
 
-            {/* Right rail: Agent selector, Model selector + Send button (matching Electron ChatInput) */}
+            {/* Right rail: Agent selector, Model selector + Circular Send button (matching Electron ChatInput) */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
               <Popover
                 open={pickerOpen() === 'agent'}
@@ -766,6 +1328,7 @@ export function DesktopNewSessionWelcome() {
                       width: 26,
                       height: 26,
                       borderRadius: 7,
+                      borderWidth: 0,
                       alignItems: 'center',
                       justifyContent: 'center',
                       backgroundColor: pickerOpen() === 'agent' ? p().selection : 'transparent',
@@ -820,9 +1383,10 @@ export function DesktopNewSessionWelcome() {
                     accessibilityLabel={t('chat.modelControls.selectModel')}
                     disabled={submitting()}
                     style={{
-                      height: 26,
-                      paddingHorizontal: 7,
-                      borderRadius: 7,
+                      height: 28,
+                      paddingHorizontal: 8,
+                      borderRadius: 8,
+                      borderWidth: 0,
                       flexDirection: 'row',
                       alignItems: 'center',
                       gap: 5,
@@ -843,7 +1407,7 @@ export function DesktopNewSessionWelcome() {
                     </If>
                     <Text
                       style={{
-                        fontSize: 12,
+                        fontSize: 12.5,
                         color: draftSelection().model ? p().foreground : p().mutedForeground,
                         maxWidth: 190,
                         numberOfLines: 1,
@@ -873,7 +1437,7 @@ export function DesktopNewSessionWelcome() {
               </Popover>
 
               <Button
-                testID="desktop-new-session-send"
+                testID="desktop-new-session-send-button"
                 accessibilityLabel={
                   submitting()
                     ? t('chat.chatInput.actions.sendingMessageAria')
@@ -884,10 +1448,10 @@ export function DesktopNewSessionWelcome() {
                   width: 28,
                   height: 28,
                   borderRadius: 14,
-                  backgroundColor: canSend() || submitting() ? p().foreground : p().muted,
+                  backgroundColor:
+                    canSend() || submitting() ? p().foreground : emptySendFill(),
                   alignItems: 'center',
                   justifyContent: 'center',
-                  opacity: canSend() || submitting() ? 1 : 0.45,
                   flexShrink: 0,
                   ...DESKTOP_BTN_TRANSITION,
                 }}
@@ -900,7 +1464,7 @@ export function DesktopNewSessionWelcome() {
                   else={
                     <Icon
                       name="arrow-up"
-                      size={14}
+                      size={15}
                       color={canSend() ? p().background : p().mutedForeground}
                     />
                   }
@@ -912,38 +1476,253 @@ export function DesktopNewSessionWelcome() {
           </View>
         </View>
 
+        {/* Borderless Starter Prompts Row below composer + right-aligned '+' picker (1:1 with Electron DraftPresetChips) */}
         <View
+          testID="desktop-new-session-starters-row"
           style={{
             flexDirection: 'row',
-            flexWrap: 'wrap',
-            justifyContent: 'center',
-            gap: 6,
-            paddingTop: 2,
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 6,
+            marginTop: 10,
+            gap: 4,
           }}
         >
-          {STARTER_PROMPTS().map(starter => (
-            <Button
-              testID={`desktop-starter-${starter.id}`}
-              disabled={submitting()}
-              style={{
-                paddingHorizontal: 11,
-                paddingVertical: 6,
-                borderRadius: 999,
-                borderWidth: 0,
-                backgroundColor: desktopGlassInsetFill(),
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: desktopGlassActiveFill() }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => { void submitPrompt(starter.prompt); }}
+          <View
+            style={{
+              flex: 1,
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 2,
+            }}
+          >
+            <Each of={resolvedStarters()} key={starter => starter.id}>
+              {starter => (
+                <Button
+                  testID={`desktop-starter-${starter().ref.name}`}
+                  disabled={submitting()}
+                  style={{
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    borderRadius: 7,
+                    borderWidth: 0,
+                    backgroundColor: 'transparent',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={{ backgroundColor: p().hover }}
+                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                  onPress={() => { void submitPrompt(starter().submitText); }}
+                >
+                  <Icon name={starter().icon} size={13} color={p().mutedForeground} opacity={0.7} />
+                  <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+                    {starter().label}
+                  </Text>
+                </Button>
+              )}
+            </Each>
+          </View>
+
+          <Popover
+            open={starterPickerOpen()}
+            placement="top"
+            align="end"
+            offset={6}
+            margin={12}
+            closeOnEscape
+            closeOnPressOutside
+            onOpenChange={e => {
+              starterPickerOpen.set(e.open);
+              if (e.open) {
+                starterSearch.set('');
+                refreshStarterCatalog();
+              }
+            }}
+            popupStyle={{
+              ...desktopGlassPopoverStyle(14),
+              width: 300,
+              maxWidth: '90%',
+              maxHeight: 360,
+              overflow: 'hidden',
+              flexDirection: 'column',
+              transformOrigin: 'bottom right',
+              transitionProperty: 'opacity, transform',
+              transitionDuration: '150ms',
+              transitionTimingFunction: 'ease-out',
+            }}
+            popupStartingClass="opacity-0 scale-95"
+            popupEndingClass="opacity-0 scale-95"
+            trigger={
+              <View
+                testID="desktop-new-session-add-starter"
+                role="button"
+                accessibilityLabel={t('chat.draftStarters.add')}
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 6,
+                  borderWidth: 0,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: starterPickerOpen() ? p().hover : 'transparent',
+                  flexShrink: 0,
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              >
+                <Icon name="add" size={15} color={p().mutedForeground} />
+              </View>
+            }
+          >
+            <View
+              testID="desktop-new-session-starter-popover"
+              style={{ width: '100%', flexDirection: 'column', padding: 8, gap: 6 }}
             >
-              <Icon name={starter.icon} size={13} color={p().mutedForeground} opacity={0.75} />
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>{starter.label}</Text>
-            </Button>
-          ))}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 8,
+                  height: 30,
+                  borderRadius: 8,
+                  backgroundColor: desktopGlassInsetFill(),
+                }}
+              >
+                <Icon name="search" size={13} color={p().mutedForeground} />
+                <Input
+                  testID="desktop-new-session-starter-search"
+                  autoFocus
+                  value={starterSearch()}
+                  onChange={e => starterSearch.set(e.value)}
+                  placeholder={t('chat.draftStarters.searchPlaceholder')}
+                  style={{
+                    flex: 1,
+                    fontSize: 12.5,
+                    color: p().foreground,
+                    padding: 0,
+                    borderWidth: 0,
+                    backgroundColor: 'transparent',
+                  }}
+                />
+              </View>
+              <View
+                style={{
+                  height: 0.5,
+                  backgroundColor: desktopGlassDividerColor(),
+                }}
+              />
+              <Scroll style={{ maxHeight: 280 }}>
+                <View style={{ flexDirection: 'column', gap: 6 }}>
+                  <If when={starterPickerEntries().length === 0}>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: p().mutedForeground,
+                        paddingHorizontal: 8,
+                        paddingVertical: 10,
+                        textAlign: 'center',
+                      }}
+                    >
+                      {t('chat.draftStarters.empty')}
+                    </Text>
+                  </If>
+                  <Each of={STARTER_PICKER_SECTIONS} key={sec => sec.key}>
+                    {section => {
+                      const items = () =>
+                        starterPickerEntries().filter(entry => entry.section === section().key);
+                      return (
+                        <If when={items().length > 0}>
+                          <View style={{ flexDirection: 'column', gap: 2 }}>
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '600',
+                                color: p().mutedForeground,
+                                paddingHorizontal: 8,
+                                paddingTop: 2,
+                                paddingBottom: 2,
+                              }}
+                            >
+                              {t(section().headingKey)}
+                            </Text>
+                            <Each of={items()} key={entry => entry.key}>
+                              {entry => {
+                                const pinned = () => pinnedStarterKeys().has(entry().key);
+                                return (
+                                  <Button
+                                    testID={`desktop-starter-pick-${entry().key}`}
+                                    disabled={savingStarters()}
+                                    style={{
+                                      paddingHorizontal: 8,
+                                      paddingVertical: 6,
+                                      borderRadius: 8,
+                                      borderWidth: 0,
+                                      flexDirection: 'row',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 8,
+                                      backgroundColor: pinned()
+                                        ? desktopGlassActiveFill()
+                                        : 'transparent',
+                                      ...DESKTOP_BTN_TRANSITION,
+                                    }}
+                                    hoverStyle={{
+                                      backgroundColor: pinned()
+                                        ? desktopGlassActiveFill()
+                                        : desktopGlassHoverFill(),
+                                    }}
+                                    onPress={() => {
+                                      void togglePinnedStarter(entry());
+                                    }}
+                                  >
+                                    <View
+                                      style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 7,
+                                        flex: 1,
+                                        minWidth: 0,
+                                      }}
+                                    >
+                                      <Icon
+                                        name={entry().icon}
+                                        size={13}
+                                        color={p().mutedForeground}
+                                      />
+                                      <Text
+                                        style={{
+                                          flex: 1,
+                                          fontSize: 12.5,
+                                          color: p().foreground,
+                                          numberOfLines: 1,
+                                          textOverflow: 'ellipsis',
+                                        }}
+                                      >
+                                        {entry().label}
+                                      </Text>
+                                    </View>
+                                    <If when={pinned()}>
+                                      <Icon name="check" size={13} color={p().primary} />
+                                    </If>
+                                  </Button>
+                                );
+                              }}
+                            </Each>
+                          </View>
+                        </If>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </Scroll>
+            </View>
+          </Popover>
         </View>
       </View>
 

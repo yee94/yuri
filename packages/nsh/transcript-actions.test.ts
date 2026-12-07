@@ -34,14 +34,13 @@ beforeEach(() => {
 });
 
 describe('production transcript actions with fixture-only Host requests', () => {
-  it('stages an edit using authoritative text/files, never stale rendered content', async () => {
-    const { actions, onEditDraft, onRevert } = setup();
+  it('stages an edit locally using authoritative text/files without mutating server revert state', async () => {
+    const { actions, onEditDraft, onRevert, onChanged } = setup();
     await actions.edit();
     expect(onEditDraft).toHaveBeenCalledWith({ target, messageID: raw.id, text: 'Authoritative input', files: [{ uri: 'file:///host/upload.txt', name: 'upload.txt', mime: 'text/plain' }] });
-    expect(onRevert).toHaveBeenCalledWith({ messageID: raw.id, files: [] });
-    const stage = requests().find(input => input.method === 'POST');
-    expect(stage).toEqual({ path: `${root}revert/stage?directory=%2Fworkspace%2Fspace%20one`, method: 'POST', body: { messageID: raw.id, files: false } });
-    expect(requests().filter(input => input.path === '/api/session/active')).toHaveLength(2);
+    expect(onRevert).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(requests().some(input => input.method !== 'GET')).toBe(false);
   });
   it('refuses editing before any request when a durable/queue recovery blocks transfer', async () => {
     const { actions, onEditDraft } = setup({ canEditDraft: () => false });
@@ -49,7 +48,7 @@ describe('production transcript actions with fixture-only Host requests', () => 
     expect(requests()).toEqual([]); expect(onEditDraft).not.toHaveBeenCalled();
   });
   it.each([
-    [{ type: 'file', url: 'data:text/plain;base64,eA==' }],
+    [{ type: 'file', uri: 'local-attachment:00000000-0000-0000-0000-000000000001' }],
     [{ type: 'file', uri: 'data:text/plain,hidden' }],
     [{ type: 'agent', name: 'build' }],
   ])('rejects an unsafe or unsupported historical attachment before staging: %j', async part => {
@@ -60,23 +59,23 @@ describe('production transcript actions with fixture-only Host requests', () => 
     expect(requests().some(input => input.method !== 'GET')).toBe(false);
     expect(onEditDraft).not.toHaveBeenCalled();
   });
-  it('does not change draft/history on server rejection; releases the mutation lock for retry', async () => {
-    const { actions, onEditDraft, onRevert } = setup();
+  it('does not change draft/history on server rejection during revert; releases the mutation lock for retry', async () => {
+    const { actions, onRevert } = setup();
     const original = handle;
     handle = (path, method, body) => { if (path.includes('/revert/stage?')) throw new Error('Neutral fixture busy'); return original(path, method, body); };
-    await expect(actions.edit()).rejects.toThrow('fixture busy');
-    expect(onEditDraft).not.toHaveBeenCalled(); expect(onRevert).not.toHaveBeenCalled(); expect(actions.pending()).toBe(false);
-    handle = original; await actions.edit(); expect(onEditDraft).toHaveBeenCalledOnce();
+    await expect(actions.revert()).rejects.toThrow('fixture busy');
+    expect(onRevert).not.toHaveBeenCalled(); expect(actions.pending()).toBe(false);
+    handle = original; await actions.revert(); expect(onRevert).toHaveBeenCalledOnce();
   });
   it('reconciles an unknown stage result instead of claiming rollback or losing recovery authority', async () => {
     const original = handle;
     handle = (path, method, body) => path.includes('/revert/stage?') ? { messageID: raw.id, files: [{}] } : original(path, method, body);
     const onUncertain = vi.fn();
-    const { actions, onChanged, onEditDraft, onRevert } = setup({ onUncertain });
-    await expect(actions.edit()).rejects.toThrow('file diff');
+    const { actions, onChanged, onRevert } = setup({ onUncertain });
+    await expect(actions.revert()).rejects.toThrow('file diff');
     expect(onChanged).toHaveBeenCalledOnce();
     expect(onUncertain).toHaveBeenCalledOnce();
-    expect(onEditDraft).not.toHaveBeenCalled(); expect(onRevert).not.toHaveBeenCalled();
+    expect(onRevert).not.toHaveBeenCalled();
   });
   it('serializes history mutations across separately mounted action rows', async () => {
     let release!: (value: unknown) => void;
@@ -101,21 +100,20 @@ describe('production transcript actions with fixture-only Host requests', () => 
     await expect(setup().actions.edit()).rejects.toThrow('unavailable');
     expect(requests().some(input => input.method === 'POST')).toBe(false);
   });
-  it('keeps a redo boundary when local draft persistence fails after staging', async () => {
+  it('does not touch server history when local draft restoration fails during edit', async () => {
     const onEditDraft = vi.fn(async () => { throw new Error('Storage unavailable'); });
     const { actions, onRevert } = setup({ onEditDraft });
     await expect(actions.edit()).rejects.toThrow('Storage unavailable');
-    expect(onRevert).toHaveBeenCalledWith({ messageID: raw.id, files: [] });
-    selected = undefined;
-    await actions.redo();
-    expect(onRevert).toHaveBeenLastCalledWith(null);
+    expect(onRevert).not.toHaveBeenCalled();
+    expect(requests().some(input => input.method !== 'GET')).toBe(false);
   });
-  it('finishes the page-owned edit transfer when the staged row is removed from the visible list', async () => {
-    const onRevert = vi.fn(() => { selected = undefined; });
-    const { actions, onEditDraft } = setup({ onRevert });
-    await actions.edit();
-    expect(onEditDraft).toHaveBeenCalledOnce();
+  it('restores reverted message text and attachments to the composer on direct revert', async () => {
+    const onRevertDraft = vi.fn();
+    const { actions, onRevert, onChanged } = setup({ onRevertDraft });
+    await actions.revert(true);
     expect(onRevert).toHaveBeenCalledWith({ messageID: raw.id, files: [] });
+    expect(onRevertDraft).toHaveBeenCalledWith({ target, messageID: raw.id, text: 'Authoritative input', files: [{ uri: 'file:///host/upload.txt', name: 'upload.txt', mime: 'text/plain' }] });
+    expect(onChanged).toHaveBeenCalledOnce();
   });
   it.each([true, false])('blocks local or authoritative live execution (local=%s)', async local => {
     busy = local;
@@ -132,15 +130,15 @@ describe('production transcript actions with fixture-only Host requests', () => 
   });
   it('fences Host/page changes after a successful request before touching local state', async () => {
     const original = handle;
-    handle = (path, method, body) => { const value = original(path, method, body); if (path.includes('/revert/stage?')) current = false; return value; };
+    handle = (path, method, body) => { const value = original(path, method, body); if (path.includes('/message/message')) current = false; return value; };
     const { actions, onEditDraft, onRevert } = setup();
     await expect(actions.edit()).rejects.toThrow('source changed');
     expect(onEditDraft).not.toHaveBeenCalled(); expect(onRevert).not.toHaveBeenCalled();
   });
-  it('rechecks running authority immediately before stage', async () => {
+  it('rechecks running authority immediately before revert stage', async () => {
     let reads = 0; const original = handle;
     handle = (path, method, body) => path === '/api/session/active' && ++reads === 2 ? { [target.id]: { type: 'running' } } : original(path, method, body);
-    await expect(setup().actions.edit()).rejects.toThrow('running');
+    await expect(setup().actions.revert()).rejects.toThrow('running');
     expect(requests().some(input => input.method === 'POST')).toBe(false);
   });
   it('redo is session-scoped and remains usable without the reverted message row', async () => {
@@ -187,6 +185,50 @@ describe('production transcript actions with fixture-only Host requests', () => 
     await expect(setup().actions.fork()).rejects.toThrow('still running');
     expect(requests().some(input => input.method === 'POST')).toBe(false);
   });
+  it('supports Yuri Host projected { info, parts } exact-message responses with inline image data URLs for edit and revert', async () => {
+    const original = handle;
+    handle = (path, method, body) => {
+      if (path.startsWith(`${root}message/message%2Fone?`)) {
+        return {
+          info: { id: raw.id, sessionID: target.id, role: 'user', time: { created: 1000 } },
+          parts: [
+            { id: 'p1', type: 'text', text: '[/var/folders/tmp/yuri-prompt-123/shot.jpg] Projected authoritative text' },
+            { id: 'p2', type: 'file', url: 'data:image/jpeg;base64,/9j/4AAQ', filename: 'shot.jpg', mime: 'image/jpeg' },
+          ],
+        };
+      }
+      return original(path, method, body);
+    };
+    const { actions, onEditDraft, onRevert } = setup();
+    await actions.edit();
+    expect(onEditDraft).toHaveBeenCalledWith({
+      target,
+      messageID: raw.id,
+      text: '[\u2003shot.jpg] Projected authoritative text',
+      files: [{ uri: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shot.jpg', mime: 'image/jpeg' }],
+    });
+    expect(onRevert).not.toHaveBeenCalled();
+    expect(requests().some(input => input.method !== 'GET')).toBe(false);
+
+    await actions.revert(true);
+    const stageCalls = requests().filter(input => input.path.includes('/revert/stage?'));
+    expect(stageCalls).toHaveLength(1);
+    expect(stageCalls[0]?.body).toEqual({ messageID: raw.id, files: true });
+  });
+  it('rejects projected synthetic/assistant rows and slim file parts for edit and revert', async () => {
+    const original = handle;
+    handle = (path, method, body) => path.startsWith(`${root}message/message%2Fone?`)
+      ? { info: { id: raw.id, role: 'user', clientRole: 'system' }, parts: [{ type: 'text', text: 'Synthetic' }] }
+      : original(path, method, body);
+    await expect(setup().actions.edit()).rejects.toThrow('Only user messages can be edited');
+    await expect(setup().actions.revert()).rejects.toThrow('Revert requires a user message');
+
+    handle = (path, method, body) => path.startsWith(`${root}message/message%2Fone?`)
+      ? { info: { id: raw.id, role: 'user' }, parts: [{ type: 'file', slim: true, url: 'file:///host/stub.txt', filename: 'stub.txt', mime: 'text/plain' }] }
+      : original(path, method, body);
+    await expect(setup().actions.edit()).rejects.toThrow('附件');
+    expect(requests().some(input => input.method !== 'GET')).toBe(false);
+  });
 });
 
 it('validates revert file payloads and losslessly adapts durable file references', () => {
@@ -194,4 +236,6 @@ it('validates revert file payloads and losslessly adapts durable file references
   expect(nativeRevertFrom({ data: { messageID: 'm', files: [file] } })).toEqual({ messageID: 'm', files: [file] } satisfies NativeRevert);
   expect(() => nativeRevertFrom({ messageID: 'm', files: [{}] })).toThrow('file diff');
   expect(nativeEditFiles([{ uri: 'file:///host/a', name: 'a' }])).toEqual([{ uri: 'file:///host/a', name: 'a', mime: 'application/octet-stream' }]);
+  expect(nativeEditFiles([{ url: 'file:///host/b', filename: 'b.txt', mime: 'text/plain' }])).toEqual([{ uri: 'file:///host/b', name: 'b.txt', mime: 'text/plain' }]);
+  expect(() => nativeEditFiles([{ slim: true, url: 'file:///host/b', filename: 'b.txt' }])).toThrow('附件');
 });

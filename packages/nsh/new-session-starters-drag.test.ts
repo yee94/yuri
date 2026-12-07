@@ -47,7 +47,26 @@ async function fixture(options: { global?: helpers.DraftStarterRef[]; project?: 
     };
     return ts.visitNode(syntax, visit) as ts.SourceFile;
   };
-  const ports = { ...helpers, ...picker, ...model, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work),
+  const createStore = <T extends Record<string, unknown>>(initial: T) => {
+    const entries = Object.fromEntries(Object.keys(initial).map(key => [key, signal(initial[key])])) as Record<string, ReturnType<typeof signal>>;
+    const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+      if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+      else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+    };
+    return [entries, set];
+  };
+  const createActive = (activeFn: () => boolean = () => true) => {
+    const alive = signal(true);
+    cleanups.push(() => alive.set(false));
+    return () => alive() && activeFn();
+  };
+  const createTimeout = () => {
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+    cleanups.push(clear);
+    return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, ms); } };
+  };
+  const ports = { ...helpers, ...picker, ...model, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work), createStore, createActive, createTimeout,
     t: (key: string) => key, token: (key: string) => key, h, Fragment: 'Fragment', If: 'If', Each: 'Each', View: 'View', Text: 'Text', Button: 'Button', Icon: 'Icon',
     NativeToast: 'Toast', newSessionText: (key: string) => key,
   };

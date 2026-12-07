@@ -5,7 +5,7 @@ export const RETENTION_DEFAULT_DAYS = 30;
 export const RETENTION_KEEP_RECENT = 5;
 export const RETENTION_DAY_MS = 24 * 60 * 60 * 1000;
 
-type VisibilitySession = { title?: string; parentID?: string | null; metadata?: Record<string, unknown> | null };
+type VisibilitySession = { title?: string | null; parentID?: string | null; metadata?: Record<string, unknown> | null };
 type PolicySession = VisibilitySession & { id: string; share?: unknown; time?: { updated?: number; created?: number } };
 
 const HIDDEN_SESSION_TITLES = new Set(['smartfetch-secondary']);
@@ -27,7 +27,9 @@ export const isSystemOwnedSession = (session: Pick<VisibilitySession, 'metadata'
     scheduledTask?: { taskID?: unknown };
     smallModel?: { purpose?: unknown };
     llm?: { purpose?: unknown };
+    worker?: { parentSessionID?: unknown };
   };
+  if (nonEmptySystemID(record.worker?.parentSessionID)) return true;
   if (record.assigned?.from === 'contact') return false;
   if (nonEmptySystemID(record.assistant?.assistantID)) return true;
   if (nonEmptySystemID(record.scheduledTask?.taskID)) return true;

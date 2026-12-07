@@ -4,29 +4,72 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { nativeControlScale, nativeLayoutDensity } from './native-density';
+import { androidFloatingTabBar, nativeControlScale, nativeLayoutDensity } from './native-density';
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
-function load(file: string, padding: number) {
+function load(file: string, padding: number, os?: 'ios' | 'android') {
+  const platformOs = os ?? 'ios';
   const exports: Record<string, (...args: never[]) => Node> = {};
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
   }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
-    if (id === 'nsh') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, reduceMotion: () => false, computed: (read: () => unknown) => read, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh') return { View: 'View', Text: 'Text', Image: 'Image', token: () => '#ffffffff', colorScheme: () => 'dark', platform: { os: platformOs, version: platformOs === 'ios' ? '26' : '15' }, safeArea: () => ({ top: 0, bottom: 16, left: 0, right: 0 }), lifecycle: () => 'active', nativeComponent: (name: string) => name, reduceMotion: () => true, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
+    if (id === 'nsh/mobile') return { TabBar: 'TabBar' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
-    if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
-    if (id === './native-density') return { nativeControlScale };
+    if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding, os), nativeChatTextStyle: () => ({ fontSize: 13 }), nativeAppearance: { current: () => null } };
+    if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
+    if (id === './glass-surface') return { androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
     if (id === './navigation-inset') return { androidNavigationHeaderTopInset: () => 0 };
-    if (id === './state' || id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
+    if (id === './error-notice') return { NativeToast: 'NativeToast' };
+    if (id === './state') return { app: { connection: () => null, online: () => true, runtimeScope: () => 1 }, captureHostOperation: () => ({ current: () => false }), epoch: () => 1 };
+    if (id === './usage-currency') return { loadUsageCurrencyPreference: () => Promise.resolve(), usageDisplayCurrency: () => 'CNY' };
+    if (id === './usage-insights-cache') return { loadUsageInsightsCache: () => Promise.resolve(), readCachedUsageAnalytics: () => null, writeCachedUsageAnalytics: () => {} };
+    if (id === './usage-insights-core') return {
+      buildUsageAnalyticsRequestPath: () => '/usage',
+      formatInsightsCompactOrbCurrency: () => '¥2.1K',
+      isUsageAnalyticsResponse: () => false,
+      isUsageHeroSummaryFresh: () => true,
+      publishUsageHeroSummary: () => {},
+      readCachedUsageHeroSummary: () => ({ identityKey: null, fetchedAt: 1, hasAnalytics: true, costUsd: 300, totalTokens: 1000 }),
+      resolveUsageOrbTone: () => 'warm',
+      subscribeUsageHeroSummary: () => () => {},
+      summarizeUsageHero: () => null,
+    };
+    if (id === '../ui/src/lib/assistant-avatar/engine') return { assistantAvatarArtboard: () => ({ size: 24, cx: 12, cy: 12 }), assistantAvatarStillModel: () => ({ mode: 'sphere', bodyD: '', inkPaint: '#000', spotPaint: '#fff' }), assistantAvatarSvg: () => '<svg/>' };
+    if (id === '../ui/src/lib/assistant-avatar/recipe') return { resolveAssistantAvatar: () => ({}) };
+    if (id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
+    if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
+    if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
+      const sig = <T>(v: T) => Object.assign(() => v, { set(n: T) { v = n; } });
+      const createStore = <T extends Record<string, unknown>>(init: T) => {
+        const st: Record<string, ReturnType<typeof sig>> = {};
+        for (const k of Object.keys(init)) st[k] = sig(init[k]);
+        const set = (k: string | Partial<T>, v?: unknown) => {
+          if (typeof k === 'string') st[k]?.set(typeof v === 'function' ? (v as (p: unknown) => unknown)(st[k]()) : v);
+          else if (k && typeof k === 'object') for (const [p, val] of Object.entries(k)) st[p]?.set(val);
+        };
+        return [st, Object.assign(set, { reset: () => {}, peek: () => init })] as const;
+      };
+      return {
+        createStore,
+        createActive: (fn: () => boolean = () => true) => fn,
+        createTimeout: () => ({ schedule: () => {}, clear: () => {}, active: () => false }),
+        createInterval: () => {},
+        createPullToRefresh: () => ({ refreshing: () => false, trigger: async () => {}, onScrollDragEnd: () => {} }),
+        createToastSignal: (fn: () => unknown) => fn,
+        createScopeLane: () => ({ lane: () => null, current: () => false, displayCurrent: () => true, active: () => false, identityKey: '', capture: () => { throw new Error('stale'); }, onRetire: () => () => {}, onLane: () => () => {} }),
+        queryClient: { invalidateQueries: () => {}, subscribe: () => () => {} },
+      };
+    }
     throw new Error('Unexpected density render dependency: ' + id);
   } });
   return exports;
@@ -39,12 +82,12 @@ function find(node: Node, type: string): Node {
   throw new Error('Missing render node: ' + type);
 }
 
-it.each([50, 100, 105, 200])('SettingsInput %s%% keeps the real input, font seam and exact edit callback', padding => {
+it.each([50, 100, 105, 200])('SettingsTextInput %s%% keeps the real input, font seam and exact edit callback', padding => {
   const controls = load('settings-controls.tsx', padding) as unknown as typeof import('./settings-controls');
-  const change = vi.fn(), field = controls.SettingsInput({ title: 'title', value: 'draft', onChange: change, inputStyle: { fontFamily: 'monospace', fontSize: 18 }, testID: 'editor' }) as Node;
+  const change = vi.fn(), field = controls.SettingsTextInput({ accessibilityLabel: 'title', value: 'draft', onChange: change, inputStyle: { fontFamily: 'monospace', fontSize: 18 }, testID: 'editor' }) as Node;
   const input = find(field, 'Input'), style = input.props.style as Record<string, number | string>;
-  expect(style.paddingHorizontal).toBeCloseTo(12 * Math.sqrt(padding / 100));
-  expect(style.minHeight).toBeGreaterThanOrEqual(44);
+  expect(style.paddingHorizontal).toBe(8);
+  expect(style.minHeight).toBe(36);
   expect(style.fontFamily).toBe('monospace'); expect(style.fontSize).toBe(18);
   expect(input.props.value).toBe('draft'); expect(input.props.testID).toBe('editor');
   (input.props.onChange as (event: { value: string }) => void)({ value: '编辑中' });
@@ -87,4 +130,65 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   expect((pendingState.props.else as Node).props.disabled).toBe(true);
   expect(send).not.toHaveBeenCalled();
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
+});
+
+it('Android floating tab bar and usage dock share compact 54dp geometry while iOS orb stays 62pt', () => {
+  const tabBar = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
+  const androidOrb = load('usage-dock-bar.tsx', 100, 'android') as unknown as typeof import('./usage-dock-bar');
+  const iosOrb = load('usage-dock-bar.tsx', 100, 'ios') as unknown as typeof import('./usage-dock-bar');
+  const onHeight = vi.fn();
+  const barTree = tabBar.NativeTabBar({
+    testID: 'main-tabs',
+    selectedIndex: 0,
+    onChange: () => {},
+    onHeight,
+    avatar: { index: 1, seed: 'bot-a' },
+    items: [
+      { title: '项目', icon: 'folder', glyph: 'folder' },
+      { title: '助理', icon: 'sparkles', glyph: 'sparkling' },
+      { title: '计划', icon: 'calendar', glyph: 'calendar' },
+      { title: '设置', icon: 'gearshape', glyph: 'settings-3' },
+    ],
+  }) as Node;
+  expect(barTree.props.style).toMatchObject({
+    paddingLeft: androidFloatingTabBar.horizontalInset,
+    paddingRight: androidFloatingTabBar.horizontalInset,
+    paddingTop: androidFloatingTabBar.topPadding,
+    paddingBottom: 20,
+    gap: androidFloatingTabBar.trailingGap,
+  });
+  const capsule = barTree.children[0] as Node;
+  expect(capsule.props.style).toMatchObject({
+    height: androidFloatingTabBar.height,
+    borderRadius: androidFloatingTabBar.height / 2,
+    padding: androidFloatingTabBar.padding,
+  });
+  const firstTab = (capsule.children[0] as Node[])[0]!;
+  expect(firstTab.props.style).toMatchObject({
+    height: androidFloatingTabBar.tabHeight,
+    borderRadius: androidFloatingTabBar.tabHeight / 2,
+  });
+  const firstLabel = find(firstTab, 'Text');
+  expect(firstLabel.props.style).toMatchObject({
+    fontSize: androidFloatingTabBar.labelSize,
+    lineHeight: androidFloatingTabBar.labelLineHeight,
+    numberOfLines: 1,
+  });
+
+  const androidOrbTree = androidOrb.UsageDockBar({ active: true, selected: false, onSelect: () => {} }) as Node;
+  const androidOrbButton = find(androidOrbTree, 'Button');
+  expect(androidOrbButton.props.style).toMatchObject({
+    width: androidFloatingTabBar.height,
+    height: androidFloatingTabBar.height,
+    borderRadius: androidFloatingTabBar.height / 2,
+  });
+  const androidSpend = find(androidOrbButton, 'Text');
+  expect(androidSpend.props.style).toMatchObject({
+    fontSize: androidFloatingTabBar.orbLabelSize,
+    lineHeight: androidFloatingTabBar.orbLabelLineHeight,
+  });
+
+  const iosOrbTree = iosOrb.UsageDockBar({ active: true, selected: false, onSelect: () => {} }) as Node;
+  const iosOrbButton = find(iosOrbTree, 'Button');
+  expect(iosOrbButton.props.style).toMatchObject({ width: 62, height: 62, borderRadius: 31 });
 });

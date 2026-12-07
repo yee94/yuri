@@ -10,6 +10,7 @@ import {
 import { record, type ChatTarget, type Project, type Row, type Session } from './model';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { SettingsRoute } from './settings';
+import type { UsageInsightsSegment } from './usage-insights-core';
 import { desktopConfigureDisclosureLayout, desktopConfigurePanelLayout } from './desktop-motion';
 import { DESKTOP_GEOMETRY } from './desktop-theme';
 
@@ -17,10 +18,19 @@ export type DesktopMainTab = 'chat' | 'assistant' | 'schedule' | 'usage' | 'plug
 export type DesktopSidebarView = 'tasks' | 'projects';
 export type DesktopRightSidebarTab = 'files' | 'git';
 
+export type DesktopContextUsage = Readonly<{
+  totalTokens: number;
+  contextLimit: number;
+  outputLimit: number;
+  percentage: number;
+  pending: boolean;
+}>;
+
 export type DesktopContextTab =
   | { id: string; kind: 'file'; title: string; directory: string; path: string }
   | { id: string; kind: 'diff'; title: string; directory: string; path?: string; staged?: boolean }
   | { id: string; kind: 'context'; title: string; sessionId: string; directory: string }
+  | { id: string; kind: 'browser'; title: string; directory: string; url?: string }
   | { id: string; kind: 'btw'; title: string; sessionId: string; directory: string }
   | { id: string; kind: 'chat'; title: string; target: ChatTarget };
 
@@ -39,6 +49,7 @@ type PersistedDesktopLayout = {
   rightSidebarWidth?: number;
   bottomTerminalOpen?: boolean;
   bottomTerminalHeight?: number;
+  workStatusPanelEnabled?: boolean;
   collapsedProjects?: string[];
   pinnedSessionIds?: string[];
 };
@@ -82,8 +93,13 @@ export const desktopState = {
   bottomTerminalExpanded: signal(false),
   bottomTerminalHeight: signal<number>(DESKTOP_GEOMETRY.bottomTerminalDefaultHeight),
 
+  // Work-status column / overlay (aligned with Electron WorkStatusPanel)
+  workStatusPanelEnabled: signal(true),
+  workStatusOverlayOpen: signal(false),
+
   // Exclusive view selections
   activePluginPageKey: signal<string | null>(null),
+  usageInsightsTab: signal<UsageInsightsSegment>('overview'),
   selectedAssistantId: signal<string | null>(null),
   selectedScheduleTask: signal<Row | null>(null),
   creatingScheduleTask: signal(false),
@@ -104,7 +120,37 @@ export const desktopState = {
   // Session actions feedback
   renamingSessionId: signal<string | null>(null),
   renameDraft: signal(''),
+  toast: signal<{ title: string; kind: 'success' | 'error' | 'info' } | null>(null),
+  sessionSyncRevision: signal<Record<string, number>>({}),
 };
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function desktopShowToast(
+  title: string,
+  kind: 'success' | 'error' | 'info' = 'info',
+) {
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  desktopState.toast.set({ title, kind });
+  toastTimer = setTimeout(() => {
+    toastTimer = undefined;
+    desktopState.toast.set(null);
+  }, 3200);
+}
+
+export function desktopDismissToast() {
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  toastTimer = undefined;
+  desktopState.toast.set(null);
+}
+
+export function desktopBumpSessionSync(sessionId: string) {
+  const prev = desktopState.sessionSyncRevision();
+  desktopState.sessionSyncRevision.set({
+    ...prev,
+    [sessionId]: (prev[sessionId] ?? 0) + 1,
+  });
+}
 
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -123,6 +169,7 @@ export function schedulePersistDesktopLayout() {
       rightSidebarWidth: desktopState.rightSidebarWidth(),
       bottomTerminalOpen: desktopState.bottomTerminalOpen(),
       bottomTerminalHeight: desktopState.bottomTerminalHeight(),
+      workStatusPanelEnabled: desktopState.workStatusPanelEnabled(),
       collapsedProjects: [...desktopState.collapsedProjects()],
       pinnedSessionIds: [...desktopState.pinnedSessionIds()],
     };
@@ -161,6 +208,9 @@ export async function hydrateDesktopLayout() {
         );
       }
       if (typeof data.bottomTerminalOpen === 'boolean') desktopState.bottomTerminalOpen.set(data.bottomTerminalOpen);
+      if (typeof data.workStatusPanelEnabled === 'boolean') {
+        desktopState.workStatusPanelEnabled.set(data.workStatusPanelEnabled);
+      }
       if (typeof data.bottomTerminalHeight === 'number') {
         desktopState.bottomTerminalHeight.set(
           clamp(
@@ -318,6 +368,68 @@ export function desktopToggleBottomTerminal() {
   schedulePersistDesktopLayout();
 }
 
+export function desktopWorkStatusFits(viewportWidth: number): boolean {
+  return viewportWidth >= 1440 && !desktopState.contextPanelOpen();
+}
+
+export function desktopToggleWorkStatus(fits: boolean) {
+  if (!fits) {
+    batch(() => {
+      if (!desktopState.workStatusPanelEnabled()) {
+        desktopState.workStatusPanelEnabled.set(true);
+      }
+      desktopState.workStatusOverlayOpen.set(!desktopState.workStatusOverlayOpen());
+    });
+    schedulePersistDesktopLayout();
+    return;
+  }
+  batch(() => {
+    desktopState.workStatusOverlayOpen.set(false);
+    desktopState.workStatusPanelEnabled.set(!desktopState.workStatusPanelEnabled());
+  });
+  schedulePersistDesktopLayout();
+}
+
+export function desktopToggleBrowserTab(directory: string, title: string, url?: string) {
+  const tabId = `browser:${directory || 'default'}`;
+  const isAlreadyActive =
+    desktopState.contextPanelOpen() &&
+    desktopState.activeContextTabId() === tabId;
+  if (isAlreadyActive) {
+    desktopConfigurePanelLayout(200);
+    desktopState.contextPanelOpen.set(false);
+    schedulePersistDesktopLayout();
+    return;
+  }
+  desktopOpenContextTab({
+    id: tabId,
+    kind: 'browser',
+    title,
+    directory,
+    ...(url ? { url } : {}),
+  });
+}
+
+export function desktopToggleContextUsageTab(sessionId: string, directory: string, title: string) {
+  const tabId = `context:${sessionId}`;
+  const isAlreadyActive =
+    desktopState.contextPanelOpen() &&
+    desktopState.activeContextTabId() === tabId;
+  if (isAlreadyActive) {
+    desktopConfigurePanelLayout(200);
+    desktopState.contextPanelOpen.set(false);
+    schedulePersistDesktopLayout();
+    return;
+  }
+  desktopOpenContextTab({
+    id: tabId,
+    kind: 'context',
+    title,
+    sessionId,
+    directory,
+  });
+}
+
 export function desktopToggleProjectCollapsed(projectId: string) {
   desktopConfigureDisclosureLayout(200);
   const next = new Set(desktopState.collapsedProjects());
@@ -354,6 +466,7 @@ export function desktopCloseAllModals() {
     desktopState.addConnectionDialogOpen.set(false);
     desktopState.sessionSwitcherOpen.set(false);
     desktopState.servicesMenuOpen.set(false);
+    desktopState.workStatusOverlayOpen.set(false);
   });
 }
 
@@ -421,6 +534,7 @@ export function desktopOpenSettings(route: SettingsRoute = { page: 'appearance' 
     desktopState.addConnectionDialogOpen.set(false);
     desktopState.sessionSwitcherOpen.set(false);
     desktopState.servicesMenuOpen.set(false);
+    desktopState.workStatusOverlayOpen.set(false);
   });
 }
 
@@ -451,6 +565,7 @@ export function desktopResetForHostSwitch() {
     desktopState.creatingBot.set(false);
     desktopState.sessionSwitcherOpen.set(false);
     desktopState.servicesMenuOpen.set(false);
+    desktopState.workStatusOverlayOpen.set(false);
     desktopState.renamingSessionId.set(null);
     desktopState.renameDraft.set('');
   });

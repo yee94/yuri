@@ -205,7 +205,20 @@ function mountWorkspace(owner: ReturnType<typeof createChangesOwner>) {
   const body = declaration.body!.statements.filter(node => !ts.isReturnStatement(node)).map(node => node.getText(source)).join('\n');
   const output = ts.transpileModule(`function mount(props) { ${body}; return generation; }`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext } }).outputText;
   const cleanups: Array<() => void> = [];
-  const ports = { ...reactive, cleanup: (work: () => void) => cleanups.push(work), captureHostRequest: () => root.captureHostOperation().request,
+  const createStore = <T extends Record<string, unknown>>(initial: T) => {
+    const entries = Object.fromEntries(Object.keys(initial).map(key => [key, reactive.signal(initial[key])])) as Record<string, ReturnType<typeof reactive.signal>>;
+    const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+      if (typeof keyOrPatch === 'string') entries[keyOrPatch]?.set(value);
+      else for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
+    };
+    return [entries, set];
+  };
+  const createKeySet = <K extends string = string>() => {
+    const members = new Set<K>();
+    return { has: (k: K) => members.has(k), add: (k: K) => { members.add(k); }, delete: (k: K) => { members.delete(k); }, toggle: (k: K) => { if (members.has(k)) { members.delete(k); return false; } members.add(k); return true; } };
+  };
+  const createActive = (active?: () => boolean) => { const alive = reactive.signal(true); cleanups.push(() => alive.set(false)); return () => alive() && (active ? active() : true); };
+  const ports = { ...reactive, cleanup: (work: () => void) => cleanups.push(work), createStore, createKeySet, createActive, captureHostRequest: () => root.captureHostOperation().request,
     app: { runtimeScope: root.scope }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
     changesWriteJournal, createChangesActions, createChangesGeneration, changeGroups };
   const generation = new Function(...Object.keys(ports), `${output}; return mount;`)(...Object.values(ports))({ owner, active: true }) as ReturnType<typeof createChangesGeneration>;

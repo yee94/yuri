@@ -10,98 +10,57 @@ export type ReferenceCandidate = { kind: ReferenceKind; value: string; label: st
 export type NativeReference = ReferenceCandidate & { start: number; end: number; display: string };
 export type ReferenceDocument = { text: string; references: NativeReference[] };
 export type ScopedReferenceDocument = ReferenceDocument & { scope: ReferenceScope };
+export type ReferenceSearchState = { rows: ReferenceCandidate[]; busy: boolean; failed: boolean };
+export type MixedReferenceRow = { candidate: ReferenceCandidate; presentation: ComposerAutocompleteListRow };
+export type MixedReferenceSearchState = { rows: MixedReferenceRow[]; busy: boolean; failed: boolean };
+
 export const referenceKinds: ReferenceKind[] = ['file', 'directory', 'agent', 'skill', 'session'];
-const limit = 12;
+const limit = 12, normSlash = (p: string) => p.replace(/\\/g, '/'), isPathKind = (k: ReferenceKind) => k === 'file' || k === 'directory';
 export const sameReferenceScope = (a: ReferenceScope, b: ReferenceScope) => a.host === b.host && a.draft === b.draft && a.directory === b.directory;
+const isScopeValid = (s: ReferenceScope) => !!(s.host && s.draft && s.directory), stampScope = (rows: ReferenceCandidate[], scope: ReferenceScope) => rows.map(c => ({ ...c, scope: { ...scope } }));
 
 /** Explicit sidecars only: arbitrary @ text never becomes an attachment or skill. */
 export function validateNativeReferences(document: ReferenceDocument): NativeReference[] {
   if (document.references.length > 64) throw new Error('native-reference-limit');
   const references = [...document.references].sort((a, b) => a.start - b.start);
   let end = 0;
-  for (const ref of references) {
-    if (!referenceKinds.includes(ref.kind) || !ref.value || !Number.isInteger(ref.start) || !Number.isInteger(ref.end)
-      || ref.start < end || ref.start < 0 || ref.end <= ref.start || ref.end > document.text.length
-      || document.text.slice(ref.start, ref.end) !== ref.display || ref.display !== `@${ref.label}`
-      || /[\u0000-\u001f]/.test(ref.value) || (ref.kind === 'skill' && /[\s\]]/.test(ref.value))) throw new Error('native-reference-invalid');
-    end = ref.end;
+  for (const r of references) {
+    if (!referenceKinds.includes(r.kind) || !r.value || !Number.isInteger(r.start) || !Number.isInteger(r.end) || r.start < end || r.start < 0 || r.end <= r.start || r.end > document.text.length || document.text.slice(r.start, r.end) !== r.display || r.display !== `@${r.label}` || /[\u0000-\u001f]/.test(r.value) || (r.kind === 'skill' && /[\s\]]/.test(r.value))) throw new Error('native-reference-invalid');
+    end = r.end;
   }
   return references;
 }
-
-/** Native Input reports the entire value. Rebase an unchanged suffix; editing a chip removes its semantics. */
-export function editNativeReferences(document: ReferenceDocument, next: string): ReferenceDocument {
-  const refs = validateNativeReferences(document), before = document.text;
+function diffBounds(before: string, next: string) {
   let start = 0, oldEnd = before.length, newEnd = next.length;
   while (start < oldEnd && start < newEnd && before[start] === next[start]) start++;
   while (oldEnd > start && newEnd > start && before[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
-  return rebaseNativeReferences(refs, next, start, oldEnd, newEnd);
+  return { start, oldEnd, newEnd };
 }
-
-export function replaceNativeReferenceText(document: ReferenceDocument, start: number, end: number, replacement: string): ReferenceDocument {
-  const next = document.text.slice(0, start) + replacement + document.text.slice(end);
-  return rebaseNativeReferences(document.references, next, start, end, start + replacement.length);
-}
-
-function rebaseNativeReferences(refs: NativeReference[], next: string, start: number, oldEnd: number, newEnd: number): ReferenceDocument {
-  const delta = newEnd - oldEnd;
-  const rebased = refs.flatMap(ref => {
-    if (ref.end <= start) return [ref];
-    if (ref.start >= oldEnd) return [{ ...ref, start: ref.start + delta, end: ref.end + delta }];
-    return [];
-  });
-  return { text: next, references: rebased.filter(ref => (!ref.start || /\s/.test(next[ref.start - 1])) && (ref.end === next.length || /\s/.test(next[ref.end]))) };
-}
-
+const shiftRefs = (refs: NativeReference[], start: number, oldEnd: number, delta: number) => refs.flatMap(r => r.end <= start ? [r] : r.start >= oldEnd ? [{ ...r, start: r.start + delta, end: r.end + delta }] : []);
+const rebaseNativeReferences = (refs: NativeReference[], next: string, start: number, oldEnd: number, newEnd: number): ReferenceDocument => ({ text: next, references: shiftRefs(refs, start, oldEnd, newEnd - oldEnd).filter(r => (!r.start || /\s/.test(next[r.start - 1])) && (r.end === next.length || /\s/.test(next[r.end]))) });
+/** Native Input reports the entire value. Rebase an unchanged suffix; editing a chip removes its semantics. */
+export const editNativeReferences = (doc: ReferenceDocument, next: string): ReferenceDocument => { const refs = validateNativeReferences(doc), { start, oldEnd, newEnd } = diffBounds(doc.text, next); return rebaseNativeReferences(refs, next, start, oldEnd, newEnd); };
+export const replaceNativeReferenceText = (doc: ReferenceDocument, start: number, end: number, replacement: string): ReferenceDocument => rebaseNativeReferences(doc.references, doc.text.slice(0, start) + replacement + doc.text.slice(end), start, end, start + replacement.length);
 /** Expand an actual Input deletion to whole referenced runs; ordinary edits remain literal. */
 export function normalizeNativeReferenceDeletion(document: { text: string; references: readonly NativeReference[] }, next: string): { text: string; caret: number } | null {
-  const before = document.text;
-  if (!document.references.length || next.length >= before.length) return null;
-  let start = 0, oldEnd = before.length, newEnd = next.length;
-  while (start < newEnd && before[start] === next[start]) start++;
-  while (oldEnd > start && newEnd > start && before[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
-  if (newEnd !== start) return null;
+  const before = document.text; if (!document.references.length || next.length >= before.length) return null;
+  const { start, oldEnd, newEnd } = diffBounds(before, next); if (newEnd !== start) return null;
   let from = start, to = oldEnd;
-  for (const ref of document.references) {
-    if (ref.start < oldEnd && ref.end > start && before.slice(ref.start, ref.end) === ref.display) {
-      from = Math.min(from, ref.start); to = Math.max(to, ref.end);
-    }
-  }
-  if (from === start && to === oldEnd) return null;
-  return { text: before.slice(0, from) + before.slice(to), caret: from };
+  for (const r of document.references) if (r.start < oldEnd && r.end > start && before.slice(r.start, r.end) === r.display) { from = Math.min(from, r.start); to = Math.max(to, r.end); }
+  return from === start && to === oldEnd ? null : { text: before.slice(0, from) + before.slice(to), caret: from };
 }
-
 export function insertNativeReference(document: ReferenceDocument, candidate: ReferenceCandidate, start = document.text.length, end = start): ReferenceDocument {
   validateNativeReferences(document);
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > document.text.length) throw new Error('native-reference-range');
-  const display = `@${candidate.label}`;
-  const lead = start && !/\s/.test(document.text[start - 1]) ? ' ' : '';
-  const trail = end === document.text.length || !/\s/.test(document.text[end]) ? ' ' : '';
-  const replacement = lead + display + trail;
-  const delta = replacement.length - (end - start);
-  const references = document.references.flatMap(ref => {
-    if (ref.end <= start) return [ref];
-    if (ref.start >= end) return [{ ...ref, start: ref.start + delta, end: ref.end + delta }];
-    return [];
-  });
-  const result = { text: document.text.slice(0, start) + replacement + document.text.slice(end), references: [...references, { ...candidate, start: start + lead.length, end: start + lead.length + display.length, display }] };
-  validateNativeReferences(result);
-  return result;
+  const display = `@${candidate.label}`, lead = start && !/\s/.test(document.text[start - 1]) ? ' ' : '', trail = end === document.text.length || !/\s/.test(document.text[end]) ? ' ' : '', replacement = lead + display + trail;
+  const result = { text: document.text.slice(0, start) + replacement + document.text.slice(end), references: [...shiftRefs(document.references, start, end, replacement.length - (end - start)), { ...candidate, start: start + lead.length, end: start + lead.length + display.length, display }] };
+  validateNativeReferences(result); return result;
 }
-
-export function nativeReferenceTrigger(value: string): { start: number; end: number; query: string } | null {
-  const match = /(?:^|\s)@([^\s@]*)$/.exec(value);
-  if (!match) return null;
-  return { start: value.length - match[1].length - 1, end: value.length, query: match[1] };
-}
-
-export function referenceRoute(kind: ReferenceKind, directory: string, query: string, max = limit): string {
-  const location = `location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
-  if (kind === 'file' || kind === 'directory') return `/api/fs/find?${location}&query=${encodeURIComponent(query)}&type=${kind}&limit=${max}`;
-  if (kind === 'session') return `/api/session?search=${encodeURIComponent(query)}&limit=${max}&order=desc&archived=false`;
-  return `/api/${kind}?${location}`;
-}
-
+export const nativeReferenceTrigger = (value: string): { start: number; end: number; query: string } | null => { const m = /(?:^|\s)@([^\s@]*)$/.exec(value); return m ? { start: value.length - m[1].length - 1, end: value.length, query: m[1] } : null; };
+export const referenceRoute = (kind: ReferenceKind, directory: string, query: string, max = limit): string => {
+  const loc = `location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
+  return isPathKind(kind) ? `/api/fs/find?${loc}&query=${encodeURIComponent(query)}&type=${kind}&limit=${max}` : kind === 'session' ? `/api/session?search=${encodeURIComponent(query)}&limit=${max}&order=desc&archived=false` : `/api/${kind}?${loc}`;
+};
 export function referenceCandidates(kind: ReferenceKind, response: unknown, query: string, directory: string, max = limit): ReferenceCandidate[] {
   const payload = record(response).data ?? response;
   // Session.list returns {items,next}; fs/agent/skill use {location,data}.
@@ -110,217 +69,126 @@ export function referenceCandidates(kind: ReferenceKind, response: unknown, quer
   const result: ReferenceCandidate[] = [], needle = query.toLowerCase();
   for (const entry of rows) {
     const row = record(entry);
-    if (kind === 'agent' && (row.hidden === true || row.mode === 'primary')) continue;
-    if ((kind === 'file' || kind === 'directory') && row.type !== kind) continue;
-    const value = text(kind === 'file' || kind === 'directory' ? row.path : kind === 'agent' ? row.name : row.id);
-    const label = kind === 'session' ? text(row.title) || value : kind === 'skill' ? text(row.name) || value : value;
-    if (!value || (!`${value} ${label}`.toLowerCase().includes(needle) && kind !== 'file' && kind !== 'directory' && kind !== 'session')) continue;
+    if (kind === 'agent' && (row.hidden === true || row.mode === 'primary') || isPathKind(kind) && row.type !== kind) continue;
+    const value = text(isPathKind(kind) ? row.path : kind === 'agent' ? row.name : row.id), label = kind === 'session' ? text(row.title) || value : kind === 'skill' ? text(row.name) || value : value;
+    if (!value || (!`${value} ${label}`.toLowerCase().includes(needle) && !isPathKind(kind) && kind !== 'session')) continue;
     result.push({ kind, value, label, ...(kind === 'session' ? { directory: text(record(row.location).directory) || text(row.directory) || directory } : {}), description: text(row.description) });
     if (result.length === max) break;
   }
   return result;
 }
+const createSearchDebounce = (delay: number) => {
+  let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  return { cancel: () => { generation++; clearTimeout(timer); timer = undefined; }, schedule: (fn: (v: number) => void) => { const v = generation; timer = setTimeout(() => fn(v), delay); return v; }, current: (v: number) => v === generation };
+};
 
-export type ReferenceSearchState = { rows: ReferenceCandidate[]; busy: boolean; failed: boolean };
 /** One mounted picker, one active domain, one debounced request. close/update fence every stale completion. */
 export function createReferenceSearch(send: (path: string) => Promise<unknown>, publish: (state: ReferenceSearchState) => void, delay = 250) {
-  let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
-  let active: { scope: ReferenceScope; kind: ReferenceKind; query: string } | undefined;
-  let catalog: { scope: ReferenceScope; kind: ReferenceKind; data: unknown } | undefined;
-  const cancel = () => { generation++; clearTimeout(timer); timer = undefined; };
+  const gate = createSearchDebounce(delay);
+  let active: { scope: ReferenceScope; kind: ReferenceKind; query: string } | undefined, catalog: { scope: ReferenceScope; kind: ReferenceKind; data: unknown } | undefined;
+  const reset = (emit: boolean) => { gate.cancel(); active = catalog = undefined; if (emit) publish({ rows: [], busy: false, failed: false }); };
   function update(scope: ReferenceScope, kind: ReferenceKind, query: string, open: boolean) {
-    cancel();
-    if (!open || !scope.host || !scope.draft || !scope.directory) { active = undefined; catalog = undefined; publish({ rows: [], busy: false, failed: false }); return; }
+    gate.cancel(); if (!open || !isScopeValid(scope)) { reset(true); return; }
     if (!active || !sameReferenceScope(active.scope, scope) || active.kind !== kind) catalog = undefined;
-    active = { scope: { ...scope }, kind, query };
-    const version = generation;
-    publish({ rows: [], busy: true, failed: false });
-    timer = setTimeout(() => { void (async () => {
+    active = { scope: { ...scope }, kind, query }; publish({ rows: [], busy: true, failed: false });
+    gate.schedule(version => { void (async () => {
       try {
-        const data = catalog?.data ?? await send(referenceRoute(kind, scope.directory, query));
-        if (version !== generation) return;
-        const rows = referenceCandidates(kind, data, query, scope.directory).map(candidate => ({ ...candidate, scope: { ...scope } }));
+        const data = catalog?.data ?? await send(referenceRoute(kind, scope.directory, query)); if (!gate.current(version)) return;
+        const rows = stampScope(referenceCandidates(kind, data, query, scope.directory), scope);
         if (kind === 'agent' || kind === 'skill') {
           const payload = record(data).data ?? data;
           // Skill.list includes entire SKILL.md bodies; the picker never retains them.
-          const compact = Array.isArray(payload) ? payload.map(entry => {
-            const row = record(entry);
-            return { id: row.id, name: row.name, description: row.description, hidden: row.hidden, mode: row.mode };
-          }) : payload;
-          catalog = { scope: { ...scope }, kind, data: { data: compact } };
+          catalog = { scope: { ...scope }, kind, data: { data: Array.isArray(payload) ? payload.map(e => { const r = record(e); return { id: r.id, name: r.name, description: r.description, hidden: r.hidden, mode: r.mode }; }) : payload } };
         }
         publish({ rows, busy: false, failed: false });
-      } catch { if (version === generation) publish({ rows: [], busy: false, failed: true }); }
-    })(); }, delay);
+      } catch { if (gate.current(version)) publish({ rows: [], busy: false, failed: true }); }
+    })(); });
   }
-  return { update, close() { cancel(); active = undefined; catalog = undefined; publish({ rows: [], busy: false, failed: false }); }, dispose() { cancel(); active = undefined; catalog = undefined; } };
+  return { update, close: () => reset(true), dispose: () => reset(false) };
 }
-
-export type MixedReferenceRow = { candidate: ReferenceCandidate; presentation: ComposerAutocompleteListRow };
-export type MixedReferenceSearchState = { rows: MixedReferenceRow[]; busy: boolean; failed: boolean };
 
 /** Web's exact joint title/description tiers, ten non-chat slots and flat path order. No React/DOM imports. */
 export function mixedReferenceRows(candidates: readonly ReferenceCandidate[], query: string): MixedReferenceRow[] {
-  const byRow = new Map<string, ReferenceCandidate>();
-  const skills: Array<{ name: string; scope: string; description?: string }> = [];
-  const agents: Array<{ name: string; description?: string }> = [];
-  const sessions: Array<{ id: string; title: string; directory?: string }> = [];
-  const paths: Array<{ path: string; name: string; relativePath: string; extension?: string; isDirectory: boolean }> = [];
-  for (const candidate of candidates) {
-    if (candidate.kind === 'skill') {
-      byRow.set(`skill:${candidate.value}-native`, candidate);
-      skills.push({ name: candidate.value, scope: 'native', description: candidate.description });
-    } else if (candidate.kind === 'agent') {
-      byRow.set(`agent:${candidate.value}`, candidate);
-      agents.push({ name: candidate.value, description: candidate.description });
-    } else if (candidate.kind === 'session') {
-      byRow.set(`session:${candidate.value}`, candidate);
-      sessions.push({ id: candidate.value, title: candidate.label, directory: candidate.directory });
-    } else {
-      const path = candidate.value.replace(/\\/g, '/');
-      const root = candidate.scope?.directory.replace(/\\/g, '/').replace(/\/$/, '');
-      const relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
-      const name = path.replace(/\/$/, '').split('/').pop() || path;
+  const byRow = new Map<string, ReferenceCandidate>(), skills: Array<{ name: string; scope: string; description?: string }> = [], agents: Array<{ name: string; description?: string }> = [], sessions: Array<{ id: string; title: string; directory?: string }> = [], paths: Array<{ path: string; name: string; relativePath: string; extension?: string; isDirectory: boolean }> = [];
+  for (const c of candidates) {
+    if (c.kind === 'skill') { byRow.set(`skill:${c.value}-native`, c); skills.push({ name: c.value, scope: 'native', description: c.description }); }
+    else if (c.kind === 'agent') { byRow.set(`agent:${c.value}`, c); agents.push({ name: c.value, description: c.description }); }
+    else if (c.kind === 'session') { byRow.set(`session:${c.value}`, c); sessions.push({ id: c.value, title: c.label, directory: c.directory }); }
+    else {
+      const path = normSlash(c.value), root = c.scope ? normSlash(c.scope.directory).replace(/\/$/, '') : undefined, relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path, name = path.replace(/\/$/, '').split('/').pop() || path, rowID = `file:${path}`, existing = byRow.get(rowID);
       // One physical path is one row; a directory result wins a duplicate file result, as on Web.
-      const rowID = `file:${path}`;
-      const existing = byRow.get(rowID);
-      if (existing && (existing.kind === 'directory' || candidate.kind !== 'directory')) continue;
+      if (existing && (existing.kind === 'directory' || c.kind !== 'directory')) continue;
       if (existing) paths.splice(paths.findIndex(item => item.path === path), 1);
-      byRow.set(rowID, candidate);
-      paths.push({ path, name, relativePath, extension: name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined, isDirectory: candidate.kind === 'directory' });
+      byRow.set(rowID, c); paths.push({ path, name, relativePath, extension: name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined, isDirectory: c.kind === 'directory' });
     }
   }
-  const pathHits = rankFileMentionSearch(paths, query, { limit: 20 });
-  return buildMentionRows({ skills, agents, sessions, recentFiles: [], pathHits, searchQuery: query, untitledSession: '', skillBadge: '', sessionBadge: '' })
-    .flatMap(presentation => {
-      const candidate = byRow.get(presentation.id);
-      return candidate ? [{ candidate, presentation }] : [];
-    });
+  return buildMentionRows({ skills, agents, sessions, recentFiles: [], pathHits: rankFileMentionSearch(paths, query, { limit: 20 }), searchQuery: query, untitledSession: '', skillBadge: '', sessionBadge: '' }).flatMap(presentation => { const candidate = byRow.get(presentation.id); return candidate ? [{ candidate, presentation }] : []; });
 }
 
 /** A single mounted mixed surface. Catalogs are metadata-only, one scope, at most two bounded entries. */
 export function createMixedReferenceSearch(send: (path: string) => Promise<unknown>, publish: (state: MixedReferenceSearchState) => void, delay = 180) {
-  type Catalog = { entries?: ReferenceCandidate[]; flight?: Promise<unknown> };
-  let agents: Catalog | undefined, skills: Catalog | undefined;
-  let scope: ReferenceScope | undefined, scopeVersion = 0, generation = 0, opened = false, disposed = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const cancel = () => { generation++; clearTimeout(timer); timer = undefined; };
-  const valid = (version: number) => !disposed && opened && version === generation;
+  const gate = createSearchDebounce(delay), catalogs: Partial<Record<'agent' | 'skill', { entries?: ReferenceCandidate[]; flight?: Promise<unknown> }>> = {};
+  let scope: ReferenceScope | undefined, scopeVersion = 0, opened = false, disposed = false;
+  const valid = (v: number) => !disposed && opened && gate.current(v);
   async function catalog(kind: 'agent' | 'skill', at: ReferenceScope, epoch: number): Promise<ReferenceCandidate[] | null> {
-    let entry = kind === 'agent' ? agents : skills;
-    if (!entry) { entry = {}; if (kind === 'agent') agents = entry; else skills = entry; }
-    if (entry.entries) return entry.entries;
-    entry.flight ??= send(referenceRoute(kind, at.directory, ''));
-    const response = await entry.flight;
+    const entry = catalogs[kind] ?? (catalogs[kind] = {}); if (entry.entries) return entry.entries;
+    const response = await (entry.flight ??= send(referenceRoute(kind, at.directory, '')));
     // A closed surface never even enumerates a late catalog response.
     if (disposed || !opened || epoch !== scopeVersion) return null;
     if (!entry.entries) {
       const payload = record(response).data ?? response;
       if (!Array.isArray(payload) || payload.length > 2048) throw new Error('native-reference-catalog-limit');
-      entry.entries = referenceCandidates(kind, response, '', at.directory, 2048).map(candidate => ({
-        ...candidate, description: candidate.description?.slice(0, 2048), scope: { ...at },
-      }));
-      entry.flight = undefined;
+      entry.entries = stampScope(referenceCandidates(kind, response, '', at.directory, 2048).map(c => ({ ...c, description: c.description?.slice(0, 2048) })), at); entry.flight = undefined;
     }
     return entry.entries;
   }
-  function update(at: ReferenceScope, query: string, open: boolean, currentSessionID?: string) {
-    cancel();
-    if (disposed) return;
-    if (!open || !at.host || !at.draft || !at.directory) { close(); return; }
-    if (!scope || !sameReferenceScope(scope, at)) { scopeVersion++; agents = undefined; skills = undefined; scope = { ...at }; }
-    opened = true;
-    const version = generation, epoch = scopeVersion, captured = { ...at }, needle = query.trim();
-    publish({ rows: [], busy: true, failed: false });
-    timer = setTimeout(() => {
-      if (!valid(version)) return;
-      const buckets: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {};
-      let failed = false;
-      const pathQuery = resolveFileMentionSearchQuery(needle);
-      const jobs: Array<{ kind: ReferenceKind; run: () => Promise<ReferenceCandidate[] | null> }> = [
-        { kind: 'agent', run: () => catalog('agent', captured, epoch) },
-        { kind: 'skill', run: () => catalog('skill', captured, epoch) },
-        { kind: 'session', run: async () => {
-          const result = await send(referenceRoute('session', captured.directory, needle, needle ? 12 : 6));
-          if (!valid(version)) return null;
-          return referenceCandidates('session', result, '', captured.directory).filter(row => row.value !== currentSessionID).slice(0, needle ? 12 : 5);
-        } },
-        ...(pathQuery ? (['file', 'directory'] as const).map(kind => ({ kind, run: async () => {
-          const max = kind === 'file' ? 80 : 40;
-          const result = await send(referenceRoute(kind, captured.directory, pathQuery, max));
-          if (!valid(version)) return null;
-          return referenceCandidates(kind, result, '', captured.directory, max);
-        } })) : []),
-      ];
-      let pending = jobs.length;
-      const emit = () => {
-        if (!valid(version)) return;
-        // Match Web source order before shared ranking; async response order never becomes a rank signal.
-        const candidates = (['skill', 'agent', 'session', 'directory', 'file'] as const).flatMap(kind => buckets[kind] ?? []);
-        publish({ rows: mixedReferenceRows(candidates, needle), busy: pending > 0, failed });
-      };
-      for (const job of jobs) void job.run().then(rows => {
-        if (!valid(version) || !rows) return;
-        buckets[job.kind] = rows.map(candidate => ({ ...candidate, scope: { ...captured } }));
-      }).catch(() => {
-        if (valid(version)) {
-          failed = true;
-          if (job.kind === 'agent') agents = undefined;
-          if (job.kind === 'skill') skills = undefined;
-        }
-      }).finally(() => { if (valid(version)) { pending--; emit(); } });
-    }, delay);
-  }
   function close() {
-    cancel(); opened = false; scopeVersion++;
+    gate.cancel(); opened = false; scopeVersion++;
     // Retain only successful compact catalogs while mounted; never hold raw SKILL.md bodies after dismissal.
-    if (!agents?.entries) agents = undefined;
-    if (!skills?.entries) skills = undefined;
+    if (!catalogs.agent?.entries) delete catalogs.agent; if (!catalogs.skill?.entries) delete catalogs.skill;
     publish({ rows: [], busy: false, failed: false });
   }
-  return { update, close, dispose() { cancel(); disposed = true; opened = false; scopeVersion++; agents = undefined; skills = undefined; scope = undefined; } };
+  function update(at: ReferenceScope, query: string, open: boolean, currentSessionID?: string) {
+    gate.cancel(); if (disposed) return; if (!open || !isScopeValid(at)) { close(); return; }
+    if (!scope || !sameReferenceScope(scope, at)) { scopeVersion++; delete catalogs.agent; delete catalogs.skill; scope = { ...at }; }
+    opened = true; const epoch = scopeVersion, captured = { ...at }, needle = query.trim(); publish({ rows: [], busy: true, failed: false });
+    gate.schedule(version => {
+      if (!valid(version)) return;
+      const buckets: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {}, pathQuery = resolveFileMentionSearchQuery(needle);
+      let failed = false;
+      const jobs: Array<{ kind: ReferenceKind; run: () => Promise<ReferenceCandidate[] | null> }> = [
+        { kind: 'agent', run: () => catalog('agent', captured, epoch) }, { kind: 'skill', run: () => catalog('skill', captured, epoch) },
+        { kind: 'session', run: async () => { const res = await send(referenceRoute('session', captured.directory, needle, needle ? 12 : 6)); return valid(version) ? referenceCandidates('session', res, '', captured.directory).filter(r => r.value !== currentSessionID).slice(0, needle ? 12 : 5) : null; } },
+        ...(pathQuery ? (['file', 'directory'] as const).map(kind => ({ kind, run: async () => { const max = kind === 'file' ? 80 : 40, res = await send(referenceRoute(kind, captured.directory, pathQuery, max)); return valid(version) ? referenceCandidates(kind, res, '', captured.directory, max) : null; } })) : []),
+      ];
+      let pending = jobs.length;
+      const emit = () => { if (!valid(version)) return; /* Match Web source order before shared ranking; async response order never becomes a rank signal. */ publish({ rows: mixedReferenceRows((['skill', 'agent', 'session', 'directory', 'file'] as const).flatMap(k => buckets[k] ?? []), needle), busy: pending > 0, failed }); };
+      for (const job of jobs) void job.run().then(rows => { if (valid(version) && rows) buckets[job.kind] = stampScope(rows, captured); }).catch(() => { if (valid(version)) { failed = true; if (job.kind === 'agent' || job.kind === 'skill') delete catalogs[job.kind]; } }).finally(() => { if (valid(version)) { pending--; emit(); } });
+    });
+  }
+  return { update, close, dispose() { gate.cancel(); disposed = true; opened = false; scopeVersion++; delete catalogs.agent; delete catalogs.skill; scope = undefined; } };
 }
 
 function fileUri(path: string, directory: string): string {
-  const normalized = path.replace(/\\/g, '/');
-  const absolute = /^(?:\/|[a-zA-Z]:\/)/.test(normalized) ? normalized : `${directory.replace(/\\/g, '/').replace(/\/$/, '')}/${normalized}`;
-  const root = absolute.startsWith('//') ? '//' : absolute.startsWith('/') ? '/' : '';
-  const parts: string[] = [];
-  for (const part of absolute.slice(root.length).split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') { if (parts.length && !/^[A-Za-z]:$/.test(parts[parts.length - 1])) parts.pop(); continue; }
-    parts.push(part);
-  }
-  const encoded = root + parts.map(part => /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)).join('/');
+  const norm = normSlash(path), abs = /^(?:\/|[a-zA-Z]:\/)/.test(norm) ? norm : `${normSlash(directory).replace(/\/$/, '')}/${norm}`, root = abs.startsWith('//') ? '//' : abs.startsWith('/') ? '/' : '', parts: string[] = [];
+  for (const p of abs.slice(root.length).split('/')) { if (!p || p === '.') continue; if (p === '..') { if (parts.length && !/^[A-Za-z]:$/.test(parts.at(-1)!)) parts.pop(); } else parts.push(p); }
+  const encoded = root + parts.map(p => /^[A-Za-z]:$/.test(p) ? p : encodeURIComponent(p)).join('/');
   return `file://${/^[A-Za-z]:/.test(encoded) ? '/' : ''}${encoded}`;
 }
-
 export function compileNativeReferences(document: ScopedReferenceDocument, scope: ReferenceScope, compiledText?: string): CompiledSubmission {
-  if (!scope.host || !scope.draft || !scope.directory) throw new Error('native-reference-scope-invalid');
-  if (!sameReferenceScope(document.scope, scope)) throw new Error('native-reference-scope-mismatch');
+  if (!isScopeValid(scope)) throw new Error('native-reference-scope-invalid');
   const references = validateNativeReferences(document);
-  if (references.some(ref => ref.scope && !sameReferenceScope(ref.scope, scope))) throw new Error('native-reference-scope-mismatch');
-  const files: NonNullable<CompiledSubmission['files']> = [], agents: NonNullable<CompiledSubmission['agents']> = [], skills: NonNullable<CompiledSubmission['skills']> = [];
-  const sessions: SessionMentionContext[] = [];
-  const seen = new Set<string>();
+  if (!sameReferenceScope(document.scope, scope) || references.some(r => r.scope && !sameReferenceScope(r.scope, scope))) throw new Error('native-reference-scope-mismatch');
+  const files: NonNullable<CompiledSubmission['files']> = [], agents: NonNullable<CompiledSubmission['agents']> = [], skills: NonNullable<CompiledSubmission['skills']> = [], sessions: SessionMentionContext[] = [], seen = new Set<string>();
   let cursor = 0, authored = '';
-  for (const ref of references) {
-    authored += document.text.slice(cursor, ref.start);
-    authored += ref.kind === 'skill' ? `[skill:${ref.value}]` : ref.kind === 'agent' ? `@${ref.value}` : ref.display;
-    cursor = ref.end;
-    const key = `${ref.kind}:${ref.value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (ref.kind === 'file' || ref.kind === 'directory') {
-      const uri = fileUri(ref.value, scope.directory);
-      if (!files.some(file => file.kind !== 'contact' && file.uri === uri)) files.push({ uri, name: ref.value.replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() });
-    } else if (ref.kind === 'agent') agents.push({ name: ref.value });
-    else if (ref.kind === 'skill') skills.push({ id: ref.value });
-    else sessions.push({ id: ref.value, title: ref.label, directory: ref.directory || scope.directory, messages: [] });
+  for (const r of references) {
+    authored += document.text.slice(cursor, r.start) + (r.kind === 'skill' ? `[skill:${r.value}]` : r.kind === 'agent' ? `@${r.value}` : r.display); cursor = r.end;
+    const key = `${r.kind}:${r.value}`; if (seen.has(key)) continue; seen.add(key);
+    if (isPathKind(r.kind)) { const uri = fileUri(r.value, scope.directory); if (!files.some(f => f.kind !== 'contact' && f.uri === uri)) files.push({ uri, name: normSlash(r.value).replace(/\/$/, '').split('/').pop() }); }
+    else if (r.kind === 'agent') agents.push({ name: r.value }); else if (r.kind === 'skill') skills.push({ id: r.value });
+    else sessions.push({ id: r.value, title: r.label, directory: r.directory || scope.directory, messages: [] });
   }
-  authored += document.text.slice(cursor);
-  if (compiledText !== undefined) authored = compiledText;
+  authored = compiledText ?? (authored + document.text.slice(cursor));
   const instruction = buildSessionMentionInstruction(sessions);
-  if (instruction) authored += `\n${instruction}`;
-  return { text: authored, ...(files.length ? { files } : {}), ...(agents.length ? { agents } : {}), ...(skills.length ? { skills } : {}) };
+  return { text: instruction ? `${authored}\n${instruction}` : authored, ...(files.length ? { files } : {}), ...(agents.length ? { agents } : {}), ...(skills.length ? { skills } : {}) };
 }

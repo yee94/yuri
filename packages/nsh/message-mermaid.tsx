@@ -25,8 +25,7 @@ function nativeDiagram(source: string, colors: Record<string, string>): Diagram 
       if (/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) variables[`--pele-${name}`] = color;
     }
     const resolve = (value: string) => value.replace(/var\((--[\w-]+)(?:,([^()]*))?\)/g, (_, name, fallback) => variables[name] ?? fallback ?? '');
-    const root = svg.slice(0, svg.indexOf('>'));
-    for (const [, name, value] of root.matchAll(/(--_[\w-]+):([^;"]+)/g)) variables[name] = resolve(value);
+    for (const [, name, value] of svg.slice(0, svg.indexOf('>')).matchAll(/(--_[\w-]+):([^;"]+)/g)) variables[name] = resolve(value);
     const nativeSVG = svg.replace(/<[^>]+>/g, tag => resolve(tag).replace(/--_[\w-]+:[^;"]+;?/g, ''))
       .replace(/^<svg[^>]+>/, tag => `${tag}<rect width="100%" height="100%" fill="${variables['--pele-bg'] ?? 'none'}"/>`);
     result = { src: 'data:image/svg+xml,' + encodeURIComponent(nativeSVG), width, height };
@@ -40,8 +39,7 @@ function nativeDiagram(source: string, colors: Record<string, string>): Diagram 
 export function NativeMessageMermaid(props: { source: string; meta?: string; current?: () => boolean; styles?: TextViewStyles }) {
   const diagram = computed(() => {
     const scheme = colorScheme();
-    const theme = nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark');
-    return nativeDiagram(props.source, mermaidThemeColors(theme));
+    return nativeDiagram(props.source, mermaidThemeColors(nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')));
   });
   return <If when={!!diagram()} else={<TextView document={{ blocks: [{ type: 'codeBlock', code: props.source, language: 'mermaid', meta: props.meta }] }}
     selectable styles={props.styles} codeBlockActions={[{ id: 'copy' }]} />}>

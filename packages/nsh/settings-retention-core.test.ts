@@ -11,13 +11,13 @@ test('full cursor authority walks filtered-empty pages and preserves the Web mos
     paths.push(path);
     return paths.length === 1
       ? { data: [row('system', 1, { metadata: { yuri: { assistant: { assistantID: 'bot' } } } })], cursor: { next: 'opaque/+==' } }
-      : { data: [...Array.from({ length: 5 }, (_, index) => row(`keep-${index}`, index + 1)), row('expired'), row('boundary', 30), row('shared', 60, { share: {} }), row('child', 60, { parentID: 'expired' })], cursor: {} };
+      : { data: [...Array.from({ length: 5 }, (_, index) => row(`keep-${index}`, index + 1)), { id: 'expired', location: { directory: '/fixture/project' }, time: { created: now - 60 * 86_400_000 } }, row('boundary', 30), row('shared', 60, { share: {} }), row('child', 60, { parentID: 'expired' })], cursor: {} };
   });
   expect(paths).toEqual(['/api/session?limit=500', '/api/session?limit=500&cursor=opaque%2F%2B%3D%3D']);
   expect(retentionCandidates(catalog, { days: 30, now, action: 'archive', protectedIDs: new Set(), activeIDs: new Set() }).map(item => item.id)).toEqual(['expired']);
 });
 
-test.each([[], { data: [], partial: true, cursor: {} }, { data: [] }, { data: [], cursor: { next: 3 } }, { data: [row('bad', 60, { time: { updated: '1' } })], cursor: {} }])('incomplete catalog is unknown, never an authoritative empty success: %j', async value => {
+test.each([[], { data: [], partial: true, cursor: {} }, { data: [] }, { data: [], cursor: { next: 3 } }, { data: [row('bad', 60, { title: 1 })], cursor: {} }, { data: [row('bad', 60, { time: { updated: '1' } })], cursor: {} }])('incomplete catalog is unknown, never an authoritative empty success: %j', async value => {
   await expect(scanRetentionCatalog(async () => value)).rejects.toThrow();
 });
 

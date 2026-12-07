@@ -45,7 +45,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding), nativeChatTextStyle: () => ({ fontSize: 13 }) },
     './projects-presentation': { worktreeFormLayout },
     './native-density': { nativeSheetSpacing },
-    './glass-surface': { androidFloatingSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {} },
+    './glass-surface': { androidFloatingSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {}, androidFlatSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {} },
   };
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-select.tsx');
   const source = ts.transpileModule(readFileSync(filename, 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;

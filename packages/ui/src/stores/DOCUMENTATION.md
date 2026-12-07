@@ -206,6 +206,8 @@ Web/desktop/mobile share Host authority; VS Code keeps local directory ordering.
 `globalSessions.ts` follows the authoritative V2 cursor even when a returned page
 is short or empty: a Host can filter a project page down to one physical directory
 while recovering symlink aliases. Page length alone cannot establish exhaustion.
+Sidebar, retention and Live Activity use the framework-neutral session visibility
+rules in `lib/session-retention-policy.ts`.
 
 `packages/ui/src/stores` contains app-level Zustand stores for persistent UI state, runtime state, and feature caches.
 
@@ -335,6 +337,13 @@ Dynamic provider IDs are namespaced and have explicit account groups; they never
 Scope generations reject late completions, failed refreshes retain prior readings, and authoritative
 empty responses remove missing providers. See the web quota module documentation for discovery,
 credentials, stale/error behavior and persisted visibility settings.
+Quota dots in the sidebar and Limits tab share an in-memory acknowledgement for
+the active runtime. Viewing Limits acknowledges current low-quota providers.
+A directory change during session navigation retains the displayed Magpie snapshot
+while discovery runs. An unchanged low reading or a failed refresh preserves
+the dot state. An explicit gateway change or runtime reset clears old readings.
+A successful recovery rearms the provider for the next low reading. Limits cards
+follow the saved header usage order and the same provider catalog defaults.
 
 Session list overlays choose the title from the snapshot with the newer
 `time.updated` (falling back to `time.created`); live directory rows win ties.

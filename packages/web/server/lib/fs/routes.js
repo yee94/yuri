@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createImageFingerprintReader } from './image-fingerprint.js';
 import { isBinaryFile } from './binary-file.js';
+import { findRecentRepositories } from './recent-repositories.js';
 import { createRealpathCache } from '../path-realpath-cache.js';
 import nodeFsPromises from 'node:fs/promises';
 import nodePath from 'node:path';
@@ -404,6 +405,7 @@ export const registerFsRoutes = (app, dependencies) => {
     normalizeDirectoryPath,
     resolveProjectDirectory,
     resolveWorkspaceRoots = null,
+    listProjectPaths,
     buildAugmentedPath,
     resolveGitBinaryForSpawn,
     yuriUserConfigRoot,
@@ -574,6 +576,20 @@ export const registerFsRoutes = (app, dependencies) => {
     } catch (error) {
       console.error('Failed to resolve home directory:', error);
       return res.status(500).json({ error: (error && error.message) || 'Failed to resolve home directory' });
+    }
+  });
+
+  app.get('/api/fs/recent-repositories', async (_req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+      const repositories = await findRecentRepositories({
+        fs: fsPromises, path, home: os.homedir(), platform: os.platform(),
+        projectPaths: await listProjectPaths?.() ?? [], signal: controller.signal,
+      });
+      if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json({ repositories });
+    } catch {
+      if (!controller.signal.aborted) res.status(500).json({ error: 'Failed to discover repositories' });
     }
   });
 

@@ -198,7 +198,7 @@ describe('phone /btw page', () => {
   });
 
   test('remote session secondary (draft host) also pushes the /btw page and clears its host-scoped conversation on Back', async () => {
-    const remoteGenerate = vi.fn(() => new Promise(() => {}));
+    const remoteGenerate = vi.fn<({ signal }: { signal: AbortSignal }) => Promise<never>>(() => new Promise(() => {}));
     const remoteHost = {
       key: 'hub:remote-host:/remote',
       location: { hubId: 'hub', hostId: 'remote-host', directory: '/remote' },
@@ -220,7 +220,7 @@ describe('phone /btw page', () => {
     expect(pages).toHaveLength(2);
     expect(isPhoneBtwScopeOpen(remoteTarget)).toBe(true);
     await act(async () => { void useSessionBtwStore.getState().ask(remoteTarget, 'Remote why?'); });
-    const signal = remoteGenerate.mock.calls[0][0].signal as AbortSignal;
+    const signal = remoteGenerate.mock.calls[0][0].signal;
     await act(async () => { expect(systemBack?.()).toBe(true); });
 
     expect(host.querySelectorAll('[data-mobile-secondary-page]')).toHaveLength(1);

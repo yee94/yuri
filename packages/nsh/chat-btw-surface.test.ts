@@ -49,8 +49,16 @@ function fixture(immediate = false) {
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const font = signal({ fontStatus: 'loading', unsupportedFonts: [] as string[] });
+  const createAnimatedValue = (initial = 0) => {
+    let value = initial;
+    return {
+      set(next: number) { value = next; },
+      stop: () => Promise.resolve({ value }),
+      timing: (to: number) => { value = to; return Promise.resolve({ finished: true }); },
+    };
+  };
   const modules: Record<string, unknown> = {
-    nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup: (fn: () => void) => { cleanups.push(fn); }, Scroll: 'Scroll', Text: 'Text', View: 'View',
+    nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup: (fn: () => void) => { cleanups.push(fn); }, createAnimatedValue, lifecycle: () => 'active', reduceMotion: () => false, Image: 'Image', Scroll: 'Scroll', Text: 'Text', View: 'View',
       platform: { os: 'ios', version: '26.0' }, token: () => '#888888', windowSize: () => ({ width: 390 }), keyboardFrame: () => ({ height: 0 }), safeArea: () => ({ bottom: 34 }) },
     'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView' },
     './appearance': { nativeChatTextStyle: () => { font(); return {}; }, nativeDensity: () => { font(); return { chat: { composerOuter: {}, composerSurface: {}, input: {}, actions: {} } }; },
@@ -217,6 +225,19 @@ describe('NativeBtwPage NavPage surface and quote alignment', () => {
     expect(f.intent('replacement question')).toBe('accepted');
     oldDismiss();
     expect(next.snapshot()).toMatchObject({ open: true, turns: [{ question: 'replacement question', status: 'pending' }] });
+  });
+
+  it('renders the empty BTW branching artwork and short hint, and hides after a turn is submitted', () => {
+    const f = fixture();
+    const find = (testID: string) => f.nodes().find(node => node.props.testID === testID);
+    const artwork = find('chat-btw-empty-artwork')!;
+    expect(artwork.props.style).toEqual({ width: 180, height: 112 });
+    expect(String(artwork.props.src)).toContain('data:image/svg+xml,');
+    expect(f.nodes().some(node => node.type === 'Text' && node.children.some(read => read() === 'chat.btw.emptyHint'))).toBe(true);
+
+    f.intent('first side question');
+    expect(find('chat-btw-empty')).toBeUndefined();
+    f.unmount();
   });
 });
 

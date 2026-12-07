@@ -358,6 +358,12 @@ const createSdkFetchDiff = ({ buildOpenCodeUrl, getOpenCodeAuthHeaders, logger }
           notFound.code = 'not_found';
           throw notFound;
         }
+        // OpenCode rejects a `from` that is not a user message; that is a request error, not an upstream outage.
+        if ((error?._tag ?? error?.name) === 'InvalidRequestError') {
+          const invalid = new Error('invalid_message');
+          invalid.code = 'invalid_message';
+          throw invalid;
+        }
         throwUpstream(logger, '[session-changes] session.diff SDK error');
       }
       const diffs = Array.isArray(result) ? result : (Array.isArray(result?.data) ? result.data : null);

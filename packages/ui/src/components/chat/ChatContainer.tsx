@@ -18,6 +18,7 @@ import {
     resolveChatHistoryLoadState,
     resolveChatHistoryPaginationLoading,
     hasChatTranscriptShell,
+    isPendingPresentation,
     resolveChatSessionTranscriptGate,
     mergePendingUserMessagePresentations,
     pendingUserMessagesImplyWorking,
@@ -41,7 +42,8 @@ import { useGlobalSyncStore } from '@/sync/global-sync-store';
 import { refreshSessionForms, useSessionFormStore } from '@/sync/session-form-store';
 import { isQuestionFormMetadata } from '@/sync/v2-runtime';
 import { isSessionRetryAction, resolveRetryActionCopy } from '@/sync/session-retry-action';
-import { ChatViewport, type SessionMessageRecord } from './ChatViewport';
+import type { SessionMessageRecord } from './ChatViewport';
+import { StatusRowContainer } from './StatusRowContainer';
 import { CHAT_SCROLL_STYLE } from './lib/scroll/chatScrollStyle';
 import { useChatSessionShell } from './useChatSessionShell';
 import {
@@ -228,6 +230,7 @@ type ChatContainerContentProps = Omit<ChatContainerProps, 'host'> & {
     sessionId: string | null;
     sessionDirectory: string | null;
     sessionViewKey?: string;
+    transcriptViewKey?: string;
     onSessionViewEstimateChange?: (key: string, estimatedBytes: number) => void;
     composerSurface?: ChatInputSurface;
     hostedFeatures?: Required<ChatContainerHostFeatures>;
@@ -254,6 +257,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     sessionId: currentSessionId,
     sessionDirectory: currentSessionDirectory,
     sessionViewKey,
+    transcriptViewKey = sessionViewKey,
     onSessionViewEstimateChange,
     composerSurface,
     hostedFeatures,
@@ -299,7 +303,6 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 
     // UI store
     const isExpandedInput = useUIStore((state) => state.isExpandedInput);
-    const stickyUserHeader = useUIStore((state) => state.stickyUserHeader);
     const allowPromptingSubagentSessions = useUIStore((state) => state.allowPromptingSubagentSessions);
     const isTimelineDialogOpen = useUIStore((s) => s.isTimelineDialogOpen);
     const setTimelineDialogOpen = useUIStore((s) => s.setTimelineDialogOpen);
@@ -358,6 +361,11 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     });
     const sessionMessages = currentSessionId ? sessionMessageRecords : EMPTY_MESSAGES;
     const draftPendingMessage = newSessionDraft.pendingUserMessage;
+    const draftPreviewMessages = React.useMemo(() => (
+        !currentSessionId && newSessionDraft.open && (draftSubmitting || draftEstablishing) && draftPendingMessage
+            ? [draftPendingMessage]
+            : null
+    ), [currentSessionId, newSessionDraft.open, draftSubmitting, draftEstablishing, draftPendingMessage]);
     // Rows the send path retained for this session until their authoritative
     // records land. This is what keeps a just-sent message on screen across the
     // draft → real session handover without any confirmation request.
@@ -852,15 +860,17 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     // that empty read keeps the viewport from being torn down and rebuilt.
     const paintedTranscriptRef = React.useRef<PaintedTranscript<SessionMessageRecord> | null>(null);
     const retainedTranscript = React.useMemo(
-        () => resolveRetainedTranscript({
-            sessionId: currentSessionId,
-            messages: viewportMessages,
-            retained: paintedTranscriptRef.current,
-        }),
+        () => {
+            const painted = paintedTranscriptRef.current;
+            const retained = painted && viewportMessages.length === 0 && painted.sessionId === currentSessionId
+                ? { ...painted, messages: painted.messages.filter((message) => !isPendingPresentation(message)) }
+                : painted;
+            return resolveRetainedTranscript({ sessionId: currentSessionId, messages: viewportMessages, retained });
+        },
         [currentSessionId, viewportMessages],
     );
     paintedTranscriptRef.current = retainedTranscript.retained;
-    const renderedViewportMessages = retainedTranscript.messages as SessionMessageRecord[];
+    const renderedViewportMessages = draftPreviewMessages ?? retainedTranscript.messages as SessionMessageRecord[];
     const paintedTranscriptSessionRef = React.useRef<string | null>(null);
     const hasPaintedTranscript = paintedTranscriptSessionRef.current === currentSessionId;
     // The status line and the body are independent subscriptions, so the body
@@ -930,7 +940,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
         // part-less or synthetic-only shells still render as null.
         const authoritativeIDs = new Set(
             [...historyPrefix, ...currentSessionMessages]
-                .filter((message) => hasUserDisplayableParts(message.parts))
+                .filter((message) => !isPendingPresentation(message) && hasUserDisplayableParts(message.parts))
                 .map((message) => message.info.id),
         );
         return pendingUserMessages.map((message) => message.info.id).filter((id) => authoritativeIDs.has(id));
@@ -967,14 +977,15 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
         paintedTranscriptSessionRef.current = currentSessionId;
     }
     const isSessionHydrating = Boolean(currentSessionId) && sessionTranscriptGate === 'hydrating';
+    const transcriptSessionId = currentSessionId ?? transcriptViewKey ?? 'draft';
     const shell = useChatSessionShell({
         active,
         sessionId: currentSessionId,
-        viewKey: sessionViewKey,
+        viewKey: transcriptViewKey,
         directory: effectiveSessionDirectory,
         messages: renderedViewportMessages,
-        messageCount: sessionMessageCount,
-        working: sessionIsWorking,
+        messageCount: draftPreviewMessages?.length ?? sessionMessageCount,
+        working: Boolean(draftPreviewMessages) || sessionIsWorking,
         hydrating: isSessionHydrating,
         expandedInput: isDesktopExpandedInput,
         historyMeta,
@@ -1140,66 +1151,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 		);
 	}
 
-	if (!currentSessionId && draftOpen) {
-		// Keep the keyed composer mounted while the pending transcript replaces
-		// the welcome. ChatInput sets draftEstablishing before response-style
-		// prep; claim then promotes to draftSubmitting.
-		if ((draftSubmitting || draftEstablishing) && draftPendingMessage) {
-			const draftViewportKey = `draft:${newSessionDraft.draftID ?? 'pending'}`;
-			return (
-				<ChatSessionFrame shell={shell}>
-					<ChatViewport
-						timelineHistoryAnchorToken={shell.timelineHistoryAnchorToken}
-						key={draftViewportKey}
-						currentSessionId={draftViewportKey}
-						virtualizerKey={draftViewportKey}
-						isDesktopExpandedInput={false}
-						isMobile={isMobile}
-						stickyUserHeader={stickyUserHeader}
-						directory={effectiveSessionDirectory}
-						scrollRef={shell.scrollRef}
-						messageListRef={shell.messageListRef}
-						pendingRevealWork={false}
-						initialPinRevealComplete
-						renderedMessages={[draftPendingMessage]}
-						isLoadingOlder={false}
-						sessionIsWorking
-						streamingMessageId={null}
-						activeStreamingPhase={null}
-						retryOverlay={null}
-						handleMessageContentChange={shell.follow.notifyContentChange}
-						getAnimationHandlers={shell.follow.getAnimationHandlers}
-						handleHistoryScroll={shell.timeline.handleHistoryScroll}
-						scrollToBottom={shell.resumeToLatestInstant}
-						sessionQuestions={[]}
-						sessionPermissions={[]}
-						sessionForms={[]}
-						retryActionCopy={null}
-						isProgrammaticFollowActive={shell.follow.isFollowingProgrammatically}
-						showLoadOlderButton={false}
-						turnIds={[]}
-						activeTurnId={null}
-						onSelectTurn={shell.handlePromptNavigatorSelect}
-						showPromptNavigator={false}
-						canLoadEarlierPrompts={false}
-						isLoadingOlderPrompts={false}
-						onLoadEarlierPrompts={shell.handleLoadOlderClick}
-						transcriptStatusRow={(
-							<div className="chat-column" role="status" aria-live="polite">
-								<div className="flex h-[1.2rem] items-center py-0.5 typography-meta text-muted-foreground">
-									<span className="animate-text-shimmer">{t('chat.emptyState.establishingConversation')}</span>
-									<BusyDots />
-								</div>
-							</div>
-						)}
-					/>
-					<ChatSessionFoot key="composer-foot" isMobile={isMobile} expanded={isDesktopExpandedInput}>
-						{promptSurface}
-					</ChatSessionFoot>
-				</ChatSessionFrame>
-			);
-		}
-
+	if (!currentSessionId && draftOpen && !draftPreviewMessages) {
 		if (draftSubmitting || draftEstablishing) {
 			return (
 				<ChatSessionFrame shell={shell} swap={false}>
@@ -1252,10 +1204,6 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 				</ChatSessionFoot>
 			</ChatSessionFrame>
         );
-    }
-
-    if (!currentSessionId) {
-        return null;
     }
 
 	if (hasSessionHistoryLoadError) {
@@ -1392,14 +1340,15 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 			) : null}
 			{returnToParentButton}
 			<ChatTranscript
+				key="transcript"
 				shell={shell}
 				active={active}
 				expandedInput={isDesktopExpandedInput}
-				sessionId={currentSessionId}
-				viewKey={sessionViewKey ?? currentSessionId}
+				sessionId={transcriptSessionId}
+				viewKey={transcriptViewKey ?? transcriptSessionId}
 				directory={effectiveSessionDirectory}
 				searchMessages={renderedViewportMessages}
-				working={sessionIsWorking}
+				working={Boolean(draftPreviewMessages) || sessionIsWorking}
 				streamingMessageId={streamingMessageId}
 				activeStreamingPhase={activeStreamingPhase}
 				retryOverlay={retryOverlay}
@@ -1407,7 +1356,10 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 				questions={sessionQuestions}
 				permissions={sessionPermissions}
 				forms={sessionForms}
-				initialPinRevealComplete={initialPinRevealComplete}
+				initialPinRevealComplete={Boolean(draftPreviewMessages) || initialPinRevealComplete}
+				transcriptStatusRow={draftPreviewMessages ? (
+					<StatusRowContainer viewKey={transcriptViewKey} creating />
+				) : undefined}
 			/>
 
 			<ChatSessionFoot
@@ -1425,14 +1377,14 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 				{promptSurface}
 			</ChatSessionFoot>
 
-			<ChatSessionTimelineDialog
+			{currentSessionId ? <ChatSessionTimelineDialog
 				shell={shell}
 				open={isTimelineDialogOpen}
 				onOpenChange={setTimelineDialogOpen}
 				sessionId={currentSessionId}
 				directory={effectiveSessionDirectory}
 				onRevertMessage={onRevertMessage}
-			/>
+			/> : null}
 		</ChatSessionFrame>
 	);
 };
@@ -1693,6 +1645,7 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
                         sessionId={view.sessionId}
                         sessionDirectory={view.directory}
                         sessionViewKey={view.key}
+                        transcriptViewKey={promotedViewKeys.current.get(view.key) ?? (view.key === promotedSessionKey ? draftViewKey : view.key)}
                         onSessionViewEstimateChange={handleSessionViewEstimateChange}
                         committedDraftHandoffMessageId={activeSessionViewKey === view.key
                             ? committedDraftHandoffMessageId
@@ -1705,6 +1658,7 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
                         {...props}
                         sessionId={null}
                         sessionDirectory={selectedSession.directory}
+                        transcriptViewKey={draftViewKey}
                     />
                 </React.Activity>
             ))}

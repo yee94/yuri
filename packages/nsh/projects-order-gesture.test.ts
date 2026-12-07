@@ -93,7 +93,7 @@ describe('production Projects drag closures', () => {
     visit(declaration);
     const scrollDeclaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'createProjectsScroll')!;
     const context = vm.createContext({ signal, result: undefined });
-    vm.runInContext(ts.transpileModule(`${scrollDeclaration.getText(parsed)}\nresult = createProjectsScroll();`, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText, context);
+    vm.runInContext(ts.transpileModule(`${scrollDeclaration.getText(parsed).replace(/^export /, '')}\nresult = createProjectsScroll();`, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText, context);
     const scroll = context.result as { drag: { claim(): () => void }; dragging(): boolean };
     for (const key of ['popOnSwipe', 'scrollable']) {
       expect(expressions[key]).toBeDefined(); expect(vm.runInNewContext(expressions[key]!, { scroll })).toBe(true);

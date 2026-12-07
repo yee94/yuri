@@ -33,7 +33,6 @@ export function featureFixture(options: {
   bot?: Row; item?: Row;
   request?: (call: Request) => Promise<unknown>;
   refresh?: () => Promise<void>;
-  onNavigation?: (requestLeave: ((afterLeave?: () => void) => Promise<void>) | null) => void;
   onOpenHistory?: (identity: { projectId: string; taskId: string }) => void;
   creationContext?: taskDefaults.TaskEditorCreationContext;
   receipts?: Map<string, string>;
@@ -95,6 +94,7 @@ export function featureFixture(options: {
     nsh: { cleanup: (callback: () => void) => cleanups.push(callback), effect: (run: () => void) => run(), lifecycle: () => 'active', locale: () => 'en', signal: ownedSignal, computed: (read: () => unknown) => read, safeArea: () => options.safeArea ?? { top: 0, bottom: 0 }, windowSize: () => ({ width: 390, height: options.windowHeight ?? 844 }), Text: 'Text', View: 'View', Scroll: 'Scroll' },
     'nsh/base': { ...controls, AlertDialog: { show: async (options: Row) => { dialogs.push(options); return { action: answer }; } } },
     './navigation-page': { NavPage: controls.NavPage },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './i18n': { t: (key: string) => key, language: () => 'en' },
     './model': model,
     './runtime': { request, native: async () => { throw new Error('No native date service in callback fixture'); }, query: (directory: string) => `directory=${encodeURIComponent(directory)}` },
@@ -109,8 +109,9 @@ export function featureFixture(options: {
     './features-history': { FeaturesTaskHistory: 'FeaturesTaskHistory' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-controls': {
-      SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
-      settingsPageContent: () => nativeLayoutDensity().settings.page,
+      SettingsActionRow: 'SettingsActionRow', SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
+      SettingsCheckMark: 'SettingsCheckMark', SettingsErrorToast: 'SettingsErrorToast', SettingsFeedback: 'SettingsFeedback', SettingsToggleRow: 'SettingsToggleRow', SettingsValue: 'SettingsValue',
+      settingsPageContent: () => nativeLayoutDensity().settings.page, settingsCanvasStyle: () => ({ backgroundColor: 'settings-canvas' }), settingsPalette: () => ({ canvas: 'settings-canvas' }), settingsPullToRefresh: (refresh: () => void) => refresh, settingsType: () => ({}),
     },
     './Icon': { Icon: 'Icon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
@@ -134,7 +135,7 @@ export function featureFixture(options: {
   }, { filename: 'features.tsx' });
   const element = (kind: 'bot' | 'task') => {
     const page = exports[kind === 'bot' ? 'BotEditor' : 'TaskEditor']({
-      bot: options.bot, item: options.item, active: options.active, onDone: () => { done++; }, syncPendingDescription: 'SYNC_PENDING', onNavigation: options.onNavigation, onOpenHistory: options.onOpenHistory, creationContext: options.creationContext,
+      bot: options.bot, item: options.item, active: options.active, onDone: () => { done++; }, syncPendingDescription: 'SYNC_PENDING', onOpenHistory: options.onOpenHistory, creationContext: options.creationContext,
     });
     const header = page.props.headerRight as Element;
     // Legacy callback tests press the primary header action. The real toolbar is

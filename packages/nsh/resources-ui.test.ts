@@ -35,9 +35,9 @@ test('native resources navigate directories and render source and Markdown', () 
        'await app.waitFor("text:const neutralFixture = 1;");',
       'expect(app.texts().join("\\n")).not.toMatch(/Invalid native response|Unexpected resource/);',
        'await app.press("id:open-line-target");',
-       'await app.waitFor("id:resource-source-lines");',
-       'await app.waitFor("id:resource-line-3");',
-       'await app.waitFor("text:target line");',
+       'await app.waitFor("id:resource-source-editor");',
+       'await app.waitFor("text:641");',
+       'expect(app.texts().join("\\n")).toContain("target line");',
      ].join('\n'),
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();

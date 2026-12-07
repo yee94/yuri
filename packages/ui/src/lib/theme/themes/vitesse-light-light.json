@@ -37,7 +37,7 @@
       "selection": "#22222218",
       "selectionForeground": "#393a34",
       "focus": "#00000000",
-      "focusRing": "#0000000050",
+      "focusRing": "#00000050",
       "cursor": "#CECDC3",
       "hover": "#22222218",
       "active": "#22222218"

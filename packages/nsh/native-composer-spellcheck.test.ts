@@ -16,7 +16,7 @@ it('executes production spellcheck leases, generations and exact local resolver 
   try {
     const binary = path.join(directory, 'checks');
     execFileSync('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', core, path.join(here, 'LeaseChecks.swift'), '-o', binary], { timeout: 110_000, encoding: 'utf8' });
-    expect(execFileSync(binary, { timeout: 10_000, encoding: 'utf8' })).toContain('16 composer spellcheck state checks passed');
+    expect(execFileSync(binary, { timeout: 10_000, encoding: 'utf8' })).toContain('17 composer spellcheck state checks passed');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }, 120_000);
 

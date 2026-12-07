@@ -353,6 +353,24 @@ contextBridge.exposeInMainWorld('__YURI_DESKTOP__', {
   shellApiVersion: 2,
   isDocumentRestricted: () => documentRestricted,
   sessionLinks: sessionLinksApi,
+  setupTour: isLocalPage && process.isMainFrame && process.platform === 'darwin'
+    ? readArgValue('--yuri-setup-tour') === '1'
+      ? {
+          surface: 'guide',
+          context: () => ipcRenderer.invoke('yuri:setup-tour', 'context'),
+          ready: () => ipcRenderer.invoke('yuri:setup-tour', 'ready'),
+          finish: (input) => ipcRenderer.invoke('yuri:setup-tour', 'finish', input),
+        }
+      : {
+          surface: 'workspace',
+          open: (input) => ipcRenderer.invoke('yuri:setup-tour', 'open', input),
+          takeStartupHandoff: () => ipcRenderer.invoke('yuri:setup-tour', 'take-startup-handoff'),
+        }
+    : undefined,
+  githubStar: isLocalPage && process.isMainFrame ? {
+    check: () => ipcRenderer.invoke('yuri:github-star', 'check'),
+    star: (useCli) => ipcRenderer.invoke('yuri:github-star', useCli === true ? 'star' : 'open'),
+  } : undefined,
   menuShortcuts: process.isMainFrame ? {
     claim: (combos) => ipcRenderer.invoke('yuri:menu-shortcuts:claim', combos),
     fallback: (combo) => ipcRenderer.invoke('yuri:menu-shortcuts:fallback', combo),

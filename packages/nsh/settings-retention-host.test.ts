@@ -196,7 +196,7 @@ test.each([{ partial: true }, { error: 'unsupported-admission' }, { autoDeleteEn
   await f.controller.autoRun();
   fail = false;
   f.pause(); await f.controller.load(); f.resume(); await f.controller.load(); await f.controller.scan();
-  expect(f.controller.snapshot()).toMatchObject({ ready: true, admission: 'server-atomic-required', error: 'admission', results: JSON.parse(original), count: 0, lastRunAt: 1 });
+  expect(f.controller.snapshot()).toMatchObject({ ready: true, admission: 'server-atomic-required', error: '', results: JSON.parse(original), count: 0, lastRunAt: 1 });
   expect(f.storage.get(journalKey)).toBe(original);
   expect(f.host.call('retention.fixture.audit')).toMatchObject({ archiveWrites: 0, deleteWrites: 0 });
 });
@@ -246,7 +246,7 @@ test('Host connection failure preserves prior candidate count and journal; recon
   expect(f.controller.snapshot()).toMatchObject({ count: 2, hostSynced: false, error: 'load', admission: 'server-atomic-required', results: [saved('failed')] });
   expect(f.storage.get(journalKey)).toBe(original);
   disconnected = false; await f.controller.load();
-  expect(f.controller.snapshot()).toMatchObject({ count: 2, hostSynced: true, error: 'admission', admission: 'server-atomic-required' });
+  expect(f.controller.snapshot()).toMatchObject({ count: 2, hostSynced: true, error: '', admission: 'server-atomic-required' });
   expect(f.host.call('retention.fixture.audit')).toMatchObject({ archiveWrites: 0, deleteWrites: 0 });
 });
 

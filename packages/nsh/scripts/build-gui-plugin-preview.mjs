@@ -34,22 +34,23 @@ await build({
   },
 });
 const css = `
-html,body,#gui-plugin-root{height:100%;margin:0;min-width:0;overflow:hidden;overscroll-behavior:none}
+html,body{height:100%;margin:0;min-width:0;overscroll-behavior-x:contain}
 body{background:var(--background);color:var(--foreground);font-family:var(--font-sans,system-ui)}
-#gui-plugin-root{display:flex;flex-direction:column}
+#gui-plugin-root{height:100%;margin:0;min-width:0;display:flex;flex-direction:column}
 .gui-toolbar,.gui-actions,.gui-actions>div{display:flex;align-items:center;gap:.25rem}
-.gui-toolbar{flex:none;min-height:3.5rem;box-sizing:border-box;padding:.25rem .75rem;border-bottom:1px solid var(--border);white-space:nowrap}
+.gui-toolbar{position:relative;z-index:30;flex:none;min-height:3.5rem;box-sizing:border-box;padding:.25rem .75rem;white-space:nowrap}
 .gui-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.gui-actions{position:relative;z-index:30}
 .gui-actions:empty{display:none}
-.gui-content{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
+#gui-plugin-root>.gui-toolbar>.gui-mode-toggle,#gui-plugin-root>.gui-toolbar>.gui-close,.gui-actions>button,.gui-actions>*>button:not([role=menuitem]){flex:none;display:grid;place-items:center;box-sizing:border-box;width:36px;height:36px;min-width:36px;min-height:36px;padding:0;border:0!important;border-radius:var(--radius);background:transparent!important;box-shadow:none!important;color:var(--foreground)!important}
+#gui-plugin-root>.gui-toolbar>.gui-mode-toggle:active,#gui-plugin-root>.gui-toolbar>.gui-close:active,.gui-actions>button:active,.gui-actions>*>button:not([role=menuitem]):active{background:var(--accent)!important}
+#gui-plugin-root>.gui-toolbar>button>svg,.gui-actions>button svg,.gui-actions>*>button:not([role=menuitem]) svg{width:18px;height:18px;stroke-width:1.8}
+.gui-content{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior-x:contain}
 .gui-content>*{min-height:0}
-.gui-source{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.gui-source{flex:1;min-height:0;overflow:auto;overscroll-behavior-x:contain}
 .gui-source{margin:0;padding:.75rem;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono,monospace)}
 #gui-plugin-root>.gui-content[hidden],#gui-plugin-root>.gui-source[hidden],#gui-plugin-root>.gui-toolbar>button[hidden]{display:none!important}
 #gui-plugin-root>.gui-toolbar>button{flex:none;font:inherit;color:var(--foreground);background:var(--surface-muted);border:0;border-radius:var(--radius);padding:.5rem;min-height:36px;min-width:36px}
-#gui-plugin-root>.gui-toolbar>.gui-mode-toggle{display:grid;place-items:center;background:transparent}
-.gui-mode-toggle>svg{width:20px;height:20px}
-#gui-plugin-root>.gui-toolbar>.gui-close{font-size:1.5rem;line-height:1;background:transparent}
 #gui-plugin-root>.gui-status:empty{display:none}
 `;
 // Use already-vendored, licensed font bytes; never fetch a font/CDN at build or

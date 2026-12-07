@@ -179,13 +179,19 @@ export const buildAuthMethodsFromIntegrations = (
   return { methodsByProvider, integrationIdByProvider };
 };
 
-export const ProvidersPage: React.FC<{ initialConnectionId?: string }> = ({ initialConnectionId }) => {
-  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeGeneration, getRuntimeGeneration);
-  const directory = useDirectoryStore((state) => state.currentDirectory);
-  return <ProvidersPageContent key={`${generation}:${directory}:${initialConnectionId ?? ''}`} initialConnectionId={initialConnectionId} />;
+type ProvidersPageProps = {
+  initialConnectionId?: string;
+  inlineConnection?: 'oauth' | 'key';
+  onConnected?: (providerId: string) => void;
 };
 
-const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ initialConnectionId }) => {
+export const ProvidersPage: React.FC<ProvidersPageProps> = (props) => {
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeGeneration, getRuntimeGeneration);
+  const directory = useDirectoryStore((state) => state.currentDirectory);
+  return <ProvidersPageContent key={`${generation}:${directory}:${props.initialConnectionId ?? ''}:${props.inlineConnection ?? ''}`} {...props} />;
+};
+
+const ProvidersPageContent: React.FC<ProvidersPageProps> = ({ initialConnectionId, inlineConnection, onConnected }) => {
   const { t } = useI18n();
   const providers = useConfigStore((state) => state.providers);
   const selectedProviderId = useConfigStore((state) => state.selectedProviderId);
@@ -197,7 +203,7 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
   const hideAllModels = useUIStore((state) => state.hideAllModels);
 
   const connectionQuery = useQuery(providerConnectionQueryOptions());
-  const sourceQuery = useQuery(providerSourceQueryOptions());
+  const sourceQuery = useQuery({ ...providerSourceQueryOptions(), enabled: !inlineConnection });
   const { methodsByProvider: authMethodsByProvider, integrationIdByProvider } = React.useMemo(() =>
     buildAuthMethodsFromIntegrations(connectionQuery.data?.providers ?? [], connectionQuery.data?.integrations ?? []),
   [connectionQuery.data]);
@@ -258,10 +264,11 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
   }, [selectedProviderId, candidateProviderId, clearOAuth]);
 
   React.useEffect(() => {
+    if (inlineConnection) return;
     if (!selectedProviderId) {
       setSelectedProvider(ADD_PROVIDER_ID);
     }
-  }, [providers, selectedProviderId, setSelectedProvider]);
+  }, [providers, selectedProviderId, setSelectedProvider, inlineConnection]);
 
   const unconnectedProviders = React.useMemo(
     () =>
@@ -276,6 +283,7 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
   );
 
   React.useEffect(() => {
+    if (inlineConnection) return;
     if (selectedProviderId !== ADD_PROVIDER_ID && selectedProviderId !== CUSTOM_PROVIDER_ID) {
       return;
     }
@@ -284,9 +292,10 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
       setCandidateProviderId(CUSTOM_PROVIDER_ID);
       setShowProviderChoices(true);
     }
-  }, [selectedProviderId, candidateProviderId, unconnectedProviders, connectionQuery.isSuccess]);
+  }, [selectedProviderId, candidateProviderId, unconnectedProviders, connectionQuery.isSuccess, inlineConnection]);
 
   React.useEffect(() => {
+    if (inlineConnection) return;
     setModelQuery('');
     setEditingModel(null);
     setApiKeyInputs({});
@@ -300,7 +309,7 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
     }
 
     setShowAuthPanel(false);
-  }, [selectedProviderId, initialConnectionId]);
+  }, [selectedProviderId, initialConnectionId, inlineConnection]);
 
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId);
   const selectedSources = selectedProviderId ? sourceQuery.data?.[selectedProviderId] : undefined;
@@ -351,10 +360,11 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
       if (!scope.isCurrent()) return;
       const refreshed = await connectionQuery.refetch({ throwOnError: true });
       if (!scope.isCurrent()) return;
-      void sourceQuery.refetch();
+      if (!inlineConnection) void sourceQuery.refetch();
       const connected = refreshed.data?.providers.find((provider) =>
         !isBlockedProviderId(provider.id) && (provider.id === providerId || provider.integrationID === integrationID));
-      if (connected) setSelectedProvider(connected.id);
+      if (connected && !inlineConnection) setSelectedProvider(connected.id);
+      onConnected?.(connected?.id ?? providerId);
       toast.success(t('settings.providers.page.toast.apiKeySaved'));
     } catch {
       if (scope.isCurrent()) toast.error(t('settings.providers.page.toast.apiKeySaveFailed'));
@@ -395,14 +405,15 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
         if (!flow.isCurrent() || oauthFlow.current !== flow) return;
         const refreshed = await connectionQuery.refetch({ throwOnError: true });
         if (!flow.isCurrent() || oauthFlow.current !== flow) return;
-        void sourceQuery.refetch();
+        if (!inlineConnection) void sourceQuery.refetch();
         toast.success(t('settings.providers.page.toast.oauthCompleted'));
         // Integration IDs can differ from the activated provider ID.
         const connected = refreshed.data?.providers.find((provider) => !isBlockedProviderId(provider.id) && provider.id === providerId)
           ?? (integrationID === ownIntegrationID
             ? refreshed.data?.providers.find((provider) => !isBlockedProviderId(provider.id) && provider.integrationID === integrationID)
             : undefined);
-        if (connected) setSelectedProvider(connected.id);
+        if (connected && !inlineConnection) setSelectedProvider(connected.id);
+        onConnected?.(connected?.id ?? providerId);
         setAuthBusyKey(null);
       },
       onError: (phase) => {
@@ -416,6 +427,21 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
     oauthFlow.current = flow;
     await flow.start(methodID);
   });
+
+  const inlineOAuthIndex = inlineConnection === 'oauth' && initialConnectionId && connectionQuery.isSuccess
+    ? methodsForSignIn(initialConnectionId, authMethodsByProvider).findIndex((method) => normalizeAuthType(method) === 'oauth')
+    : -1;
+  const startedInlineOAuth = React.useRef(false);
+  React.useEffect(() => {
+    if (!initialConnectionId || inlineOAuthIndex < 0 || startedInlineOAuth.current) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      startedInlineOAuth.current = true;
+      void handleOAuthStart(initialConnectionId, inlineOAuthIndex);
+    });
+    return () => { cancelled = true; };
+  }, [initialConnectionId, inlineOAuthIndex, handleOAuthStart]);
 
   const handleOAuthComplete = useEvent(async (providerId: string, methodIndex: number) => {
     const codeKey = `${providerId}:${methodIndex}`;
@@ -502,9 +528,9 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
   });
 
   const authFields = (providerId: string) => <ProviderAuthFields key={providerId} providerId={providerId}
-    methods={filterMethodsWithIndex(methodsForSignIn(providerId, authMethodsByProvider), (method) => normalizeAuthType(method) === 'oauth')}
+    methods={inlineConnection === 'key' ? [] : filterMethodsWithIndex(methodsForSignIn(providerId, authMethodsByProvider), (method) => normalizeAuthType(method) === 'oauth')}
     apiKey={apiKeyInputs[providerId] ?? ''} busyKey={authBusyKey}
-    apiKeyEnabled={authMethodsByProvider[providerId]?.some((method) => ['key', 'api'].includes(normalizeAuthType(method))) ?? false}
+    apiKeyEnabled={inlineConnection !== 'oauth' && (authMethodsByProvider[providerId]?.some((method) => ['key', 'api'].includes(normalizeAuthType(method))) ?? false)}
     pendingMethodIndex={pendingOAuth?.providerId === providerId ? pendingOAuth.methodIndex : undefined}
     details={oauthDetails} codes={oauthCodes}
     onKeyChange={(value) => setApiKeyInputs((prev) => ({ ...prev, [providerId]: value }))}
@@ -513,6 +539,15 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
     onCodeChange={(key, value) => setOauthCodes((prev) => ({ ...prev, [key]: value }))}
     onComplete={(index) => void handleOAuthComplete(providerId, index)} onCopyCode={(code) => void handleCopyOAuthCode(code)}
     onOpen={(url) => void openExternalUrl(url)} onCopyLink={(url) => void handleCopyOAuthLink(url)} />;
+
+  if (inlineConnection && initialConnectionId) {
+    if (authLoading) return <p role="status" className="typography-meta text-muted-foreground">{t('settings.providers.page.auth.loadingMethods')}</p>;
+    if (availableError) return <div className="flex flex-wrap items-center gap-2">
+      <p role="alert" className="typography-meta text-status-error">{availableError}</p>
+      <Button variant="secondary" size="sm" onClick={() => void connectionQuery.refetch()}>{t('settings.voice.volcengine.retry')}</Button>
+    </div>;
+    return authFields(initialConnectionId);
+  }
 
   if (!isAddMode && providers.length === 0) {
     return (
@@ -540,7 +575,7 @@ const ProvidersPageContent: React.FC<{ initialConnectionId?: string }> = ({ init
               loading={availableLoading} error={availableError} onSelect={(id) => { setCandidateProviderId(id); setProviderSearchQuery(''); setShowProviderChoices(false); }} />
           </div>}
 
-          {!showProviderChoices && (candidateProviderId === CUSTOM_PROVIDER_ID ? <CustomProviderForm onCancel={() => setShowProviderChoices(true)} /> : candidateProviderId && (
+          {!showProviderChoices && (candidateProviderId === CUSTOM_PROVIDER_ID ? <CustomProviderForm onCancel={() => setShowProviderChoices(true)} onConnected={onConnected} /> : candidateProviderId && (
             <div data-settings-item="providers.auth" className="yuri-settings-section-stack">
               <header className="yuri-provider-identity">
                 <ProviderLogo providerId={candidateProviderId} className="size-10 shrink-0" />

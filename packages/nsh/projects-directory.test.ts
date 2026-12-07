@@ -24,11 +24,15 @@ beforeEach(() => {
   handle = (path, method, body) => path === '/api/fs/home' ? { home: '/workspace' } : path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [] };
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
   remoteRequest = vi.fn(async (_host: string, ...args: [string, string?, unknown?]) => handle(...args));
-  const exports = {}, imports: Record<string, unknown> = {
-    nsh: { signal, computed: (work: () => unknown) => work, cleanup: () => {} }, 'nsh/base': {}, './native-select': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
+  const exports = {}, storeExports = {};
+  const nsh = { signal, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: () => {} };
+  const storeSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'kit/store.ts'), 'utf8');
+  vm.runInNewContext(ts.transpileModule(storeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: storeExports, require: (id: string) => id === 'nsh' ? nsh : undefined });
+  const imports: Record<string, unknown> = {
+    nsh, 'nsh/base': {}, './native-select': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request, bindRemoteRequest: (_scope: unknown, target: { hostId: string }) => (...args: [string, string?, unknown?]) => remoteRequest(target.hostId, ...args) }, '../ui/src/lib/remote-projects/types': remoteProjectTypes, './state': { app, epoch: () => generation, captureHostRequest: () => request },
     '../ui/src/lib/workspacePaths': workspacePaths,
-    './projects-remote-catalog': {},
+    './projects-remote-catalog': {}, './kit/store': storeExports,
     './navigation-inset': {}, './navigation-page': {},
   };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console, crypto });

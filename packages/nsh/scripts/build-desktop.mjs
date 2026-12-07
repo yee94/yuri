@@ -122,6 +122,21 @@ if (process.platform === 'darwin') {
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <key>CFBundleAllowMixedLocalizations</key>
+  <true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>ja</string>
+    <string>ko</string>
+    <string>fr</string>
+    <string>es</string>
+    <string>pl</string>
+    <string>pt-BR</string>
+    <string>uk</string>
+  </array>
   <key>CFBundleExecutable</key>
   <string>YuriNative</string>
   <key>CFBundleIdentifier</key>
@@ -140,6 +155,8 @@ if (process.platform === 'darwin') {
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Yuri uses the microphone for voice dictation.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key>

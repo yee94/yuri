@@ -15,15 +15,27 @@ it('production terminal font/resize callbacks keep background, owner, scope and 
   const props = { scope: { hostID: 'host-a', lease: 'lease-a' }, directory: '/fixture', active: true,
     palette: {}, fontFamily: 'Mono', fontSize: 13, onClose: vi.fn(),
     workspace: { snapshot: () => snapshot, controller: { setActive: vi.fn(), setDirectory: vi.fn(), resize } } };
+  const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
+  const cleanups: Array<() => void> = [];
   const modules: Record<string, unknown> = {
     nsh: {
-      signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); },
-      lifecycle: () => lifecycle, effect: (work: () => void) => effects.push(work), cleanup() {}, untracked: (work: () => unknown) => work(),
+      signal,
+      lifecycle: () => lifecycle, effect: (work: () => void) => effects.push(work), cleanup: (fn: () => void) => cleanups.push(fn), untracked: (work: () => unknown) => work(),
       host: { on: (_name: string, listener: (value: unknown) => void) => { receive = listener; return () => {}; },
         call: (name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return Promise.resolve(); } },
       View: 'View', Text: 'Text',
     },
     'nsh/base': { Button: 'Button' }, './i18n': { t: (key: string) => key }, './runtime-scope': scopes,
+    './kit/store': {
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const state = Object.fromEntries(Object.entries(initial).map(([k, v]) => [k, signal(v)]));
+        const setState = (keyOrPartial: string | Record<string, unknown>, value?: unknown) => {
+          if (typeof keyOrPartial === 'string') { const s = state[keyOrPartial]; s.set(typeof value === 'function' ? (value as (p: unknown) => unknown)(s()) : value); return; }
+          for (const [k, v] of Object.entries(keyOrPartial)) state[k]?.set(v);
+        };
+        return [state, setState];
+      },
+    },
     './terminal-core': {}, './terminal-presentation': { createTerminalPresentation }, './terminal-discovery': { terminalAutoDiscoverID: 'discover' },
   };
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'terminal.tsx'), 'utf8');

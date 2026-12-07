@@ -1,25 +1,58 @@
-import { cleanup, computed, effect, Image, keymap, platform, Scroll, signal, Storage, Text, untracked, View } from 'nsh';
+import {
+  cleanup,
+  Clipboard,
+  computed,
+  effect,
+  Image,
+  keymap,
+  platform,
+  Scroll,
+  signal,
+  Storage,
+  Text,
+  untracked,
+  View,
+  windowSize,
+} from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
-import { isAvailable as isDesktopAvailable, Menu, titleBar, type MenuItem } from 'nsh/desktop';
+import { isAvailable as isDesktopAvailable, titleBar } from 'nsh/desktop';
+import { desktopHostConnectionIcon } from '../ui/src/components/desktop/desktopHostConnectionIcon';
+import {
+  DEFAULT_OPEN_IN_APP_ID,
+  OPEN_IN_ALWAYS_AVAILABLE_APP_IDS,
+  OPEN_IN_APPS,
+  type OpenInApp,
+} from '../ui/src/lib/openInApps';
+import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
 import { YuriMark } from './branding';
+import { HeaderProviderLogo } from './chat-header-provider-logo';
+import {
+  createHeaderQuotas,
+  headerQuotaReset,
+  type HeaderQuotaSnapshot,
+} from './chat-header-quota';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { record, text } from './model';
+import { list, record, text } from './model';
 import { native, request } from './runtime';
-import { app, switchConnection } from './state';
+import { app, captureHostRequest, switchConnection } from './state';
 import {
   desktopCurrentDirectory,
   desktopOpenAddConnection,
   desktopOpenCommandPalette,
-  desktopOpenContextTab,
+  desktopOpenMainTab,
   desktopOpenNewSession,
-  desktopOpenRightSidebar,
   desktopOpenSession,
   desktopOpenSettings,
   desktopState,
   desktopToggleBottomTerminal,
+  desktopToggleBrowserTab,
   desktopToggleContextPanel,
+  desktopToggleContextUsageTab,
   desktopToggleSidebar,
+  desktopToggleWorkStatus,
+  desktopWorkStatusFits,
+  type DesktopContextUsage,
 } from './desktop-state';
 import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
 import {
@@ -34,9 +67,153 @@ import {
 } from './desktop-theme';
 import { NativeShimmerText } from './text-motion';
 import { readSessionTitleGeneration } from './text-motion-model';
+import { UsageRingGrid } from './usage-ring-grid';
 
 const isMac = () => platform.os === 'macos';
 const isWindows = () => platform.os === 'windows';
+
+function isLoopbackHostUrl(raw: string | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+const FINDER_DEFAULT_ICON_DATA_URL =
+  'data:image/png;base64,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';
+
+const TERMINAL_DEFAULT_ICON_DATA_URL =
+  'data:image/png;base64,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';
+
+type DesktopOpenInAppOption = OpenInApp & {
+  iconDataUrl?: string;
+  fallbackIconDataUrl?: string;
+};
+
+type InstalledAppWire = {
+  name?: string;
+  appName?: string;
+  label?: string;
+  iconDataUrl?: string;
+};
+
+type GitHubAccountEntry = {
+  id: string;
+  current?: boolean;
+  source?: string;
+  user?: {
+    login?: string;
+    name?: string;
+    avatarUrl?: string;
+  };
+};
+
+type GitHubAuthState = {
+  connected: boolean;
+  avatarUrl: string | null;
+  login: string | null;
+  accounts: GitHubAccountEntry[];
+};
+
+const OPEN_IN_APP_STORAGE_KEY = 'openInAppId';
+
+function platformOpenInApp(item: OpenInApp): OpenInApp {
+  if (isWindows() && item.id === 'finder') {
+    return { ...item, label: 'Explorer', appName: 'File Explorer' };
+  }
+  return item;
+}
+
+function fallbackAppIconFor(appEntry: OpenInApp): string | undefined {
+  if (appEntry.id === 'finder' && !isWindows()) return FINDER_DEFAULT_ICON_DATA_URL;
+  if (appEntry.id === 'terminal' && appEntry.label === 'Terminal') {
+    return TERMINAL_DEFAULT_ICON_DATA_URL;
+  }
+  return undefined;
+}
+
+function defaultOpenInApps(): DesktopOpenInAppOption[] {
+  return OPEN_IN_APPS.filter(item => OPEN_IN_ALWAYS_AVAILABLE_APP_IDS.has(item.id)).map(item => {
+    const plat = platformOpenInApp(item);
+    return { ...plat, fallbackIconDataUrl: fallbackAppIconFor(plat) };
+  });
+}
+
+function mergeInstalledApps(installed: readonly InstalledAppWire[]): DesktopOpenInAppOption[] {
+  const byName = new Map<string, InstalledAppWire>();
+  for (const item of installed) {
+    if (item.name) byName.set(item.name, item);
+  }
+  const merged = OPEN_IN_APPS.filter(
+    item => byName.has(item.appName) || OPEN_IN_ALWAYS_AVAILABLE_APP_IDS.has(item.id),
+  ).map(item => {
+    const plat = platformOpenInApp(item);
+    const hit = byName.get(item.appName) ?? byName.get(plat.appName);
+    const resolved: OpenInApp =
+      item.id === 'terminal' && hit?.appName && hit.label
+        ? { ...plat, appName: hit.appName, label: hit.label }
+        : plat;
+    return {
+      ...resolved,
+      iconDataUrl: hit?.iconDataUrl || undefined,
+      fallbackIconDataUrl: fallbackAppIconFor(resolved),
+    };
+  });
+  return merged.length > 0 ? merged : defaultOpenInApps();
+}
+
+const openInAppsList = signal<DesktopOpenInAppOption[]>(defaultOpenInApps());
+const openInSelectedId = signal<string>(DEFAULT_OPEN_IN_APP_ID);
+const openInCacheStale = signal(false);
+const openInScanning = signal(false);
+let openInInitialized = false;
+let openInScanFlight: Promise<void> | undefined;
+
+async function refreshInstalledOpenInApps(force = false): Promise<void> {
+  if (openInScanFlight && !force) return openInScanFlight;
+  openInScanning.set(true);
+  const work = (async () => {
+    try {
+      const res = (await native('desktop.getInstalledApps', {
+        apps: OPEN_IN_APPS.map(item => item.appName),
+        force,
+      })) as {
+        apps?: InstalledAppWire[];
+        isCacheStale?: boolean;
+      } | null;
+      if (res && Array.isArray(res.apps) && res.apps.length > 0) {
+        openInAppsList.set(mergeInstalledApps(res.apps));
+        openInCacheStale.set(Boolean(res.isCacheStale));
+      }
+    } catch {
+      // Keep always-available defaults (Finder/Explorer + Terminal) when native scan is unavailable.
+    } finally {
+      openInScanning.set(false);
+    }
+  })();
+  openInScanFlight = work;
+  try {
+    await work;
+  } finally {
+    if (openInScanFlight === work) openInScanFlight = undefined;
+  }
+}
+
+function ensureOpenInAppsInitialized() {
+  if (openInInitialized) return;
+  openInInitialized = true;
+  void Storage.getItem(OPEN_IN_APP_STORAGE_KEY)
+    .then(stored => {
+      if (stored && OPEN_IN_APPS.some(item => item.id === stored)) {
+        openInSelectedId.set(stored);
+      }
+    })
+    .catch(() => {});
+  void refreshInstalledOpenInApps(false);
+}
 
 function titleBarLeftInset(): number {
   if (isDesktopAvailable) {
@@ -246,10 +423,555 @@ export function DesktopSidebarTopBar() {
   );
 }
 
+function DesktopOpenInAppIcon(props: { app: DesktopOpenInAppOption }) {
+  const p = () => desktopPalette();
+  const failed = signal(false);
+  effect(() => {
+    props.app.iconDataUrl;
+    props.app.fallbackIconDataUrl;
+    untracked(() => failed.set(false));
+  });
+  const src = () => props.app.iconDataUrl || props.app.fallbackIconDataUrl;
+  const initial = () => props.app.label.trim().slice(0, 1).toUpperCase() || '?';
+
+  return (
+    <If
+      when={!!src() && !failed()}
+      else={() => (
+        <View
+          style={{
+            width: 16,
+            height: 16,
+            borderRadius: 4,
+            backgroundColor: p().muted,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text style={{ fontSize: 9, fontWeight: '600', color: p().mutedForeground }}>
+            {initial()}
+          </Text>
+        </View>
+      )}
+    >
+      <Image
+        src={src()!}
+        fadeDuration={0}
+        onError={() => failed.set(true)}
+        style={{ width: 16, height: 16, borderRadius: 3 }}
+      />
+    </If>
+  );
+}
+
+function DesktopOpenInAppButton(props: { directory: () => string }) {
+  const p = () => desktopPalette();
+  const menuOpen = signal(false);
+  ensureOpenInAppsInitialized();
+
+  const apps = () => openInAppsList();
+  const selectedApp = computed<DesktopOpenInAppOption | null>(() => {
+    const listItems = apps();
+    const id = openInSelectedId();
+    return (
+      listItems.find(item => item.id === id) ??
+      listItems.find(item => item.id === DEFAULT_OPEN_IN_APP_ID) ??
+      listItems[0] ??
+      null
+    );
+  });
+
+  const openIn = (item: DesktopOpenInAppOption) => {
+    const dir = props.directory();
+    if (!dir) return;
+    if (item.id === 'finder') {
+      void native('desktop.revealInFolder', { path: dir }).catch(() => {
+        void native('desktop.openInApp', {
+          path: dir,
+          app: item.appName,
+          appId: item.id,
+        }).catch(() => {});
+      });
+      return;
+    }
+    void native('desktop.openInApp', {
+      path: dir,
+      app: item.appName,
+      appId: item.id,
+    }).catch(() => {});
+  };
+
+  const selectAndOpen = (item: DesktopOpenInAppOption) => {
+    menuOpen.set(false);
+    openInSelectedId.set(item.id);
+    void Storage.setItem(OPEN_IN_APP_STORAGE_KEY, item.id).catch(() => {});
+    openIn(item);
+  };
+
+  const copyPath = () => {
+    menuOpen.set(false);
+    const dir = props.directory();
+    if (dir) void Clipboard.writeText(dir).catch(() => {});
+  };
+
+  const rowStyle = () => ({
+    height: 30,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    ...DESKTOP_BTN_TRANSITION,
+  });
+
+  const pillBorderColor = () =>
+    p().dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)';
+
+  return (
+    <View
+      testID="desktop-header-open-in-app"
+      style={{
+        width: 48,
+        height: 28,
+        paddingHorizontal: 4,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: pillBorderColor(),
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: menuOpen() ? p().selection : 'transparent',
+        ...DESKTOP_BTN_TRANSITION,
+      }}
+      hoverStyle={{ backgroundColor: menuOpen() ? p().selection : p().hover }}
+    >
+      <Button
+        testID="desktop-header-open-in-app-launch"
+        accessibilityLabel={
+          selectedApp()
+            ? t('openInApp.actions.openInAria', { app: selectedApp()!.label })
+            : t('openInApp.actions.copyPath')
+        }
+        style={{
+          width: 28,
+          height: 26,
+          alignItems: 'center',
+          justifyContent: 'center',
+          opacity: openInScanning() ? 0.65 : 1,
+        }}
+        onPress={() => {
+          const item = selectedApp();
+          if (item) openIn(item);
+          else copyPath();
+        }}
+      >
+        <If
+          when={!!selectedApp()}
+          else={() => <Icon name="file-copy" size={16} color={p().foreground} />}
+        >
+          <DesktopOpenInAppIcon app={selectedApp()!} />
+        </If>
+      </Button>
+
+      <Popover
+        open={menuOpen()}
+        placement="bottom"
+        align="end"
+        offset={4}
+        margin={8}
+        closeOnEscape
+        closeOnPressOutside
+        onOpenChange={e => menuOpen.set(e.open)}
+        popupStyle={{
+          ...desktopGlassPopoverStyle(14),
+          width: 224,
+          maxHeight: 360,
+          padding: 6,
+          transformOrigin: 'top right',
+          transitionProperty: 'opacity, transform',
+          transitionDuration: '150ms',
+          transitionTimingFunction: 'ease-out',
+        }}
+        popupStartingClass="opacity-0 scale-95"
+        popupEndingClass="opacity-0 scale-95"
+        trigger={
+          <View
+            testID="desktop-header-open-in-app-chevron"
+            role="button"
+            accessibilityLabel={t('openInApp.actions.chooseAppAria')}
+            style={{
+              width: 12,
+              height: 26,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Icon name="arrow-down-s" size={10} color={p().mutedForeground} />
+          </View>
+        }
+      >
+        <Scroll style={{ maxHeight: 344 }}>
+          <View testID="desktop-header-open-in-app-menu" style={{ gap: 1 }}>
+            <Button
+              testID="desktop-open-in-app-copy-path"
+              style={rowStyle()}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={copyPath}
+            >
+              <Icon name="file-copy" size={15} color={p().mutedForeground} />
+              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
+                {t('openInApp.actions.copyPath')}
+              </Text>
+            </Button>
+
+            <View
+              style={{
+                height: 0.5,
+                backgroundColor: desktopGlassDividerColor(),
+                marginVertical: 4,
+                marginHorizontal: 6,
+              }}
+            />
+
+            <Each of={apps()} key={item => item.id}>
+              {item => {
+                const isSelected = () => selectedApp()?.id === item().id;
+                return (
+                  <Button
+                    testID={`desktop-open-in-app-${item().id}`}
+                    style={rowStyle()}
+                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    onPress={() => selectAndOpen(item())}
+                  >
+                    <DesktopOpenInAppIcon app={item()} />
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 13,
+                        color: p().foreground,
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {item().label}
+                    </Text>
+                    <If when={isSelected()}>
+                      <Icon name="check" size={14} color={p().primary} />
+                    </If>
+                  </Button>
+                );
+              }}
+            </Each>
+
+            <If when={openInCacheStale()}>
+              <View
+                style={{
+                  height: 0.5,
+                  backgroundColor: desktopGlassDividerColor(),
+                  marginVertical: 4,
+                  marginHorizontal: 6,
+                }}
+              />
+              <Button
+                style={rowStyle()}
+                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                onPress={() => {
+                  menuOpen.set(false);
+                  void refreshInstalledOpenInApps(true);
+                }}
+              >
+                <Icon name="refresh" size={15} color={p().mutedForeground} />
+                <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
+                  {t('openInApp.actions.refreshApps')}
+                </Text>
+              </Button>
+            </If>
+          </View>
+        </Scroll>
+      </Popover>
+    </View>
+  );
+}
+
+function DesktopGitHubControl() {
+  const p = () => desktopPalette();
+  const auth = signal<GitHubAuthState>({
+    connected: false,
+    avatarUrl: null,
+    login: null,
+    accounts: [],
+  });
+  const menuOpen = signal(false);
+  const switching = signal(false);
+
+  let loadSeq = 0;
+  let alive = true;
+  cleanup(() => {
+    alive = false;
+    loadSeq++;
+  });
+
+  function parseGitHubAuth(payload: unknown): GitHubAuthState {
+    const raw = record(payload);
+    const connected = raw.connected === true;
+    const user = record(raw.user);
+    const accounts: GitHubAccountEntry[] = list(raw.accounts).map(entry => {
+      const u = record(entry.user);
+      return {
+        id: text(entry.id),
+        current: entry.current === true,
+        source: text(entry.source) || undefined,
+        user: {
+          login: text(u.login) || undefined,
+          name: text(u.name) || undefined,
+          avatarUrl: text(u.avatarUrl) || undefined,
+        },
+      };
+    }).filter(entry => !!entry.id);
+    return {
+      connected,
+      avatarUrl: connected ? text(user.avatarUrl) || null : null,
+      login: connected ? text(user.login) || null : null,
+      accounts,
+    };
+  }
+
+  effect(() => {
+    const conn = app.connection();
+    if (!conn) {
+      untracked(() =>
+        auth.set({ connected: false, avatarUrl: null, login: null, accounts: [] }),
+      );
+      return;
+    }
+    const seq = ++loadSeq;
+    const req = captureHostRequest();
+    void req('/api/github/auth/status')
+      .then(res => {
+        if (!alive || seq !== loadSeq) return;
+        auth.set(parseGitHubAuth(res));
+      })
+      .catch(() => {
+        if (!alive || seq !== loadSeq) return;
+        auth.set({ connected: false, avatarUrl: null, login: null, accounts: [] });
+      });
+  });
+
+  const switchAccount = async (accountId: string) => {
+    if (switching()) return;
+    switching.set(true);
+    try {
+      const req = captureHostRequest();
+      const res = await req('/api/github/auth/activate', 'POST', { accountId });
+      if (alive) {
+        auth.set(parseGitHubAuth(res));
+        menuOpen.set(false);
+      }
+    } catch {
+      // Ignore failed switch; keep current account.
+    } finally {
+      if (alive) switching.set(false);
+    }
+  };
+
+  const avatarContent = () => (
+    <If
+      when={!!auth().avatarUrl}
+      else={() => <Icon name="github-fill" size={14} color={p().foreground} />}
+    >
+      <Image
+        src={auth().avatarUrl!}
+        fadeDuration={0}
+        style={{ width: 24, height: 24, borderRadius: 12, objectFit: 'cover' }}
+      />
+    </If>
+  );
+
+  return (
+    <If when={auth().connected}>
+      <If
+        when={auth().accounts.length > 1}
+        else={() => (
+          <View
+            testID="desktop-header-github-avatar"
+            accessibilityLabel={
+              auth().login
+                ? t('header.github.connectedWithLogin', { login: auth().login! })
+                : t('header.github.connected')
+            }
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: p().border,
+              backgroundColor: p().muted,
+              overflow: 'hidden',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {avatarContent()}
+          </View>
+        )}
+      >
+        <Popover
+          open={menuOpen()}
+          placement="bottom"
+          align="end"
+          offset={4}
+          margin={8}
+          closeOnEscape
+          closeOnPressOutside
+          onOpenChange={e => menuOpen.set(e.open)}
+          popupStyle={{
+            ...desktopGlassPopoverStyle(14),
+            width: 256,
+            padding: 6,
+            transformOrigin: 'top right',
+            transitionProperty: 'opacity, transform',
+            transitionDuration: '150ms',
+            transitionTimingFunction: 'ease-out',
+          }}
+          popupStartingClass="opacity-0 scale-95"
+          popupEndingClass="opacity-0 scale-95"
+          trigger={
+            <View
+              testID="desktop-header-github-switcher"
+              role="button"
+              accessibilityLabel={
+                auth().login
+                  ? t('header.github.connectedWithLogin', { login: auth().login! })
+                  : t('header.github.connected')
+              }
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: p().border,
+                backgroundColor: p().muted,
+                overflow: 'hidden',
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: switching() ? 0.5 : 1,
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+            >
+              {avatarContent()}
+            </View>
+          }
+        >
+          <View style={{ gap: 2 }}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '600',
+                color: p().foreground,
+                paddingHorizontal: 8,
+                paddingVertical: 6,
+              }}
+            >
+              {t('header.github.accountsTitle')}
+            </Text>
+            <View
+              style={{
+                height: 0.5,
+                backgroundColor: desktopGlassDividerColor(),
+                marginBottom: 4,
+                marginHorizontal: 6,
+              }}
+            />
+            <Each of={auth().accounts} key={acc => acc.id}>
+              {account => {
+                const isCurrent = () => account().current === true;
+                const sourceLabel = () =>
+                  account().source === 'gh-cli'
+                    ? t('header.github.accountSource.cli')
+                    : t('header.github.accountSource.oauth');
+                return (
+                  <Button
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: 8,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      backgroundColor: isCurrent() ? desktopGlassActiveFill() : 'transparent',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    onPress={() => {
+                      if (!isCurrent()) void switchAccount(account().id);
+                      else menuOpen.set(false);
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: p().border,
+                        backgroundColor: p().muted,
+                        overflow: 'hidden',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <If
+                        when={!!account().user?.avatarUrl}
+                        else={() => <Icon name="github-fill" size={12} color={p().mutedForeground} />}
+                      >
+                        <Image
+                          src={account().user!.avatarUrl!}
+                          fadeDuration={0}
+                          style={{ width: 24, height: 24, borderRadius: 12, objectFit: 'cover' }}
+                        />
+                      </If>
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          color: p().foreground,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {account().user?.name?.trim() || account().user?.login || 'GitHub'}
+                      </Text>
+                      <If when={!!account().user?.login}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: p().mutedForeground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {`${account().user!.login!} · ${sourceLabel()}`}
+                        </Text>
+                      </If>
+                    </View>
+                    <If when={isCurrent()}>
+                      <Icon name="check" size={14} color={p().primary} />
+                    </If>
+                  </Button>
+                );
+              }}
+            </Each>
+          </View>
+        </Popover>
+      </If>
+    </If>
+  );
+}
+
 export function DesktopHeader(props: {
   sessionTitle?: string;
-  contextPercent?: number | null;
-  contextTokensLabel?: string;
+  contextUsage?: DesktopContextUsage | null;
   onRefresh?: () => void;
 }) {
   const p = () => desktopPalette();
@@ -301,14 +1023,16 @@ export function DesktopHeader(props: {
 
   const filteredSessions = computed(() => {
     const q = switcherQuery().trim().toLowerCase();
-    const list = app.sessions().slice(0, 40);
-    if (!q) return list.slice(0, 12);
-    return list
+    const listItems = app.sessions().slice(0, 40);
+    if (!q) return listItems.slice(0, 12);
+    return listItems
       .filter(s => s.title.toLowerCase().includes(q) || s.directory.toLowerCase().includes(q))
       .slice(0, 12);
   });
 
-  const selectSwitcherSession = (session: (typeof app.sessions extends () => (infer T)[] ? T : never) | undefined) => {
+  const selectSwitcherSession = (
+    session: (typeof app.sessions extends () => (infer T)[] ? T : never) | undefined,
+  ) => {
     if (!session) return;
     switcherQuery.set('');
     switcherIndex.set(0);
@@ -383,43 +1107,47 @@ export function DesktopHeader(props: {
     ...DESKTOP_BTN_TRANSITION,
   });
 
-  const currentInstanceLabel = () =>
-    activeConnection()?.label ?? t('desktopHostSwitcher.instance.local');
+  const isLocalHost = computed(() => {
+    const conn = activeConnection();
+    if (!conn) return true;
+    if (conn.transport === 'relay') return false;
+    return conn.id === 'local' || isLoopbackHostUrl(conn.url);
+  });
 
-  const openInAppMenu = () => {
-    const dir = activeDir();
-    if (!dir) return;
-    if (!isDesktopAvailable) {
-      void native('desktop.revealInFolder', { path: dir }).catch(() => {});
-      return;
-    }
-    const items: MenuItem[] = isMac()
-      ? [
-          { label: 'Finder', onSelect: () => { void native('desktop.revealInFolder', { path: dir }).catch(() => {}); } },
-          { label: 'Cursor', onSelect: () => { void native('desktop.openInApp', { path: dir, app: 'Cursor' }).catch(() => {}); } },
-          { label: 'Visual Studio Code', onSelect: () => { void native('desktop.openInApp', { path: dir, app: 'Visual Studio Code' }).catch(() => {}); } },
-          { label: 'Terminal', onSelect: () => { void native('desktop.openInApp', { path: dir, app: 'Terminal' }).catch(() => {}); } },
-        ]
-      : [
-          { label: 'Explorer', onSelect: () => { void native('desktop.revealInFolder', { path: dir }).catch(() => {}); } },
-          { label: 'Cursor', onSelect: () => { void native('desktop.openInApp', { path: dir, app: 'cursor' }).catch(() => {}); } },
-          { label: 'VS Code', onSelect: () => { void native('desktop.openInApp', { path: dir, app: 'code' }).catch(() => {}); } },
-          { label: 'Windows Terminal', onSelect: () => { void native('desktop.openInApp', { path: dir, app: 'wt' }).catch(() => {}); } },
-        ];
-    void Menu.popup(items);
+  const currentInstanceLabel = () => {
+    const conn = activeConnection();
+    if (!conn || conn.id === 'local') return t('desktopHostSwitcher.instance.local');
+    return conn.label || t('desktopHostSwitcher.title');
   };
 
-  const openContextUsageTab = () => {
+  const isBrowserTabActive = computed(() => {
+    if (!desktopState.contextPanelOpen()) return false;
+    const activeId = desktopState.activeContextTabId();
+    const tab = desktopState.contextTabs().find(item => item.id === activeId);
+    return tab?.kind === 'browser';
+  });
+
+  const isContextTabActive = computed(() => {
+    const chat = activeChat();
+    if (!chat || chat.kind !== 'session') return false;
+    return (
+      desktopState.contextPanelOpen() &&
+      desktopState.activeContextTabId() === `context:${chat.id}`
+    );
+  });
+
+  const toggleContextUsageTab = () => {
     const chat = activeChat();
     if (!chat || chat.kind !== 'session') return;
-    desktopOpenContextTab({
-      id: `context:${chat.id}`,
-      kind: 'context',
-      title: t('contextPanel.mode.context'),
-      sessionId: chat.id,
-      directory: chat.directory,
-    });
+    desktopToggleContextUsageTab(chat.id, chat.directory, t('contextPanel.mode.context'));
   };
+
+  const workStatusFits = computed(() => desktopWorkStatusFits(windowSize().width));
+  const workStatusSelected = computed(
+    () =>
+      (desktopState.workStatusPanelEnabled() && workStatusFits()) ||
+      desktopState.workStatusOverlayOpen(),
+  );
 
   const iconBtnStyle = (pressed = false) => ({
     width: 28,
@@ -431,36 +1159,56 @@ export function DesktopHeader(props: {
     ...DESKTOP_BTN_TRANSITION,
   });
 
-  const pct = () => props.contextPercent;
-  const pctColor = () => {
-    const value = pct();
-    if (value == null) return p().mutedForeground;
-    if (value >= 90) return p().error;
-    if (value >= 75) return p().warning;
-    return p().mutedForeground;
-  };
   const showHostButton = computed(() => {
     const conn = activeConnection();
-    const isLocal = !conn || conn.id === 'local';
-    const hasRemoteHosts = app.connections().some(c => c.id !== 'local');
-    return !(isLocal && !hasRemoteHosts);
+    const hasSavedHosts = app.connections().some(c => c.id !== 'local');
+    return !(isLocalHost() && (!conn || conn.id === 'local') && !hasSavedHosts);
   });
-  const hostButtonIcon = computed<'computer' | 'cloud' | 'server'>(() => {
+
+  const hostButtonIcon = computed(() => {
     const conn = activeConnection();
-    if (!conn || conn.id === 'local') return 'computer';
-    if (conn.transport === 'relay') return 'cloud';
-    return 'server';
+    return desktopHostConnectionIcon({
+      isLocal: isLocalHost(),
+      isSsh: false,
+      isRelay: conn?.transport === 'relay',
+    });
   });
+
+  const showContextUsage = computed(
+    () =>
+      activeChat()?.kind === 'session' &&
+      !activeChat()?.remote &&
+      props.contextUsage != null,
+  );
+
+  // Subtle ContextUsageDisplay ring: 18x18 viewBox, strokeWidth 2, visible track & muted arc matching Electron
   const contextRingSrc = computed(() => {
-    const raw = pct() ?? 0;
-    const clamped = Math.max(0, Math.min(100, raw));
-    const r = 6;
+    const usage = props.contextUsage;
+    const progressPct = !usage || usage.pending ? 0 : Math.max(0, Math.min(100, usage.percentage));
+    const size = 18;
+    const strokeWidth = 2;
+    const r = (size - strokeWidth) / 2;
     const c = 2 * Math.PI * r;
-    const offset = c * (1 - clamped / 100);
-    const stroke = pctColor();
-    const track = p().dark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.14)';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="${r}" fill="none" stroke="${track}" stroke-width="1.8"/><circle cx="8" cy="8" r="${r}" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 8 8)"/></svg>`;
+    const offset = c * (1 - progressPct / 100);
+    const track = p().dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.16)';
+    const stroke = p().dark ? '#A0A0A0' : p().mutedForeground;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 ${size} ${size}"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${track}" stroke-width="${strokeWidth}"/><circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})"/></svg>`;
     return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  });
+
+  const contextPercentText = computed(() => {
+    const usage = props.contextUsage;
+    if (!usage) return '';
+    if (usage.pending) return t('contextUsage.pending');
+    return `${Math.min(usage.percentage, 999).toFixed(1)}%`;
+  });
+
+  const contextUsedLimitText = computed(() => {
+    const usage = props.contextUsage;
+    if (!usage) return '';
+    const used = usage.pending ? '—' : formatContextTokens(usage.totalTokens);
+    const limit = formatContextTokens(usage.contextLimit);
+    return `${used} / ${limit}`;
   });
 
   return (
@@ -620,7 +1368,11 @@ export function DesktopHeader(props: {
                               : 'transparent',
                           ...DESKTOP_BTN_TRANSITION,
                         }}
-                        hoverStyle={{ backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                        hoverStyle={{
+                          backgroundColor: isSelected()
+                            ? desktopGlassActiveFill()
+                            : desktopGlassHoverFill(),
+                        }}
                         onPress={() => selectSwitcherSession(session())}
                       >
                         <Text
@@ -646,14 +1398,41 @@ export function DesktopHeader(props: {
         <If when={!!activeChat()?.remote}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
             <Icon name="computer" size={12} color={p().mutedForeground} />
-            <Text style={{ fontSize: 12, color: p().mutedForeground, maxWidth: 100, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+            <Text
+              style={{
+                fontSize: 12,
+                color: p().mutedForeground,
+                maxWidth: 100,
+                numberOfLines: 1,
+                textOverflow: 'ellipsis',
+              }}
+            >
               {activeChat()?.remote?.hostId ?? ''}
             </Text>
           </View>
         </If>
       </View>
 
-      <View desktop={{ windowDrag: false }} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0, paddingLeft: 6 }}>
+      {/* Top-Right Controls — exact 1:1 order and geometry with Electron Header.tsx:
+          1. Session overflow menu (···)
+          2. ContextUsageDisplay (subtle ring + hover/pressed % and used/limit)
+          3. WorkStatusToggle (settings-2)
+          4. OpenInAppButton (48x28 split pill with real app icon + chevron)
+          5. DesktopCurrentHostButton (48x28 pill with connection-* icon + chevron) + Services Popover
+          6. Right workbench panel toggle (folder-3)
+          7. DesktopGitHubControl (24x24 circular avatar / account switcher)
+          8. WindowsWindowControls (Windows only when right panel closed) */}
+      <View
+        desktop={{ windowDrag: false }}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          flexShrink: 0,
+          paddingLeft: 6,
+        }}
+      >
+        {/* 1. Session overflow menu (···) */}
         <Popover
           open={moreMenuOpen()}
           placement="bottom"
@@ -664,7 +1443,7 @@ export function DesktopHeader(props: {
           closeOnPressOutside
           onOpenChange={e => moreMenuOpen.set(e.open)}
           popupStyle={{
-            ...desktopGlassPopoverStyle(16),
+            ...desktopGlassPopoverStyle(14),
             minWidth: 232,
             padding: 6,
             ...popoverTransition('top right'),
@@ -694,6 +1473,7 @@ export function DesktopHeader(props: {
         >
           <View testID="desktop-header-more-menu" style={{ gap: 1 }}>
             <Button
+              testID="desktop-header-menu-services"
               style={menuItemRowStyle()}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
               onPress={() => openServicesFromMenu('instance')}
@@ -712,9 +1492,15 @@ export function DesktopHeader(props: {
                   current: currentInstanceLabel(),
                 })}
               </Text>
+              <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, paddingVertical: 1 }}>
+                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                  {keymap.label('mod+shift+s')}
+                </Text>
+              </View>
             </Button>
 
             <Button
+              testID="desktop-header-menu-usage"
               style={menuItemRowStyle()}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
               onPress={() => openServicesFromMenu('usage')}
@@ -723,6 +1509,11 @@ export function DesktopHeader(props: {
               <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
                 {t('header.actions.sessionMenu.viewUsage')}
               </Text>
+              <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, paddingVertical: 1 }}>
+                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                  {keymap.label('mod+shift+c')}
+                </Text>
+              </View>
             </Button>
 
             <View
@@ -735,6 +1526,7 @@ export function DesktopHeader(props: {
             />
 
             <Button
+              testID="desktop-header-menu-terminal"
               style={menuItemRowStyle()}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
               onPress={() => runMoreAction(desktopToggleBottomTerminal)}
@@ -751,81 +1543,33 @@ export function DesktopHeader(props: {
             </Button>
 
             <Button
+              testID="desktop-header-menu-browser"
               style={menuItemRowStyle()}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(desktopToggleContextPanel)}
+              onPress={() =>
+                runMoreAction(() =>
+                  desktopToggleBrowserTab(activeDir(), t('contextPanel.mode.browser')),
+                )
+              }
             >
-              <Icon name="folder-3" size={14} color={p().mutedForeground} />
+              <Icon name="global" size={14} color={p().mutedForeground} />
               <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('contextPanel.actions.togglePanel')}
+                {t('contextPanel.browser.open')}
               </Text>
               <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, paddingVertical: 1 }}>
                 <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                  {keymap.label('mod+\\')}
+                  {keymap.label('mod+l')}
                 </Text>
               </View>
-            </Button>
-
-            <Button
-              style={menuItemRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(() => desktopOpenRightSidebar('files'))}
-            >
-              <Icon name="list-unordered" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('layout.rightSidebar.files')}
-              </Text>
-              <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, paddingVertical: 1 }}>
-                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                  {keymap.label('mod+shift+f')}
-                </Text>
-              </View>
-            </Button>
-
-            <Button
-              style={menuItemRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(() => desktopOpenRightSidebar('git'))}
-            >
-              <Icon name="git-branch" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('layout.rightSidebar.git')}
-              </Text>
-              <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, paddingVertical: 1 }}>
-                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                  {keymap.label('mod+shift+g')}
-                </Text>
-              </View>
-            </Button>
-
-            <View
-              style={{
-                height: 0.5,
-                backgroundColor: desktopGlassDividerColor(),
-                marginVertical: 4,
-                marginHorizontal: 6,
-              }}
-            />
-
-            <Button
-              style={menuItemRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(() => desktopOpenSettings())}
-            >
-              <Icon name="settings-3" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('sessions.sidebar.footer.actions.settings')}
-              </Text>
-              <View style={{ ...desktopGlassKbdStyle(), paddingHorizontal: 5, paddingVertical: 1 }}>
-                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                  {keymap.label('mod+,')}
-                </Text>
-              </View>
+              <If when={isBrowserTabActive()}>
+                <Icon name="check" size={14} color={p().foreground} />
+              </If>
             </Button>
           </View>
         </Popover>
 
-        <If when={activeChat()?.kind === 'session'}>
+        {/* 2. Subtle Context Usage Ring (reveals % + used / limit on hover or when open) */}
+        <If when={showContextUsage()}>
           <Button
             testID="desktop-header-context-usage"
             accessibilityLabel={t('contextUsage.aria.label')}
@@ -838,53 +1582,65 @@ export function DesktopHeader(props: {
               flexDirection: 'row',
               alignItems: 'center',
               gap: 5,
-              backgroundColor:
-                desktopState.contextPanelOpen() &&
-                desktopState.activeContextTabId()?.startsWith('context:')
-                  ? p().selection
-                  : 'transparent',
+              backgroundColor: isContextTabActive() ? p().hover : 'transparent',
               ...DESKTOP_BTN_TRANSITION,
             }}
             hoverStyle={{ backgroundColor: p().hover }}
             activeStyle={{ backgroundColor: p().selection }}
-            onPress={openContextUsageTab}
+            onPress={toggleContextUsageTab}
           >
             <Image src={contextRingSrc()} fadeDuration={0} style={{ width: 16, height: 16 }} />
-            <If
-              when={
-                pct() != null &&
-                (contextHover() ||
-                  (desktopState.contextPanelOpen() &&
-                    desktopState.activeContextTabId()?.startsWith('context:')))
-              }
-            >
-              <Text style={{ fontSize: 12, color: pctColor() }}>
-                {`${Math.round(pct()!)}%`}
-                {props.contextTokensLabel ? ` · ${props.contextTokensLabel}` : ''}
-              </Text>
+            <If when={contextHover() || isContextTabActive()}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                  {contextPercentText()}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
+                  {contextUsedLimitText()}
+                </Text>
+              </View>
             </If>
           </Button>
         </If>
 
-        <If when={!!activeDir() && !activeChat()?.remote}>
+        {/* 3. WorkStatusToggle (settings-2) */}
+        <If when={activeChat()?.kind === 'session'}>
           <Button
-            testID="desktop-header-open-in-app"
-            accessibilityLabel={t('openInApp.actions.chooseAppAria')}
-            style={iconBtnStyle()}
-            hoverStyle={{ backgroundColor: p().hover }}
+            testID="desktop-header-work-status-toggle"
+            accessibilityLabel={t('header.workStatusPanel.toggleAria')}
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: workStatusSelected() ? 1 : 0.55,
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ backgroundColor: p().hover, opacity: 1 }}
             activeStyle={{ backgroundColor: p().selection }}
-            onPress={openInAppMenu}
+            onPress={() => desktopToggleWorkStatus(workStatusFits())}
           >
-            <Icon name="external-link" size={16} color={p().mutedForeground} />
+            <Icon
+              name="settings-2"
+              size={16}
+              color={workStatusSelected() ? p().foreground : p().mutedForeground}
+            />
           </Button>
         </If>
 
+        {/* 4. OpenInAppButton (48x28 bordered split pill with real app icons) */}
+        <If when={isLocalHost() && !!activeDir() && !activeChat()?.remote}>
+          <DesktopOpenInAppButton directory={activeDir} />
+        </If>
+
+        {/* 5. DesktopCurrentHostButton + shared Services Popover (Instance / Usage / MCP) */}
         <Popover
           open={desktopState.servicesMenuOpen()}
           placement="bottom"
           align="end"
-          offset={4}
-          margin={8}
+          offset={6}
+          margin={10}
           closeOnEscape
           closeOnPressOutside
           onOpenChange={e => {
@@ -895,9 +1651,9 @@ export function DesktopHeader(props: {
           }}
           popupStyle={{
             ...desktopGlassPopoverStyle(16),
-            width: 360,
-            maxHeight: 440,
-            padding: 12,
+            width: 416,
+            maxHeight: 540,
+            padding: 10,
             ...popoverTransition('top right'),
           }}
           popupStartingClass="opacity-0 scale-95"
@@ -920,8 +1676,10 @@ export function DesktopHeader(props: {
                       height: 28,
                       paddingHorizontal: 4,
                       borderRadius: 6,
-                      borderWidth: 0.5,
-                      borderColor: desktopGlassDividerColor(),
+                      borderWidth: 1,
+                      borderColor: p().dark
+                        ? 'rgba(255, 255, 255, 0.14)'
+                        : 'rgba(0, 0, 0, 0.12)',
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -942,20 +1700,9 @@ export function DesktopHeader(props: {
             >
               <If when={showHostButton()}>
                 <View style={{ width: 28, height: 26, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name={hostButtonIcon()} size={18} color={p().mutedForeground} />
+                  <Icon name={hostButtonIcon()} size={20} color={p().mutedForeground} />
                 </View>
-                <View
-                  style={{
-                    width: 12,
-                    height: 26,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transform: [{ rotate: desktopState.servicesMenuOpen() ? '180deg' : '0deg' }],
-                    transitionProperty: 'transform',
-                    transitionDuration: '180ms',
-                    transitionTimingFunction: 'ease-out',
-                  }}
-                >
+                <View style={{ width: 12, height: 26, alignItems: 'center', justifyContent: 'center' }}>
                   <Icon name="arrow-down-s" size={10} color={p().mutedForeground} />
                 </View>
               </If>
@@ -963,40 +1710,19 @@ export function DesktopHeader(props: {
           }
         >
           <View testID="desktop-services-popover">
-            <DesktopServicesPopover onRefresh={props.onRefresh} />
+            <DesktopServicesPopover directory={activeDir} onRefresh={props.onRefresh} />
           </View>
         </Popover>
 
-        <Button
-          testID="desktop-header-git-button"
-          accessibilityLabel={t('header.actions.toggleChangesPanelAria')}
-          style={iconBtnStyle(
-            desktopState.contextPanelOpen() &&
-              desktopState.rightSidebarOpen() &&
-              desktopState.rightSidebarTab() === 'git',
-          )}
-          hoverStyle={{ backgroundColor: p().hover }}
-          activeStyle={{ backgroundColor: p().selection }}
-          onPress={() => desktopOpenRightSidebar('git')}
-        >
-          <Icon
-            name="git-branch"
-            size={16}
-            color={
-              desktopState.contextPanelOpen() &&
-              desktopState.rightSidebarOpen() &&
-              desktopState.rightSidebarTab() === 'git'
-                ? p().foreground
-                : p().mutedForeground
-            }
-          />
-        </Button>
-
+        {/* 6. Right Sidebar / Workbench Panel toggle (folder-3) */}
         <Button
           testID="desktop-header-right-panel-button"
           accessibilityLabel={t('contextPanel.actions.togglePanel')}
-          style={iconBtnStyle(desktopState.contextPanelOpen())}
-          hoverStyle={{ backgroundColor: p().hover }}
+          style={{
+            ...iconBtnStyle(desktopState.contextPanelOpen()),
+            opacity: desktopState.contextPanelOpen() ? 1 : 0.78,
+          }}
+          hoverStyle={{ backgroundColor: p().hover, opacity: 1 }}
           activeStyle={{ backgroundColor: p().selection }}
           onPress={desktopToggleContextPanel}
         >
@@ -1007,6 +1733,10 @@ export function DesktopHeader(props: {
           />
         </Button>
 
+        {/* 7. GitHub account avatar / multi-account switcher */}
+        <DesktopGitHubControl />
+
+        {/* 8. Windows frameless window controls */}
         <DesktopWindowsWindowControls visible={!desktopState.contextPanelOpen()} />
       </View>
     </View>
@@ -1019,39 +1749,78 @@ type ServicesMcpServer = {
   error?: string;
 };
 
-type ServicesUsageRow = {
-  label: string;
-  detail: string;
-  percent: number | null;
-};
-
-function DesktopServicesPopover(props: { onRefresh?: () => void }) {
+function DesktopServicesPopover(props: {
+  directory: () => string;
+  onRefresh?: () => void;
+}) {
   const p = () => desktopPalette();
   const activeTab = () => desktopState.servicesTab();
   const mcpLoading = signal(false);
   const mcpServers = signal<ServicesMcpServer[]>([]);
   const mcpBusyName = signal<string | null>(null);
-  const usageLoading = signal(false);
-  const usageRows = signal<ServicesUsageRow[]>([]);
+
+  const quotaSnapshot = signal<HeaderQuotaSnapshot>({
+    loading: false,
+    groups: [],
+    errors: [],
+    displayMode: 'usage',
+    timeFormat: 'auto',
+  });
+  const quotaDisplayMode = signal<'usage' | 'remaining'>('usage');
+  const quotaLastUpdated = signal<number | null>(null);
+  let quotaController: ReturnType<typeof createHeaderQuotas> | undefined;
+  let quotaScopeKey = '';
+  let alive = true;
+  cleanup(() => {
+    alive = false;
+    quotaController?.dispose();
+    quotaController = undefined;
+  });
+
+  function ensureQuotaController() {
+    const dir = props.directory();
+    const conn = app.connection();
+    const scopeKey = `${conn?.id ?? ''}:${conn?.authorizationID ?? ''}:${dir}`;
+    if (quotaController && quotaScopeKey === scopeKey) return quotaController;
+    quotaController?.dispose();
+    quotaScopeKey = scopeKey;
+    const req = captureHostRequest();
+    quotaController = createHeaderQuotas({
+      directory: dir,
+      read: path => req(path),
+      current: () => alive && desktopState.servicesMenuOpen(),
+      changed: snap => {
+        if (!alive) return;
+        quotaSnapshot.set(snap);
+        if (snap.loaded) {
+          quotaDisplayMode.set(snap.displayMode);
+          quotaLastUpdated.set(Date.now());
+        }
+      },
+    });
+    return quotaController;
+  }
 
   async function loadMcpServers() {
     mcpLoading.set(true);
     try {
+      const dir = props.directory();
+      const qs = dir ? `?directory=${encodeURIComponent(dir)}` : '';
       const [statusRaw, configRaw] = await Promise.all([
-        request('/api/mcp/status').catch(() => null),
-        request('/api/config/mcp').catch(() => null),
+        request(`/api/mcp/status${qs}`).catch(() => null),
+        request(`/api/config/mcp${qs}`).catch(() => null),
       ]);
       const statusMap = record(statusRaw);
       const configMap = record(record(configRaw).mcp ?? configRaw);
       const names = new Set<string>([...Object.keys(statusMap), ...Object.keys(configMap)]);
-      const list: ServicesMcpServer[] = [];
-      for (const name of Array.from(names).sort()) {
+      const listItems: ServicesMcpServer[] = [];
+      for (const name of Array.from(names).sort((a, b) => a.localeCompare(b))) {
         const entry = record(statusMap[name]);
         const status = text(entry.status) || 'disconnected';
         const err = text(entry.error);
-        list.push({ name, status, error: err || undefined });
+        listItems.push({ name, status, error: err || undefined });
       }
-      mcpServers.set(list);
+      mcpServers.set(listItems);
     } catch {
       mcpServers.set([]);
     } finally {
@@ -1062,181 +1831,196 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
   async function toggleMcpServer(server: ServicesMcpServer) {
     mcpBusyName.set(server.name);
     const connected = server.status === 'connected';
+    const dir = props.directory();
+    const qs = dir ? `?directory=${encodeURIComponent(dir)}` : '';
     try {
       await request(
-        `/api/mcp/${encodeURIComponent(server.name)}/${connected ? 'disconnect' : 'connect'}`,
+        `/api/mcp/${encodeURIComponent(server.name)}/${connected ? 'disconnect' : 'connect'}${qs}`,
         'POST',
       );
       await loadMcpServers();
     } catch {
-      // ignore; user can inspect full MCP settings
+      // User can inspect full MCP settings on failure.
     } finally {
       mcpBusyName.set(null);
     }
   }
 
-  async function loadUsageSummary() {
-    usageLoading.set(true);
-    try {
-      const raw = await request('/api/quota/all').catch(() => null);
-      const root = record(raw);
-      const providers = Array.isArray(root.providers)
-        ? root.providers
-        : Array.isArray(raw)
-          ? raw
-          : [];
-      const rows: ServicesUsageRow[] = [];
-      for (const item of providers) {
-        const prov = record(item);
-        const name = text(prov.displayName) || text(prov.providerId) || text(prov.id);
-        const windows = record(prov.windows);
-        const entries = Object.values(windows);
-        if (entries.length > 0) {
-          const first = record(entries[0]);
-          const pct = typeof first.usedPercent === 'number' ? Math.round(first.usedPercent) : null;
-          rows.push({
-            label: name || 'Provider',
-            detail: pct != null ? `${pct}%` : text(first.label) || '—',
-            percent: pct,
-          });
-        } else if (name) {
-          rows.push({ label: name, detail: text(prov.status) || '—', percent: null });
-        }
-      }
-      usageRows.set(rows.slice(0, 6));
-    } catch {
-      usageRows.set([]);
-    } finally {
-      usageLoading.set(false);
-    }
-  }
-
   effect(() => {
     const tab = activeTab();
-    if (!desktopState.servicesMenuOpen()) return;
+    const open = desktopState.servicesMenuOpen();
+    if (!open) return;
     if (tab === 'mcp') void loadMcpServers();
-    if (tab === 'usage') void loadUsageSummary();
+    if (tab === 'usage') void ensureQuotaController().refresh(false);
+  });
+
+  const lastUpdatedLabel = computed(() => {
+    const ts = quotaLastUpdated();
+    if (!ts) return '-';
+    try {
+      const pref = quotaSnapshot().timeFormat;
+      const clock = {
+        hour: 'numeric' as const,
+        minute: '2-digit' as const,
+        ...(pref === 'auto' ? {} : { hour12: pref === '12h' }),
+      };
+      return new Intl.DateTimeFormat(undefined, clock).format(new Date(ts));
+    } catch {
+      return '-';
+    }
+  });
+
+  const dirBasename = computed(() => {
+    const dir = props.directory();
+    if (!dir) return '';
+    const parts = dir.split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] || dir;
   });
 
   return (
-    <View
-      style={{
-        gap: 10,
-      }}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <View
-          style={{
-            flexDirection: 'row',
-            backgroundColor: desktopGlassInsetFill(),
-            borderRadius: 10,
-            padding: 2,
-            gap: 2,
-          }}
-        >
-          {(
-            [
-              ['instance', t('desktopHostSwitcher.title')],
-              ['usage', t('usageInsights.title')],
-              ['mcp', 'MCP'],
-            ] as const
-          ).map(([id, label]) => (
-            <Button
+    <View style={{ gap: 10 }}>
+      {/* Top Segmented Tab Strip matching Electron SortableTabsStrip active-pill */}
+      <View
+        style={{
+          flexDirection: 'row',
+          backgroundColor: desktopGlassInsetFill(),
+          borderRadius: 10,
+          padding: 2,
+          gap: 2,
+        }}
+      >
+        {(
+          [
+            ['instance', t('layout.services.instance'), 'connection-local' as const],
+            ['usage', t('layout.services.usage'), 'timer' as const],
+            ['mcp', 'MCP', 'mcp' as const],
+          ] as const
+        ).map(([id, label, icon]) => (
+          <Button
+            testID={`desktop-services-tab-${id}`}
+            style={{
+              flex: 1,
+              height: 30,
+              borderRadius: 8,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              backgroundColor: activeTab() === id ? desktopGlassActiveFill() : 'transparent',
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{
+              backgroundColor:
+                activeTab() === id ? desktopGlassActiveFill() : desktopGlassHoverFill(),
+            }}
+            onPress={() => desktopState.servicesTab.set(id)}
+          >
+            <Icon
+              name={icon}
+              size={14}
+              color={activeTab() === id ? p().foreground : p().mutedForeground}
+            />
+            <Text
               style={{
-                height: 26,
-                paddingHorizontal: 10,
-                borderRadius: 8,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: activeTab() === id ? desktopGlassActiveFill() : 'transparent',
-                ...DESKTOP_BTN_TRANSITION,
+                fontSize: 12.5,
+                fontWeight: activeTab() === id ? '500' : '400',
+                color: activeTab() === id ? p().foreground : p().mutedForeground,
               }}
-              hoverStyle={{ backgroundColor: activeTab() === id ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
-              onPress={() => desktopState.servicesTab.set(id)}
             >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: activeTab() === id ? '500' : '400',
-                  color: activeTab() === id ? p().foreground : p().mutedForeground,
-                }}
-              >
-                {label}
-              </Text>
-            </Button>
-          ))}
-        </View>
-        <Button
-          accessibilityLabel={t('dialog.common.actions.close')}
-          style={{
-            width: 24,
-            height: 24,
-            borderRadius: 6,
-            alignItems: 'center',
-            justifyContent: 'center',
-            ...DESKTOP_BTN_TRANSITION,
-          }}
-          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-          onPress={() => desktopState.servicesMenuOpen.set(false)}
-        >
-          <Icon name="close" size={14} color={p().mutedForeground} />
-        </Button>
+              {label}
+            </Text>
+          </Button>
+        ))}
       </View>
 
+      {/* Instance Tab */}
       <If when={activeTab() === 'instance'}>
         <View style={{ gap: 6 }}>
-          <Each of={app.connections()} key={c => c.id}>
-            {conn => {
-              const selected = () => app.connection()?.id === conn().id;
-              return (
-                <Button
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 10,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                    backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
-                    borderWidth: 0,
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: selected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
-                  onPress={() => {
-                    desktopState.servicesMenuOpen.set(false);
-                    if (!selected()) {
-                      if (conn().id === 'local') {
-                        void native('desktop.localServer.ensure', { select: true })
-                          .then(() => switchConnection('local'))
-                          .catch(() => switchConnection(conn().id));
-                      } else {
-                        void switchConnection(conn().id);
-                      }
-                    } else {
-                      props.onRefresh?.();
-                    }
-                  }}
-                >
-                  <Icon
-                    name={conn().id === 'local' ? 'computer' : conn().transport === 'relay' ? 'cloud' : 'server'}
-                    size={16}
-                    color={selected() && app.online() ? p().foreground : p().mutedForeground}
-                  />
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                      {conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                      {conn().url}
-                    </Text>
-                  </View>
-                  <If when={selected()}>
-                    <Icon name="check" size={14} color={p().primary} />
-                  </If>
-                </Button>
-              );
-            }}
-          </Each>
+          <Scroll style={{ maxHeight: 320 }}>
+            <View style={{ gap: 4 }}>
+              <Each of={app.connections()} key={c => c.id}>
+                {conn => {
+                  const selected = () => app.connection()?.id === conn().id;
+                  const connIcon = () =>
+                    desktopHostConnectionIcon({
+                      isLocal:
+                        conn().transport !== 'relay' &&
+                        (conn().id === 'local' || isLoopbackHostUrl(conn().url)),
+                      isSsh: false,
+                      isRelay: conn().transport === 'relay',
+                    });
+                  return (
+                    <Button
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 10,
+                        backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
+                        borderWidth: 0,
+                        ...DESKTOP_BTN_TRANSITION,
+                      }}
+                      hoverStyle={{
+                        backgroundColor: selected()
+                          ? desktopGlassActiveFill()
+                          : desktopGlassHoverFill(),
+                      }}
+                      onPress={() => {
+                        desktopState.servicesMenuOpen.set(false);
+                        if (!selected()) {
+                          if (conn().id === 'local') {
+                            void native('desktop.localServer.ensure', { select: true })
+                              .then(() => switchConnection('local'))
+                              .catch(() => switchConnection(conn().id));
+                          } else {
+                            void switchConnection(conn().id);
+                          }
+                        } else {
+                          props.onRefresh?.();
+                        }
+                      }}
+                    >
+                      <Icon
+                        name={connIcon()}
+                        size={18}
+                        color={selected() && app.online() ? p().foreground : p().mutedForeground}
+                      />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            fontWeight: '500',
+                            color: p().foreground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {conn().id === 'local'
+                            ? t('desktopHostSwitcher.instance.local')
+                            : conn().label}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: p().mutedForeground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {conn().url}
+                        </Text>
+                      </View>
+                      <If when={selected()}>
+                        <Icon name="check" size={14} color={p().primary} />
+                      </If>
+                    </Button>
+                  );
+                }}
+              </Each>
+            </View>
+          </Scroll>
           <View style={{ flexDirection: 'row', gap: 8, paddingTop: 4 }}>
             <Button
               style={{
@@ -1251,9 +2035,7 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
                 ...DESKTOP_BTN_TRANSITION,
               }}
               hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              onPress={() => {
-                desktopOpenAddConnection();
-              }}
+              onPress={() => desktopOpenAddConnection()}
             >
               <Icon name="add" size={14} color={p().foreground} />
               <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
@@ -1261,6 +2043,7 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
               </Text>
             </Button>
             <Button
+              accessibilityLabel={t('sessions.sidebar.footer.actions.settings')}
               style={{
                 height: 32,
                 paddingHorizontal: 10,
@@ -1282,45 +2065,184 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
         </View>
       </If>
 
+      {/* Usage / Rate Limits Tab — aligned with Electron DesktopServicesMenu */}
       <If when={activeTab() === 'usage'}>
-        <View style={{ gap: 8, paddingVertical: 4 }}>
-          <If when={usageLoading()}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 14 }}>
+        <View style={{ gap: 8 }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              paddingBottom: 6,
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
+                {t('header.services.rateLimits')}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 11,
+                  color: p().mutedForeground,
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {t('header.services.lastUpdated', { time: lastUpdatedLabel() })}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  backgroundColor: desktopGlassInsetFill(),
+                  borderRadius: 7,
+                  padding: 2,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    ['usage', t('header.services.used')],
+                    ['remaining', t('header.services.remaining')],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <Button
+                    style={{
+                      height: 22,
+                      paddingHorizontal: 7,
+                      borderRadius: 5,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor:
+                        quotaDisplayMode() === mode ? desktopGlassActiveFill() : 'transparent',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{
+                      backgroundColor:
+                        quotaDisplayMode() === mode
+                          ? desktopGlassActiveFill()
+                          : desktopGlassHoverFill(),
+                    }}
+                    onPress={() => quotaDisplayMode.set(mode)}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: quotaDisplayMode() === mode ? '500' : '400',
+                        color:
+                          quotaDisplayMode() === mode ? p().foreground : p().mutedForeground,
+                      }}
+                    >
+                      {label}
+                    </Text>
+                  </Button>
+                ))}
+              </View>
+              <Button
+                accessibilityLabel={t('header.services.refreshRateLimitsAria')}
+                style={{
+                  width: 26,
+                  height: 26,
+                  borderRadius: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                onPress={() => void ensureQuotaController().refresh(true)}
+              >
+                <If
+                  when={quotaSnapshot().loading}
+                  else={() => <Icon name="refresh" size={14} color={p().mutedForeground} />}
+                >
+                  <DesktopSpinner size={13} color={p().mutedForeground} />
+                </If>
+              </Button>
+            </View>
+          </View>
+
+          <If when={quotaSnapshot().loading && quotaSnapshot().groups.length === 0}>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                paddingVertical: 18,
+              }}
+            >
               <DesktopSpinner size={14} color={p().mutedForeground} />
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('common.loading')}</Text>
+              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                {t('common.loading')}
+              </Text>
             </View>
           </If>
-          <If when={!usageLoading() && usageRows().length > 0}>
-            <View style={{ gap: 8 }}>
-              <Each of={usageRows()} key={r => r.label}>
-                {row => (
-                  <View style={{ gap: 4 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>{row().label}</Text>
-                      <Text style={{ fontSize: 12, color: p().mutedForeground }}>{row().detail}</Text>
-                    </View>
-                    <If when={row().percent != null}>
-                      <View style={{ height: 4, borderRadius: 2, backgroundColor: desktopGlassInsetFill(), overflow: 'hidden' }}>
-                        <View
-                          style={{
-                            height: 4,
-                            width: `${Math.min(100, Math.max(2, row().percent ?? 0))}%`,
-                            borderRadius: 2,
-                            backgroundColor: (row().percent ?? 0) >= 85 ? p().warning : p().primary,
-                          }}
-                        />
+
+          <If when={!quotaSnapshot().loading && quotaSnapshot().groups.length === 0}>
+            <View style={{ paddingVertical: 16, alignItems: 'center' }}>
+              <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+                {t('header.services.noRateLimits')}
+              </Text>
+            </View>
+          </If>
+
+          <If when={quotaSnapshot().groups.length > 0}>
+            <Scroll style={{ maxHeight: 330 }}>
+              <View style={{ gap: 8 }}>
+                <Each of={quotaSnapshot().groups} key={g => g.id}>
+                  {group => (
+                    <View
+                      style={{
+                        borderRadius: 12,
+                        backgroundColor: desktopGlassInsetFill(),
+                        padding: 12,
+                        gap: 8,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <HeaderProviderLogo providerID={group().logoID} />
+                        <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
+                          {group().name}
+                        </Text>
                       </View>
-                    </If>
-                  </View>
-                )}
-              </Each>
-            </View>
+                      <If
+                        when={group().rows.length > 0}
+                        else={() => (
+                          <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                            {group().error ?? t('header.services.noRateLimitsReported')}
+                          </Text>
+                        )}
+                      >
+                        <UsageRingGrid
+                          layout="chat-header"
+                          items={group().rows.map(row => ({
+                            key: `${group().id}-${row.key}`,
+                            label: row.label,
+                            subtitle: row.subtitle,
+                            window: row.window,
+                            accountHeading: row.accountHeading,
+                            stale: row.stale,
+                            accountError: row.accountError,
+                          }))}
+                          displayMode={quotaDisplayMode()}
+                          formatReset={win =>
+                            headerQuotaReset(win, quotaSnapshot().timeFormat)
+                          }
+                          resetsAt={when => t('header.services.resetsAt', { when })}
+                          staleLabel={t('settings.usage.magpie.cached')}
+                        />
+                      </If>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </Scroll>
           </If>
-          <If when={!usageLoading() && usageRows().length === 0}>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              {t('usageInsights.entry.tooltip')}
-            </Text>
-          </If>
+
           <Button
             style={{
               height: 32,
@@ -1333,7 +2255,7 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
             hoverStyle={{ backgroundColor: p().buttonSolidHover }}
             onPress={() => {
               desktopState.servicesMenuOpen.set(false);
-              desktopState.activeMainTab.set('usage');
+              desktopOpenMainTab('usage');
             }}
           >
             <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
@@ -1343,16 +2265,78 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
         </View>
       </If>
 
+      {/* MCP Tab */}
       <If when={activeTab() === 'mcp'}>
-        <View style={{ gap: 8, paddingVertical: 4 }}>
-          <If when={mcpLoading()}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 14 }}>
+        <View style={{ gap: 8 }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              paddingBottom: 6,
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
+                {t('mcpDropdown.title')}
+              </Text>
+              <If when={!!dirBasename()}>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    color: p().mutedForeground,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {dirBasename()}
+                </Text>
+              </If>
+            </View>
+            <Button
+              accessibilityLabel={t('mcpDropdown.actions.refreshAria')}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 6,
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => void loadMcpServers()}
+            >
+              <If
+                when={mcpLoading()}
+                else={() => <Icon name="refresh" size={14} color={p().mutedForeground} />}
+              >
+                <DesktopSpinner size={13} color={p().mutedForeground} />
+              </If>
+            </Button>
+          </View>
+
+          <If when={mcpLoading() && mcpServers().length === 0}>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                paddingVertical: 14,
+              }}
+            >
               <DesktopSpinner size={14} color={p().mutedForeground} />
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('common.loading')}</Text>
+              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                {t('common.loading')}
+              </Text>
             </View>
           </If>
-          <If when={!mcpLoading() && mcpServers().length > 0}>
-            <Scroll style={{ maxHeight: 240 }}>
+
+          <If when={mcpServers().length > 0}>
+            <Scroll style={{ maxHeight: 300 }}>
               <View style={{ gap: 4 }}>
                 <Each of={mcpServers()} key={s => s.name}>
                   {srv => {
@@ -1384,10 +2368,25 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
                           }}
                         />
                         <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                          <Text
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: '500',
+                              color: p().foreground,
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
                             {srv().name}
                           </Text>
-                          <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: p().mutedForeground,
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
                             {srv().error || srv().status}
                           </Text>
                         </View>
@@ -1402,9 +2401,18 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
                             ...DESKTOP_BTN_TRANSITION,
                           }}
                           hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                          onPress={() => { if (!isBusy()) void toggleMcpServer(srv()); }}
+                          onPress={() => {
+                            if (!isBusy()) void toggleMcpServer(srv());
+                          }}
                         >
-                          <If when={isBusy()} else={<Text style={{ fontSize: 11, color: p().foreground }}>{isConnected() ? '×' : '✓'}</Text>}>
+                          <If
+                            when={isBusy()}
+                            else={
+                              <Text style={{ fontSize: 11, color: p().foreground }}>
+                                {isConnected() ? '×' : '✓'}
+                              </Text>
+                            }
+                          >
                             <DesktopSpinner size={11} color={p().foreground} />
                           </If>
                         </Button>
@@ -1415,11 +2423,15 @@ function DesktopServicesPopover(props: { onRefresh?: () => void }) {
               </View>
             </Scroll>
           </If>
+
           <If when={!mcpLoading() && mcpServers().length === 0}>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              MCP
-            </Text>
+            <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+              <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+                {t('mcpDropdown.empty.configureInConfig')}
+              </Text>
+            </View>
           </If>
+
           <Button
             style={{
               height: 32,

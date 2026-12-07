@@ -22,7 +22,7 @@ beforeEach(() => {
   const exports = {}, imports: Record<string, unknown> = { nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model, './state': scope.state, './page-operations': scope.operations, './projects-search-core': core,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
     './navigation-page': {},
-    './glass-surface': {}, './projects-remote-list': {},
+    './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {},
   };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console }); module = exports as typeof module;
 });

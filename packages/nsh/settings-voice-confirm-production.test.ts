@@ -42,7 +42,7 @@ async function productionFixture(initialActive = true) {
     const run = () => { if (!alive) return; const previous = observer; observer = run; try { work(); } finally { observer = previous; } };
     cleanups.push(() => { alive = false; }); run();
   };
-  const settings = { ...speech.speechDefaults, configured: true, voiceProvider: 'say' as const, sayVoice: 'Authority not in page fields' };
+  const settings = { ...speech.speechDefaults, configured: true, voiceProvider: 'volcengine' as const, sayVoice: 'Authority not in page fields' };
   const wire: Array<{ method: string; body?: unknown }> = [], nativeCalls: Array<{ name: string; input: Record<string, unknown> }> = [];
   const runtimeWire: Array<Record<string, unknown>> = [], rejectedAdmissions: string[] = [];
   const originalScope = Object.freeze({ hostID: 'fixture-host', lease: '22222222-2222-4222-8222-222222222222' });
@@ -117,9 +117,12 @@ async function productionFixture(initialActive = true) {
     './settings-retention': { SettingsSessionRetentionSection: 'SettingsSessionRetentionSection' }, './settings-voice-test': { SettingsVoiceTests: 'SettingsVoiceTests' },
     './settings-voice-test-core': testCore, './settings-voice-test-labels': labels, './settings-voice-test-presentation': presentation,
     './Icon': { Icon: 'Icon' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
+    './connection-surface': { pendingPasswordTarget: () => null, scanWelcomeConnection: async () => undefined, welcomeSharedProps: { error: () => null } },
+    './mobile-init-model': { connectErrorKey: () => 'error' }, './mobile-welcome': { createWelcomeUiController: () => { throw new Error('Voice settings must not create the instance welcome controller'); }, WelcomeOptionsSheet: 'WelcomeOptionsSheet' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './appearance': { nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
+    './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
@@ -152,6 +155,19 @@ async function productionFixture(initialActive = true) {
   vm.runInContext(ts.transpileModule(declaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, operationContext);
   const captureHostOperation = operationExports.captureHostOperation!;
   (modules['./state'] as Record<string, unknown>).captureHostOperation = captureHostOperation;
+  const loadKit = (mods: Record<string, unknown>) => {
+    const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
+    const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
+    const run = (rel: string) => {
+      const out = ts.transpileModule(readFileSync(path.join(root, 'kit', rel), 'utf8'), { fileName: rel, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+      const exp: Record<string, unknown> = {};
+      vm.runInNewContext(out, { exports: exp, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, require: (id: string) => { if (id in kitMods) return kitMods[id]; throw new Error('Unexpected kit dep: ' + id); } });
+      return exp;
+    };
+    for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
+    return run('index.ts');
+  };
+  modules['./kit'] = loadKit(modules);
   modules['./settings-controls'] = evaluate('settings-controls.tsx');
   const page = evaluate('settings-basics.tsx').SettingsBasics as (props: Record<string, unknown>) => Node;
   const tree = page({ page: 'voice', get active() { return active(); }, onBack() {} });

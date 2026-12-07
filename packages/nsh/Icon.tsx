@@ -7,11 +7,7 @@ const iconSourceCache = new Map<string, string>();
 
 function cachedIconSource(key: string, build: () => string) {
   const existing = iconSourceCache.get(key);
-  if (existing) {
-    iconSourceCache.delete(key);
-    iconSourceCache.set(key, existing);
-    return existing;
-  }
+  if (existing) { iconSourceCache.delete(key); iconSourceCache.set(key, existing); return existing; }
   const built = build();
   iconSourceCache.set(key, built);
   if (iconSourceCache.size > maxCachedIcons) {
@@ -26,13 +22,11 @@ export function Icon(props: { name: keyof typeof iconSpriteData | 'mcp'; size?: 
   const size = () => (props.size ?? 20) * (platform.desktop ? 1 : nativeControlScale);
   const source = () => {
     const color = String(props.color ?? token(props.tone ?? 'foreground'));
-    const name = props.name;
-    if (name === 'mcp') {
+    if (props.name === 'mcp') {
       const pixels = size();
       return cachedIconSource(`mcp|${color}|${pixels}`, () => mcpSource(color, pixels));
     }
-    const stroke = props.strokeWidth ?? 1.8;
-    const opacity = props.opacity;
+    const name = props.name, stroke = props.strokeWidth ?? 1.8, opacity = props.opacity;
     return cachedIconSource(`${name}|${color}|${stroke}|${opacity ?? ''}`, () => {
       const paths = iconSpriteData[name].replace(/currentColor/g, color);
       const artwork = opacity === undefined ? paths : `<g opacity="${opacity}">${paths}</g>`;

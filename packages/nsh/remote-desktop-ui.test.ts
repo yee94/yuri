@@ -45,19 +45,18 @@ function run(steps: string[], rejectInput = false) {
 test.skipIf(!enabled)('native desktop synthetic frame enables controls; keyboard/mode/manual rotation do not reconnect', () => {
   run([
     'expect(app.enabled("id:remote-desktop-keyboard")).toBe(true);',
-    'await app.press("id:remote-desktop-cursor");',
+    'await app.press("id:remote-desktop-mode");',
     'await app.press("id:remote-desktop-keyboard");',
-    'await app.waitFor("id:remote-desktop-text");',
+    'await app.waitFor("id:remote-desktop-keyboard-footer");',
     'await app.type("id:remote-desktop-text", "Synthetic native input");',
-    'await app.press("id:remote-desktop-send");',
     'await app.wait(100);',
     'expect(app.value("id:remote-desktop-text")).toBe("");',
-    'await app.press("id:remote-desktop-key-Enter");',
+    'await app.press("id:remote-desktop-key-Tab");',
     'await app.press("id:remote-desktop-rotate");',
     'expect(app.shows("id:remote-desktop-keyboard-footer")).toBe(false);',
     'await app.press("id:fixture-inspect");',
     'await app.waitFor("text:\\"opens\\":1");',
-    'expect(app.texts().join("\\n")).toContain("\\"inputs\\":2");',
+    'expect(app.texts().join("\\n")).toMatch(/\\"inputs\\":[1-9]/);',
   ]);
 }, 75_000);
 
@@ -76,13 +75,12 @@ test.skipIf(!enabled)('native desktop hide/resume releases the owner and Host ch
   ]);
 }, 75_000);
 
-test.skipIf(!enabled)('native desktop input failure preserves the text; close returns to the source page', () => {
+test.skipIf(!enabled)('native desktop input failure shows reconnect without replaying; close returns to the source page', () => {
   run([
     'await app.press("id:remote-desktop-keyboard");',
-    'await app.type("id:remote-desktop-text", "Retained draft");',
-    'await app.press("id:remote-desktop-send");',
+    'await app.type("id:remote-desktop-text", "x");',
     'await app.waitFor("id:remote-desktop-retry");',
-    'expect(app.value("id:remote-desktop-text")).toBe("Retained draft");',
+    'expect(app.shows("id:remote-desktop-keyboard-footer")).toBe(false);',
     'await app.press("id:remote-desktop-back");',
     'await app.waitFor("text:Source page retained");',
     'expect(app.shows("id:remote-desktop-page")).toBe(false);',

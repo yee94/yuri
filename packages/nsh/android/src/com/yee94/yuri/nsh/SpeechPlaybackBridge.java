@@ -407,6 +407,13 @@ public final class SpeechPlaybackBridge {
         try {
             response = captured.json("/api/voice/settings", "GET", null).get(90, TimeUnit.SECONDS);
         } catch (Exception error) {
+            // A read another owner took over, a retired lease or the background ended is a lost
+            // race, not an unavailable Host: report it as the guard below does.
+            boolean stale;
+            synchronized (lock) {
+                stale = preparing != ticket;
+            }
+            if (stale || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");
             throw SpeechFailure.of("unavailable");
         }
         boolean current;

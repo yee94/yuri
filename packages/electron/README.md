@@ -15,6 +15,17 @@ window's splash-to-app transition in HMR and bundled modes.
 
 ## How It Runs
 
+On the first launch of a fresh macOS profile, Electron presents the native
+setup window before creating a workspace. The guide owns OpenCode setup and the
+five-act tour. Main verifies that the local OpenCode service is ready and saves
+the Host choice before opening the workspace. A remote Host can be selected in
+the OpenCode setup screen and uses the existing connection and authentication
+flow. Closing an unfinished guide leaves the setup pending for the next launch.
+The workspace takes the completed local guide's chat action once it is ready.
+When the command palette opens the guide later, Main binds it to that window's
+Host, closes it on owner navigation or Host changes, and returns a chat action
+only to that owner. This feature requires an updated desktop installer.
+
 Remote Projects use `remote-hosts.mjs` as a process-local Host adapter injected
 into the in-process backend. Its catalog belongs to this computer and is
 independent of every window's active runtime. SSH initialization reuses the native
@@ -75,6 +86,17 @@ The preload bridge exposes desktop-only APIs to the web UI through `window.__YUR
 The local-only `desktop_is_directory_path` command lets transcript links identify
 directories before opening them in the system file manager. It requires an updated
 desktop installer; remote instances cannot inspect local paths through this command.
+
+The GitHub Star prompt is available in primary Electron windows connected to the
+local runtime. After five distinct successful turns in the focused conversation,
+the renderer waits for a quiet window and checks whether the local GitHub CLI
+account has already starred `yee94/yuri`. The click runs the fixed Star request
+or opens the repository in the system browser, including when the CLI fails.
+An existing star, a successful action, or “Don’t show again” closes the prompt
+persistently in that desktop UI profile. Main gates the bridge to the local
+application frame, and actions require a focused window. The capability needs
+an updated desktop installer. Older installers and browser, mobile, and VS Code
+clients do not offer the prompt.
 
 Startup uses the transparent `icons/source/yuri-mark-black.svg` silhouette, matching the web startup SVG at 120 × 120 CSS pixels centered in the viewport. The web progress indicator is positioned below the logo without participating in centering, so showing progress does not move the mark. Restoring a remote window shows a localized connecting-to-remote-instance status below the mark, both on the native splash and while the web UI initializes. Keep the native and web splash geometry and default theme colors aligned.
 
@@ -317,7 +339,7 @@ Remote desktop defaults **off**, including for existing remembered devices. Enab
 
 The 15-second startup deadline covers permission checks, screen enumeration, capture loading and input-helper readiness. Abort/timeout releases the capture slot immediately, including a hung native call; late results are fenced from new sessions. A screen-source mismatch, helper probe failure or capture timeout remains retryable instead of being mislabeled as missing permission. The client reconnects transient failures and resumes on foreground; an explicit local disable stays terminal. Native failures log only stage/code and permission flags. The native startup changes require an updated installer; shared UI/backend OTA cannot replace the installed adapter.
 
-After authorization, each pending/active capture owns a `prevent-display-sleep` blocker. If macOS screen enumeration returns no sources, the adapter invokes `/usr/bin/caffeinate -u -t 1` once to wake the display without unlocking, then allows up to two seconds for source discovery to recover within the existing startup deadline. A populated list missing the primary display still fails rather than selecting another screen. Wake/discovery cancellation, startup failure, disconnect and shutdown release the blocker and cancel the wake child/timer; a healthy awake display never invokes the wake command. `prevent-app-suspension` alone does not keep the display capturable, and `prevent-display-sleep` alone cannot wake an already sleeping display.
+After authorization, each pending/active capture owns a `prevent-display-sleep` blocker and invokes `/usr/bin/caffeinate -u -t 1` once before source discovery to wake the display without unlocking. macOS keeps enumerating a display that is off (and `CGDisplayIsAsleep` stays false) but captures it as black frames, so the wake is unconditional rather than gated on an empty source list. After a successful wake, discovery allows up to two seconds for an empty source list to recover within the existing startup deadline; a failed wake still captures an already enumerated display. A populated list missing the primary display still fails rather than selecting another screen. Wake/discovery cancellation, startup failure, disconnect and shutdown release the blocker and cancel the wake child/timer. `prevent-app-suspension` alone does not keep the display capturable, and `prevent-display-sleep` alone cannot wake an already sleeping display. Waking shows the lock screen when the Mac is locked; the lock screen itself is capturable.
 
 `remote-desktop-capture.mjs` owns the isolated media lifecycle; `remote-desktop-quality.mjs` owns session-local encoder quality selection and exact JPEG duplicate detection. WebRTC starts with conservative encoder ceilings, steps down on sustained congestion and recovers slowly with measured headroom. A negotiated `view` message switches zoomed views to source-resolution priority (up to 2560×1440) at lower frame ceilings, retaining the current bitrate tier; Fit restores normal adaptation. Normal encoder tiers are normalized against their 1080p reference so a larger captured source does not raise the default 720p output or weak-network tiers. The backend must opt in when starting the adapter before the capture renderer advertises `ready.zoomQuality`, so an updated shell with an older OTA backend cannot accidentally advertise an unsupported wire command. JPEG keeps its existing decode-ACK gate but sends only changed encoded frames; a main-process send rejection clears duplicate history for retry. Zoom raises JPEG output to at most 2560×1440 at no more than 4 fps, retaining the 512 KiB cap. No UI setting or dependency is added. Media tuning uses no persistent cache or desktop-content logging. The owning remote-desktop documentation lists the profiles and feedback contract.
 
@@ -461,6 +483,8 @@ Preview builds:
 Preview isolates **Yuri** app state so it can run beside the installed release app, but it reuses the machine’s normal OpenCode global config and session store. That means Preview and release/CLI see the same sessions, models, and auth. Avoid writing the same session from both apps at once if you run them together.
 
 **Dev** (`electron:dev`) still isolates XDG under its own `userData` so HMR work does not write into the production OpenCode DB; it seeds auth/config once from the shared tree.
+
+Dev and Preview always use their profile-local `yuri-data` and managed process registry, even when launched with inherited paths. A device paired to release keeps the release Relay identity. Pair development devices with the Dev or Preview app explicitly.
 
 Regenerate preview icons after changing the production mark:
 
@@ -633,7 +657,7 @@ Use an explicit override when testing a different OpenCode CLI build or when a u
 | `YURI_OPENCODE_CLI_VERSION` / `YURI_OPENCODE2_VERSION` | Optional exact stable 2.x packaging override; otherwise resolves latest stable 2.x. Verification uses the override or staged binary, never a separately fetched release. SSH installs independently resolve latest stable 2.x. |
 | `YURI_TARGET_ARCH` | Explicit desktop package architecture (`x64` or `arm64`); Linux requires it to match the native host |
 | `YURI_DESKTOP_PROFILE` | Packaging profile: unset/`release` (CI default) or `preview` (local side-by-side QA build; distinct identity, PREVIEW icon, isolated Yuri data dir). Prefer `bun run electron:build:preview` for local Desktop packages. |
-| `YURI_DATA_DIR` | Yuri server data root. Preview/dev set this under Electron `userData` when unset so they do not share `~/.config/yuri` with the release app. |
+| `YURI_DATA_DIR` | Yuri server data root. Dev and Preview derive it from their own Electron `userData` directory. |
 | `YURI_DESKTOP_NOTIFY=true` | Enables desktop notification flow in the web server |
 | `YURI_SKIP_API_COMPRESSION=true` | Defaulted by Desktop to reduce local CPU overhead |
 | `OPENCODE_HOST` / `OPENCODE_PORT` / `OPENCODE_SKIP_START` | Connect Desktop to an external OpenCode server instead of starting one locally |

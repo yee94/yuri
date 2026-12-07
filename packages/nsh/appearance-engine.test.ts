@@ -27,7 +27,7 @@ test('actual NSH engine bundles the shared pure theme graph and applies Host typ
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }, 90_000);
 
-test('root appearance feedback hides raw Host errors and retries the same canonical read (headless fixture only)', () => {
+test('root appearance retry hides raw errors and a successful reasoning opt-out survives failed palette application (headless fixture only)', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const temporary = mkdtempSync(path.join(tmpdir(), 'nsh-appearance-feedback-'));
   try {
@@ -40,9 +40,19 @@ test('root appearance feedback hides raw Host errors and retries the same canoni
         'await app.waitFor("id:appearance-feedback");',
         'expect(app.texts().join("\\n")).not.toContain("raw-url-and-settings-sensitive-sentinel");',
         'expect(app.texts().join("\\n")).toContain("Failed to reload configuration");',
+        'expect(app.shows("id:body-reasoning-thinking:trace")).toBe(false);',
         'await app.press("id:appearance-feedback-retry");',
         'await app.waitFor("text:dark");',
         'await app.waitUntil(() => !app.shows("id:appearance-feedback"));',
+        'await app.waitFor("id:body-reasoning-thinking:trace");',
+        'await app.press("id:refresh-appearance");',
+        'await app.waitFor("id:appearance-feedback");',
+        'expect(app.shows("id:body-reasoning-thinking:trace")).toBe(false);',
+        'expect(app.shows("id:body-part-thinking:trace")).toBe(false);',
+        'expect(app.spanStyle("text:Native assistant body").fontSize).toBe(18);',
+        'await app.press("id:appearance-feedback-retry");',
+        'await app.waitUntil(() => !app.shows("id:appearance-feedback"));',
+        'expect(app.shows("id:body-reasoning-thinking:trace")).toBe(false);',
       ].join('\n'),
     });
     expect(result.error, result.stderr + result.stdout).toBeUndefined(); expect(result.status, result.stderr + result.stdout).toBe(0);

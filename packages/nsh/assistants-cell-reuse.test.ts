@@ -77,6 +77,7 @@ function fixture(instrument = false) {
       host: { on: () => () => {} }, lifecycle: () => 'active', List: 'List', Text: 'Text', View: 'View',
       PanResponder: { create: (handlers: Pan) => ({ panHandlers: handlers }) } },
     'nsh/base': { Button: 'Button', Input: 'Input', AlertDialog: { show: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } } },
+    './confirm-dialog': { showNativeConfirm: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } },
     './appearance': { nativeDensity: () => ({ scale: 1, pages: { assistantCatalog: {} } }) },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './model': model,
     './state': { app, epoch: generation }, './assistants-core': core,
@@ -87,6 +88,11 @@ function fixture(instrument = false) {
     './tests/assistants-list-pointer/trace': { recordPage: (event: string) => trace.push('page/' + event), recordRow: (event: string, pinned: () => boolean) => trace.push((pinned() ? 'pinned/' : 'normal/') + event) },
     './assistants-details': {}, './assistants-settings': {},
     './page-operations': { createPageOperations: () => ({ ...operation, capture: () => operation, onRetire() {} }) },
+    './kit': {
+      createScopeLane: () => ({ ...operation, lane: () => operation, displayCurrent: () => true, active: () => active(), identityKey: 'fixture', capture: () => operation, onRetire: () => () => {}, onLane: () => () => {} }),
+      createInterval: () => {},
+      createRuntimeEvent: () => {},
+    },
     './read-swr': { createReadSWR },
   };
   function evaluate<T>(filename: string): T {

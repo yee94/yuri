@@ -513,6 +513,24 @@ const observeCatalog = (
 ) => observe({ catalog, sessionId: NATIVE_LIVE_ACTIVITY_ID, ...overrides });
 
 describe('buildNativeLiveActivityCatalog', () => {
+  test('matches sidebar visibility for running background sessions and contact workers', () => {
+    const sessions = [
+      { id: 'scheduled', title: 'Routine', metadata: { yuri: { scheduledTask: { taskID: 'task' } } } },
+      { id: 'legacy', title: '[Scheduled] Legacy routine' },
+      { id: 'llm', title: 'Title generation', metadata: { yuri: { llm: { purpose: 'title' } } } },
+      { id: 'assistant', title: 'Assistant binding', metadata: { yuri: { assistant: { assistantID: 'assistant' } } } },
+      { id: 'contact', title: 'Contact worker', metadata: { yuri: { assistant: { assistantID: 'assistant' }, assigned: { from: 'contact' } } } },
+      { id: 'nested-contact', title: 'Contact subtask', metadata: { yuri: { worker: { parentSessionID: 'contact' }, assigned: { from: 'contact' } } } },
+      { id: 'ordinary', title: 'Ordinary session' },
+    ];
+    const catalog = buildNativeLiveActivityCatalog({
+      runningIds: new Set(sessions.map((session) => session.id)),
+      statuses: {},
+      sessions,
+    });
+    expect(catalog.map((item) => item.sessionId)).toEqual(['contact', 'ordinary']);
+  });
+
   test('skips child sessions, keeps top-level running order, and truncates titles', () => {
     const catalog = buildNativeLiveActivityCatalog({
       runningIds: new Set(['ses_child', 'ses_b', 'ses_a', 'ses_unknown']),

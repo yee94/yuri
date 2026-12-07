@@ -15,7 +15,7 @@ import {
 import { serializeAppPath } from '@/lib/router/serializeRoute';
 import { routeStateFromPath } from '@/lib/router/parseRoute';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { I18nProvider } from '@/lib/i18n';
+import { I18nProvider, useI18nStore } from '@/lib/i18n';
 import { SidebarFooter } from '@/components/session/sidebar/SidebarFooter';
 import { useUIStore } from '@/stores/useUIStore';
 import { useQuotaStore } from '@/stores/useQuotaStore';
@@ -317,6 +317,8 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
       isLoading: false,
       error: null,
       displayMode: 'remaining',
+      providerOrder: [],
+      readLowQuotaProviders: new Set(),
       fetchAllQuotas: vi.fn(async () => undefined),
       loadSettings: vi.fn(async () => undefined),
     });
@@ -335,10 +337,12 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
     });
   });
 
-  it('renders Usage overview, switches to Limits sorted by urgency, and triggers SidebarFooter usage button', async () => {
+  it('clears both unread dots on viewing Limits and follows the saved provider order', async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    useQuotaStore.setState({ providerOrder: ['openai', 'claude'] });
+    const onOpenUsage = vi.fn();
 
     await act(async () => {
       root!.render(
@@ -346,37 +350,6 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
           <QueryClientProvider client={queryClient}>
             <TooltipProvider>
               <UsageInsightsView />
-            </TooltipProvider>
-          </QueryClientProvider>
-        </I18nProvider>,
-      );
-    });
-    await flushMicrotasks();
-
-    expect(container!.textContent).toContain('claude-sonnet-4.5');
-    expect(container!.textContent).toContain('yuri');
-
-    // Switch to Limits tab and verify urgency ordering (Claude 12% left appears before OpenAI 75% left)
-    const tabs = Array.from(container!.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
-    const limitsTab = tabs.find((el) => /Limits|套餐额度/i.test(el.textContent ?? ''));
-    expect(limitsTab).toBeTruthy();
-
-    await act(async () => {
-      limitsTab!.click();
-    });
-    await flushMicrotasks();
-
-    const headings = Array.from(container!.querySelectorAll('h3')).map((h) => h.textContent);
-    expect(headings[0]).toBe('Claude');
-    expect(headings[1]).toBe('OpenAI');
-
-    // SidebarFooter usage button triggers callback and marks active state
-    const onOpenUsage = vi.fn();
-    await act(async () => {
-      root!.render(
-        <I18nProvider>
-          <QueryClientProvider client={queryClient}>
-            <TooltipProvider>
               <SidebarFooter
                 onOpenSettings={vi.fn()}
                 onOpenUsage={onOpenUsage}
@@ -388,13 +361,229 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
         </I18nProvider>,
       );
     });
+    await flushMicrotasks();
 
-    const btn = container!.querySelector('[data-testid="sidebar-footer-usage-button"]') as HTMLButtonElement | null;
-    expect(btn).toBeTruthy();
-    expect(btn!.getAttribute('aria-current')).toBe('page');
+    expect(container!.textContent).toContain('claude-sonnet-4.5');
+    expect(container!.textContent).toContain('yuri');
+
+    const tabs = Array.from(container!.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    const [overviewTab, limitsTab] = tabs;
+    const footerButton = container!.querySelector<HTMLButtonElement>('[data-testid="sidebar-footer-usage-button"]')!;
+    const limitsDot = () => limitsTab.querySelector('.us-seg-dot');
+    const footerDot = () => footerButton.querySelector('span[aria-hidden="true"]');
+    expect(limitsDot()).toBeTruthy();
+    expect(footerDot()).toBeTruthy();
+
     await act(async () => {
-      btn!.click();
+      limitsTab.click();
     });
+    expect(limitsDot()).toBeNull();
+    expect(footerDot()).toBeNull();
+    expect(container!.querySelector('.us-summary-chip.is-warn')).toBeTruthy();
+
+    const headings = () => Array.from(container!.querySelectorAll('.us-quota-card h3'), (h) => h.textContent);
+    expect(headings()).toEqual(['OpenAI', 'Claude']);
+    await act(async () => useQuotaStore.setState({ providerOrder: ['claude', 'openai'] }));
+    expect(headings()).toEqual(['Claude', 'OpenAI']);
+
+    await act(async () => overviewTab.click());
+    await act(async () => {
+      useQuotaStore.setState(({ results }) => ({
+        results: results.map((result) => ({ ...result, fetchedAt: result.fetchedAt + 1000 })),
+      }));
+    });
+    expect(limitsDot()).toBeNull();
+    expect(footerDot()).toBeNull();
+
+    await act(async () => {
+      useQuotaStore.setState(({ results }) => ({
+        results: results.map((result) => result.providerId === 'openai'
+          ? { ...result, usage: results[1].usage }
+          : result),
+      }));
+    });
+    expect(limitsDot()).toBeTruthy();
+    expect(footerDot()).toBeTruthy();
+
+    // SidebarFooter usage button triggers callback and marks active state
+    expect(footerButton.getAttribute('aria-current')).toBe('page');
+    await act(async () => footerButton.click());
     expect(onOpenUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults spending to the current language and resets manual currency on language changes', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { setLocale, locale: originalLocale } = useI18nStore.getState();
+
+    try {
+      await act(async () => {
+        setLocale('zh-CN', false);
+        root!.render(
+          <I18nProvider>
+            <QueryClientProvider client={queryClient}>
+              <UsageInsightsView />
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+
+      const currencyButton = () => Array.from(container!.querySelectorAll('button')).find(
+        (button) => /^(CNY ¥|USD \$)$/.test(button.textContent ?? ''),
+      );
+      const modelRow = () => Array.from(container!.querySelectorAll('button')).find(
+        (button) => button.textContent?.includes('claude-sonnet-4.5'),
+      );
+
+      expect(currencyButton()?.textContent).toBe('CNY ¥');
+      expect(modelRow()?.textContent).toContain('¥65.25');
+
+      await act(async () => currencyButton()!.click());
+      expect(currencyButton()?.textContent).toBe('USD $');
+      expect(modelRow()?.textContent).toContain('$9.00');
+
+      await act(async () => setLocale('zh-TW', false));
+      expect(currencyButton()?.textContent).toBe('CNY ¥');
+
+      await act(async () => setLocale('en', false));
+      expect(currencyButton()?.textContent).toBe('USD $');
+
+      await act(async () => setLocale('zh-CN', false));
+      expect(currencyButton()?.textContent).toBe('CNY ¥');
+    } finally {
+      await act(async () => setLocale(originalLocale, false));
+    }
+  });
+
+  it('shows each account’s quota windows under its own identity and keeps partial results visible', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const firstWindow = {
+      label: 'Other Models',
+      usedPercent: 88,
+      remainingPercent: 12,
+      windowSeconds: null,
+      resetAfterSeconds: null,
+      resetAt: null,
+      resetAtFormatted: null,
+      resetAfterFormatted: null,
+    };
+    const secondWindow = { ...firstWindow, usedPercent: 25, remainingPercent: 75 };
+    const account = { name: 'Cursor', plan: 'Pro', kind: '', from: '', balance: '', readAt: null, stale: false };
+    useUIStore.setState({ usageInsightsView: 'limits' });
+    useQuotaStore.setState({ results: [{
+      providerId: 'magpie:test:cursor',
+      providerName: 'Cursor · Magpie',
+      configured: true,
+      ok: false,
+      fetchedAt: 0,
+      usage: {
+        windows: { flattened: { ...firstWindow, label: 'Flattened window' } },
+        accounts: [
+          { ...account, id: 'first', user: 'account-a', windows: { '0:Other Models': firstWindow } },
+          { ...account, id: 'second', user: 'account-b', windows: { '0:Other Models': secondWindow } },
+          { ...account, id: 'third', user: 'account-c', windows: {}, error: 'Unavailable' },
+        ],
+      },
+    }] });
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <UsageInsightsView />
+          </QueryClientProvider>
+        </I18nProvider>,
+      );
+    });
+
+    const first = container!.querySelector('section[aria-label="Cursor · account-a"]');
+    const second = container!.querySelector('section[aria-label="Cursor · account-b"]');
+    const third = container!.querySelector('section[aria-label="Cursor · account-c"]');
+    const meter = '[role="progressbar"][aria-label="Other Models"]';
+    expect(first?.querySelector(meter)?.getAttribute('aria-valuenow')).toBe('12');
+    expect(second?.querySelector(meter)?.getAttribute('aria-valuenow')).toBe('75');
+    expect(third?.querySelector('.us-qc-error')?.textContent).toBeTruthy();
+    expect(third?.querySelector(meter)).toBeNull();
+    expect(container!.textContent).not.toContain('Flattened window');
+  });
+
+  it('exposes per-account refresh buttons for multi-account Magpie cards and triggers only that account refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refreshMagpieItem = vi.fn(async () => true);
+    const baseWindow = {
+      label: '5h',
+      usedPercent: 40,
+      remainingPercent: 60,
+      windowSeconds: null,
+      resetAfterSeconds: null,
+      resetAt: null,
+      resetAtFormatted: null,
+      resetAfterFormatted: null,
+    };
+    const account = { plan: 'Pro', kind: 'subscription', from: '', balance: '', readAt: null, stale: false };
+    useUIStore.setState({ usageInsightsView: 'limits' });
+    useQuotaStore.setState({
+      refreshMagpieItem,
+      results: [{
+        providerId: 'magpie:gw:agy-tui',
+        providerName: 'Antigravity (agy TUI) · Magpie',
+        source: 'magpie',
+        sourceId: 'gw',
+        upstreamProviderId: 'agy-tui',
+        configured: true,
+        ok: true,
+        fetchedAt: 100,
+        usage: {
+          windows: {},
+          accounts: [
+            { ...account, id: 'a1', name: 'Alice', user: 'alice@example.com', manualRefresh: true, windows: { '0:5h': baseWindow } },
+            { ...account, id: 'a2', name: 'Bob', user: 'bob@example.com', manualRefresh: true, windows: { '0:5h': baseWindow } },
+          ],
+        },
+      }, {
+        providerId: 'magpie:gw:cursor',
+        providerName: 'Cursor · Magpie',
+        source: 'magpie',
+        sourceId: 'gw',
+        upstreamProviderId: 'cursor',
+        configured: true,
+        ok: true,
+        fetchedAt: 100,
+        usage: {
+          windows: {},
+          accounts: [
+            { ...account, id: 'c1', name: 'AutoUser', user: 'auto@example.com', windows: { '0:5h': baseWindow } },
+          ],
+        },
+      }],
+    });
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <UsageInsightsView />
+          </QueryClientProvider>
+        </I18nProvider>,
+      );
+    });
+
+    const aliceBtn = container!.querySelector('button[aria-label="Refresh Alice"]') as HTMLButtonElement | null;
+    const bobBtn = container!.querySelector('button[aria-label="Refresh Bob"]') as HTMLButtonElement | null;
+    expect(aliceBtn).not.toBeNull();
+    expect(bobBtn).not.toBeNull();
+    expect(container!.querySelector('button[aria-label="Refresh Antigravity (agy TUI) · Magpie"]')).toBeNull();
+    expect(container!.querySelector('button[aria-label="Refresh Cursor · Magpie"]')).toBeNull();
+    expect(container!.querySelector('button[aria-label="Refresh AutoUser"]')).toBeNull();
+
+    await act(async () => {
+      aliceBtn!.click();
+    });
+    expect(refreshMagpieItem).toHaveBeenCalledTimes(1);
+    expect(refreshMagpieItem).toHaveBeenCalledWith({
+      sourceId: 'gw',
+      provider: 'agy-tui',
+      user: 'alice@example.com',
+    });
   });
 });

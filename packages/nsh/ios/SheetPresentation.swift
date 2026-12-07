@@ -37,7 +37,7 @@ final class NativeSheetLifecycleAudit {
     func record(_ phase: String, ticket: Int, generation: Int, metadata: [String: Any], flags: [String: Bool] = [:]) {
         lock.lock(); defer { lock.unlock() }
         guard enabled, ticket > 0, generation >= 0,
-              ["metadata", "metadata-rejected", "attach", "ready", "opened", "dismiss-command", "dismissed", "cancel", "released"].contains(phase),
+              ["metadata", "metadata-rejected", "attach", "ready", "opened", "dismiss-command", "dismissing", "dismissed", "cancel", "released"].contains(phase),
               metadata.isEmpty || Self.project(metadata) != nil,
               Set(flags.keys).isSubset(of: ["window", "controller", "presenting", "presented", "ready", "opened", "closing", "requested"]) else { return }
         sequence += 1
@@ -212,14 +212,29 @@ final class NativeSheetLifecycleAudit {
         }
         guard controller.presentingViewController?.presentedViewController === controller else { return }
         closing = true
+        // Sent before UIKit starts leaving so owners can overlap their follow-up with the exit.
+        emit("dismissing", ["interactive": false])
         controller.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { [self] in complete(interactive: false) }
     }
     private func complete(interactive: Bool) {
         guard !finished else { return }
         finished = true; emit("dismissed", ["interactive": interactive])
     }
+    private func commitInteractiveDismissal() {
+        guard !closing, !finished else { return }
+        closing = true; emit("dismissing", ["interactive": true])
+    }
     func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool { dismissible }
     func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) { emit("cancel") }
+    /// A swipe is committed only when the finger lifts without cancelling; completion still waits for didDismiss.
+    func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
+        guard let transition = presentationController.presentedViewController.transitionCoordinator else { return }
+        guard transition.isInteractive else { commitInteractiveDismissal(); return }
+        transition.notifyWhenInteractionChanges { [weak self] context in
+            guard let self, !context.isCancelled else { return }
+            self.commitInteractiveDismissal()
+        }
+    }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         previousDelegate?.presentationControllerDidDismiss?(presentationController)
         complete(interactive: true)
