@@ -4,6 +4,11 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.31] - 2026-12-07
+
+- 🐛 修复 Yuri Native Android 端点击消息链接或文件列表打开全屏视频/音频及 HTML 预览时闪一下即关闭的问题：为 Activity 内宿主预览 `Dialog` 新增独立的窗口焦点保持（`ForegroundHold.WindowToken`），避免弹窗接管窗口焦点触发 `NshView` 误报 `lifecycle()` 失活并立即关闭预览，同时保留真实的退后台（`onPause()`）停播与租约退役行为；并同步升级 Yuri Native Beta 原生壳代际以发布新的 Android APK 安装包。
+- 🐛 修复 Web 端与 Yuri Native 在服务重启后恢复执行时，历史「重启后继续」提示条未随后续助手消息自动退场的问题（仅保留尚未恢复的尾部重启提示）。
+
 ## [0.4.0-beta.30] - 2026-12-07
 
 - ✨ 为 Yuri Native 项目页（本地项目、置顶分组与远程项目卡片）新增原生弹簧展开/收起及箭头旋转动画，支持中途打断无缝反弹，并遵循系统减少动态效果设置。

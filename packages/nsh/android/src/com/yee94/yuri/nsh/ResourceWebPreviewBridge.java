@@ -238,6 +238,7 @@ public final class ResourceWebPreviewBridge {
     private Diagnostic diagnostic;
     private CompletableFuture<Object> completion;
     private Dialog dialog;
+    private ForegroundHold.WindowToken dialogHold;
     private ResourceWebPreviewView surface;
     private ResourceWebPreviewView.Mount embedded;
     private String stage = "capture";
@@ -346,9 +347,15 @@ public final class ResourceWebPreviewBridge {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         sheet.setContentView(column);
         sheet.setOnCancelListener(ignored -> terminate(ticket, null));
+        sheet.setOnDismissListener(ignored -> terminate(ticket, null));
         content.onFailure = () -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("response")));
         dialog = sheet;
-        sheet.show();
+        dialogHold = new ForegroundHold.WindowToken();
+        try {
+            sheet.show();
+        } catch (RuntimeException failure) {
+            terminate(ticket, ResourceWebPreviewScope.unchecked(failure));
+        }
         pending.whenComplete((value, error) -> {
             if (error == null) reply.resolve(value);
             else reply.reject(ResourceBridge.messageOf(error));
@@ -417,6 +424,10 @@ public final class ResourceWebPreviewBridge {
         embedded = null;
         Dialog closingDialog = dialog;
         dialog = null;
+        if (dialogHold != null) {
+            dialogHold.release();
+            dialogHold = null;
+        }
         CompletableFuture<Object> pending = completion;
         completion = null;
         if (closingSurface != null) closingSurface.stop();

@@ -209,4 +209,31 @@ describe('native original-order turn body', () => {
       expect(group.active).toBe(true);
     }
   });
+  it('retires superseded restart notices once a later assistant resumes while keeping trailing notices', () => {
+    const user = messageFrom({ id: 'u1', type: 'user', text: 'Check video preview' })!;
+    const restart1 = messageFrom({ id: 'r1', type: 'synthetic', description: 'Continuing after restart', text: 'Resume work' })!;
+    const restart2 = messageFrom({ id: 'r2', type: 'synthetic', description: 'Continuing after restart', text: 'Resume again' })!;
+    const first = msg('a1', [tool('search-1', 'running', 'grep')], { finish: undefined });
+    const resumed = msg('a2', [txt('answer', 'Done')], { finish: 'stop' });
+
+    const beforeFirstAssistant = nativeBodyRows([user, restart1]);
+    expect(beforeFirstAssistant.map(row => row.head.id)).toEqual(['u1', 'r1']);
+
+    const afterFirstAssistant = nativeBodyRows([user, restart1, first], beforeFirstAssistant);
+    expect(afterFirstAssistant.map(row => row.head.id)).toEqual(['u1', 'a1']);
+
+    const pendingSecondRestart = nativeBodyRows([user, first, restart1], afterFirstAssistant);
+    expect(pendingSecondRestart.map(row => row.head.id)).toEqual(['u1', 'a1', 'r1']);
+
+    const mergedAfterResume = nativeBodyRows([user, first, restart1, resumed], pendingSecondRestart);
+    expect(mergedAfterResume.map(row => row.head.id)).toEqual(['u1', 'a1']);
+    expect(mergedAfterResume[1]!.key).toBe(pendingSecondRestart[1]!.key);
+    expect(mergedAfterResume[1]!.messages.map(m => m.id)).toEqual(['a1', 'a2']);
+
+    const reloadedHistory = nativeBodyRows([user, first, restart1, resumed]);
+    expect(reloadedHistory.map(row => row.head.id)).toEqual(['u1', 'a1']);
+
+    const repeatedRestart = nativeBodyRows([user, first, restart1, resumed, restart2], mergedAfterResume);
+    expect(repeatedRestart.map(row => row.head.id)).toEqual(['u1', 'a1', 'r2']);
+  });
 });

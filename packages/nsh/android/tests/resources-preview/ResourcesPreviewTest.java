@@ -34,6 +34,7 @@ public final class ResourcesPreviewTest {
         guiAppsIntents();
         exportRequests();
         devicePolicy();
+        windowPresentationHold();
         System.out.println(passed + " assertions passed");
         if (!failures.isEmpty()) {
             System.out.println(failures.size() + " FAILED:");
@@ -43,6 +44,18 @@ public final class ResourcesPreviewTest {
     }
 
     // ------------------------------------------------------------------- groups
+
+    private static void windowPresentationHold() {
+        check("window hold starts clear", !ForegroundHold.windowHeld() && !ForegroundHold.held());
+        ForegroundHold.WindowToken first = new ForegroundHold.WindowToken();
+        check("window token sets windowHeld without suppressing onPause held", ForegroundHold.windowHeld() && !ForegroundHold.held());
+        ForegroundHold.WindowToken second = new ForegroundHold.WindowToken();
+        first.release();
+        first.release();
+        check("duplicate release does not undercount active sibling token", ForegroundHold.windowHeld() && !ForegroundHold.held());
+        second.release();
+        check("window hold clears once all tokens release", !ForegroundHold.windowHeld() && !ForegroundHold.held());
+    }
 
     private static void guiAppsIntents() throws Exception {
         RuntimeHostScope scope = new RuntimeHostScope("fixture", "00000000-0000-4000-8000-000000000001");

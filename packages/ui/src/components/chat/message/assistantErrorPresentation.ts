@@ -98,6 +98,60 @@ export function resolveRestartNotice(
     return { text: t('chat.response.continuingAfterRestart'), icon: 'restart', variant: 'info' };
 }
 
+function findLastRestartRetirementIndex<T extends { info: unknown }>(
+    messages: readonly T[],
+): number {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const info = messages[index]?.info as { role?: unknown; clientRole?: unknown } | null | undefined;
+        if ((info?.clientRole ?? info?.role) === 'assistant') return index;
+    }
+    return -1;
+}
+
+/**
+ * Retire superseded restart notices in source order once a later assistant
+ * confirms resumed execution, preserving any adjacent turn-idle boundary.
+ */
+export function retireSupersededRestartNotices<T extends { info: object }>(
+    messages: readonly T[],
+): T[] {
+    const lastAssistantIndex = findLastRestartRetirementIndex(messages);
+    if (lastAssistantIndex <= 0) return messages as T[];
+    let filtered: T[] | undefined;
+    let carriedLeadingIdle: unknown;
+    for (let index = 0; index < messages.length; index += 1) {
+        const current = messages[index];
+        const info = current.info as { turnIdle?: unknown; precededByTurnIdle?: unknown };
+        if (index < lastAssistantIndex && isRestartNotice(info)) {
+            if (!filtered) filtered = messages.slice(0, index);
+            if (info.precededByTurnIdle && !carriedLeadingIdle) {
+                carriedLeadingIdle = info.precededByTurnIdle;
+            }
+            if (info.turnIdle && filtered.length > 0) {
+                const prev = filtered[filtered.length - 1];
+                const prevInfo = prev.info as { turnIdle?: unknown };
+                if (!prevInfo.turnIdle) {
+                    filtered[filtered.length - 1] = {
+                        ...prev,
+                        info: { ...prev.info, turnIdle: info.turnIdle },
+                    };
+                }
+            }
+            continue;
+        }
+        if (carriedLeadingIdle) {
+            if (!filtered) filtered = messages.slice(0, index);
+            filtered.push(info.precededByTurnIdle
+                ? current
+                : { ...current, info: { ...current.info, precededByTurnIdle: carriedLeadingIdle } });
+            carriedLeadingIdle = undefined;
+        } else {
+            filtered?.push(current);
+        }
+    }
+    return filtered ?? (messages as T[]);
+}
+
 /**
  * Earlier assistants in a turn are retries that a later sibling superseded.
  * Only the last assistant may surface an error; recovered attempts stay hidden.

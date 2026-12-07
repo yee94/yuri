@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeSessionProjectionMessage } from '../../../../sync/session-projection-api';
 import { getNormalizedMessageForDisplay } from '../messageDisplayNormalization';
+import { retireSupersededRestartNotices } from '../../message/assistantErrorPresentation';
 import { projectTurnRecords } from './projectTurnRecords';
 import type { TurnRecord } from './types';
 import { messageFrom, type Row } from '../../../../../../nsh/model';
@@ -33,16 +34,23 @@ describe('Native consumes the Web turn/activity projection rather than a paralle
     let web: ReturnType<typeof projectTurnRecords> | undefined;
     for (let length = 1; length <= raw.length; length++) {
       const source = raw.slice(0, length);
-      const webMessages = source.map(item => normalizeSessionProjectionMessage('session', item)!).map(getNormalizedMessageForDisplay);
+      const webMessages = retireSupersededRestartNotices(source.map(item => normalizeSessionProjectionMessage('session', item)!).map(getNormalizedMessageForDisplay));
       web = projectTurnRecords(webMessages, { showTextJustificationActivity: true, previousProjection: web });
       nativeRows = nativeBodyRows(source.map(item => messageFrom(item)!), nativeRows);
       expect(nativeRowTurns(nativeRows).map(signature)).toEqual(web.turns.map(signature));
     }
   });
-  it('keeps hidden notices transparent but visible notices/checkpoints in source order with separate Activities', () => {
-    const raw = cases.find(([name]) => name === 'visible restart notice')![1];
-    const rows = nativeBodyRows(raw.map(item => messageFrom(item)!));
-    expect(rows.map(row => row.head.id)).toEqual(['u', 'a', 'restart', 'b']);
+  it('keeps hidden notices transparent, retires superseded restart notices, and preserves checkpoints in source order with separate Activities', () => {
+    const restartRaw = cases.find(([name]) => name === 'visible restart notice')![1];
+    const pendingRestart = nativeBodyRows(restartRaw.slice(0, 3).map(item => messageFrom(item)!));
+    expect(pendingRestart.map(row => row.head.id)).toEqual(['u', 'a', 'restart']);
+    const resumedRestart = nativeBodyRows(restartRaw.map(item => messageFrom(item)!), pendingRestart);
+    expect(resumedRestart.map(row => row.head.id)).toEqual(['u', 'a']);
+    expect(resumedRestart[1]!.messages.map(m => m.id)).toEqual(['a', 'b']);
+
+    const checkpointRaw = cases.find(([name]) => name === 'automatic checkpoint boundary')![1];
+    const rows = nativeBodyRows(checkpointRaw.map(item => messageFrom(item)!));
+    expect(rows.map(row => row.head.id)).toEqual(['u', 'a', 'checkpoint', 'b']);
     expect(rows.filter(row => nativeBodyPlan(row).hasActivity).map(row => row.head.id)).toEqual(['a', 'b']);
     const hidden = nativeBodyRows(cases.find(([name]) => name === 'hidden synthetic instruction')![1].map(item => messageFrom(item)!));
     expect(hidden.map(row => row.head.id)).toEqual(['u', 'a']);

@@ -140,7 +140,7 @@ public final class MainActivity extends Activity {
     private void retainPickerPresentation() {
         try {
             NshView.class.getMethod("setHostPresentation", java.util.function.BooleanSupplier.class)
-                    .invoke(nsh, (java.util.function.BooleanSupplier) () -> ForegroundHold.held() || pickerReturning);
+                    .invoke(nsh, (java.util.function.BooleanSupplier) () -> ForegroundHold.held() || pickerReturning || (visible && ForegroundHold.windowHeld()));
         } catch (ReflectiveOperationException error) {
             Log.w(TAG, "System picker lifecycle requires the Yuri Android SDK", error);
         }

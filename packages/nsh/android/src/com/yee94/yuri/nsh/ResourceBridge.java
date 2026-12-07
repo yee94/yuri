@@ -362,6 +362,7 @@ public final class ResourceBridge {
     private MediaController mediaControls;
     private String presentedOwner;
     private ForegroundHold.Token documentHold;
+    private ForegroundHold.WindowToken dialogHold;
 
     public ResourceBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -770,7 +771,9 @@ public final class ResourceBridge {
         root.addView(done, params);
         sheet.setContentView(root);
         sheet.setOnCancelListener(ignored -> finishPresentation(null, completed(false)));
+        sheet.setOnDismissListener(ignored -> { if (completion == pending) finishPresentation(null, completed(false)); });
         dialog = sheet;
+        dialogHold = new ForegroundHold.WindowToken();
         sheet.show();
     }
 
@@ -926,6 +929,10 @@ public final class ResourceBridge {
             documentHold = null;
             SaveRequest.pending = null;
             ShareRequest.pending = null;
+        }
+        if (dialogHold != null) {
+            dialogHold.release();
+            dialogHold = null;
         }
         String key = presented;
         presented = null;

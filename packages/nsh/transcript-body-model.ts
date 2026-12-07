@@ -11,7 +11,7 @@ import { projectTurnIndexes } from '../ui/src/components/chat/lib/turns/projectT
 import type { ChatMessageEntry, TurnRecord } from '../ui/src/components/chat/lib/turns/types';
 import { getNormalizedMessageForDisplay } from '../ui/src/components/chat/lib/messageDisplayNormalization';
 import { normalizeUserDisplayParts } from '../ui/src/components/chat/message/normalizeUserDisplayParts';
-import { isRestartNotice } from '../ui/src/components/chat/message/assistantErrorPresentation';
+import { isRestartNotice, retireSupersededRestartNotices } from '../ui/src/components/chat/message/assistantErrorPresentation';
 import { splitTimelineRenderEntries } from '../ui/src/components/chat/lib/turns/timelineRenderEntries';
 import { activityTaskAvatarSeeds, slimActivityMessageIds } from '../ui/src/components/chat/message/parts/activityHeaderModel';
 import { projectionToolTime } from '../ui/src/sync/session-tool-content';
@@ -56,7 +56,7 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
       return prior?.head === m && prior.contactReplies?.get(m.id) === ex && prior.contact?.date === date && prior.contact?.joinedBefore === joinedBefore && prior.contact?.joinedAfter === joinedAfter ? prior : { key: m.id, head: m, tail: m, messages: [m], isLastTurn: false, contact: { date, joinedBefore, joinedAfter }, ...(ex === undefined ? {} : { contactReplies: new Map([[m.id, ex]]) }) };
     }), previousRows);
   }
-  const rows: NativeBodyRow[] = [], mapped = messages.map(nativeMessageEntry), sourceByID = new Map(messages.map(m => [m.id, m])), prevProj = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
+  const rows: NativeBodyRow[] = [], mapped = retireSupersededRestartNotices(messages.map(nativeMessageEntry)), sourceByID = new Map(messages.map(m => [m.id, m])), prevProj = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
   const proj = projectTurnRecords(mapped, { showTextJustificationActivity: true, showTurnChangedFiles: !!changes, sessionDirectory: changes?.sessionDirectory, workspaceDirectories: changes?.workspaceDirectories, previousProjection: prevProj });
   const tl = splitTimelineRenderEntries({ messages: mapped, turns: proj.turns, ungroupedMessageIds: proj.ungroupedMessageIds ?? new Set(), streamingTurns: [], lastTurnId: proj.turns.at(-1)?.turnId ?? null });
   for (const item of tl.tail.length ? tl.history.concat(tl.tail) : tl.history) {
