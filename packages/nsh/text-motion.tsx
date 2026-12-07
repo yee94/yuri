@@ -153,7 +153,7 @@ export function NativeShimmerText(props: {
       </View>
     );
   }
-  if (platform.os === 'android' || platform.os === 'windows') {
+  const renderPulseFallback = () => {
     // A native opacity pulse keeps live labels crisp and legible without per-frame shader readback.
     const opacity = createAnimatedValue(1);
     effect(() => {
@@ -164,6 +164,12 @@ export function NativeShimmerText(props: {
     });
     cleanup(() => { void opacity.stop(); });
     return <Text testID={props.testID} class={props.class} style={{ flexShrink: 1, ...props.style, ...(on() && props.shimmerBaseColor ? { color: props.shimmerBaseColor } : {}), ...(on() ? { opacity } : {}) }}>{props.text}</Text>;
+  };
+  if (platform.os === 'android') {
+    return renderPulseFallback();
+  }
+  if (platform.os === 'windows') {
+    return renderPulseFallback();
   }
   const progress = createAnimatedValue(0);
   effect(() => {

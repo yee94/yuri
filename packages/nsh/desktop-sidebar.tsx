@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, List, platform, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
+import { batch, cleanup, computed, effect, lifecycle, List, platform, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
@@ -48,7 +48,10 @@ import {
   desktopGlassInsetFill,
   desktopGlassKbdStyle,
   desktopGlassModalStyle,
+  desktopGlassTaskCardHoverBg,
+  desktopGlassTaskCardStyle,
   desktopPalette,
+  desktopSidebarSurfaceStyle,
 } from './desktop-theme';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { NativeShimmerText } from './text-motion';
@@ -192,6 +195,149 @@ function readSessionBranch(session: Session): string {
   return direct && direct !== 'HEAD' ? direct : '';
 }
 
+/** Matches Electron `formatRunElapsed` (`taskRunElapsed.ts`): `45s`, `2m`, `1h5m`. */
+export function formatDesktopRunElapsed(elapsedMs: number): string {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes > 0 ? `${hours}h${remMinutes}m` : `${hours}h`;
+}
+
+/** Tick every second under 1 minute, then every 15 seconds (matching Electron). */
+export function desktopRunElapsedRefreshMs(elapsedMs: number): number {
+  return elapsedMs < 60_000 ? 1_000 : 15_000;
+}
+
+/** Formats Line 3 branch footer like Electron (`branch · folder`) when folder adds context. */
+export function formatDesktopTaskBranchLabel(branch: string, directory: string): string {
+  const trimmed = branch.trim();
+  if (!trimmed) return '';
+  const folder = nameOf(directory).trim();
+  if (!folder || folder === trimmed) return trimmed;
+  return `${trimmed} · ${folder}`;
+}
+
+function createKeyValueMap<T>() {
+  const signals = new Map<string, Signal<T | undefined>>();
+  const values = new Map<string, T>();
+
+  function set(key: string, value: T | undefined) {
+    if (value === undefined) {
+      if (!values.has(key)) return;
+      values.delete(key);
+      signals.get(key)?.set(undefined);
+      return;
+    }
+    if (values.get(key) === value) return;
+    values.set(key, value);
+    signals.get(key)?.set(value);
+  }
+
+  function syncEntries(nextEntries: Iterable<readonly [string, T]>) {
+    const next = new Map<string, T>();
+    for (const [k, v] of nextEntries) next.set(k, v);
+    batch(() => {
+      for (const k of [...values.keys()]) {
+        if (!next.has(k)) {
+          values.delete(k);
+          signals.get(k)?.set(undefined);
+        }
+      }
+      for (const [k, v] of next) {
+        if (values.get(k) !== v) {
+          values.set(k, v);
+          signals.get(k)?.set(v);
+        }
+      }
+    });
+  }
+
+  function read(key: string): T | undefined {
+    let entry = signals.get(key);
+    if (!entry) {
+      entry = signal<T | undefined>(values.get(key));
+      signals.set(key, entry);
+    }
+    return entry();
+  }
+
+  function clear() {
+    batch(() => {
+      for (const k of [...values.keys()]) {
+        signals.get(k)?.set(undefined);
+      }
+      values.clear();
+    });
+    signals.clear();
+  }
+
+  return { set, syncEntries, read, clear };
+}
+
+/**
+ * Isolated per-row running timer (`◌ 运行 2m`) so live ticking updates only this row's
+ * status text without re-rendering any sibling rows or the sidebar list.
+ */
+function DesktopTaskRunElapsed(props: {
+  startedAt: () => number | undefined;
+  active: () => boolean;
+  color: () => string;
+  highlightColor: () => string;
+}) {
+  const now = signal(Date.now());
+  effect(() => {
+    const start = props.startedAt();
+    const active = props.active() && lifecycle() !== 'background';
+    if (start === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const current = Date.now();
+      now.set(current);
+      if (!active) return;
+      const elapsed = Math.max(0, current - start);
+      const step = desktopRunElapsedRefreshMs(elapsed);
+      const delay = step === 1_000 ? Math.max(100, 1_000 - (elapsed % 1_000)) : step;
+      timer = setTimeout(tick, delay);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  });
+
+  const label = computed(() => {
+    const start = props.startedAt();
+    if (start === undefined) return t('miniChat.status.busy');
+    const duration = formatDesktopRunElapsed(Math.max(0, now() - start));
+    return t('sessions.sidebar.task.runningFor', { duration });
+  });
+
+  const spinning = () => props.active() && lifecycle() !== 'background';
+
+  return (
+    <View
+      testID="desktop-task-running-elapsed"
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}
+    >
+      <DesktopBusyRing size={11} color={props.color()} active={spinning()} />
+      <NativeShimmerText
+        active={spinning()}
+        text={label()}
+        shimmerBaseColor={props.color()}
+        highlightColor={props.highlightColor()}
+        style={{
+          fontSize: 11,
+          fontWeight: '500',
+          color: props.color(),
+          fontVariant: ['tabular-nums'],
+          flexShrink: 0,
+        }}
+      />
+    </View>
+  );
+}
+
 type SidebarListItem =
   | { kind: 'section-header'; key: string; label: string }
   | { kind: 'project-header'; key: string; project: Project; count: number }
@@ -293,6 +439,22 @@ export function DesktopSidebar(props: {
   const renamingSessionFlags = createKeyFlagSet();
   const collapsedProjectFlags = createKeyFlagSet();
   const activeProjectFlags = createKeyFlagSet();
+  const runStartTimes = createKeyValueMap<number>();
+  const observedRunStarts = new Map<string, number>();
+  const dirBranches = createKeyValueMap<string | null>();
+  const loadedDirBranches = new Set<string>();
+  const inFlightDirBranches = new Set<string>();
+
+  effect(() => {
+    app.connection();
+    observedRunStarts.clear();
+    loadedDirBranches.clear();
+    inFlightDirBranches.clear();
+    untracked(() => {
+      runStartTimes.clear();
+      dirBranches.clear();
+    });
+  });
 
   const attentionScopeKey = computed(() => app.connection()?.id ?? null);
 
@@ -394,10 +556,22 @@ export function DesktopSidebar(props: {
 
   effect(() => {
     const work = sessionWork();
-    const busyIds: string[] = [];
-    for (const id of work.executing) busyIds.push(id);
-    for (const id of work.running) busyIds.push(id);
-    busySessionFlags.sync(busyIds);
+    const busySet = new Set<string>();
+    for (const id of work.executing) busySet.add(id);
+    for (const id of work.running) busySet.add(id);
+    const now = Date.now();
+    for (const id of [...observedRunStarts.keys()]) {
+      if (!busySet.has(id)) observedRunStarts.delete(id);
+    }
+    const startEntries: Array<readonly [string, number]> = [];
+    for (const id of busySet) {
+      const observed = observedRunStarts.get(id) ?? now;
+      observedRunStarts.set(id, observed);
+      const startedAt = work.executionStartedAt.get(id) ?? work.runStartedAt.get(id) ?? observed;
+      startEntries.push([id, startedAt]);
+    }
+    busySessionFlags.sync(busySet);
+    runStartTimes.syncEntries(startEntries);
   });
 
   effect(() => {
@@ -424,6 +598,11 @@ export function DesktopSidebar(props: {
     renamingSessionFlags.clear();
     collapsedProjectFlags.clear();
     activeProjectFlags.clear();
+    runStartTimes.clear();
+    observedRunStarts.clear();
+    dirBranches.clear();
+    loadedDirBranches.clear();
+    inFlightDirBranches.clear();
   });
 
   const searchQuery = () => desktopState.sidebarSearchQuery().trim().toLowerCase();
@@ -625,6 +804,47 @@ export function DesktopSidebar(props: {
       return;
     }
     desktopVisibleSessionSlots.set(next);
+  });
+
+  // Lazily resolve current git branch once per unique task directory (matches Electron & NSH mobile).
+  effect(() => {
+    if (desktopState.sidebarView() !== 'tasks' || !desktopState.sidebarOpen() || !app.connection()) {
+      return;
+    }
+    const items = sidebarItems();
+    const pendingDirs: string[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (item.kind !== 'task-card') continue;
+      if (readSessionBranch(item.session)) continue;
+      const rawDir = item.session.directory?.trim();
+      if (!rawDir) continue;
+      const key = normalizePath(rawDir);
+      if (seen.has(key) || loadedDirBranches.has(key) || inFlightDirBranches.has(key)) continue;
+      seen.add(key);
+      pendingDirs.push(rawDir);
+    }
+    if (pendingDirs.length === 0) return;
+    const req = captureHostRequest();
+    for (const directory of pendingDirs) {
+      const key = normalizePath(directory);
+      inFlightDirBranches.add(key);
+      void req(`/api/git/status?${query(directory)}&mode=light`)
+        .then(raw => {
+          const result = record(raw);
+          const isGitRepository = result.isGitRepository !== false;
+          const current = isGitRepository ? text(result.current).trim() : '';
+          const branch = current && current !== 'HEAD' ? current : null;
+          loadedDirBranches.add(key);
+          dirBranches.set(key, branch);
+        })
+        .catch(() => {
+          // Leave unloaded so a later reconnect can retry cleanly.
+        })
+        .finally(() => {
+          inFlightDirBranches.delete(key);
+        });
+    }
   });
 
   cleanup(() => {
@@ -1067,13 +1287,13 @@ export function DesktopSidebar(props: {
       backgroundColor: 'transparent',
       transitionDuration: '0ms' as const,
     });
-    const surfaceBg = () =>
-      compositeOverSidebar(p().sidebar, actionProps.isActive() ? p().selection : p().hover);
+    const pillBg = () =>
+      p().dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)';
     return (
       <View
         style={{
           position: 'absolute',
-          right: 4,
+          right: 8,
           top: actionProps.top ?? 0,
           ...(actionProps.height !== undefined
             ? { height: actionProps.height }
@@ -1081,8 +1301,16 @@ export function DesktopSidebar(props: {
           zIndex: 2,
           opacity: actionProps.visible() ? 1 : 0,
           pointerEvents: actionProps.visible() ? 'auto' : 'none',
-          backgroundImage: `linear-gradient(to right, transparent 0%, ${surfaceBg()} 22%, ${surfaceBg()} 100%)`,
-          paddingLeft: 14,
+          backgroundColor: pillBg(),
+          borderRadius: 7,
+          ...(platform.os === 'android'
+            ? {}
+            : platform.os === 'macos'
+              ? { borderCurve: 'continuous' as const }
+              : {}),
+          borderWidth: 0.5,
+          borderColor: p().divider,
+          paddingHorizontal: 3,
           flexDirection: 'row',
           alignItems: 'center',
           gap: 1,
@@ -1144,6 +1372,7 @@ export function DesktopSidebar(props: {
     const isActive = computed(() => activeSessionFlags.read(sessionId()));
     const isRenaming = computed(() => renamingSessionFlags.read(sessionId()));
     const busy = computed(() => busySessionFlags.read(sessionId()));
+    const runStartedAt = computed(() => runStartTimes.read(sessionId()));
     const unread = computed(() => unreadSessionFlags.read(sessionId()));
     const pinned = computed(() => pinnedSessionFlags.read(sessionId()));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
@@ -1157,8 +1386,24 @@ export function DesktopSidebar(props: {
         nameOf(rowProps.session().directory) ||
         t('sessions.sidebar.task.unassigned'),
     );
-    const branch = computed(() => readSessionBranch(rowProps.session()));
+    const resolvedBranch = computed(() => {
+      const explicit = readSessionBranch(rowProps.session());
+      if (explicit) return explicit;
+      const dir = rowProps.session().directory?.trim();
+      return dir ? dirBranches.read(normalizePath(dir)) ?? '' : '';
+    });
+    const branchLabel = computed(() =>
+      formatDesktopTaskBranchLabel(resolvedBranch(), rowProps.session().directory),
+    );
     const shortPath = computed(() => formatShortPath(rowProps.session().directory));
+    const footerMutedColor = () =>
+      isActive()
+        ? p().dark
+          ? 'rgba(237, 237, 237, 0.58)'
+          : 'rgba(33, 33, 33, 0.62)'
+        : p().dark
+          ? 'rgba(255, 255, 255, 0.46)'
+          : 'rgba(33, 33, 33, 0.52)';
 
     return (
       <View
@@ -1172,20 +1417,22 @@ export function DesktopSidebar(props: {
           position: 'relative',
           width: '100%',
           minWidth: 0,
-          height: 64,
+          height: 78,
           flexShrink: 0,
           overflow: 'hidden',
-          marginVertical: 1,
-          borderRadius: 8,
-          backgroundColor: isActive() ? p().selection : 'transparent',
-          paddingHorizontal: 8,
-          paddingVertical: 5,
+          marginVertical: 3,
+          paddingHorizontal: 11,
+          paddingVertical: 8,
           flexDirection: 'column',
-          gap: 2,
+          gap: 4,
+          ...desktopGlassTaskCardStyle(isActive()),
+          transitionProperty: 'background-color',
+          transitionDuration: '120ms',
+          transitionTimingFunction: 'ease-out',
         }}
-        hoverStyle={{ backgroundColor: isActive() ? p().selection : p().hover }}
+        hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
       >
-        {/* Line 1: [ProjectIcon 12px] project-name | [BusyRing + 运行中] or relative time (zero-bounce opacity fade on hover) */}
+        {/* Line 1: [ProjectIcon 13px] project-name | [BusyRing + 运行 Xm] or relative time (zero-bounce opacity fade on hover) */}
         <View
           style={{
             height: 18,
@@ -1193,7 +1440,7 @@ export function DesktopSidebar(props: {
             minWidth: 0,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 5,
+            gap: 6,
           }}
         >
           <Button
@@ -1203,21 +1450,21 @@ export function DesktopSidebar(props: {
               overflow: 'hidden',
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 5,
+              gap: 6,
             }}
             onPress={() => desktopOpenSession(rowProps.session())}
           >
             <View style={{ flexShrink: 0 }}>
               <If
                 when={project()}
-                else={<Icon name="folder" size={12} color={p().mutedForeground} />}
+                else={<Icon name="folder" size={13} color={p().mutedForeground} />}
               >
                 {proj => (
                   <NativeProjectIcon
                     project={proj()}
                     active={isActive()}
-                    size={12}
-                    fallback={<Icon name="folder" size={12} color={p().mutedForeground} />}
+                    size={13}
+                    fallback={<Icon name="folder" size={13} color={p().mutedForeground} />}
                   />
                 )}
               </If>
@@ -1226,8 +1473,12 @@ export function DesktopSidebar(props: {
               style={{
                 flex: 1,
                 minWidth: 0,
-                fontSize: 11,
-                color: p().mutedForeground,
+                fontSize: 12,
+                color: isActive()
+                  ? p().dark
+                    ? 'rgba(237, 237, 237, 0.80)'
+                    : 'rgba(33, 33, 33, 0.78)'
+                  : p().mutedForeground,
                 numberOfLines: 1,
                 textOverflow: 'ellipsis',
               }}
@@ -1256,30 +1507,30 @@ export function DesktopSidebar(props: {
                         width: 6,
                         height: 6,
                         borderRadius: 3,
-                        backgroundColor: p().primary,
+                        backgroundColor: p().info,
                         flexShrink: 0,
                       }}
                     />
                   </If>
                   <If when={!!rowProps.session().updated}>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        color: p().mutedForeground,
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
                       {formatRelativeCompact(rowProps.session().updated)}
                     </Text>
                   </If>
                 </>
               )}
             >
-              <DesktopBusyRing
-                size={11}
-                color={p().primary}
-                active={!hovered() && slot() === null && desktopState.sidebarOpen()}
-              />
-              <NativeShimmerText
-                active={busy() && !hovered() && slot() === null && desktopState.sidebarOpen()}
-                text={t('miniChat.status.busy')}
-                shimmerBaseColor={p().primary}
-                highlightColor={p().foreground}
-                style={{ fontSize: 11, fontWeight: '500', color: p().primary, flexShrink: 0 }}
+              <DesktopTaskRunElapsed
+                startedAt={runStartedAt}
+                active={() => !hovered() && slot() === null && desktopState.sidebarOpen()}
+                color={() => p().info}
+                highlightColor={() => p().foreground}
               />
             </If>
           </View>
@@ -1323,8 +1574,8 @@ export function DesktopSidebar(props: {
               width: '100%',
               minWidth: 0,
               flexDirection: 'column',
-              justifyContent: 'center',
-              gap: 2,
+              justifyContent: 'space-between',
+              gap: 4,
             }}
             onPress={() => desktopOpenSession(rowProps.session())}
           >
@@ -1335,8 +1586,8 @@ export function DesktopSidebar(props: {
               highlightColor={isActive() ? p().selectionForeground : p().foreground}
               style={{
                 width: '100%',
-                fontSize: 13,
-                lineHeight: 16,
+                fontSize: 13.5,
+                lineHeight: 20,
                 fontWeight: isActive() ? '500' : '400',
                 color: isActive() ? p().selectionForeground : p().sidebarInk,
                 numberOfLines: 1,
@@ -1344,7 +1595,7 @@ export function DesktopSidebar(props: {
               }}
             />
 
-            {/* Line 3: [git-branch 11px] branch OR [folder 11px] ~/short-path */}
+            {/* Line 3: [git-branch 11.5px] branch · folder OR [folder 11.5px] ~/short-path */}
             <View
               style={{
                 height: 16,
@@ -1356,24 +1607,24 @@ export function DesktopSidebar(props: {
               }}
             >
               <Icon
-                name={branch() ? 'git-branch' : 'folder'}
-                size={11}
-                color={p().mutedForeground}
+                name={branchLabel() ? 'git-branch' : 'folder'}
+                size={11.5}
+                color={footerMutedColor()}
               />
               <Text
                 style={{
                   flex: 1,
                   minWidth: 0,
                   fontSize: 11,
-                  color: p().mutedForeground,
+                  color: footerMutedColor(),
                   numberOfLines: 1,
                   textOverflow: 'ellipsis',
                 }}
               >
-                {branch() || shortPath()}
+                {branchLabel() || shortPath()}
               </Text>
               <If when={pinned()}>
-                <Icon name="pushpin-2-fill" size={10} color={p().mutedForeground} />
+                <Icon name="pushpin-2-fill" size={10} color={footerMutedColor()} />
               </If>
             </View>
           </Button>
@@ -1385,8 +1636,8 @@ export function DesktopSidebar(props: {
               testID={'desktop-session-slot-' + n()}
               style={{
                 position: 'absolute',
-                right: 8,
-                top: 5,
+                right: 10,
+                top: 7,
                 zIndex: 3,
                 height: 18,
                 paddingHorizontal: 5,
@@ -1406,8 +1657,8 @@ export function DesktopSidebar(props: {
           pinned={pinned}
           isActive={isActive}
           visible={() => hovered() && !isRenaming() && !desktopModHintsVisible()}
-          top={5}
-          height={20}
+          top={7}
+          height={22}
           onAction={() => hovered.set(false)}
         />
       </View>
@@ -1448,19 +1699,18 @@ export function DesktopSidebar(props: {
           position: 'relative',
           width: '100%',
           minWidth: 0,
-          height: branch() ? 44 : 30,
+          height: branch() ? 46 : 32,
           flexShrink: 0,
           overflow: 'hidden',
-          marginVertical: 1,
-          borderRadius: 8,
-          backgroundColor: isActive() ? p().selection : 'transparent',
+          marginVertical: 1.5,
           paddingLeft: padLeft(),
           paddingRight: 8,
           flexDirection: 'row',
           alignItems: 'center',
           gap: 6,
+          ...desktopGlassTaskCardStyle(isActive(), 9),
         }}
-        hoverStyle={{ backgroundColor: isActive() ? p().selection : p().hover }}
+        hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
       >
         <If
           when={!isRenaming()}
@@ -1790,7 +2040,7 @@ export function DesktopSidebar(props: {
       style={{
         flex: 1,
         height: '100%',
-        backgroundColor: p().sidebar,
+        ...desktopSidebarSurfaceStyle(),
         borderRightWidth: 1,
         borderRightColor: p().divider,
         flexDirection: 'column',
@@ -2018,13 +2268,23 @@ export function DesktopSidebar(props: {
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 4,
-                  backgroundColor: active() ? p().background : 'transparent',
+                  backgroundColor: active()
+                    ? p().dark
+                      ? 'rgba(255, 255, 255, 0.14)'
+                      : 'rgba(255, 255, 255, 0.86)'
+                    : 'transparent',
                   ...(platform.os === 'android'
                     ? {}
                     : { boxShadow: active() && !p().dark ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined }),
                   ...DESKTOP_BTN_TRANSITION,
                 }}
-                hoverStyle={{ backgroundColor: active() ? p().background : p().hover }}
+                hoverStyle={{
+                  backgroundColor: active()
+                    ? p().dark
+                      ? 'rgba(255, 255, 255, 0.16)'
+                      : 'rgba(255, 255, 255, 0.92)'
+                    : p().hover,
+                }}
                 onPress={() => {
                   desktopState.sidebarView.set(mode);
                   schedulePersistDesktopLayout();
@@ -2098,7 +2358,7 @@ export function DesktopSidebar(props: {
         testID="desktop-sidebar-list"
         style={{ flex: 1, width: '100%' }}
         contentStyle={{ paddingHorizontal: 10, paddingBottom: 16 }}
-        estimatedItemSize={desktopState.sidebarView() === 'tasks' ? 66 : 34}
+        estimatedItemSize={desktopState.sidebarView() === 'tasks' ? 84 : 34}
         each={sidebarItems()}
         keyExtractor={item => item.key}
       >
@@ -2269,10 +2529,10 @@ export function DesktopSidebar(props: {
           <If when={desktopState.settledShelfOpen()}>
             <List
               style={{
-                height: Math.min(280, settledTaskSessions().length * 66),
+                height: Math.min(280, settledTaskSessions().length * 84),
                 width: '100%',
               }}
-              estimatedItemSize={66}
+              estimatedItemSize={84}
               each={settledTaskSessions()}
               keyExtractor={s => `settled:${s.id}`}
             >

@@ -1,4 +1,5 @@
 import { colorScheme, computed, platform, setColorScheme, token, type ViewStyle } from 'nsh';
+import { nativeAgentPaletteTokens } from './appearance';
 
 export type DesktopPalette = Readonly<{
   dark: boolean;
@@ -108,16 +109,28 @@ const memoizedDesktopPalette = computed<DesktopPalette>(() => {
   const base = dark ? ELECTRON_DARK_PALETTE : ELECTRON_LIGHT_PALETTE;
   const hostBg = token('background');
   const hostFg = token('foreground');
+  const agentTokens = nativeAgentPaletteTokens();
+  const syncedInfo = agentTokens['--status-info'] || base.info;
+  const syncedWarning = agentTokens['--status-warning'] || base.warning;
   // Preserve Host appearance overrides when customized, falling back to Electron's exact defaults.
   const isDefaultNshTheme =
     hostBg === '#f8f8f8' || hostBg === '#121212' || !hostBg;
-  if (isDefaultNshTheme) return base;
+  if (isDefaultNshTheme) {
+    if (syncedInfo === base.info && syncedWarning === base.warning) return base;
+    return {
+      ...base,
+      info: syncedInfo,
+      warning: syncedWarning,
+    };
+  }
   return {
     ...base,
     background: hostBg,
     foreground: hostFg || base.foreground,
     card: token('card') || base.card,
     border: token('border') || base.border,
+    info: syncedInfo,
+    warning: syncedWarning,
   };
 });
 
@@ -336,6 +349,71 @@ export function desktopGlassSegmentThumbStyle(radius = 999): ViewStyle {
         }
       : {}),
   };
+}
+
+/**
+ * Sidebar translucent vibrancy overlay matching Electron's `--sidebar-vibrancy-overlay`
+ * (`0.42` dark / `0.52` light) over macOS's native `NSVisualEffectView` (`backdrop: 'sidebar'`).
+ */
+export function desktopSidebarSurfaceStyle(): ViewStyle {
+  const p = desktopPalette();
+  if (isMacDesktop()) {
+    return {
+      backgroundColor: p.dark ? 'rgba(20, 20, 20, 0.42)' : 'rgba(244, 244, 244, 0.52)',
+    };
+  }
+  return {
+    backgroundColor: p.sidebar,
+  };
+}
+
+/**
+ * Borderless Liquid Glass surface for desktop sidebar task cards (idle vs active).
+ * Deliberately avoids harsh wireframe borders and skips blur/shadows on Android.
+ */
+export function desktopGlassTaskCardStyle(active: boolean, radius = 12): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  const curve =
+    platform.os === 'android'
+      ? {}
+      : platform.os === 'macos'
+        ? { borderCurve: 'continuous' as const }
+        : {};
+  if (!active) {
+    return {
+      borderRadius: radius,
+      ...curve,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+    };
+  }
+  return platform.os === 'android'
+    ? {
+        borderRadius: radius,
+        borderWidth: 0,
+        backgroundColor: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(33, 33, 33, 0.075)',
+      }
+    : {
+        borderRadius: radius,
+        ...curve,
+        borderWidth: 0,
+        backgroundColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.68)',
+        backgroundImage: dark
+          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.012) 100%)'
+          : 'linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.54) 100%)',
+        boxShadow: dark
+          ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 2px 10px rgba(0, 0, 0, 0.18)'
+          : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.94), 0 2px 8px rgba(15, 23, 42, 0.065)',
+      };
+}
+
+/** Subtle translucent hover fill for desktop sidebar task cards over vibrant glass. */
+export function desktopGlassTaskCardHoverBg(active: boolean): string {
+  const dark = colorScheme() === 'dark';
+  if (active) {
+    return dark ? 'rgba(255, 255, 255, 0.115)' : 'rgba(255, 255, 255, 0.78)';
+  }
+  return dark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.38)';
 }
 
 export function cycleDesktopTheme() {

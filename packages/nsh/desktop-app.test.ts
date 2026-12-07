@@ -56,7 +56,10 @@ function runDesktopSmoke(steps: string) {
               available: true,
               directories: [{
                 directory: '/workspace/yuri',
-                sessions: [{ id: 'ses_desk_1', title: 'Desktop smoke session', time: { updated: Date.now() } }],
+                sessions: [
+                  { id: 'ses_desk_1', title: 'Desktop smoke session', time: { updated: Date.now() } },
+                  { id: 'ses_desk_run', title: 'Live running task', time: { updated: Date.now() - 120_000 } },
+                ],
               }],
             };
           } else if (p === '/api/session-folders/order') {
@@ -77,7 +80,7 @@ function runDesktopSmoke(steps: string) {
           } else if (p.startsWith('/api/yuri/scheduled-task-runs')) {
             body = { runs: [], complete: true, nextCursor: null };
           } else if (p === '/api/session/active') {
-            body = { data: {} };
+            body = { data: { ses_desk_run: { type: 'running' } } };
           } else if (p.startsWith('/api/session/ses_desk_1/message')) {
             body = {
               data: [{
@@ -108,7 +111,7 @@ function runDesktopSmoke(steps: string) {
             savedContent = input.body.content;
             body = { ok: true };
           } else if (p.startsWith('/api/git/status')) {
-            body = { isClean: false, files: [{ path: 'index.ts', index: ' ', working_dir: 'M' }] };
+            body = { isGitRepository: true, current: 'main', isClean: false, files: [{ path: 'index.ts', index: ' ', working_dir: 'M' }] };
           } else if (p.startsWith('/api/git/diff')) {
             body = { diff: '@@ -1,1 +1,1 @@\\n-export const answer = 41;\\n+export const answer = 42;\\n' };
           } else if (p.startsWith('/api/git/remotes')) {
@@ -321,8 +324,11 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-terminal-dock");
       await app.press("id:desktop-terminal-close");
 
-      // Switch Sidebar Tasks <-> Projects view
+      // Switch Sidebar Tasks <-> Projects view and verify running elapsed timer + git branch footer
       await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor("Live running task");
+      await app.waitFor("main · yuri");
+      await app.waitFor("id:desktop-task-running-elapsed");
       await app.press("id:desktop-sidebar-view-projects");
 
       // Switch to Exclusive Primary Views (Assistants, Schedules, Usage)

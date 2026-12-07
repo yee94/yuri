@@ -233,6 +233,7 @@ function YuriDesktopShell() {
     const win = currentWindow();
     win.set({
       title: 'Yuri',
+      ...(platform.os === 'macos' ? { backdrop: 'sidebar' as const } : {}),
       titleBar: {
         style: 'hidden',
         height: DESKTOP_GEOMETRY.headerHeight,
@@ -913,7 +914,10 @@ function YuriDesktopShell() {
         flex: 1,
         width: '100%',
         height: '100%',
-        backgroundColor: p().background,
+        backgroundColor:
+          platform.os === 'macos' && bootPhase() === 'ready' && isConnected()
+            ? 'transparent'
+            : p().background,
         position: 'relative',
       }}
     >
