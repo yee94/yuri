@@ -293,7 +293,6 @@ function DesktopTaskRunElapsed(props: {
   startedAt: () => number | undefined;
   active: () => boolean;
   color: () => string;
-  highlightColor: () => string;
 }) {
   const now = signal(Date.now());
   effect(() => {
@@ -329,11 +328,7 @@ function DesktopTaskRunElapsed(props: {
       style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}
     >
       <DesktopBusyRing size={11} color={props.color()} active={spinning()} />
-      <NativeShimmerText
-        active={spinning()}
-        text={label()}
-        shimmerBaseColor={props.color()}
-        highlightColor={props.highlightColor()}
+      <Text
         style={{
           fontSize: 11,
           fontWeight: '500',
@@ -341,7 +336,9 @@ function DesktopTaskRunElapsed(props: {
           fontVariant: ['tabular-nums'],
           flexShrink: 0,
         }}
-      />
+      >
+        {label()}
+      </Text>
     </View>
   );
 }
@@ -1545,7 +1542,6 @@ export function DesktopSidebar(props: {
                 startedAt={runStartedAt}
                 active={() => !hovered() && slot() === null && desktopState.sidebarOpen()}
                 color={() => p().info}
-                highlightColor={() => p().foreground}
               />
             </If>
           </View>
