@@ -72,7 +72,7 @@ export function NoticeBadge(props: { kind: NoticeKind; icon?: NoticeIcon; compac
   </View>;
 }
 
-function UndoCountdown(props: { deadline: number; duration: number }) {
+export function UndoCountdown(props: { deadline: number; duration: number }) {
   const remaining = signal(0);
   const progress = createAnimatedValue(1);
   const rightAngle = progress.interpolate({ inputRange: [0, .5], outputRange: ['-180deg', '0deg'] });

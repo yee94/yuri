@@ -788,11 +788,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   }
   const revert = Object.assign(() => revertSource(), { set: setRevert, update: (work: (value: NativeRevert | null) => NativeRevert | null) => setRevert(work(revertSource())) });
   const visibleMessages = () => {
-    const rows = messages(), boundary = revert()?.messageID;
+    const rows = messages();
     if (historyRepairPending()) return [];
+    const editBoundary = committingEdit();
+    const boundary = editBoundary ?? revert()?.messageID;
     if (!boundary) return rows;
     const index = rows.findIndex(message => message.id === boundary);
-    return index < 0 ? [] : rows.slice(0, index);
+    if (index < 0) return editBoundary ? rows : [];
+    return rows.slice(0, index);
   };
   const historyBoundaryMissing = () => !!revert() && !messages().some(message => message.id === revert()?.messageID);
   let historyPresentationListener = dependencies.beforeHistoryPresentationFlush;
@@ -1169,7 +1172,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     hasFailed: () => { activityRevision(); return activityFill.hasFailed(); },
     retryFailed: activityFill.retryFailed,
   };
-  async function refreshHistory(valid: () => boolean = current, lane = operationLane) {
+  async function refreshHistory(valid: () => boolean = current, lane = operationLane, syncDuringEdit = false) {
     const request = lane.request;
     if (target.kind !== 'session') return null;
     const revision = historyRevision, metadataRevision = historyMetadataRevision, titleAtStart = titleEventRevision;
@@ -1186,10 +1189,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (!previousParent.fresh || previousParent.parentID !== parentID) parentAuthority.set({ parentID, fresh: true });
     const value = session.revert ? nativeRevertFrom(session.revert) : null;
     if (revision === historyRevision) {
-      setRevert(value);
-      if (metadataRevision === historyMetadataRevision) historyMetadataSWR.markFresh();
+      if (!committingEdit() || syncDuringEdit) setRevert(value);
+      if (metadataRevision === historyMetadataRevision && (!committingEdit() || syncDuringEdit)) historyMetadataSWR.markFresh();
     }
-    return revert();
+    return !committingEdit() || syncDuringEdit ? revert() : value;
   }
   function historyActionSnapshot(): NativeSessionHistorySnapshot {
     return { messages: messages(), revert: revert(), more: more(), cursor, revision: historyRevision,
@@ -1268,10 +1271,16 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     }
     await repairCommittedHistory(lane);
   }
+  async function readSessionRevert(lane: OperationLane, valid: () => boolean) {
+    const session = record(unwrap(await lane.request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
+    if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+    if (session.id !== target.id) throw new Error('Invalid session history authority');
+    return session.revert ? nativeRevertFrom(session.revert) : null;
+  }
   async function commitStagedEditBeforeSend(messageID: string, lane: OperationLane, foreground = () => laneForeground(lane)) {
     const request = lane.request;
     if (target.kind !== 'session') return;
-    const previousRevert = await refreshHistory(foreground, lane);
+    const previousRevert = await readSessionRevert(lane, foreground);
     if (!foreground()) throw new Error('Session history source changed');
     if (previousRevert?.files?.length) throw new Error('The selected user message is unavailable');
     if (busy()) {
@@ -1293,10 +1302,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
             if (foreground()) setRevert(restored);
           } else {
             await request(scoped('revert'), 'DELETE');
-            if (foreground()) setRevert(null);
+            if (foreground() && revertSource()) setRevert(null);
           }
         } catch {
-          try { await refreshHistory(foreground, lane); await repairCommittedHistory(lane); } catch { /* Retain authoritative state and original write failure. */ }
+          try { await refreshHistory(foreground, lane, true); await repairCommittedHistory(lane); } catch { /* Retain authoritative state and original write failure. */ }
         }
       }
       throw failure;
@@ -1995,6 +2004,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     let submission: Submission | null = null;
     let dispatched = false;
     let historyFailed = false;
+    let editCommitted = false;
     let newInput = false;
     let editMessageID: string | null = null;
     const goalArm = { ...(options.goalArm ?? goalCore.captureArm()) };
@@ -2081,11 +2091,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
         if (!current() || !foreground()) return false;
       }
-      if (options.onPromptPreview && target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell'
-        && !submission.command && !submission.uncertain && !editMessageID && (newInput || retryPending) && foreground()) {
-        // Staged attachments preview from their device copies; upload continues behind the optimistic message.
-        try { options.onPromptPreview(promptPreview(submission, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
-      }
+      batch(() => {
+        if (editMessageID) committingEdit.set(editMessageID);
+        if (options.onPromptPreview && target.kind === 'session' && captured.delivery === 'steer' && captured.inputMode !== 'shell'
+          && !captured.command && !captured.uncertain && (newInput || retryPending) && foreground()) {
+          // Staged attachments preview from their device copies; upload continues behind the optimistic message.
+          try { options.onPromptPreview(promptPreview(captured, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
+        }
+      });
       const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell'
         && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));
       const directFirstSessionPrompt = !!retained && target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell' && !submission.command;
@@ -2179,9 +2192,11 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         // The retained first prompt uses the newly created session's admission.
         // An explicit local boundary still needs the client commit and transcript repair.
         if (editMessageID) {
-          committingEdit.set(editMessageID);
-          try { await commitStagedEditBeforeSend(editMessageID, lane, canDispatch); }
-          catch (failure) { historyFailed = true; throw failure; }
+          if (committingEdit() !== editMessageID) committingEdit.set(editMessageID);
+          try {
+            await commitStagedEditBeforeSend(editMessageID, lane, canDispatch);
+            editCommitted = true;
+          } catch (failure) { historyFailed = true; throw failure; }
         } else {
           try { if (!goalPanel && (!directFirstSessionPrompt || revert() || historyRepairPending())) await commitStagedRevertBeforeSend(lane, canDispatch); }
           catch (failure) { historyFailed = true; throw failure; }
@@ -2255,6 +2270,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         });
       }
       if (nativeGoal && goalArmCapture?.submissionID === submission.id) goalArmCapture = undefined;
+      if (editMessageID && committingEdit() === editMessageID) committingEdit.set(null);
       await durable.flush();
       if (!retained || foreground()) {
         if (queuePrompt) void load(false, allChatDomains, lane).catch(failure => { if (current()) fail(failure); });
@@ -2265,7 +2281,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       if (current()) {
         const status = record(failure).status;
         if (submission && pendingSend()) {
-          if (historyFailed && editMessageID && !dispatched) pendingSend.set(null);
+          if (editMessageID && !editCommitted && !dispatched) pendingSend.set(null);
           else if (!historyFailed && typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
             pendingSend.set(retained ? { ...submission, uncertain: false } : null);
           }
@@ -2539,6 +2555,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     }
     if (target.kind === 'session' && event.type.startsWith('session.revert.')) {
       invalidateHistoryMetadata();
+      if (committingEdit()) return;
       if (event.type === 'session.revert.staged' && record(event.body.revert).messageID) {
         try { setRevert(nativeRevertFrom(event.body.revert)); } catch (failure) { fail(failure); }
       }

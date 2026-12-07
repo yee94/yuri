@@ -1,7 +1,7 @@
 import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { feedbackErrorKey } from './error-feedback';
-import { NativeToast, type ToastMessage } from './error-notice';
+import { NativeToast, NoticeBadge, noticeSurfaceStyle, UndoCountdown, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
 import { query, type request } from './runtime';
@@ -36,8 +36,104 @@ export type NativeMessageActionOptions = {
   tps?: string;
   duration?: string;
 };
-const compactAction = 'px-2 py-1 rounded-md bg-secondary active:bg-accent disabled:opacity-40 flex-row items-center justify-center gap-1';
+const revertSecondaryPill = 'shrink-0 h-7 px-2.5 rounded-full bg-secondary active:bg-accent disabled:opacity-40 flex-row items-center justify-center gap-1';
+const revertPrimaryPill = 'shrink-0 h-8 pl-3 pr-2.5 rounded-full bg-primary flex-row items-center justify-center gap-1.5 active:opacity-90 disabled:opacity-40';
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50';
+const REVERT_UNDO_MS = 10_000;
+
+export type NativeRevertedItem = { id: string; message: Message; text: string };
+
+/** Liquid Glass revert undo bar with a finite countdown ring; server revert remains restorable after the countdown ends. */
+export function NativeRevertIndicator(props: {
+  revert: () => NativeRevert | null;
+  items: () => readonly NativeRevertedItem[];
+  fileSummary: () => string;
+  busy: () => boolean;
+  collapsed: () => boolean;
+  onToggleCollapsed: () => void;
+  onRedo: () => void;
+  onFork: (item: NativeRevertedItem) => void;
+  onRestore: (messageID: string) => void;
+}) {
+  const undoDeadline = signal<number | null>(null);
+  let lastMarker: string | null = null;
+  effect(() => {
+    const marker = props.revert()?.messageID ?? null;
+    if (!marker) {
+      lastMarker = null;
+      undoDeadline.set(null);
+      return;
+    }
+    if (marker !== lastMarker) {
+      lastMarker = marker;
+      undoDeadline.set(Date.now() + REVERT_UNDO_MS);
+    }
+  });
+  effect(() => {
+    const deadline = undoDeadline();
+    if (!deadline) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      undoDeadline.set(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (undoDeadline() === deadline) undoDeadline.set(null);
+    }, remaining);
+    return () => clearTimeout(timer);
+  });
+  const expanded = () => props.items().length > 0 && !props.collapsed();
+  const title = () => props.items().length > 0
+    ? `${t('chat.revertPopover.title')} · ${props.items().length}`
+    : t('chat.revertPopover.title');
+  const headerContent = () => <>
+    <NoticeBadge kind="warning" icon="arrow-go-back" compact />
+    <View class="flex-1 min-w-0">
+      <Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{title()}</Text>
+      <If when={!!props.fileSummary()}>
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{`${t('chat.revertPopover.files')}: ${props.fileSummary()}`}</Text>
+      </If>
+    </View>
+    <If when={props.items().length > 0}>
+      <Icon name={props.collapsed() ? 'arrow-down-s' : 'arrow-up-s'} size={15} color={token('muted-foreground')} />
+    </If>
+  </>;
+  return <View class="px-3 pb-1.5">
+    <View testID="history-revert-indicator" style={noticeSurfaceStyle(expanded() ? 22 : 999)}>
+      <View class="flex-row items-center" style={{ paddingLeft: 10, paddingRight: 8, paddingVertical: 7, gap: 8, minHeight: 46 }}>
+        <If when={props.items().length > 0} else={<View class="flex-1 min-w-0 flex-row items-center gap-2">{headerContent()}</View>}>
+          <Button testID="history-revert-toggle" class="flex-1 min-w-0 flex-row items-center gap-2 active:opacity-80" onPress={props.onToggleCollapsed}>
+            {headerContent()}
+          </Button>
+        </If>
+        <Button testID="history-redo" class={revertPrimaryPill} accessibilityLabel={t('chat.revertIndicator.redoAria')} disabled={props.busy()} onPress={props.onRedo}>
+          <Text class="text-xs font-semibold text-primary-foreground">{t('chat.revertIndicator.redo')}</Text>
+          <If when={!!undoDeadline() && !props.busy() ? undoDeadline() : null} else={<Icon name="arrow-go-forward" size={13} color={token('primary-foreground')} />}>
+            {deadline => <UndoCountdown deadline={deadline()} duration={REVERT_UNDO_MS} />}
+          </If>
+        </Button>
+      </View>
+      <If when={expanded()}>
+        <View style={{ height: 0.5, backgroundColor: token('border'), marginHorizontal: 12, opacity: 0.6 }} />
+        <View class="px-3 pt-2 pb-2.5 gap-2">
+          <Each of={props.items()}>{item => (
+            <View class="flex-row items-center gap-2">
+              <Text class="flex-1 min-w-0 text-xs text-foreground" style={{ numberOfLines: 1 }}>{item().text}</Text>
+              <Button testID={`history-revert-fork-${item().id}`} class={revertSecondaryPill} disabled={props.busy()} onPress={() => props.onFork(item())}>
+                <Icon name="git-branch" size={12} color={token('foreground')} />
+                <Text class="text-xs font-medium text-foreground">{t('chat.revertPopover.fork')}</Text>
+              </Button>
+              <Button testID={`history-revert-restore-${item().id}`} class={revertSecondaryPill} disabled={props.busy()} onPress={() => props.onRestore(item().id)}>
+                <Icon name="arrow-go-forward" size={12} color={token('foreground')} />
+                <Text class="text-xs font-medium text-foreground">{t('chat.revertPopover.restore')}</Text>
+              </Button>
+            </View>
+          )}</Each>
+        </View>
+      </If>
+    </View>
+  </View>;
+}
 
 export type HistoryNoticeAction = 'edit' | 'revert' | 'fork' | 'redo' | 'copy' | 'history';
 
@@ -339,35 +435,18 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
   function Indicator() {
     const busyOrSending = () => pending() || chat.busy() || chat.sending();
     return <>
-      <If when={!!revert() || uncertain()}>
-        <View class="px-3 pb-1">
-          <If when={revertedItems().length > 0} else={
-            <View testID="history-revert-indicator" class="bg-card rounded-lg border border-border px-2.5 py-1.5 flex-row items-center gap-2">
-              <Text class="flex-1 text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>{t('chat.revertPopover.title')}</Text>
-              <Button testID="history-redo" class={compactAction} disabled={busyOrSending()} onPress={() => { void redo(); }}><Icon name="arrow-go-forward" size={12} color={token('foreground')} /><Text class="text-xs text-foreground">{t('chat.revertIndicator.redo')}</Text></Button>
-            </View>
-          }>
-            <View testID="history-revert-indicator" class="bg-card rounded-lg border border-border overflow-hidden">
-              <Button testID="history-revert-toggle" class="flex-row items-center gap-1.5 px-2.5 py-1.5 active:bg-accent" onPress={() => dockCollapsed.set(!dockCollapsed())}>
-                <Text class="text-xs font-medium text-foreground">{`${t('chat.revertPopover.title')} · ${revertedItems().length}`}</Text>
-                <If when={!!revertFileSummary()}><Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{`${t('chat.revertPopover.files')}: ${revertFileSummary()}`}</Text></If>
-                <View class="flex-1" />
-                <Icon name={dockCollapsed() ? 'arrow-down-s' : 'arrow-up-s'} size={14} color={token('muted-foreground')} />
-              </Button>
-              <If when={!dockCollapsed()}>
-                <View class="px-2.5 pb-2 gap-1.5">
-                  <Each of={revertedItems()}>{item => (
-                    <View class="flex-row items-center gap-1.5">
-                      <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>{item().text}</Text>
-                      <Button testID={`history-revert-fork-${item().id}`} class={compactAction} disabled={busyOrSending()} onPress={() => { void forkReverted(item()); }}><Icon name="git-branch" size={12} color={token('foreground')} /><Text class="text-xs text-foreground">{t('chat.revertPopover.fork')}</Text></Button>
-                      <Button testID={`history-revert-restore-${item().id}`} class={compactAction} disabled={busyOrSending()} onPress={() => { void restoreReverted(item().id); }}><Icon name="arrow-go-forward" size={12} color={token('foreground')} /><Text class="text-xs text-foreground">{t('chat.revertPopover.restore')}</Text></Button>
-                    </View>
-                  )}</Each>
-                </View>
-              </If>
-            </View>
-          </If>
-        </View>
+      <If when={!committingEdit() && (!!revert() || uncertain())}>
+        <NativeRevertIndicator
+          revert={revert}
+          items={revertedItems}
+          fileSummary={revertFileSummary}
+          busy={busyOrSending}
+          collapsed={dockCollapsed}
+          onToggleCollapsed={() => dockCollapsed.set(!dockCollapsed())}
+          onRedo={() => { void redo(); }}
+          onFork={item => { void forkReverted(item); }}
+          onRestore={messageID => { void restoreReverted(messageID); }}
+        />
       </If>
       <If when={!input.onNotify}><NativeToast testID="history-action-toast" active={current()} message={notice()} /></If>
     </>;
