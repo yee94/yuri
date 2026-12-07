@@ -231,16 +231,19 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           TARGET_LABEL: ${{ matrix.target }}
           NPM_PLATFORM: ${{ matrix.npm_platform }}
-          RUSTFLAGS: "-C target-feature=+crt-static"
         shell: sh
         run: |
           set -eu
+          HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
           cargo build --release \
             --manifest-path packages/relay-native/Cargo.toml \
             -p yuri-relay-server \
+            --target "${HOST_TRIPLE}" \
             --bins
 
-          bin_dir="packages/relay-native/target/release"
+          bin_dir="packages/relay-native/target/${HOST_TRIPLE}/release"
           "${bin_dir}/yuri-relay" --version
           "${bin_dir}/yuri-push-relay" --version
 

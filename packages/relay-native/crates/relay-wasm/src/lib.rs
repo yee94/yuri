@@ -604,6 +604,8 @@ pub unsafe extern "C" fn relay_call(handle: u32, req_ptr: *const u8, req_len: us
 mod tests {
     use super::*;
 
+    static STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn config_validation_rejects_bad_paths_and_limits() {
         assert!(parse_engine_config(r#"{"path":"/ws","limits":{}}"#).is_ok());
@@ -625,6 +627,7 @@ mod tests {
 
     #[test]
     fn create_invalid_config_sets_last_error() {
+        let _guard = STATE_TEST_LOCK.lock().expect("state test lock");
         let bad = br#"{"limits":{"unknownKey":1}}"#;
         let handle = unsafe { relay_create(bad.as_ptr(), bad.len()) };
         assert_eq!(handle, 0);
@@ -634,6 +637,7 @@ mod tests {
 
     #[test]
     fn create_and_dispatch_control_plane_ops() {
+        let _guard = STATE_TEST_LOCK.lock().expect("state test lock");
         let cfg = br#"{"path":"/ws","limits":{"graceMs":100}}"#;
         let handle = unsafe { relay_create(cfg.as_ptr(), cfg.len()) };
         assert_ne!(handle, 0);

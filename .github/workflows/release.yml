@@ -1250,15 +1250,17 @@ jobs:
         shell: sh
         env:
           TARGET_KEY: ${{ matrix.target }}
-          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           set -eu
           apk add --no-cache musl-dev pkgconfig perl make gcc
-          cargo build --release --manifest-path packages/relay-native/Cargo.toml -p yuri-relay-server --bins
+          HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+          cargo build --release --manifest-path packages/relay-native/Cargo.toml -p yuri-relay-server --target "${HOST_TRIPLE}" --bins
           out_dir="${RUNNER_TEMP}/relay-native-${TARGET_KEY}"
           mkdir -p "$out_dir"
-          cp packages/relay-native/target/release/yuri-relay "${out_dir}/yuri-relay"
-          cp packages/relay-native/target/release/yuri-push-relay "${out_dir}/yuri-push-relay"
+          cp "packages/relay-native/target/${HOST_TRIPLE}/release/yuri-relay" "${out_dir}/yuri-relay"
+          cp "packages/relay-native/target/${HOST_TRIPLE}/release/yuri-push-relay" "${out_dir}/yuri-push-relay"
       - name: Upload relay-native npm artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

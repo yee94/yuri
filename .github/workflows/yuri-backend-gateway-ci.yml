@@ -187,21 +187,24 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: Install Alpine build tools and build static musl binaries
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
         shell: sh
         run: |
           set -eu
           apk add --no-cache musl-dev pkgconfig perl make gcc file
+          HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
           cargo build --release \
             --manifest-path packages/relay-native/Cargo.toml \
             -p yuri-relay-server \
+            --target "${HOST_TRIPLE}" \
             --bins
-          file packages/relay-native/target/release/yuri-relay
-          file packages/relay-native/target/release/yuri-push-relay
-          ls -lh packages/relay-native/target/release/yuri-relay packages/relay-native/target/release/yuri-push-relay
-          packages/relay-native/target/release/yuri-relay --version
-          packages/relay-native/target/release/yuri-push-relay --version
+          bin_dir="packages/relay-native/target/${HOST_TRIPLE}/release"
+          file "${bin_dir}/yuri-relay"
+          file "${bin_dir}/yuri-push-relay"
+          ls -lh "${bin_dir}/yuri-relay" "${bin_dir}/yuri-push-relay"
+          "${bin_dir}/yuri-relay" --version
+          "${bin_dir}/yuri-push-relay" --version
 
   relay-native-docker-smoke:
     name: Relay Native Docker build & container healthcheck smoke
@@ -215,7 +218,7 @@ jobs:
       - name: Build Relay Native Docker image
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
-          context: .
+          context: packages/relay-native
           file: packages/relay-native/Dockerfile
           load: true
           tags: yuri-relay-native:ci-smoke
