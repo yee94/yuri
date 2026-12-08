@@ -89,6 +89,7 @@ type PersistedDesktopLayout = {
   bottomTerminalOpen?: boolean;
   bottomTerminalHeight?: number;
   workStatusPanelEnabled?: boolean;
+  promptNavigatorEnabled?: boolean;
   collapsedProjects?: string[];
   pinnedSessionIds?: string[];
   zoomFactor?: number;
@@ -218,6 +219,10 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     workStatusPanelEnabled: inherited?.workStatusPanelEnabled ?? true,
     workStatusOverlayOpen: false,
 
+    // Prompt navigator rail (aligned with Electron PromptNavigatorRail)
+    promptNavigatorEnabled: inherited?.promptNavigatorEnabled ?? true,
+    promptNavigatorPanelOpen: false,
+
     // Desktop viewport zoom (aligned with Electron Cmd+ / Cmd- / Cmd+0)
     zoomFactor: inherited?.zoomFactor ?? (DESKTOP_ZOOM_DEFAULT as number),
 
@@ -250,6 +255,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     toast: null as DesktopToastMessage | null,
     sessionSyncRevision: {} as Record<string, number>,
     pendingFocusMessage: null as { sessionId: string; directory: string; messageID: string; nonce: number } | null,
+    pendingComposerFocus: null as { targetKey: string | null; nonce: number } | null,
   };
 }
 
@@ -372,6 +378,7 @@ function buildSessionWorkspaceSwitchPatch(
 export type DesktopWindowState = Readonly<{
   windowId: string;
   boundConnectionId: Signal<string | null>;
+  windowFocused: Signal<boolean>;
   placement: Signal<unknown>;
   state: SignalStore<DesktopStateFields>;
   setState: StoreUpdater<DesktopStateFields>;
@@ -431,6 +438,7 @@ function inheritedLayoutFromMain(): PersistedDesktopLayout | undefined {
     rightSidebarWidth: s.rightSidebarWidth,
     bottomTerminalHeight: s.bottomTerminalHeight,
     workStatusPanelEnabled: s.workStatusPanelEnabled,
+    promptNavigatorEnabled: s.promptNavigatorEnabled,
     zoomFactor: s.zoomFactor,
   };
 }
@@ -497,6 +505,7 @@ export function createDesktopWindowState(
   setState.peek = setRawState.peek;
 
   const boundConnectionId = createWindowSignal<string | null>(options?.initialConnectionId ?? null);
+  const windowFocused = createWindowSignal<boolean>(true);
   const placement = createWindowSignal<unknown>(options?.placement);
   const sessionWorkspaceSnapshots = new Map<string, DesktopSessionWorkspaceSnapshot>();
   const toastTimer = createModuleTimeout();
@@ -516,6 +525,7 @@ export function createDesktopWindowState(
       bottomTerminalOpen: s.bottomTerminalOpen,
       bottomTerminalHeight: s.bottomTerminalHeight,
       workStatusPanelEnabled: s.workStatusPanelEnabled,
+      promptNavigatorEnabled: s.promptNavigatorEnabled,
       collapsedProjects: [...untracked(collapsedMirror.keySet.values)],
       pinnedSessionIds: [...untracked(pinnedMirror.keySet.values)],
       zoomFactor: s.zoomFactor,
@@ -560,6 +570,7 @@ export function createDesktopWindowState(
         }
         if (typeof data.bottomTerminalOpen === 'boolean') patch.bottomTerminalOpen = data.bottomTerminalOpen;
         if (typeof data.workStatusPanelEnabled === 'boolean') patch.workStatusPanelEnabled = data.workStatusPanelEnabled;
+        if (typeof data.promptNavigatorEnabled === 'boolean') patch.promptNavigatorEnabled = data.promptNavigatorEnabled;
         if (typeof data.bottomTerminalHeight === 'number') {
           patch.bottomTerminalHeight = clamp(data.bottomTerminalHeight, DESKTOP_GEOMETRY.bottomTerminalMinHeight, DESKTOP_GEOMETRY.bottomTerminalMaxHeight);
         }
@@ -609,6 +620,7 @@ export function createDesktopWindowState(
   const instance: DesktopWindowState = Object.freeze({
     windowId: normalizedId,
     boundConnectionId,
+    windowFocused,
     placement,
     state,
     setState,
@@ -1130,10 +1142,35 @@ export function planDesktopWindowRestore(
 }
 
 let focusMessageSeq = 0;
+let composerFocusSeq = 0;
+
+export function desktopComposerFocusTargetKey(
+  target: Pick<ChatTarget, 'kind' | 'id' | 'directory'>,
+): string {
+  return target.kind === 'assistant'
+    ? `assistant:${target.id}`
+    : `${target.kind}:${target.id}:${target.directory}`;
+}
+
+export function desktopRequestComposerFocus(targetKey: string | null = null) {
+  const win = resolveDesktopWindowState();
+  win.setState('pendingComposerFocus', {
+    targetKey,
+    nonce: ++composerFocusSeq,
+  });
+}
+
+export function desktopClearPendingComposerFocus(nonce?: number) {
+  const win = resolveDesktopWindowState();
+  const current = untracked(win.state.pendingComposerFocus);
+  if (!current) return;
+  if (nonce !== undefined && current.nonce !== nonce) return;
+  win.setState('pendingComposerFocus', null);
+}
 
 export function desktopOpenSession(
   session: Session | ChatTarget,
-  options?: { messageID?: string },
+  options?: { messageID?: string; focusComposer?: boolean },
 ) {
   const win = resolveDesktopWindowState();
   const prevChat = untracked(win.state.activeChat);
@@ -1155,6 +1192,14 @@ export function desktopOpenSession(
           nonce: ++focusMessageSeq,
         }
       : null,
+    ...(options?.focusComposer !== false
+      ? {
+          pendingComposerFocus: {
+            targetKey: desktopComposerFocusTargetKey(target),
+            nonce: ++composerFocusSeq,
+          },
+        }
+      : {}),
     sessionSwitcherOpen: false,
     commandPaletteOpen: false,
   });
@@ -1181,6 +1226,10 @@ export function desktopOpenNewSession(
     activeMainTab: 'chat',
     activeChat: null,
     newSessionDraftOpen: true,
+    pendingComposerFocus: {
+      targetKey: 'draft',
+      nonce: ++composerFocusSeq,
+    },
     sessionSwitcherOpen: false,
     commandPaletteOpen: false,
     ...(initialPrompt !== undefined ? { draftInitialPrompt: initialPrompt } : {}),
@@ -1534,6 +1583,23 @@ export function desktopToggleWorkStatus(fits: boolean) {
   schedulePersistDesktopLayout();
 }
 
+export function desktopSetPromptNavigatorPanelOpen(open: boolean) {
+  if (untracked(desktopState.promptNavigatorPanelOpen) === open) return;
+  setDesktopState({ promptNavigatorPanelOpen: open });
+}
+
+export function desktopTogglePromptNavigatorPanel() {
+  setDesktopState({ promptNavigatorPanelOpen: !untracked(desktopState.promptNavigatorPanelOpen) });
+}
+
+export function desktopSetPromptNavigatorEnabled(enabled: boolean) {
+  setDesktopState({
+    promptNavigatorEnabled: enabled,
+    ...(enabled ? {} : { promptNavigatorPanelOpen: false }),
+  });
+  schedulePersistDesktopLayout();
+}
+
 function toggleExclusiveContextTab(tab: DesktopContextTab) {
   const s = setDesktopState.peek();
   if (s.contextPanelOpen && s.activeContextTabId === tab.id) {
@@ -1596,7 +1662,7 @@ const CLOSED_MODALS: Partial<DesktopStateFields> = {
 };
 
 export function desktopCloseAllModals() {
-  setDesktopState({ ...CLOSED_MODALS, workStatusOverlayOpen: false });
+  setDesktopState({ ...CLOSED_MODALS, workStatusOverlayOpen: false, promptNavigatorPanelOpen: false });
 }
 
 export function desktopOpenCommandPalette(open?: boolean) {
@@ -1625,6 +1691,7 @@ export function desktopOpenSettings(route: SettingsRoute = { page: 'appearance' 
   setDesktopState({
     ...CLOSED_MODALS,
     workStatusOverlayOpen: false,
+    promptNavigatorPanelOpen: false,
     settingsRoute: route,
     settingsOpen: true,
   });
@@ -1677,8 +1744,11 @@ export function desktopResetForHostSwitch() {
     sessionSwitcherOpen: false,
     servicesMenuOpen: false,
     workStatusOverlayOpen: false,
+    promptNavigatorPanelOpen: false,
     renamingSessionId: null,
     renameDraft: '',
+    pendingFocusMessage: null,
+    pendingComposerFocus: null,
   });
 }
 

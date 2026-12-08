@@ -18,10 +18,10 @@ import {
   type RuntimeEvent,
   type Session,
 } from './model';
-import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
+import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
+import { applySessionMove, sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -51,6 +51,7 @@ export type HostRuntimeInstance = ActiveHostRuntime & Readonly<{
   acquire: () => () => void;
   ready: () => boolean;
   createSession: (project: Project) => Promise<ChatTarget>;
+  attention: ReturnType<typeof createProjectsAttention>;
   refCount: () => number;
   disposed: () => boolean;
 }>;
@@ -135,9 +136,21 @@ function catalogDomainsForEvent(event: RuntimeEvent): Domain[] {
   ) {
     return ['bots'];
   }
-  if (event.type === 'yuri:session-index-changed') return ['sessions'];
+  if (event.type === 'yuri:session-index-changed' || event.type === 'session.moved') return ['sessions'];
+  if (event.type === 'yuri:session-work' && sessionWorkLifecycleEvent(event).type === 'session.moved') return ['sessions'];
   if (event.type === 'yuri:project-order-changed' || event.type === 'yuri:worktree-topology-changed') return ['projects'];
   return [];
+}
+
+function readSessionMovePayload(event: RuntimeEvent): { sessionID: string; directory: string; projectID?: string } | null {
+  if (event.type !== 'session.moved') return null;
+  const info = record(event.body.info);
+  const sessionID =
+    text(event.body.sessionID) || text(event.body.sessionId) || text(info.sessionID) || text(info.id) || text(event.body.id);
+  const directory = text(record(event.body.location).directory) || text(event.body.directory) || text(info.directory) || event.directory;
+  if (!sessionID || !directory) return null;
+  const projectID = text(event.body.projectID) || text(info.projectID) || undefined;
+  return { sessionID, directory, ...(projectID ? { projectID } : {}) };
 }
 
 function parseSnapshot(value: unknown): {
@@ -420,6 +433,9 @@ function createDesktopHostPool() {
     let catalogRefreshGeneration = 0;
     let refreshFlight: Promise<void> | undefined;
     let activeWork: ReturnType<typeof createSessionWork> | undefined;
+    const attention = createProjectsAttention();
+    let activeAttention: ReturnType<typeof createProjectsAttentionSource> | undefined;
+    let activeAttentionScope: string | undefined;
     let activeStreamScope: RuntimeScope | null = null;
     let transportOpened = false;
 
@@ -733,6 +749,14 @@ function createDesktopHostPool() {
         activeWork.dispose();
         activeWork = undefined;
       }
+      if (activeAttention) {
+        activeAttention.dispose();
+        activeAttention = undefined;
+      }
+      if (activeAttentionScope) {
+        attention.retire(activeAttentionScope);
+        activeAttentionScope = undefined;
+      }
       const prevStreamScope = activeStreamScope;
       activeStreamScope = null;
       connectivityRevision++;
@@ -768,6 +792,27 @@ function createDesktopHostPool() {
       work.setCatalog(untracked(sessionsSig));
       activeWork = work;
       void work.refresh();
+
+      if (activeAttention) {
+        activeAttention.dispose();
+        activeAttention = undefined;
+      }
+      const attentionKey = JSON.stringify([capturedEpoch, untracked(connectionSig)?.id ?? connectionId]);
+      if (activeAttentionScope && activeAttentionScope !== attentionKey) {
+        attention.retire(activeAttentionScope);
+      }
+      activeAttentionScope = attentionKey;
+      attention.activate(attentionKey);
+      activeAttention = createProjectsAttentionSource({
+        attention,
+        sessions: () => untracked(sessionsSig),
+        request: bindRequest(scope),
+        syncUnread: true,
+        workSession: id => untracked(sessionWorkSig).identities.get(id),
+        onUnreadWriteFailure: failure => report(failure),
+        current: key => current() && key === attentionKey,
+      });
+      activeAttention.setActive(attentionKey, true);
 
       streamRetry.reset();
       void streamRetry.attempt(current);
@@ -941,9 +986,32 @@ function createDesktopHostPool() {
       if (!scope) return;
 
       if (event.key === 'global') {
+        const scheduleCatalogRefresh = (changed: Domain[]) => {
+          if (!changed.length) return;
+          invalidateCatalog(changed);
+          changed.forEach(d => dirtyDomains.add(d));
+          if (!catalogDebounceTimer.active()) {
+            const startedEpoch = untracked(epochSig);
+            catalogDebounceTimer.schedule(() => {
+              if (!disposed && refCount > 0 && startedEpoch === untracked(epochSig)) {
+                void refresh().catch(() => {});
+              }
+            }, 120);
+          }
+        };
+        const applyOptimisticMove = (lifecycleEvent: RuntimeEvent) => {
+          const moved = readSessionMovePayload(lifecycleEvent);
+          if (!moved) return;
+          const prev = untracked(sessionsSig);
+          const next = applySessionMove(prev, moved.sessionID, moved.directory, { projectID: moved.projectID });
+          if (next !== prev) sessionsSig.set([...next]);
+        };
         if (event.type === 'yuri:session-work') {
           activeWork?.enableLiveEvents();
-          activeWork?.event(sessionWorkLifecycleEvent(event));
+          const lifecycleEvent = sessionWorkLifecycleEvent(event);
+          activeWork?.event(lifecycleEvent);
+          applyOptimisticMove(lifecycleEvent);
+          scheduleCatalogRefresh(catalogDomainsForEvent(event));
         } else if (event.type === 'yuri:event-stream-ready') {
           if (event.body.sessionWork === true) activeWork?.enableLiveEvents();
           if (!transportOpened) void activeWork?.refresh();
@@ -968,19 +1036,15 @@ function createDesktopHostPool() {
           void refresh().catch(() => {});
         } else {
           activeWork?.event(event);
-          const changed = catalogDomainsForEvent(event);
-          if (changed.length) {
-            invalidateCatalog(changed);
-            changed.forEach(d => dirtyDomains.add(d));
-            if (!catalogDebounceTimer.active()) {
-              const startedEpoch = untracked(epochSig);
-              catalogDebounceTimer.schedule(() => {
-                if (!disposed && refCount > 0 && startedEpoch === untracked(epochSig)) {
-                  void refresh().catch(() => {});
-                }
-              }, 120);
-            }
-          }
+          applyOptimisticMove(event);
+          scheduleCatalogRefresh(catalogDomainsForEvent(event));
+        }
+      }
+
+      if (event.key === 'global' && activeAttention && activeAttentionScope) {
+        const attentionEvent = sessionWorkLifecycleEvent(event);
+        if (isProjectsAttentionEvent(attentionEvent)) {
+          activeAttention.accept(activeAttentionScope, attentionEvent);
         }
       }
 
@@ -1088,6 +1152,7 @@ function createDesktopHostPool() {
       captureHostRequest,
       refresh,
       createSession,
+      attention,
       subscribeEvents,
       acquire,
       refCount: () => refCount,
@@ -1153,7 +1218,11 @@ function createDesktopHostPool() {
 
 export const desktopHostPool = createDesktopHostPool();
 
-/** Per-Host observer for a desktop window shell: delivers host-scoped events, unread attention, and catalog change notifications. */
+export function resolveActiveProjectsAttention(): ReturnType<typeof createProjectsAttention> {
+  return useHostRuntime()?.attention ?? projectsAttention;
+}
+
+/** Per-Host observer for a desktop window shell: delivers host-scoped events and catalog change notifications. */
 export function observeHostRuntime(
   runtime: HostRuntimeInstance,
   onChange: () => void,
@@ -1161,39 +1230,6 @@ export function observeHostRuntime(
 ): () => void {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let attentionScope: string | undefined;
-
-  const makeAttentionSource = () =>
-    createProjectsAttentionSource({
-      attention: projectsAttention,
-      sessions: () => untracked(runtime.sessions),
-      request: runtime.captureHostRequest(),
-      syncUnread: true,
-      workSession: id => untracked(runtime.sessionWork).identities.get(id),
-      onUnreadWriteFailure: failure => report(failure),
-      current: key =>
-        !disposed &&
-        runtime.ready() &&
-        key === JSON.stringify([untracked(runtime.epoch), untracked(runtime.connection)?.id]),
-    });
-
-  let attentionSource = makeAttentionSource();
-
-  function syncAttentionScope() {
-    const conn = untracked(runtime.connection);
-    const key =
-      !disposed && runtime.ready() && conn
-        ? JSON.stringify([untracked(runtime.epoch), conn.id])
-        : undefined;
-    if (key !== attentionScope) {
-      if (attentionScope) projectsAttention.retire(attentionScope);
-      attentionSource.dispose();
-      attentionSource = makeAttentionSource();
-      attentionScope = key;
-      if (key) projectsAttention.activate(key);
-    }
-    return key;
-  }
 
   const stopEvents = runtime.subscribeEvents((event, payload) => {
     if (disposed || !runtime.ready()) return;
@@ -1208,14 +1244,6 @@ export function observeHostRuntime(
         report(error);
       }
     }
-    const attentionEvent = sessionWorkLifecycleEvent(event);
-    if (isProjectsAttentionEvent(attentionEvent)) {
-      const key = syncAttentionScope();
-      if (key) {
-        attentionSource.setActive(key, true);
-        attentionSource.accept(key, attentionEvent);
-      }
-    }
     const changed = catalogDomainsForEvent(event);
     if (!changed.length || timer) return;
     const started = currentGen;
@@ -1227,8 +1255,6 @@ export function observeHostRuntime(
     }, 120);
   });
 
-  syncAttentionScope();
-
   return () => {
     if (disposed) return;
     disposed = true;
@@ -1236,11 +1262,6 @@ export function observeHostRuntime(
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
-    }
-    attentionSource.dispose();
-    if (attentionScope) {
-      projectsAttention.retire(attentionScope);
-      attentionScope = undefined;
     }
   };
 }

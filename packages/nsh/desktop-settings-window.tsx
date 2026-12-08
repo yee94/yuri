@@ -470,7 +470,7 @@ function DesktopSettingsWindowBody(props: {
                               style={{
                                 fontSize: 13,
                                 fontWeight: selected() ? '500' : '400',
-                                color: selected() ? p().selectionForeground : p().sidebarInk,
+                                color: p().sidebarInk,
                                 numberOfLines: 1,
                                 textOverflow: 'ellipsis',
                                 flex: 1,

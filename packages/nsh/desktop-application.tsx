@@ -27,6 +27,7 @@ import {
   type WindowPlacement,
 } from 'nsh/desktop';
 import type { Connection, Session } from './model';
+import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { NativeAppearanceSync } from './appearance';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
@@ -49,6 +50,15 @@ import {
   runtimeLifecycle,
 } from './state';
 import {
+  DESKTOP_RETAINED_CHAT_MAX_ENTRIES,
+  EMPTY_DESKTOP_RETAINED_CHAT_POOL,
+  desktopChatMountKey,
+  desktopChatSessionKey,
+  reconcileDesktopRetainedChats,
+  type DesktopRetainedChatEntry,
+  type DesktopRetainedChatPoolState,
+} from './desktop-session-pool';
+import {
   desktopHostPool,
   HostRuntimeProvider,
   observeHostRuntime,
@@ -70,6 +80,7 @@ import {
 } from './desktop-window-manager';
 import { NativeConfirmDialogHost } from './confirm-dialog';
 import type { DesktopChatProps } from './desktop-chat';
+import type { DesktopNewSessionWelcomeProps } from './desktop-new-session';
 import {
   DesktopGuiPluginCatalogProbe,
   DesktopGuiPluginPageView,
@@ -134,6 +145,7 @@ import {
   desktopOpenSettings,
   desktopOpenSetupTour,
   desktopOpenShortcutsHelp,
+  desktopRequestComposerFocus,
   desktopResetForHostSwitch,
   desktopResetZoom,
   desktopShowToast,
@@ -156,13 +168,13 @@ import {
   useDesktopWindowState,
   type DesktopContextUsage,
 } from './desktop-state';
-import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
+import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageSurfaceColor } from './desktop-theme';
 import { DesktopHeader, DesktopTitlebarLeftControls, DesktopWindowsWindowControls } from './desktop-titlebar';
 
 const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
   import('./desktop-chat').then(m => m.DesktopChat),
 );
-const LazyDesktopNewSessionWelcome = createLazyComponent(() =>
+const LazyDesktopNewSessionWelcome = createLazyComponent<DesktopNewSessionWelcomeProps>(() =>
   import('./desktop-new-session').then(m => m.DesktopNewSessionWelcome),
 );
 const LazyDesktopUsageView = createLazyComponent(() =>
@@ -336,7 +348,7 @@ function buildDesktopMenus(
         {
           label: t('helpDialog.item.cycleTheme'),
           shortcut: menuShortcutFor('cycle_theme'),
-          onSelect: () => cycleDesktopTheme(),
+          onSelect: () => runInFocusedDesktopWindow(() => cycleDesktopTheme()),
         },
         { type: 'separator' },
         {
@@ -525,7 +537,86 @@ function YuriDesktopShell(props: {
   const winState = useDesktopWindowState();
   const activeChatKey = computed(() => {
     const chat = desktopState.activeChat();
-    return chat ? `${chat.kind}:${chat.id}:${chat.directory}` : '';
+    return chat ? desktopChatSessionKey(chat) : '';
+  });
+  const activeChatMountKey = computed(() => {
+    const chat = desktopState.activeChat();
+    if (!chat) return '';
+    const rev = desktopState.sessionSyncRevision()[chat.id] ?? 0;
+    return desktopChatMountKey(chat, rev);
+  });
+
+  // Bounded warm LRU pool of recently visited DesktopChat views (max 3 per window).
+  // Warm hits toggle `display` without remounting native List/viewport state, while
+  // inactive entries pause SSE streams, polling, queries, and shortcuts via `active`.
+  const retainedChats = signal<DesktopRetainedChatPoolState>(
+    untracked(() => {
+      const chat = desktopState.activeChat();
+      if (!chat) return EMPTY_DESKTOP_RETAINED_CHAT_POOL;
+      const rev = desktopState.sessionSyncRevision()[chat.id] ?? 0;
+      return reconcileDesktopRetainedChats(EMPTY_DESKTOP_RETAINED_CHAT_POOL, {
+        mountKey: desktopChatMountKey(chat, rev),
+        sessionKey: desktopChatSessionKey(chat),
+        target: chat,
+      });
+    }),
+  );
+  const retainedChatEntries = computed(() => retainedChats().rendered);
+  const sessionTransitionToken = signal(0);
+  let previousSessionStageKey = untracked(() => activeChatMountKey() || 'draft');
+
+  // Keep active local session target in sync when `session.moved` relocates it to a new worktree/directory.
+  effect(() => {
+    const sessions = app.sessions();
+    const chat = desktopState.activeChat();
+    if (!chat || chat.kind !== 'session' || chat.remote) return;
+    const match = sessions.find(session => session.id === chat.id);
+    if (!match?.directory) return;
+    const nextDir = normalizePath(match.directory);
+    const prevDir = normalizePath(chat.directory);
+    if (!nextDir || nextDir === prevDir) return;
+    untracked(() => {
+      const latest = desktopState.activeChat();
+      if (!latest || latest.kind !== 'session' || latest.remote || latest.id !== chat.id) return;
+      if (normalizePath(latest.directory) === nextDir) return;
+      setDesktopState({
+        activeChat: {
+          ...latest,
+          directory: match.directory,
+          ...(match.title ? { title: match.title } : {}),
+        },
+        lastSessionDirectory: match.directory,
+      });
+      schedulePersistDesktopLayout();
+    });
+  });
+
+  effect(() => {
+    const chat = desktopState.activeChat();
+    const rev = chat ? (desktopState.sessionSyncRevision()[chat.id] ?? 0) : 0;
+    const nextEntry: DesktopRetainedChatEntry | null = chat
+      ? {
+          mountKey: desktopChatMountKey(chat, rev),
+          sessionKey: desktopChatSessionKey(chat),
+          target: chat,
+        }
+      : null;
+    const nextStageKey = nextEntry?.mountKey ?? 'draft';
+    untracked(() => {
+      if (nextStageKey !== previousSessionStageKey) {
+        previousSessionStageKey = nextStageKey;
+        if (!isDesktopLayoutHydrating()) {
+          sessionTransitionToken.set(sessionTransitionToken() + 1);
+        }
+      }
+      const prevPool = retainedChats();
+      const nextPool = reconcileDesktopRetainedChats(
+        prevPool,
+        nextEntry,
+        DESKTOP_RETAINED_CHAT_MAX_ENTRIES,
+      );
+      if (nextPool !== prevPool) retainedChats.set(nextPool);
+    });
   });
   const [shell, setShell] = createStore({
     liveTitleOverride: null as { key: string; title: string } | null,
@@ -602,7 +693,9 @@ function YuriDesktopShell(props: {
     });
     cleanup(
       win.on('focusChange', e => {
-        if (e.focused) setFocusedDesktopWindowId(props.windowId);
+        const focused = Boolean(e.focused);
+        getDesktopWindowState(props.windowId)?.windowFocused.set(focused);
+        if (focused) setFocusedDesktopWindowId(props.windowId);
       }),
     );
     cleanup(
@@ -954,6 +1047,7 @@ function YuriDesktopShell(props: {
     if (!botId) return;
     setDesktopState('selectedAssistantId', botId);
     desktopOpenMainTab('assistant');
+    desktopRequestComposerFocus(`assistant:${botId}`);
   };
 
   const cycleServicesTab = () => {
@@ -1064,6 +1158,10 @@ function YuriDesktopShell(props: {
       else desktopOpenSettings();
     });
     bindConnected('toggle_sidebar', () => desktopToggleSidebar());
+    bindConnected('toggle_prompt_navigator', () => {
+      if (desktopState.activeMainTab() !== 'chat' || !desktopState.promptNavigatorEnabled()) return;
+      emitDesktopShortcutCommand('toggle-prompt-navigator', props.windowId);
+    }, { when: 'always', overFocused: true });
     bindConnected('toggle_sidebar_view', () => {
       desktopConfigureDisclosureLayout(200);
       setDesktopState('sidebarView', prev => (prev === 'projects' ? 'tasks' : 'projects'));
@@ -1137,7 +1235,7 @@ function YuriDesktopShell(props: {
     });
     bindAction('cycle_theme', () => {
       clearDesktopModHints();
-      cycleDesktopTheme();
+      runInFocusedDesktopWindow(() => cycleDesktopTheme());
     });
     const zoomInKeystrokes = getEffectiveDesktopShortcutCombos('zoom_in', overrides)
       .map(shortcutComboToNshKeystroke)
@@ -1235,7 +1333,12 @@ function YuriDesktopShell(props: {
       safeBindDesktopKeymap(
         'escape',
         () => {
-          if (!app.connection() || desktopHasOpenModal() || desktopLeaderKey.pending()) {
+          if (
+            !app.connection() ||
+            desktopHasOpenModal() ||
+            desktopLeaderKey.pending() ||
+            desktopState.promptNavigatorPanelOpen()
+          ) {
             lastAbortEscapeAt = 0;
             return;
           }
@@ -1325,6 +1428,7 @@ function YuriDesktopShell(props: {
         clearDesktopModHints();
         desktopLeaderKey.clear();
         desktopResetForHostSwitch();
+        retainedChats.set(EMPTY_DESKTOP_RETAINED_CHAT_POOL);
         setShell({
           liveTitleOverride: null,
           contextUsage: null,
@@ -1418,7 +1522,36 @@ function YuriDesktopShell(props: {
         () => {
           const mp = () => desktopPalette();
           const win = currentWindow();
+          const miniFocused = signal(true);
+          let miniAttentionScope: string | null = null;
+          cleanup(
+            win.on('focusChange', e => {
+              miniFocused.set(Boolean(e.focused));
+            }),
+          );
+          if (ownerHost) {
+            effect(() => {
+              ownerHost.runtimeScope();
+              const connId = ownerHost.connection()?.id;
+              const nextScope = connId ? JSON.stringify([ownerHost.epoch(), connId]) : null;
+              if (miniAttentionScope && miniAttentionScope !== nextScope) {
+                ownerHost.attention.setViewedSession(miniAttentionScope, null, winId);
+              }
+              miniAttentionScope = nextScope;
+              if (nextScope) {
+                ownerHost.attention.setViewedSession(
+                  nextScope,
+                  lifecycle() === 'active' && miniFocused() ? session.id : null,
+                  winId,
+                );
+              }
+            });
+          }
           cleanup(() => {
+            if (ownerHost && miniAttentionScope) {
+              ownerHost.attention.setViewedSession(miniAttentionScope, null, winId);
+              miniAttentionScope = null;
+            }
             unregisterMiniChatWindowOwner(winId);
           });
           effect(() => {
@@ -1484,7 +1617,7 @@ function YuriDesktopShell(props: {
                 </View>
               </View>
               <View style={{ flex: 1, minHeight: 0 }}>
-                <LazyDesktopChat target={target} />
+                <LazyDesktopChat target={target} miniChat />
               </View>
             </DesktopZoomViewport>
           );
@@ -1658,7 +1791,7 @@ function YuriDesktopShell(props: {
           <ResizablePanelGroup
             axis="horizontal"
             disabled={!sidebarPanel.open() || sidebarPanel.animating()}
-            style={{ flex: 1 }}
+            style={{ flex: 1, backgroundColor: p().background }}
             handleClass={DESKTOP_SPLIT_HANDLE_CLASS}
             handleThumbClass={DESKTOP_SPLIT_THUMB_CLASS}
           >
@@ -1697,7 +1830,7 @@ function YuriDesktopShell(props: {
 
             {/* Primary Stage (Exclusive views OR ChatWorkspace + ContextPanel) */}
             <ResizablePanel minSize={DESKTOP_GEOMETRY.primaryChatMinWidth}>
-              <View style={{ flex: 1, flexDirection: 'column', backgroundColor: p().background }}>
+              <View style={{ flex: 1, flexDirection: 'column', backgroundColor: desktopStageSurfaceColor() }}>
                 {/* Auth Expired / Relay Re-authorization Recovery Banner */}
                 <If when={needsReauth()}>
                   <View
@@ -1803,18 +1936,12 @@ function YuriDesktopShell(props: {
                         accessibilityElementsHidden={!showPrimaryChat()}
                         style={{
                           flex: 1,
+                          position: 'relative',
                           flexDirection: 'column',
                           overflow: showPrimaryChat() ? undefined : 'hidden',
                           pointerEvents: showPrimaryChat() ? 'auto' : 'none',
                         }}
                       >
-                        <DesktopHeader
-                          sessionTitle={liveTitle()}
-                          contextUsage={shell.contextUsage()}
-                          onRefresh={() => { void run(refresh); }}
-                        />
-                        <View style={{ height: 1, backgroundColor: p().divider, flexShrink: 0 }} />
-
                         {/* Vertical Split: Primary Chat / Welcome | Bottom Terminal Dock */}
                         <ResizablePanelGroup
                           axis="vertical"
@@ -1841,20 +1968,37 @@ function YuriDesktopShell(props: {
                                 pointerEvents: showChatAboveTerminal() ? 'auto' : 'none',
                               }}
                             >
-                              <If
-                                when={desktopState.activeChat() !== null}
-                                else={() => <LazyDesktopNewSessionWelcome />}
+                              <If when={desktopState.activeChat() === null}>
+                                <LazyDesktopNewSessionWelcome
+                                  animateEntrance={untracked(sessionTransitionToken) > 0}
+                                />
+                              </If>
+                              <Each
+                                of={retainedChatEntries()}
+                                key={entry => entry.mountKey}
                               >
-                                <Each
-                                  of={desktopState.activeChat() ? [desktopState.activeChat()!] : []}
-                                  key={target => `${target.kind}:${target.id}:${target.directory}:${desktopState.sessionSyncRevision()[target.id] ?? 0}`}
-                                >
-                                  {target => {
-                                    const targetKey = `${target().kind}:${target().id}:${target().directory}`;
-                                    return (
+                                {entry => {
+                                  const initialEntry = untracked(entry);
+                                  const mountKey = initialEntry.mountKey;
+                                  const targetKey = initialEntry.sessionKey;
+                                  const isEntryVisible = () => activeChatMountKey() === mountKey;
+                                  const isEntryActive = () => !isExclusive() && isEntryVisible();
+                                  const animateEntrance = untracked(sessionTransitionToken) > 0;
+                                  return (
+                                    <View
+                                      accessibilityElementsHidden={!isEntryVisible()}
+                                      style={{
+                                        flex: 1,
+                                        minHeight: 0,
+                                        display: isEntryVisible() ? 'flex' : 'none',
+                                        pointerEvents: isEntryVisible() ? 'auto' : 'none',
+                                      }}
+                                    >
                                       <LazyDesktopChat
-                                        target={target()}
-                                        active={() => !isExclusive()}
+                                        target={initialEntry.target}
+                                        active={isEntryActive}
+                                        animateEntrance={animateEntrance}
+                                        transitionToken={() => (isEntryActive() ? sessionTransitionToken() : 0)}
                                         onTitleChange={title => {
                                           if (title && untracked(activeChatKey) === targetKey) {
                                             setShell('liveTitleOverride', { key: targetKey, title });
@@ -1880,10 +2024,10 @@ function YuriDesktopShell(props: {
                                             : desktopOpenRightSidebar('git')
                                         }
                                       />
-                                    );
-                                  }}
-                                </Each>
-                              </If>
+                                    </View>
+                                  );
+                                }}
+                              </Each>
                             </View>
                           </ResizablePanel>
 
@@ -1913,7 +2057,12 @@ function YuriDesktopShell(props: {
                               accessibilityElementsHidden={!terminalPanel.open()}
                               style={terminalPanel.slotStyle()}
                             >
-                              <View style={terminalPanel.contentStyle()}>
+                              <View
+                                style={{
+                                  ...terminalPanel.contentStyle(),
+                                  ...(showChatAboveTerminal() ? {} : { paddingTop: DESKTOP_GEOMETRY.headerHeight }),
+                                }}
+                              >
                                 <If when={shell.terminalMounted()}>
                                   <LazyDesktopTerminalDock />
                                 </If>
@@ -1921,6 +2070,12 @@ function YuriDesktopShell(props: {
                             </View>
                           </ResizablePanel>
                         </ResizablePanelGroup>
+
+                        <DesktopHeader
+                          sessionTitle={liveTitle()}
+                          contextUsage={shell.contextUsage()}
+                          onRefresh={() => { void run(refresh); }}
+                        />
                       </View>
                     </ResizablePanel>
 
@@ -2173,7 +2328,9 @@ export function YuriDesktopApp() {
                   }
                 }}
                 onFocusChange={e => {
-                  if (e.focused) setFocusedDesktopWindowId(id);
+                  const focused = Boolean(e.focused);
+                  getDesktopWindowState(id)?.windowFocused.set(focused);
+                  if (focused) setFocusedDesktopWindowId(id);
                 }}
                 onBoundsChange={() => {
                   syncDesktopWindowPlacement(id);

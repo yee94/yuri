@@ -709,4 +709,140 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     releaseLocal();
     releaseSsh();
   });
+
+  it('bootstraps and syncs session unread independently per host and across multiple desktop windows', async () => {
+    const baseMock = createMultiHostMock();
+    let localUnread = {
+      revision: 1,
+      sessions: {
+        'local-s1': { directory: '/local/app', unreadCount: 1, manual: false, hasError: false, revision: 1 },
+      },
+    };
+    let sshUnread = {
+      revision: 1,
+      sessions: {
+        'ssh-s1': { directory: '/srv/prod', unreadCount: 1, manual: true, hasError: false, revision: 1 },
+      },
+    };
+    const unreadWrites: Array<{ hostID: string; path: string; body: unknown }> = [];
+
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request') {
+        const expectedHost = body.expectedHost as { hostID?: string } | undefined;
+        const hostID = expectedHost?.hostID ?? '';
+        const reqPath = String(body.path ?? '');
+        const method = String(body.method ?? 'GET');
+        if (reqPath === '/api/yuri/session-unread' && method === 'GET') {
+          return { status: 200, body: hostID === 'local' ? localUnread : sshUnread };
+        }
+        if (reqPath.startsWith('/api/yuri/session-unread/') && method === 'PUT') {
+          unreadWrites.push({ hostID, path: reqPath, body: body.body });
+          const sid = decodeURIComponent(reqPath.slice('/api/yuri/session-unread/'.length));
+          const reqBody = body.body as { unread?: boolean };
+          if (hostID === 'local') {
+            const nextRev = localUnread.revision + 1;
+            localUnread = {
+              revision: nextRev,
+              sessions: {
+                ...localUnread.sessions,
+                [sid]: {
+                  directory: '/local/app',
+                  unreadCount: reqBody.unread ? 1 : 0,
+                  manual: Boolean(reqBody.unread),
+                  hasError: false,
+                  revision: nextRev,
+                },
+              },
+            };
+            return { status: 200, body: localUnread };
+          }
+          const nextRev = sshUnread.revision + 1;
+          sshUnread = {
+            revision: nextRev,
+            sessions: {
+              ...sshUnread.sessions,
+              [sid]: {
+                directory: '/srv/prod',
+                unreadCount: reqBody.unread ? 1 : 0,
+                manual: Boolean(reqBody.unread),
+                hasError: false,
+                revision: nextRev,
+              },
+            },
+          };
+          return { status: 200, body: sshUnread };
+        }
+      }
+      return baseMock.handler(name, body);
+    });
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal1 = localRt.acquire();
+    const releaseLocal2 = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks(16);
+
+    const localKey = JSON.stringify([localRt.epoch(), 'local']);
+    const sshKey = JSON.stringify([sshRt.epoch(), 'ssh:prod']);
+
+    // Both hosts bootstrap unread independently; activating ssh:prod never retires local.
+    expect(localRt.attention.snapshot(localKey).unseenBySession).toEqual({ 'local-s1': 1 });
+    expect(sshRt.attention.snapshot(sshKey).unseenBySession).toEqual({ 'ssh-s1': 1 });
+
+    // Closing one of two windows sharing the same host preserves unread sync for the remaining window.
+    releaseLocal2();
+    await flushMicrotasks();
+
+    // Window 1 views local-s1 -> writes PUT unread:false to local host.
+    localRt.attention.setViewedSession(localKey, 'local-s1', 'main');
+    await flushMicrotasks(16);
+    expect(unreadWrites).toContainEqual({
+      hostID: 'local',
+      path: '/api/yuri/session-unread/local-s1',
+      body: { unread: false, expectedRevision: 1 },
+    });
+    expect(localRt.attention.snapshot(localKey).unseenBySession).toEqual({});
+    // ssh:prod remains untouched.
+    expect(sshRt.attention.snapshot(sshKey).unseenBySession).toEqual({ 'ssh-s1': 1 });
+
+    // Unfocusing window 1 (viewer 'main' -> null) prevents auto-clearing new remote completions while unfocused.
+    localRt.attention.setViewedSession(localKey, null, 'main');
+    localUnread = {
+      revision: 3,
+      sessions: {
+        'local-s1': { directory: '/local/app', unreadCount: 1, manual: false, hasError: false, revision: 3 },
+      },
+    };
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({ type: 'yuri:session-unread-changed', properties: { revision: 3, occurredAt: 100 } }),
+    });
+    await flushMicrotasks(16);
+    expect(localRt.attention.snapshot(localKey).unseenBySession).toEqual({ 'local-s1': 1 });
+
+    // Refocusing window 1 on local-s1 acknowledges revision 3 on the Host.
+    localRt.attention.setViewedSession(localKey, 'local-s1', 'main');
+    await flushMicrotasks(16);
+    expect(unreadWrites).toContainEqual({
+      hostID: 'local',
+      path: '/api/yuri/session-unread/local-s1',
+      body: { unread: false, expectedRevision: 3 },
+    });
+    expect(localRt.attention.snapshot(localKey).unseenBySession).toEqual({});
+
+    // Explicit mark unread writes PUT { unread: true } to the Host.
+    localRt.attention.markSessionUnread(localKey, 'local-s1');
+    await flushMicrotasks(16);
+    expect(unreadWrites).toContainEqual({
+      hostID: 'local',
+      path: '/api/yuri/session-unread/local-s1',
+      body: { unread: true },
+    });
+    expect(localRt.attention.snapshot(localKey).unseenBySession).toEqual({ 'local-s1': 1 });
+
+    releaseLocal1();
+    releaseSsh();
+  });
 });
