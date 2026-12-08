@@ -13,19 +13,33 @@ function renderWorkStatus(options: {
   gitResponse: Record<string, unknown>;
   busy?: boolean;
   active?: boolean;
+  fits?: boolean;
+  overlayOpen?: boolean;
   bottomTerminalExpanded?: boolean;
   remote?: boolean;
+  shells?: readonly { id: string; sessionID: string; directory: string; command: string }[];
+  subagents?: readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[];
 }) {
   const cleanups: Array<() => void> = [];
-  const effects: Array<() => void> = [];
+  const allSubs: Array<Set<() => void>> = [];
+  let activeEffect: (() => void) | null = null;
   const signal = <T>(initial: T) => {
     let value = initial;
-    return Object.assign(() => value, {
-      set: (next: T) => {
-        value = next;
-        for (const run of effects) run();
+    const subs = new Set<() => void>();
+    allSubs.push(subs);
+    return Object.assign(
+      () => {
+        if (activeEffect) subs.add(activeEffect);
+        return value;
       },
-    });
+      {
+        set: (next: T) => {
+          if (Object.is(value, next)) return;
+          value = next;
+          for (const run of [...subs]) run();
+        },
+      },
+    );
   };
   const h = (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({
     type,
@@ -37,12 +51,17 @@ function renderWorkStatus(options: {
   const gitStatusRevision = signal(0);
   const busy = signal(options.busy ?? false);
   const active = signal(options.active ?? true);
+  const workStatusOverlayOpen = signal(options.overlayOpen ?? false);
   const bottomTerminalExpanded = signal(options.bottomTerminalExpanded ?? false);
   const messages = signal<readonly unknown[]>([]);
+  const shells = signal<readonly { id: string; sessionID: string; directory: string; command: string }[]>(options.shells ?? []);
+  const subagents = signal<readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[]>(options.subagents ?? []);
   let queryRefetches = 0;
   let queryData: unknown = null;
 
+  let sharedStore: [Record<string, ReturnType<typeof signal>>, (keyOrPatch: string | Record<string, unknown>, value?: unknown) => void] | null = null;
   const createStore = <T extends Record<string, unknown>>(initial: T) => {
+    if (sharedStore) return sharedStore;
     const entries = Object.fromEntries(
       Object.keys(initial).map(key => [key, signal(initial[key])]),
     ) as Record<string, ReturnType<typeof signal>>;
@@ -54,7 +73,8 @@ function renderWorkStatus(options: {
         for (const [k, v] of Object.entries(keyOrPatch)) entries[k]?.set(v);
       }
     };
-    return [entries, set];
+    sharedStore = [entries, set];
+    return sharedStore;
   };
 
   const request = async (requestPath: string) => {
@@ -97,6 +117,7 @@ function renderWorkStatus(options: {
   const palette = {
     dark: true,
     background: '#151515',
+    elevated: '#242424',
     foreground: '#f0f0f0',
     mutedForeground: '#888888',
     hover: '#222222',
@@ -105,31 +126,65 @@ function renderWorkStatus(options: {
     warning: '#d9a05b',
   };
 
+  const avatarFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'agent-avatar.tsx');
+  const avatarJs = ts.transpileModule(readFileSync(avatarFile, 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' },
+  }).outputText;
+  const avatarExports: { NativeAgentAvatarStack?: (props: Record<string, unknown>) => Element } = {};
+  vm.runInNewContext(avatarJs, {
+    exports: avatarExports,
+    require: (name: string) => {
+      if (name === 'nsh') return { computed: (read: () => unknown) => read, Image: 'Image', View: 'View' };
+      if (name === './appearance') return { nativeAgentPaletteTokens: () => ({}) };
+      if (name === './chat-identity-core') return { nativeAgentAvatarDataUri: (seed: string) => `data:image/svg+xml,${seed}` };
+      throw new Error(`Unbound agent-avatar import: ${name}`);
+    },
+    h: (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({
+      type: type === avatarExports.NativeAgentAvatar ? 'NativeAgentAvatar' : type,
+      props: props ?? {},
+      children,
+    }),
+    Fragment: 'Fragment',
+    If: 'If',
+    Each: 'Each',
+  });
+
   const imports: Record<string, unknown> = {
     nsh: {
       cleanup: (work: () => void) => cleanups.push(work),
       Clipboard: { writeText: async () => {} },
       computed: (read: () => unknown) => read,
       effect: (fn: () => void) => {
-        effects.push(fn);
-        fn();
+        const run = () => {
+          const prev = activeEffect;
+          activeEffect = run;
+          try { fn(); } finally { activeEffect = prev; }
+        };
+        run();
       },
       keymap: { bind: () => () => {} },
       Scroll: 'Scroll',
       Text: 'Text',
-      untracked: (work: () => unknown) => work(),
+      untracked: (work: () => unknown) => {
+        const prev = activeEffect;
+        activeEffect = null;
+        try { return work(); } finally { activeEffect = prev; }
+      },
       View: 'View',
       windowSize: () => ({ width: 1440, height: 900 }),
     },
     'nsh/base': { Button: 'Button' },
     '../ui/src/components/chat/work-status/workStatusSubagents': {
-      mergeWorkStatusSubagents: () => [],
+      mergeWorkStatusSubagents: () => subagents(),
     },
     '../ui/src/lib/pathNormalization': {
       normalizeDirectoryKey: (p: string) => p.replace(/\/+$/, ''),
     },
     './chat-background-work': { messageWork: () => ({ tasks: [], blockingShells: [] }) },
-    './chat-identity': { NativeAgentAvatar: 'NativeAgentAvatar' },
+    './chat-identity': {
+      NativeAgentAvatar: 'NativeAgentAvatar',
+      NativeAgentAvatarStack: avatarExports.NativeAgentAvatarStack,
+    },
     './chat-tasks-model': {
       createTasksProjection: () => () => [],
       summarizeTasks: () => ({ completed: 0, total: 0, left: 0 }),
@@ -140,13 +195,14 @@ function renderWorkStatus(options: {
       desktopOpenRightSidebar: () => {},
       desktopOpenSession: () => {},
       desktopOpenShellLogTab: () => {},
+      desktopOpenSubagentTab: () => {},
       desktopState: {
         workStatusPanelEnabled: () => true,
-        workStatusOverlayOpen: signal(false),
+        workStatusOverlayOpen,
         bottomTerminalExpanded,
         gitStatusRevision,
       },
-      desktopWorkStatusFits: () => true,
+      desktopWorkStatusFits: () => options.fits ?? true,
     },
     './desktop-theme': {
       DESKTOP_GEOMETRY: { headerHeight: 48 },
@@ -155,9 +211,11 @@ function renderWorkStatus(options: {
       desktopGlassPopoverStyle: () => ({}),
       desktopPalette: () => palette,
     },
-    './desktop-shell-log': { extractSessionBackgroundShells: () => [] },
     './Icon': { Icon: 'Icon' },
-    './i18n': { t: (key: string) => key },
+    './i18n': {
+      t: (key: string, params?: Record<string, unknown>) =>
+        params?.count !== undefined ? `${key}:${params.count}` : key,
+    },
     './kit': {
       createActive: () => () => true,
       createQuery,
@@ -176,7 +234,7 @@ function renderWorkStatus(options: {
     },
     './state': {
       app: { projects: () => [{ path: '/workspace/yuri', name: 'yuri' }] },
-      sessionWork: () => undefined,
+      sessionWork: () => ({ executing: new Set(), identities: new Map(), shells: shells() }),
     },
   };
 
@@ -224,6 +282,9 @@ function renderWorkStatus(options: {
       const render = element.children[0] as ((item: () => unknown, index: () => number) => unknown) | undefined;
       return render ? list.flatMap((item, idx) => expand(render(() => item, () => idx))) : [];
     }
+    if (typeof element.type === 'function') {
+      return expand((element.type as (props: Record<string, unknown>) => unknown)({ ...element.props, children: element.children }));
+    }
     return [element, ...element.children.flatMap(expand)];
   };
 
@@ -240,7 +301,7 @@ function renderWorkStatus(options: {
   });
 
   const renderTree = () => {
-    effects.length = 0;
+    for (const s of allSubs) s.clear();
     return expand(
       exports.DesktopWorkStatusPanel!({
         target: {
@@ -263,8 +324,11 @@ function renderWorkStatus(options: {
     bumpGitRevision: () => gitStatusRevision.set(gitStatusRevision() + 1),
     setBusy: (next: boolean) => busy.set(next),
     setActive: (next: boolean) => active.set(next),
+    setOverlayOpen: (next: boolean) => workStatusOverlayOpen.set(next),
     setBottomTerminalExpanded: (next: boolean) => bottomTerminalExpanded.set(next),
     setMessages: (next: readonly unknown[]) => messages.set(next),
+    setShells: (next: readonly { id: string; sessionID: string; directory: string; command: string }[]) => shells.set(next),
+    setSubagents: (next: readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[]) => subagents.set(next),
     refetchCount: () => queryRefetches,
     lastSnapshot: () => queryData,
     dispose: () => cleanups.splice(0).reverse().forEach(work => work()),
@@ -365,9 +429,15 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
       f.setBottomTerminalExpanded(false);
       expect(f.renderTree().some(node => node.type === 'DesktopGuiWorkStatus')).toBe(true);
 
-      // Backgrounding the chat in the warm LRU pool unmounts the panel and DesktopGuiWorkStatus.
+      // Backgrounding the chat in the warm 3-session LRU pool hides the warmed panel with display:none
+      // and pauses DesktopGuiWorkStatus (visible=false) instead of tearing down and reloading its WebView.
       f.setActive(false);
-      expect(f.renderTree()).toEqual([]);
+      const bgNodes = f.renderTree();
+      const bgPanel = bgNodes.find(node => node.props.testID === 'desktop-work-status-panel');
+      const bgGui = bgNodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      expect(bgPanel?.props.style).toMatchObject({ display: 'none', pointerEvents: 'none' });
+      expect(bgGui).toBeDefined();
+      expect((bgGui?.props.visible as () => boolean)()).toBe(false);
     } finally {
       f.dispose();
     }
@@ -383,6 +453,253 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
       expect(remoteFixture.renderTree().some(node => node.type === 'DesktopGuiWorkStatus')).toBe(false);
     } finally {
       remoteFixture.dispose();
+    }
+  });
+
+  test('warms overlay panel on first open, hides with display:none on close without unmounting DesktopGuiWorkStatus, and tears down on backgrounding', async () => {
+    const f = renderWorkStatus({
+      fits: false,
+      overlayOpen: false,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+    });
+    try {
+      // Never opened -> 0 panel & 0 DesktopGuiWorkStatus mounted.
+      expect(f.renderTree()).toEqual([]);
+
+      // First open mounts panel + backdrop + visible DesktopGuiWorkStatus.
+      f.setOverlayOpen(true);
+      await settle();
+      let nodes = f.renderTree();
+      let panel = nodes.find(node => node.props.testID === 'desktop-work-status-panel');
+      let gui = nodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-backdrop')).toBe(true);
+      expect(panel?.props.style).toMatchObject({ display: 'flex', pointerEvents: 'auto' });
+      expect((gui?.props.visible as () => boolean)()).toBe(true);
+
+      // Closing overlay hides panel with display:none, removes backdrop, and keeps DesktopGuiWorkStatus warm (visible=false).
+      f.setOverlayOpen(false);
+      await settle();
+      nodes = f.renderTree();
+      panel = nodes.find(node => node.props.testID === 'desktop-work-status-panel');
+      gui = nodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-backdrop')).toBe(false);
+      expect(panel?.props.style).toMatchObject({ display: 'none', pointerEvents: 'none' });
+      expect(gui).toBeDefined();
+      expect((gui?.props.visible as () => boolean)()).toBe(false);
+
+      // Backgrounding the chat in the warm LRU pool keeps panel hidden (display:none, visible=false)
+      // so returning to this session shows the GUI plugin immediately without full WebView reload.
+      f.setActive(false);
+      nodes = f.renderTree();
+      panel = nodes.find(node => node.props.testID === 'desktop-work-status-panel');
+      gui = nodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      expect(panel?.props.style).toMatchObject({ display: 'none', pointerEvents: 'none' });
+      expect(gui).toBeDefined();
+      expect((gui?.props.visible as () => boolean)()).toBe(false);
+
+      // Re-opening after returning restores display:flex immediately without remounting.
+      f.setActive(true);
+      f.setOverlayOpen(true);
+      nodes = f.renderTree();
+      panel = nodes.find(node => node.props.testID === 'desktop-work-status-panel');
+      gui = nodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      expect(panel?.props.style).toMatchObject({ display: 'flex', pointerEvents: 'auto' });
+      expect((gui?.props.visible as () => boolean)()).toBe(true);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test('shows only live running background shells and hides completed background shells', async () => {
+    const f = renderWorkStatus({
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+      shells: [
+        { id: 'sh_running', sessionID: 'ses_1', directory: '/workspace/yuri', command: 'bun run dev' },
+      ],
+    });
+    try {
+      f.setMessages([
+        {
+          id: 'm1',
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 'p1',
+              type: 'tool',
+              tool: 'shell',
+              state: {
+                status: 'completed',
+                input: { command: 'bun run test' },
+                output: 'Command moved to the background (shell ID: sh_done).',
+                metadata: { shellID: 'sh_done', background: true, exitCode: 0 },
+              },
+            },
+          ],
+        },
+        {
+          id: 'm2',
+          role: 'user',
+          text: '<background-result kind="shell" id="sh_done" state="completed" command="bun run test" exit="0">ok</background-result>',
+        },
+      ]);
+      f.renderTree();
+      await settle();
+
+      // Only the live running shell is counted, not the completed shell from transcript history.
+      let nodes = f.renderTree();
+      let toggle = nodes.find(node => node.props.testID === 'desktop-work-status-background-toggle');
+      expect(toggle).toBeDefined();
+      expect(nodes.filter(node => node.type === 'Text').map(node => node.children.join(''))).toContain(
+        'chat.workStatus.subagent.workingCount:1',
+      );
+
+      // Expanding renders the running shell row and never renders completed shell history rows.
+      (toggle!.props.onPress as () => void)();
+      nodes = f.renderTree();
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-shell-sh_running')).toBe(true);
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-shell-history-sh_done')).toBe(false);
+
+      // Once the running shell exits, the background section disappears completely.
+      f.setShells([]);
+      nodes = f.renderTree();
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-background-toggle')).toBe(false);
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-shell-sh_running')).toBe(false);
+
+      // Completed subagents still show with their own exact done count (excluding completed shells).
+      f.setSubagents([
+        { key: 'sub_1', sessionID: 'ses_child_1', label: 'Reviewer', seed: 'Reviewer', phase: 'done' },
+      ]);
+      nodes = f.renderTree();
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-background-toggle')).toBe(true);
+      expect(nodes.filter(node => node.type === 'Text').map(node => node.children.join(''))).toContain(
+        'chat.workStatus.subagent.doneCount:1',
+      );
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-shell-history-sh_done')).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test('renders stacked subagent avatars with concentric cutout rings, front-to-back zIndex, and surface-matched ring color', async () => {
+    const subagents = [
+      { key: 'sub_1', sessionID: 'ses_child_1', label: 'Alpha', seed: 'sub_1', phase: 'done' as const },
+      { key: 'sub_2', sessionID: 'ses_child_2', label: 'Beta', seed: 'sub_2', phase: 'done' as const },
+      { key: 'sub_3', sessionID: 'ses_child_3', label: 'Gamma', seed: 'sub_3', phase: 'done' as const },
+      { key: 'sub_4', sessionID: 'ses_child_4', label: 'Delta', seed: 'sub_4', phase: 'done' as const },
+    ];
+
+    const inlineFixture = renderWorkStatus({
+      fits: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+      subagents,
+    });
+    try {
+      const nodes = inlineFixture.renderTree();
+      await settle();
+      const stack = nodes.find(node => node.props.testID === 'desktop-work-status-subagent-stack');
+      expect(stack?.props.style).toMatchObject({
+        flexDirection: 'row',
+        alignItems: 'center',
+        marginLeft: -2,
+        marginRight: -2,
+      });
+
+      const faces = [0, 1, 2].map(idx => nodes.find(node => node.props.testID === `desktop-work-status-subagent-face-${idx}`));
+      expect(nodes.find(node => node.props.testID === 'desktop-work-status-subagent-face-3')).toBeUndefined();
+      expect(faces[0]?.props.style).toMatchObject({
+        position: 'relative',
+        zIndex: 3,
+        width: 19,
+        height: 19,
+        borderRadius: 6,
+        backgroundColor: '#151515',
+        marginLeft: 0,
+      });
+      expect(faces[1]?.props.style).toMatchObject({
+        zIndex: 2,
+        marginLeft: -7,
+        backgroundColor: '#151515',
+      });
+      expect(faces[2]?.props.style).toMatchObject({
+        zIndex: 1,
+        marginLeft: -7,
+        backgroundColor: '#151515',
+      });
+
+      const avatars = nodes.filter(node => node.type === 'NativeAgentAvatar');
+      expect(avatars).toHaveLength(3);
+      for (const avatar of avatars) {
+        expect(avatar.props).toMatchObject({ size: 15, radius: 4 });
+      }
+    } finally {
+      inlineFixture.dispose();
+    }
+
+    const overlayFixture = renderWorkStatus({
+      fits: false,
+      overlayOpen: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+      subagents,
+    });
+    try {
+      const nodes = overlayFixture.renderTree();
+      await settle();
+      const firstFace = nodes.find(node => node.props.testID === 'desktop-work-status-subagent-face-0');
+      expect(firstFace?.props.style).toMatchObject({ backgroundColor: '#242424' });
+    } finally {
+      overlayFixture.dispose();
+    }
+  });
+
+  test('constrains scroll container and rows to panel width with ellipsis truncation and full-text tooltips', async () => {
+    const longBranch = 'feat/very-long-branch-name-that-must-truncate-inside-work-status-panel';
+    const longShell = 'bun run --cwd packages/nsh test -- --reporter=verbose very-long-command';
+    const longSubagent = 'Fix Stream A: Attachments, Deduplication, and Long Title';
+    const f = renderWorkStatus({
+      fits: true,
+      gitResponse: { isGitRepository: true, current: longBranch, files: [] },
+      shells: [{ id: 'sh_long', sessionID: 'ses_1', directory: '/workspace/yuri', command: longShell }],
+      subagents: [{ key: 'sub_long', sessionID: 'ses_child_long', label: longSubagent, seed: 'sub_long', phase: 'done' }],
+    });
+    try {
+      f.renderTree();
+      await settle();
+
+      let nodes = f.renderTree();
+      const panel = nodes.find(node => node.props.testID === 'desktop-work-status-panel');
+      const scroll = nodes.find(node => node.props.testID === 'desktop-work-status-scroll');
+      expect(panel?.props.style).toMatchObject({ width: 196, overflow: 'hidden' });
+      expect(scroll?.props.style).toMatchObject({ width: '100%', minWidth: 0 });
+
+      const projectRow = nodes.find(node => node.type === 'View' && node.props.tooltip === 'chat.workStatus.section.project: /workspace/yuri');
+      expect(projectRow?.props.style).toMatchObject({ width: '100%', minWidth: 0, overflow: 'hidden' });
+      const branchRow = nodes.find(node => node.type === 'View' && node.props.tooltip === `gitView.branch.currentBranchTooltip: ${longBranch}`);
+      expect(branchRow?.props.style).toMatchObject({ width: '100%', minWidth: 0, overflow: 'hidden' });
+
+      const toggle = nodes.find(node => node.props.testID === 'desktop-work-status-background-toggle');
+      (toggle!.props.onPress as () => void)();
+      nodes = f.renderTree();
+
+      const shellRow = nodes.find(node => node.props.testID === 'desktop-work-status-shell-sh_long');
+      expect(shellRow?.props.tooltip).toBe(longShell);
+      expect(shellRow?.props.style).toMatchObject({ width: '100%', minWidth: 0, overflow: 'hidden' });
+
+      const subagentRow = nodes.find(node => node.type === 'Button' && node.props.tooltip === longSubagent);
+      expect(subagentRow?.props.style).toMatchObject({ width: '100%', minWidth: 0, overflow: 'hidden' });
+
+      const texts = nodes.filter(node => node.type === 'Text');
+      for (const expectedText of ['yuri', longBranch, longShell, longSubagent]) {
+        const textNode = texts.find(node => node.children.join('') === expectedText);
+        expect(textNode?.props.style).toMatchObject({
+          flex: 1,
+          minWidth: 0,
+          numberOfLines: 1,
+          textOverflow: 'ellipsis',
+        });
+      }
+    } finally {
+      f.dispose();
     }
   });
 });

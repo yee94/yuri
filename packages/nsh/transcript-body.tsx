@@ -17,7 +17,7 @@ import { isRestartNotice, resolveAssistantErrorPresentation } from '../ui/src/co
 import { isSessionCompactionCard, type SessionCompactionPart } from '../ui/src/sync/session-compaction';
 import { getReasoningSummary, initialReasoningExpansion, reconcileReasoningExpansion, type ReasoningExpansionState } from '../ui/src/components/chat/message/parts/reasoningPresentation';
 import { nativeReasoningPresentation } from './chat-preferences-core';
-import { NativeAgentAvatar } from './chat-identity';
+import { NativeAgentAvatarStack } from './chat-identity';
 import { NativeFlipUpText, NativeShimmerText } from './text-motion';
 import type { ActivityMaterialization } from './transcript-materialization';
 import { AssistantTextBubble, assistantContactTextStyle } from './assistants-bubble';
@@ -198,7 +198,7 @@ function GroupRow(props: { node: GroupNode; body: BodyProps }) {
       <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: desktop ? 24 : 20 }}><If when={active()} else={<Icon name={isAgents() ? 'ai-agent' : skill() ? 'book' : 'search'} size={isAgents() ? 14 : 13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
       <NativeShimmerText testID={`body-${props.node.key}-${active() ? 'active' : 'settled'}`} class="text-muted-foreground font-medium" active={active()} text={title()} shimmerBaseColor={palette()?.title} highlightColor={palette()?.foreground} style={labelStyle({ color: palette()?.title, ...(isAgents() ? { flexShrink: 1, minWidth: 0, numberOfLines: 1 } : { flexShrink: 0 }) })} current={props.body.current} />
       <If when={isAgents()} else={<><NativeFlipUpText class="flex-1 min-w-0" active={active()} text={desc()} current={props.body.current} style={labelStyle({ color: palette()?.description ?? palette()?.mutedForeground ?? token('muted-foreground'), numberOfLines: 1 })} /><NativeDiffCounts added={diffs()?.added} removed={diffs()?.removed} style={nativeChatTextStyle('meta')} slashColor={palette()?.description} gap /></>}>
-        <View class="flex-1" /><If when={!expanded()}><View class="flex-row gap-0.5"><Each of={members().slice(0, 3)} key={m => m.id}>{m => <NativeAgentAvatar name={m().seed} size={12} />}</Each></View></If>
+        <View class="flex-1" /><If when={!expanded()}><NativeAgentAvatarStack items={members().slice(0, 3).map(m => ({ key: m.id, seed: m.seed }))} size={12} radius={3} ringWidth={2} overlap={-6} ringColor={String(token('background'))} /></If>
       </If><NativeToolChevron expanded={expanded()} />
     </Button>
     <If when={expanded()}><DisclosureReveal class="ml-2 pl-3 pt-2 border-l gap-2" style={nativeToolRailStyle()}><NativeVirtualRows each={props.node.parts} rowKey={p => p.key} estimatedHeight={24} gap={8}>{p => <Tool part={p()} body={props.body} agentGroup={isAgents()} />}</NativeVirtualRows></DisclosureReveal></If>
@@ -424,7 +424,7 @@ function SessionBody(props: BodyProps) {
         <If when={!plan().locked && !plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} /></If>
         <If when={plan().compaction && !plan().active && plan().durationMs !== undefined}><Text class="text-muted-foreground" style={metaStyle({ color: nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground') })}>{formatActivityDuration(plan().durationMs!)}</Text></If>
         <If when={agents().length > 0 || plan().header.diffs.added > 0 || plan().header.diffs.removed > 0 || (!plan().locked && plan().compaction)}><View class="flex-1" /></If>
-        <If when={agents().length > 0}><View testID={`activity-agents-${props.row.key}`} class="flex-row items-center gap-1" style={{ maxWidth: activityAgentsMaxWidth(props) }}><View class="flex-row gap-0.5"><Each of={agents().slice(0, 2)} key={s => s}>{s => <View testID={`activity-agent-${s()}`}><NativeAgentAvatar name={s()} size={12} /></View>}</Each></View><Text class="text-muted-foreground" style={metaStyle({ color: nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground'), numberOfLines: 1, flexShrink: 1 })}>{t(plan().active ? 'chat.activity.agentsWorking' : 'chat.activity.agentsInvolved', { count: agents().length })}</Text></View></If>
+        <If when={agents().length > 0}><View testID={`activity-agents-${props.row.key}`} class="flex-row items-center gap-1.5" style={{ maxWidth: activityAgentsMaxWidth(props) }}><NativeAgentAvatarStack items={agents().slice(0, 2).map(s => ({ key: s, seed: s, testID: `activity-agent-${s}` }))} size={12} radius={3} ringWidth={2} overlap={-6} ringColor={String(token('background'))} /><Text class="text-muted-foreground" style={metaStyle({ color: nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground'), numberOfLines: 1, flexShrink: 1 })}>{t(plan().active ? 'chat.activity.agentsWorking' : 'chat.activity.agentsInvolved', { count: agents().length })}</Text></View></If>
         <NativeDiffCounts added={plan().header.diffs.added} removed={plan().header.diffs.removed} style={nativeChatTextStyle('meta')} slashColor={nativeToolPaletteTokens()?.description} gap />
         <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button></If>

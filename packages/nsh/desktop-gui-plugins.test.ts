@@ -111,7 +111,12 @@ vi.mock('./desktop-titlebar', () => ({
 }));
 
 import { nativeGuiPluginPort, nshWebViewStoragePrompt } from './gui-plugin-entry';
-import { createDesktopGuiWireCache, decodeUtf8Base64, encodeUtf8Base64 } from './desktop-gui-cache';
+import {
+  createDesktopGuiSwrCache,
+  createDesktopGuiWireCache,
+  decodeUtf8Base64,
+  encodeUtf8Base64,
+} from './desktop-gui-cache';
 import {
   createDesktopGuiPluginBridgeHandler,
   resolveDesktopPluginIcon,
@@ -543,5 +548,97 @@ describe('Desktop GUI plugin port and bridge', () => {
       expect(css).toContain('--background:');
       expect(css).not.toMatch(/^\s*0:\s/m);
     }
+  });
+
+  it('caches work-status SWR responses per Host lease, separates fresh/stale/expired, and rejects non-200 or cross-intent access', async () => {
+    let clock = 50_000;
+    const swr = createDesktopGuiSwrCache({ freshTtlMs: 15_000, staleTtlMs: 60_000, now: () => clock });
+    const scopeA = { hostID: 'host-a', lease: 'lease-1' };
+    const scopeA2 = { hostID: 'host-a', lease: 'lease-2' };
+
+    expect(swr.write(scopeA, 'GET:https://stats.invalid/v1/sessions/s1#abcd', {
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":"boom"}',
+    })).toBe(false);
+    expect(swr.read(scopeA, 'GET:https://stats.invalid/v1/sessions/s1#abcd')).toBeNull();
+
+    expect(swr.write(scopeA, 'GET:https://stats.invalid/v1/sessions/s1#abcd', {
+      status: 200,
+      contentType: 'application/json',
+      body: '{"total_tokens":1200}',
+    })).toBe(true);
+
+    expect(swr.read(scopeA, 'GET:https://stats.invalid/v1/sessions/s1#abcd')).toMatchObject({
+      state: 'fresh',
+      status: 200,
+      body: '{"total_tokens":1200}',
+    });
+
+    clock += 20_000;
+    expect(swr.read(scopeA, 'GET:https://stats.invalid/v1/sessions/s1#abcd')).toMatchObject({
+      state: 'stale',
+      status: 200,
+      body: '{"total_tokens":1200}',
+    });
+
+    // Different lease on same Host cannot read prior lease's cache.
+    expect(swr.read(scopeA2, 'GET:https://stats.invalid/v1/sessions/s1#abcd')).toBeNull();
+
+    // Past staleTtlMs expires cleanly.
+    clock += 50_000;
+    expect(swr.read(scopeA, 'GET:https://stats.invalid/v1/sessions/s1#abcd')).toBeNull();
+
+    // Bridge handler accepts swrWrite/swrRead only for work-status intent.
+    const workHandler = createDesktopGuiPluginBridgeHandler({
+      scope: scopeA,
+      owner: 'ws-swr',
+      intent: { kind: 'work-status', directory: '/repo' },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onSwrRead: key => swr.read(scopeA, key),
+      onSwrWrite: (key, entry) => swr.write(scopeA, key, entry),
+    });
+    const writeReply = JSON.parse((await workHandler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: {
+        name: 'swrWrite',
+        expectedHost: scopeA,
+        key: 'GET:https://stats.invalid/v1/sessions/s2#1234',
+        status: 200,
+        contentType: 'application/json',
+        body: '{"total_tokens":99}',
+      },
+    })))!);
+    expect(writeReply).toEqual({ __yuriGuiPort: 1, callId: 1, ok: true, value: true });
+
+    const readReply = JSON.parse((await workHandler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 2,
+      payload: {
+        name: 'swrRead',
+        expectedHost: scopeA,
+        key: 'GET:https://stats.invalid/v1/sessions/s2#1234',
+      },
+    })))!);
+    expect(readReply.ok).toBe(true);
+    expect(readReply.value).toMatchObject({ state: 'fresh', status: 200, body: '{"total_tokens":99}' });
+
+    const pageHandler = createDesktopGuiPluginBridgeHandler({
+      scope: scopeA,
+      owner: 'page-swr',
+      intent: { kind: 'page', pageKey: 'demo:home' },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+    });
+    const rejected = JSON.parse((await pageHandler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 3,
+      payload: { name: 'swrRead', expectedHost: scopeA, key: 'GET:https://stats.invalid/v1/sessions/s2#1234' },
+    })))!);
+    expect(rejected).toEqual({ __yuriGuiPort: 1, callId: 3, ok: false, error: 'GUI_PLUGIN_INVALID_INPUT' });
   });
 });

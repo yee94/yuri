@@ -2041,6 +2041,8 @@ export function createDesktopGuiPluginBridgeHandler(options: {
   onState?(phase: DesktopGuiPluginPhase): void;
   onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }): void;
   onResize?(height: number): void;
+  onSwrRead?(key: string): { state: 'fresh' | 'stale'; status: number; contentType: string; body: string } | null;
+  onSwrWrite?(key: string, entry: { status: number; contentType: string; body: string }): boolean;
   onDevice?(method: string, input: Record<string, unknown>): Promise<unknown>;
 }) {
   const capturedScope = runtimeScopeFrom(options.scope);
@@ -2198,6 +2200,32 @@ export function createDesktopGuiPluginBridgeHandler(options: {
       }
       options.onResize?.(height);
       return true;
+    }
+
+    if (name === 'swrRead') {
+      const key = typeof payload.key === 'string' ? payload.key : '';
+      if (options.intent.kind !== 'work-status' || !key || key.length > 1024) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      }
+      return options.onSwrRead?.(key) ?? null;
+    }
+
+    if (name === 'swrWrite') {
+      const key = typeof payload.key === 'string' ? payload.key : '';
+      const status = payload.status;
+      const contentType = typeof payload.contentType === 'string' ? payload.contentType : '';
+      const body = typeof payload.body === 'string' ? payload.body : '';
+      if (
+        options.intent.kind !== 'work-status' ||
+        !key ||
+        key.length > 1024 ||
+        status !== 200 ||
+        contentType.length > 256 ||
+        body.length > 262_144
+      ) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      }
+      return options.onSwrWrite?.(key, { status: 200, contentType, body }) ?? false;
     }
 
     if (name === 'device') {

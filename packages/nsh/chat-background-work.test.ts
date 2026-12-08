@@ -25,6 +25,20 @@ const backgroundWorkCode = ts.transpileModule(
   },
 ).outputText;
 
+const agentAvatarCode = ts.transpileModule(
+  readFileSync(path.join(root, 'agent-avatar.tsx'), 'utf8'),
+  {
+    fileName: 'agent-avatar.tsx',
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2023,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'jsx',
+      jsxFragmentFactory: 'Fragment',
+    },
+  },
+).outputText;
+
 type MockShell = { id: string; sessionID: string; directory: string; command: string; startedAt?: number };
 type MockIdentity = { id: string; title: string; directory: string; parentID?: string };
 
@@ -110,6 +124,25 @@ function loadBackgroundWork(options: {
     shells: options.shells ?? [],
   });
 
+  const avatarExports = {} as { NativeAgentAvatar?: unknown; NativeAgentAvatarStack?: unknown };
+  vm.runInNewContext(agentAvatarCode, {
+    exports: avatarExports,
+    jsx: (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({
+      type: type === avatarExports.NativeAgentAvatar ? 'NativeAgentAvatar' : type,
+      props: props ?? {},
+      children,
+    }),
+    Fragment: 'Fragment',
+    If: 'If',
+    Each: 'Each',
+    require(id: string) {
+      if (id === 'nsh') return { ...rt, Image: 'Image', View: 'View' };
+      if (id === './appearance') return { nativeAgentPaletteTokens: () => ({}) };
+      if (id === './chat-identity-core') return { nativeAgentAvatarDataUri: (seed: string) => `data:image/svg+xml,${seed}` };
+      throw new Error(`Unexpected agent-avatar require: ${id}`);
+    },
+  });
+
   const exportsObj = {} as Record<string, unknown>;
   vm.runInNewContext(backgroundWorkCode, {
     exports: exportsObj,
@@ -124,7 +157,12 @@ function loadBackgroundWork(options: {
       if (id === '../ui/src/components/chat/work-status/workStatusSubagents') {
         return { mergeWorkStatusSubagents, projectTranscriptSubagents };
       }
-      if (id === './chat-identity') return { NativeAgentAvatar: 'NativeAgentAvatar' };
+      if (id === './chat-identity') {
+        return {
+          NativeAgentAvatar: 'NativeAgentAvatar',
+          NativeAgentAvatarStack: avatarExports.NativeAgentAvatarStack,
+        };
+      }
       if (id === './desktop-motion') {
         return {
           DESKTOP_BTN_TRANSITION: {},
@@ -161,6 +199,8 @@ function loadBackgroundWork(options: {
           desktopGlassPopoverStyle: (r = 16) => ({ borderRadius: r, glassEffect: 'regular' }),
           desktopPalette: () => ({
             dark: true,
+            background: '#151515',
+            elevated: '#242121',
             foreground: '#fff',
             mutedForeground: '#aaa',
             primary: '#09f',
@@ -549,5 +589,77 @@ describe('chat-background-work PC design', () => {
     expect(workbenchSource).toContain('<DesktopChatTabContent');
     expect(workbenchSource).toContain('contextPanel');
     expect(workbenchSource).not.toContain('DesktopFallbackContextTabContent');
+  });
+
+  it('uses shared NativeAgentAvatarStack cutout rings across both desktop and mobile background capsules (including terminal face)', () => {
+    const desktopCtx = loadBackgroundWork({
+      desktop: true,
+      executing: ['ses_a', 'ses_b'],
+      identities: [
+        { id: 'ses_a', title: 'First agent', directory: '/repo', parentID: 'ses_main' },
+        { id: 'ses_b', title: 'Second agent', directory: '/repo', parentID: 'ses_main' },
+      ],
+      shells: [{ id: 'sh_1', sessionID: 'ses_main', directory: '/repo', command: 'bun test' }],
+    });
+    const desktopNodes = collectNodes(
+      desktopCtx.exports.NativeChatBackgroundWork({
+        sessionID: 'ses_main',
+        directory: '/repo',
+        active: true,
+        expanded: true,
+        historyReady: true,
+        messages: () => [],
+        onOpenChat: vi.fn(),
+      }),
+    );
+    const desktopStack = desktopNodes.find(n => n.props.testID === 'chat-background-work-stack');
+    expect(desktopStack?.props.style).toMatchObject({ marginLeft: -2, marginRight: -2 });
+    const desktopTerminal = desktopNodes.find(n => n.props.testID === 'chat-background-work-terminal');
+    expect(desktopTerminal?.props.style).toMatchObject({
+      width: 20,
+      height: 20,
+      borderRadius: 6,
+      backgroundColor: '#242121',
+      zIndex: 1,
+      marginLeft: -7,
+    });
+    const desktopAvatars = desktopNodes.filter(n => n.type === 'NativeAgentAvatar');
+    expect(desktopAvatars).toHaveLength(2);
+    for (const avatar of desktopAvatars) {
+      expect(avatar.props).toMatchObject({ size: 16, radius: 4 });
+    }
+
+    const mobileCtx = loadBackgroundWork({
+      desktop: false,
+      os: 'ios',
+      executing: ['ses_a', 'ses_b'],
+      identities: [
+        { id: 'ses_a', title: 'First agent', directory: '/repo', parentID: 'ses_main' },
+        { id: 'ses_b', title: 'Second agent', directory: '/repo', parentID: 'ses_main' },
+      ],
+      shells: [{ id: 'sh_1', sessionID: 'ses_main', directory: '/repo', command: 'bun test' }],
+    });
+    const mobileNodes = collectNodes(
+      mobileCtx.exports.NativeChatBackgroundWork({
+        sessionID: 'ses_main',
+        directory: '/repo',
+        active: true,
+        expanded: true,
+        historyReady: true,
+        messages: () => [],
+        onOpenChat: vi.fn(),
+      }),
+    );
+    const mobileStack = mobileNodes.find(n => n.props.testID === 'chat-background-work-stack');
+    expect(mobileStack?.props.style).toMatchObject({ marginLeft: -2, marginRight: -2 });
+    const mobileTerminal = mobileNodes.find(n => n.props.testID === 'chat-background-work-terminal');
+    expect(mobileTerminal?.props.style).toMatchObject({
+      width: 26,
+      height: 26,
+      borderRadius: 7,
+      backgroundColor: 'token:secondary',
+      zIndex: 1,
+      marginLeft: -8,
+    });
   });
 });

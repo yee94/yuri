@@ -1,7 +1,7 @@
-import { colorScheme, computed, effect, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
+import { computed, effect, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
-import { NativeAgentAvatar } from './chat-identity';
+import { NativeAgentAvatar, NativeAgentAvatarStack, type NativeAgentAvatarStackItem } from './chat-identity';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
@@ -353,7 +353,6 @@ export function NativeChatBackgroundWork(props: {
     prevFaces = next;
     return next;
   });
-  const faceEdge = computed(() => { const dark = colorScheme() === 'dark', light = token(dark ? 'foreground' : 'background'), edge = token(dark ? 'background' : 'foreground'); return { borderRadius: 2, borderWidth: 0.75, borderColor: `color-mix(in srgb, ${edge} 25%, transparent)`, borderStartColor: `color-mix(in srgb, ${edge} 80%, transparent)`, borderTopColor: `color-mix(in srgb, ${light} 55%, transparent)`, borderBottomColor: `color-mix(in srgb, ${edge} 55%, transparent)` }; });
   const sheetHeight = () => Math.min(.65, Math.max(.24, (76 + 48 * count() + (agents().length && shells().length ? 52 : 26) + safeArea().bottom) / windowSize().height));
   const labelFor = (v: string) => v.trim() || t('chat.workStatus.subagent.untitled');
   const shellFace = (size: number) => <View class="items-center justify-center rounded-sm bg-muted" style={{ width: size, height: size }}><Icon name="terminal" size={size <= 24 ? 14 : 16} /></View>;
@@ -387,6 +386,31 @@ export function NativeChatBackgroundWork(props: {
       prevDisplay = next;
       return next;
     });
+
+    const desktopStackItems = computed<NativeAgentAvatarStackItem[]>(() =>
+      display().faces.map(face =>
+        face.key === 'terminal'
+          ? {
+              key: face.key,
+              testID: 'chat-background-work-terminal',
+              render: () => (
+                <View
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: 4,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: desktopGlassInsetFill(),
+                  }}
+                >
+                  <Icon name="terminal" size={11} color={p().foreground} />
+                </View>
+              ),
+            }
+          : { key: face.key, seed: face.seed },
+      ),
+    );
 
     return (
       <DesktopFadeSlide open={visible} offsetY={6} style={{ alignSelf: 'center', maxWidth: '100%' }}>
@@ -439,51 +463,15 @@ export function NativeChatBackgroundWork(props: {
               <If
                 when={display().onlyShells}
                 else={
-                  <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
-                    <Each of={display().faces} key={f => f.key}>
-                      {(face, idx) => (
-                        <View
-                          testID={face().key === 'terminal' ? 'chat-background-work-terminal' : undefined}
-                          style={{
-                            position: 'relative',
-                            marginStart: idx() === 0 ? 0 : -5,
-                            borderRadius: 4,
-                            overflow: 'hidden',
-                          }}
-                        >
-                          <If
-                            when={face().key === 'terminal'}
-                            else={<NativeAgentAvatar name={face().seed} size={18} />}
-                          >
-                            <View
-                              style={{
-                                width: 18,
-                                height: 18,
-                                borderRadius: 4,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                backgroundColor: desktopGlassInsetFill(),
-                              }}
-                            >
-                              <Icon name="terminal" size={12} color={p().foreground} />
-                            </View>
-                          </If>
-                          <View
-                            style={{
-                              position: 'absolute',
-                              top: 0,
-                              right: 0,
-                              bottom: 0,
-                              left: 0,
-                              ...faceEdge(),
-                              borderRadius: 4,
-                              pointerEvents: 'none',
-                            }}
-                          />
-                        </View>
-                      )}
-                    </Each>
-                  </View>
+                  <NativeAgentAvatarStack
+                    testID="chat-background-work-stack"
+                    items={desktopStackItems()}
+                    size={16}
+                    radius={4}
+                    ringWidth={2}
+                    overlap={-7}
+                    ringColor={p().elevated ?? p().background}
+                  />
                 }
               >
                 <View
@@ -601,7 +589,7 @@ export function NativeChatBackgroundWork(props: {
                             });
                           }}
                         >
-                          <NativeAgentAvatar name={agent().seed} size={20} />
+                          <NativeAgentAvatar name={agent().seed} size={20} radius={5} />
                           <Text
                             style={{
                               flex: 1,
@@ -684,12 +672,34 @@ export function NativeChatBackgroundWork(props: {
     );
   }
 
+  const mobileStackItems = computed<NativeAgentAvatarStackItem[]>(() =>
+    faces().map(face =>
+      face.key === 'terminal'
+        ? {
+            key: face.key,
+            testID: 'chat-background-work-terminal',
+            render: () => (
+              <View class="items-center justify-center bg-muted" style={{ width: 22, height: 22, borderRadius: 5 }}>
+                <Icon name="terminal" size={14} color={token('foreground')} />
+              </View>
+            ),
+          }
+        : { key: face.key, seed: face.seed },
+    ),
+  );
+
   return <If when={count() > 0}>
     <View class="items-center pb-2">
       <Button testID="chat-background-work" class="rounded-full flex-row items-center border border-border bg-secondary px-2.5 py-1.5 active:bg-accent" accessibilityLabel={label()} disabled={!props.active || !props.expanded} onPress={() => open.set(true)}>
-        <View class="flex-row items-center">
-          <Each of={faces()} key={f => f.key}>{(face, idx) => <View class="relative" testID={face().key === 'terminal' ? 'chat-background-work-terminal' : undefined} style={{ marginStart: idx() === 0 ? 0 : -5, top: faces().length < 2 ? 0 : idx() % 2 === 0 ? -1 : 1 }}><If when={face().key === 'terminal'} else={<NativeAgentAvatar name={face().seed} size={24} />}><View class="items-center justify-center bg-background" style={{ width: 24, height: 24, borderRadius: 2 }}><Icon name="terminal" size={18} /></View></If><View class="absolute inset-0" style={{ ...faceEdge(), pointerEvents: 'none' }} /></View>}</Each>
-        </View>
+        <NativeAgentAvatarStack
+          testID="chat-background-work-stack"
+          items={mobileStackItems()}
+          size={22}
+          radius={5}
+          ringWidth={2}
+          overlap={-8}
+          ringColor={String(token('secondary'))}
+        />
       </Button>
     </View>
     <NativeSheet testID="chat-background-work-sheet" open={open() && props.active && props.expanded} closeOnSwipe detents={[sheetHeight(), 1]} viewportDetents onOpenChange={e => open.set(e.open)} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
@@ -697,7 +707,7 @@ export function NativeChatBackgroundWork(props: {
       <Scroll class="flex-1" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>
         <If when={agents().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.subagents')}</Text>
-          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class="min-h-12 flex-row items-center gap-3 px-4 active:bg-accent" accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
+          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class="min-h-12 flex-row items-center gap-3 px-4 active:bg-accent" accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} radius={6} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
         </If>
         <If when={shells().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.shells')}</Text>

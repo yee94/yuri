@@ -36,6 +36,7 @@ import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
 import { runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
 import { DesktopFilePreviewError, DesktopGuiPreviewLoading } from './desktop-illustrations';
 import {
+  createDesktopGuiSwrCache,
   createDesktopGuiWireCache,
   decodeUtf8Base64,
 } from './desktop-gui-cache';
@@ -233,6 +234,7 @@ async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
 }
 
 const desktopGuiWireCache = createDesktopGuiWireCache();
+const desktopGuiSwrCache = createDesktopGuiSwrCache();
 
 async function sendGuiWireRequestRaw(
   wire: GuiPluginWireRequest,
@@ -382,6 +384,8 @@ export function DesktopGuiPluginSurface(props: {
   reloadTrigger?: () => number;
   testID?: string;
   workStatus?: () => GuiWorkStatusWireInput;
+  visible?: () => boolean;
+  revalidateToken?: () => number;
 }) {
   const p = () => desktopPalette();
   const isWorkStatus = props.intent.kind === 'work-status';
@@ -436,7 +440,8 @@ export function DesktopGuiPluginSurface(props: {
     const info = st.serverInfo();
     if (!info?.ready || !info.entryUrl) return '';
     const rev = st.localReload() + (props.reloadTrigger ? props.reloadTrigger() : 0);
-    return `${info.entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${rev}`;
+    const modeParam = isWorkStatus ? '&mode=work-status' : '';
+    return `${info.entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${rev}${modeParam}`;
   });
 
   // Rebuild bridge handler whenever connection scope, intent, or reload changes
@@ -474,6 +479,12 @@ export function DesktopGuiPluginSurface(props: {
         onResize: height => {
           if (alive() && height !== untracked(st.height)) setSt('height', height);
         },
+        ...(isWorkStatus
+          ? {
+              onSwrRead: key => desktopGuiSwrCache.read(scope, key),
+              onSwrWrite: (key, entry) => desktopGuiSwrCache.write(scope, key, entry),
+            }
+          : {}),
         onDevice: (method, input) => runWithDesktopWindowState(windowState, () => runWithHostRuntime(hostRuntime, () => {
           if (method === 'viewSource' && props.intent.kind === 'file' && props.onViewSource) {
             if (alive()) props.onViewSource();
@@ -491,12 +502,53 @@ export function DesktopGuiPluginSurface(props: {
 
   if (isWorkStatus && props.workStatus) {
     const workStatus = props.workStatus;
+    const readVisible = props.visible ?? (() => true);
+    const readRevalidateToken = props.revalidateToken ?? (() => 0);
+
     effect(() => {
-      if (st.phase() !== 'mounted' || !webViewRef) return;
+      if (st.phase() !== 'mounted' || !webViewRef || !readVisible()) return;
       const serialized = JSON.stringify(workStatus());
       if (serialized === lastWorkStatus) return;
       lastWorkStatus = serialized;
       webViewRef.postMessage(`{"__yuriGuiWorkStatus":1,"input":${serialized}}`);
+    });
+
+    let lastVisibleSent: boolean | null = null;
+    let hiddenSince = 0;
+    let lastRevalidateToken = untracked(readRevalidateToken);
+    let pendingRevalidate = false;
+    effect(() => {
+      const currentPhase = st.phase();
+      const vis = readVisible();
+      const token = readRevalidateToken();
+      if (token !== lastRevalidateToken) {
+        lastRevalidateToken = token;
+        pendingRevalidate = true;
+      }
+      if (currentPhase !== 'mounted' || !webViewRef) {
+        lastVisibleSent = null;
+        return;
+      }
+      if (!vis) {
+        if (lastVisibleSent !== false) {
+          lastVisibleSent = false;
+          hiddenSince = Date.now();
+          webViewRef.postMessage('{"__yuriGuiWorkStatusVisibility":1,"visible":false}');
+        }
+        return;
+      }
+      const hiddenElapsed = hiddenSince > 0 ? Date.now() - hiddenSince : 0;
+      const shouldRevalidate = pendingRevalidate || (lastVisibleSent === false && hiddenElapsed >= 15_000);
+      if (lastVisibleSent !== true || shouldRevalidate) {
+        lastVisibleSent = true;
+        hiddenSince = 0;
+        pendingRevalidate = false;
+        webViewRef.postMessage(
+          shouldRevalidate
+            ? '{"__yuriGuiWorkStatusVisibility":1,"visible":true,"revalidate":true}'
+            : '{"__yuriGuiWorkStatusVisibility":1,"visible":true}',
+        );
+      }
     });
   }
 
@@ -508,6 +560,7 @@ export function DesktopGuiPluginSurface(props: {
     const appearance = nativeAppearance.current();
     const loc = currentLocaleTag();
     const currentPhase = st.phase();
+    if (isWorkStatus && props.visible && !props.visible()) return;
     if (currentPhase !== 'mounted' && currentPhase !== 'source') return;
     untracked(() => {
       if (!webViewRef) return;
@@ -601,6 +654,8 @@ export function DesktopGuiWorkStatus(props: {
   directory: string;
   sessionId: string;
   input: () => GuiWorkStatusWireInput;
+  visible?: () => boolean;
+  revalidateToken?: () => number;
 }) {
   const ticket = computed(() => {
     const scope = app.runtimeScope();
@@ -620,6 +675,8 @@ export function DesktopGuiWorkStatus(props: {
               ...(pluginIds.length ? { pluginIds } : {}),
             }}
             workStatus={props.input}
+            visible={props.visible}
+            revalidateToken={props.revalidateToken}
             testID="desktop-gui-work-status"
           />
         );
@@ -669,7 +726,10 @@ function DesktopGuiPluginCatalogProbeHost() {
     if (!activeLane || !activeLane.scope) {
       untracked(() => {
         const prevHostId = activeDiscoveryKey.split(':', 1)[0];
-        if (prevHostId) desktopGuiWireCache.purgeHost(prevHostId);
+        if (prevHostId) {
+          desktopGuiWireCache.purgeHost(prevHostId);
+          desktopGuiSwrCache.purgeHost(prevHostId);
+        }
         activeDiscoveryKey = '';
         stopProbe();
         setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });

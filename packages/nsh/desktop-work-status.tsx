@@ -3,7 +3,7 @@ import { Button } from 'nsh/base';
 import { mergeWorkStatusSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { messageWork } from './chat-background-work';
-import { NativeAgentAvatar } from './chat-identity';
+import { NativeAgentAvatar, NativeAgentAvatarStack } from './chat-identity';
 import { createTasksProjection, summarizeTasks } from './chat-tasks-model';
 import { DesktopGuiWorkStatus } from './desktop-gui-plugins';
 import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
@@ -22,7 +22,6 @@ import {
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
-import { extractSessionBackgroundShells, type DesktopShellSummary } from './desktop-shell-log';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createQuery, createScopeLane, createStore, createTimeout } from './kit';
@@ -31,6 +30,8 @@ import { app, sessionWork } from './state';
 
 const DESKTOP_WORK_STATUS_INLINE_WIDTH = 196;
 const DESKTOP_WORK_STATUS_SCROLLBAR_LANE = 14;
+const DESKTOP_WORK_STATUS_AVATAR_SIZE = 15;
+const DESKTOP_WORK_STATUS_AVATAR_RADIUS = 4;
 
 type GitStatusInfo = { state: GuiWorkStatusWireInput['git']['state']; branch: string | null; changed: number; additions: number; deletions: number };
 type WorktreeInfo = { name: string; path: string };
@@ -121,6 +122,33 @@ export function DesktopWorkStatusPanel(props: {
     todosExpanded: true,
     subagentsExpanded: false,
     shellCommands: {} as Record<string, string>,
+    panelWarmed: false,
+    guiRevalidateToken: 0,
+  });
+
+  const panelMounted = computed(() => {
+    if (fits()) {
+      return desktopState.workStatusPanelEnabled() && (active() || ui.panelWarmed());
+    }
+    return (active() && desktopState.workStatusOverlayOpen()) || ui.panelWarmed();
+  });
+
+  // Lazily warm-keep the panel once opened within the bounded DesktopChat LRU pool (max 3)
+  // so reopening the popover or switching among recent sessions never reloads the GUI WebView.
+  // Explicitly disabling inline mode clears warm state; hidden panels pause timers & bridge traffic.
+  effect(() => {
+    const isFits = fits();
+    const inlineEnabled = desktopState.workStatusPanelEnabled();
+    const isVis = visible();
+    untracked(() => {
+      if (isFits && !inlineEnabled) {
+        if (ui.panelWarmed()) setUi('panelWarmed', false);
+        return;
+      }
+      if (isVis && !ui.panelWarmed()) {
+        setUi('panelWarmed', true);
+      }
+    });
   });
 
   // Close overlay cleanly when viewport grows into inline mode.
@@ -151,7 +179,7 @@ export function DesktopWorkStatusPanel(props: {
   const statusQuery = createQuery<WorkStatusSnapshot>({
     lane,
     key: () => (visible() && props.target.directory ? ['desktop-work-status', props.target.directory, props.target.id] : null),
-    staleTime: 0,
+    staleTime: 5_000,
     initialData: EMPTY_SNAPSHOT,
     keepPreviousData: true,
     queryFn: async ({ request, previous }) => {
@@ -188,10 +216,16 @@ export function DesktopWorkStatusPanel(props: {
   let wasBusy = untracked(props.busy);
   effect(() => {
     const busyNow = props.busy();
-    if (wasBusy && !busyNow && untracked(visible) && props.target.directory) {
-      void statusQuery.refetch(true);
-    }
+    const finished = wasBusy && !busyNow;
     wasBusy = busyNow;
+    if (finished) {
+      untracked(() => {
+        setUi('guiRevalidateToken', v => v + 1);
+        if (visible() && props.target.directory) {
+          void statusQuery.refetch(true);
+        }
+      });
+    }
   });
 
   const snapshot = () => statusQuery.data() ?? EMPTY_SNAPSHOT;
@@ -283,15 +317,6 @@ export function DesktopWorkStatusPanel(props: {
     return currentWork.shells.filter(shell => shell.sessionID === props.target.id && !blocking.has(shell.id));
   });
 
-  // Preserve completed/historical background shells from the session transcript so users can still inspect full logs
-  const historicalShells = computed<DesktopShellSummary[]>(() => {
-    const liveIds = new Set(backgroundShells().map(s => s.id));
-    const blocking = blockingShellIds();
-    return extractSessionBackgroundShells(props.messages(), props.target.directory).filter(
-      s => !liveIds.has(s.id) && !blocking.has(s.id),
-    );
-  });
-
   effect(() => {
     const activeLane = lane.lane();
     if (!visible() || !ui.subagentsExpanded() || !activeLane?.current()) return;
@@ -315,7 +340,7 @@ export function DesktopWorkStatusPanel(props: {
   const workingSubagents = computed(() => subagents().filter(item => item.phase === 'working'));
   const doneSubagents = computed(() => subagents().filter(item => item.phase === 'done'));
   const totalBackgroundCount = computed(
-    () => subagents().length + backgroundShells().length + historicalShells().length,
+    () => subagents().length + backgroundShells().length,
   );
   const totalWorkingCount = computed(() => workingSubagents().length + backgroundShells().length);
   const visibleFaces = computed(() =>
@@ -337,21 +362,28 @@ export function DesktopWorkStatusPanel(props: {
     if (isOverlay()) desktopState.workStatusOverlayOpen.set(false);
   };
   const hoverBg = () => (isOverlay() ? desktopGlassHoverFill() : p().hover);
+  const avatarRingColor = () => (isOverlay() ? (p().elevated ?? p().background) : p().background);
   const rowStyle = () => ({
+    width: '100%' as const,
+    minWidth: 0,
     height: 30,
     paddingHorizontal: 8,
     borderRadius: 6,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 8,
+    overflow: 'hidden' as const,
   });
   const subRowStyle = () => ({
+    width: '100%' as const,
+    minWidth: 0,
     height: 28,
     paddingHorizontal: 6,
     borderRadius: 6,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 6,
+    overflow: 'hidden' as const,
     ...DESKTOP_BTN_TRANSITION,
   });
   const labelStyle = () => ({
@@ -374,6 +406,7 @@ export function DesktopWorkStatusPanel(props: {
           borderRadius: 5,
           alignItems: 'center',
           justifyContent: 'center',
+          flexShrink: 0,
           opacity: revealed() ? 1 : 0,
           pointerEvents: revealed() ? 'auto' : 'none',
           ...DESKTOP_BTN_TRANSITION,
@@ -391,9 +424,9 @@ export function DesktopWorkStatusPanel(props: {
   }
 
   return (
-    <If when={visible()}>
+    <If when={panelMounted()}>
       <>
-        <If when={isOverlay()}>
+        <If when={isOverlay() && visible()}>
           <View
             testID="desktop-work-status-backdrop"
             style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 25 }}
@@ -404,22 +437,29 @@ export function DesktopWorkStatusPanel(props: {
         <View
           testID="desktop-work-status-panel"
           accessibilityLabel={t('chat.workStatus.ariaLabel')}
+          accessibilityElementsHidden={!visible()}
           style={{
             position: 'absolute',
             top: DESKTOP_GEOMETRY.headerHeight + (isOverlay() ? 4 : 8),
             right: isOverlay() ? 12 : DESKTOP_WORK_STATUS_SCROLLBAR_LANE,
             width: isOverlay() ? 264 : DESKTOP_WORK_STATUS_INLINE_WIDTH,
             maxHeight: '80%',
+            overflow: 'hidden',
             zIndex: isOverlay() ? 30 : 20,
+            display: visible() ? 'flex' : 'none',
+            pointerEvents: visible() ? 'auto' : 'none',
             ...(isOverlay()
               ? { ...desktopGlassPopoverStyle(16), borderCurve: 'continuous' as const, padding: 8 }
               : { backgroundColor: 'transparent' }),
           }}
         >
-          <Scroll style={{ maxHeight: 520 }}>
-            <View style={{ gap: 2 }}>
+          <Scroll testID="desktop-work-status-scroll" style={{ width: '100%', minWidth: 0, maxHeight: 520 }}>
+            <View style={{ width: '100%', minWidth: 0, gap: 2 }}>
               <If when={!!projectLabel()}>
-                <View style={rowStyle()}>
+                <View
+                  style={rowStyle()}
+                  tooltip={`${t('chat.workStatus.section.project')}: ${project()?.path ?? props.target.directory}`}
+                >
                   <Icon name="folder" size={14} color={p().mutedForeground} />
                   <Text style={labelStyle()}>{projectLabel() ?? ''}</Text>
                 </View>
@@ -428,6 +468,7 @@ export function DesktopWorkStatusPanel(props: {
               <If when={!!gitInfo().branch}>
                 <View
                   style={rowStyle()}
+                  tooltip={`${t('gitView.branch.currentBranchTooltip')}: ${gitInfo().branch ?? ''}`}
                   onMouseEnter={() => setUi('hoveredCopyKey', 'branch')}
                   onMouseLeave={() => {
                     if (untracked(ui.hoveredCopyKey) === 'branch') setUi('hoveredCopyKey', null);
@@ -446,6 +487,7 @@ export function DesktopWorkStatusPanel(props: {
               <If when={!!secondaryWorktree()}>
                 <View
                   style={rowStyle()}
+                  tooltip={`${t('sessions.sidebar.sessionDialogs.worktree.label')}: ${secondaryWorktree()?.path ?? ''}`}
                   onMouseEnter={() => setUi('hoveredCopyKey', 'worktree')}
                   onMouseLeave={() => {
                     if (untracked(ui.hoveredCopyKey) === 'worktree') setUi('hoveredCopyKey', null);
@@ -469,7 +511,7 @@ export function DesktopWorkStatusPanel(props: {
                   hoverStyle={{ backgroundColor: hoverBg() }}
                   onPress={() => {
                     closeOverlay();
-                    desktopOpenRightSidebar('git');
+                    desktopOpenRightSidebar('git', { toggle: false });
                   }}
                 >
                   <Icon name="changes" size={14} color={p().mutedForeground} />
@@ -516,16 +558,18 @@ export function DesktopWorkStatusPanel(props: {
                 </Button>
               </If>
 
-              <If when={!props.target.remote && !!props.target.directory && lane.active() && !desktopState.bottomTerminalExpanded()}>
+              <If when={!props.target.remote && !!props.target.directory && !desktopState.bottomTerminalExpanded()}>
                 <DesktopGuiWorkStatus
                   sessionId={props.target.id}
                   directory={props.target.directory}
                   input={guiInput}
+                  visible={visible}
+                  revalidateToken={ui.guiRevalidateToken}
                 />
               </If>
 
               <If when={todos().length > 0}>
-                <View style={{ marginTop: 4, gap: 2 }}>
+                <View style={{ width: '100%', minWidth: 0, marginTop: 4, gap: 2 }}>
                   <Button
                     style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
                     hoverStyle={{ backgroundColor: hoverBg() }}
@@ -544,12 +588,12 @@ export function DesktopWorkStatusPanel(props: {
                     />
                   </Button>
                   <If when={ui.todosExpanded()}>
-                    <View style={{ paddingLeft: 8, gap: 3 }}>
+                    <View style={{ width: '100%', minWidth: 0, paddingLeft: 8, gap: 3 }}>
                       <Each of={todos()} key={(item, idx) => item.id ?? `${idx}:${item.content}`}>
                         {todo => {
                           const status = () => todo().status;
                           return (
-                            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingVertical: 3, paddingHorizontal: 4 }}>
+                            <View style={{ width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingVertical: 3, paddingHorizontal: 4, overflow: 'hidden' }}>
                               <Icon
                                 name={
                                   status() === 'completed'
@@ -572,6 +616,7 @@ export function DesktopWorkStatusPanel(props: {
                               <Text
                                 style={{
                                   flex: 1,
+                                  minWidth: 0,
                                   fontSize: 12,
                                   lineHeight: 16,
                                   color: status() === 'in_progress' ? p().foreground : p().mutedForeground,
@@ -592,7 +637,7 @@ export function DesktopWorkStatusPanel(props: {
               </If>
 
               <If when={totalBackgroundCount() > 0}>
-                <View style={{ marginTop: 4, gap: 2 }}>
+                <View style={{ width: '100%', minWidth: 0, marginTop: 4, gap: 2 }}>
                   <Button
                     testID="desktop-work-status-background-toggle"
                     style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
@@ -603,20 +648,21 @@ export function DesktopWorkStatusPanel(props: {
                       when={visibleFaces().length > 0}
                       else={() => <Icon name="terminal" size={14} color={p().mutedForeground} />}
                     >
-                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <Each of={visibleFaces()} key={a => a.key}>
-                          {(agent, idx) => (
-                            <View style={{ marginLeft: idx() > 0 ? -4 : 0 }}>
-                              <NativeAgentAvatar name={agent().seed} size={15} />
-                            </View>
-                          )}
-                        </Each>
-                      </View>
+                      <NativeAgentAvatarStack
+                        testID="desktop-work-status-subagent-stack"
+                        items={visibleFaces()}
+                        size={DESKTOP_WORK_STATUS_AVATAR_SIZE}
+                        radius={DESKTOP_WORK_STATUS_AVATAR_RADIUS}
+                        ringWidth={2}
+                        overlap={-7}
+                        ringColor={avatarRingColor()}
+                        itemTestID={(_, idx) => `desktop-work-status-subagent-face-${idx}`}
+                      />
                     </If>
                     <Text style={labelStyle()}>
                       {totalWorkingCount() > 0
                         ? t('chat.workStatus.subagent.workingCount', { count: totalWorkingCount() })
-                        : t('chat.workStatus.subagent.doneCount', { count: doneSubagents().length + historicalShells().length })}
+                        : t('chat.workStatus.subagent.doneCount', { count: doneSubagents().length })}
                     </Text>
                     <Icon
                       name={ui.subagentsExpanded() ? 'arrow-down-s' : 'arrow-right-s'}
@@ -625,11 +671,12 @@ export function DesktopWorkStatusPanel(props: {
                     />
                   </Button>
                   <If when={ui.subagentsExpanded()}>
-                    <View style={{ paddingLeft: 6, gap: 2 }}>
+                    <View style={{ width: '100%', minWidth: 0, paddingLeft: 6, gap: 2 }}>
                       <Each of={backgroundShells()} key={s => `shell:${s.id}`}>
                         {shell => (
                           <Button
                             testID={`desktop-work-status-shell-${shell().id}`}
+                            tooltip={shell().command || ui.shellCommands()[shell().id] || t('chat.workStatus.shell.untitled')}
                             style={subRowStyle()}
                             hoverStyle={{ backgroundColor: hoverBg() }}
                             onPress={() => {
@@ -658,6 +705,7 @@ export function DesktopWorkStatusPanel(props: {
                             <Text
                               style={{
                                 flex: 1,
+                                minWidth: 0,
                                 fontSize: 12,
                                 fontFamily: 'monospace',
                                 color: p().foreground,
@@ -671,47 +719,10 @@ export function DesktopWorkStatusPanel(props: {
                           </Button>
                         )}
                       </Each>
-                      <Each of={historicalShells()} key={s => `shell-history:${s.id}`}>
-                        {shell => (
-                          <Button
-                            testID={`desktop-work-status-shell-history-${shell().id}`}
-                            style={subRowStyle()}
-                            hoverStyle={{ backgroundColor: hoverBg() }}
-                            onPress={() => {
-                              const cur = shell();
-                              closeOverlay();
-                              desktopOpenShellLogTab({
-                                id: cur.id,
-                                directory: cur.directory,
-                                command: cur.command,
-                                fallbackOutput: cur.fallbackOutput,
-                              });
-                            }}
-                          >
-                            <Icon
-                              name={shell().exitCode && shell().exitCode !== 0 ? 'alert' : 'check'}
-                              size={12}
-                              color={shell().exitCode && shell().exitCode !== 0 ? p().error : p().mutedForeground}
-                            />
-                            <Text
-                              style={{
-                                flex: 1,
-                                fontSize: 12,
-                                fontFamily: 'monospace',
-                                color: p().mutedForeground,
-                                numberOfLines: 1,
-                                textOverflow: 'ellipsis',
-                              }}
-                            >
-                              {shell().command || t('chat.workStatus.shell.untitled')}
-                            </Text>
-                            <Icon name="eye" size={12} color={p().mutedForeground} />
-                          </Button>
-                        )}
-                      </Each>
                       <Each of={subagents()} key={a => a.key}>
                         {agent => (
                           <Button
+                            tooltip={agent().label || agent().sessionID || t('chat.workStatus.subagent.untitled')}
                             style={subRowStyle()}
                             hoverStyle={{ backgroundColor: hoverBg() }}
                             onPress={() => {
@@ -727,10 +738,15 @@ export function DesktopWorkStatusPanel(props: {
                               });
                             }}
                           >
-                            <NativeAgentAvatar name={agent().seed} size={15} />
+                            <NativeAgentAvatar
+                              name={agent().seed}
+                              size={DESKTOP_WORK_STATUS_AVATAR_SIZE}
+                              radius={DESKTOP_WORK_STATUS_AVATAR_RADIUS}
+                            />
                             <Text
                               style={{
                                 flex: 1,
+                                minWidth: 0,
                                 fontSize: 12,
                                 color: agent().phase === 'working' ? p().foreground : p().mutedForeground,
                                 numberOfLines: 1,

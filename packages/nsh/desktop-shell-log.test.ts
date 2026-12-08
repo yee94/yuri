@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createDesktopShellLogStream,
   createShellLogFormatter,
-  extractSessionBackgroundShells,
   fetchWorkspaceShells,
   formatShellBytes,
   formatShellDuration,
@@ -11,7 +10,6 @@ import {
   summarizeShellCommand,
   type ShellLogSnapshotMeta,
 } from './desktop-shell-log';
-import type { Message } from './model';
 
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 
@@ -164,93 +162,6 @@ describe('desktop-shell-log', () => {
     expect(stripAnsi(chunks.join(''))).toBe('built in 1.2s\r\n');
     expect(chunks.join('')).toContain('\x1b[2m1.2s\x1b[0m');
     expect(metas.at(-1)?.status).toBe('exited');
-  });
-
-  it('extracts historical background shells from session transcript messages', () => {
-    const messages: Message[] = [
-      {
-        id: 'm1',
-        role: 'assistant',
-        text: '',
-        reasoning: '',
-        error: '',
-        files: [],
-        cards: [],
-        tools: [
-          {
-            id: 'p1',
-            type: 'tool',
-            tool: 'shell',
-            state: {
-              status: 'completed',
-              input: { command: 'bun run dev' },
-              output: 'Command moved to the background (shell ID: sh_bg_1).\nOutput is streaming to: /tmp/a.out',
-              metadata: { shellID: 'sh_bg_1', background: true },
-              time: { start: 1000, end: 2000 },
-            },
-          },
-        ],
-      },
-    ];
-
-    const extracted = extractSessionBackgroundShells(messages, '/repo');
-    expect(extracted).toHaveLength(1);
-    expect(extracted[0]).toMatchObject({
-      id: 'sh_bg_1',
-      command: 'bun run dev',
-      directory: '/repo',
-      status: 'exited',
-    });
-  });
-
-  it('extracts fallback output and exit status from <background-result kind="shell"> synthetic messages', () => {
-    const messages: Message[] = [
-      {
-        id: 'm1',
-        role: 'assistant',
-        text: '',
-        reasoning: '',
-        error: '',
-        files: [],
-        cards: [],
-        tools: [
-          {
-            id: 'p1',
-            type: 'tool',
-            tool: 'shell',
-            state: {
-              status: 'completed',
-              input: { command: 'bun run --cwd packages/nsh test' },
-              output: 'Command moved to the background (shell ID: sh_bg_2).',
-              metadata: { shellID: 'sh_bg_2', background: true },
-              time: { start: 1000, end: 1500 },
-            },
-          },
-        ],
-      },
-      {
-        id: 'm2',
-        role: 'user',
-        text: '<background-result kind="shell" id="sh_bg_2" state="completed" command="bun run --cwd packages/nsh test" exit="1">\nRUN v4.1.11\n1 failed\n</background-result>',
-        reasoning: '',
-        error: '',
-        files: [],
-        cards: [],
-        tools: [],
-        time: { created: 5000 },
-      },
-    ];
-
-    const extracted = extractSessionBackgroundShells(messages, '/repo');
-    expect(extracted).toHaveLength(1);
-    expect(extracted[0]).toMatchObject({
-      id: 'sh_bg_2',
-      command: 'bun run --cwd packages/nsh test',
-      status: 'exited',
-      exitCode: 1,
-      completedAt: 5000,
-      fallbackOutput: 'RUN v4.1.11\n1 failed\n',
-    });
   });
 
   it('unwraps native runtime.request { status, body } envelopes cleanly for shell list and output', async () => {

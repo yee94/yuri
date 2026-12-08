@@ -21,7 +21,7 @@ import cursor from './assets/model-icons/cursor.svg';
 import { Icon } from './Icon';
 import { nativeAgentPaletteTokens, nativeToolPaletteTokens } from './appearance';
 import { nativeAgentPalette } from './chat-identity-core';
-export { NativeAgentAvatar } from './agent-avatar';
+export { NativeAgentAvatar, NativeAgentAvatarStack, type NativeAgentAvatarStackItem } from './agent-avatar';
 
 const logos: Record<string, typeof gpt> = { gpt, openai: gpt, claude, anthropic: claude, gemini, google: gemini, gemma, grok, qwen, kimi, glm, deepseek, minimax, hunyuan, hy, doubao, seed, mimo, longcat, composer, cursor };
 const maxModelLogoCache = 512;

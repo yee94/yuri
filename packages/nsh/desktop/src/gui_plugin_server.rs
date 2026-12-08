@@ -61,8 +61,64 @@ pub(crate) struct GuiPluginServerInfo {
     pub port: u16,
 }
 
+fn is_dev_mode() -> bool {
+    std::env::var("YURI_DEV")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+        .unwrap_or(false)
+}
+
 fn has_index_html(dir: &Path) -> bool {
     dir.join("index.html").is_file()
+}
+
+fn workspace_preview_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        out.push(cwd.join(".nsh").join("gui-plugin-preview"));
+        out.push(
+            cwd.join("packages")
+                .join("nsh")
+                .join(".nsh")
+                .join("gui-plugin-preview"),
+        );
+    }
+    out.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(".nsh")
+            .join("gui-plugin-preview"),
+    );
+    out
+}
+
+fn bundle_preview_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize())
+        && let Some(exe_dir) = exe.parent()
+    {
+        // macOS .app bundle: <App>.app/Contents/MacOS/YuriNative -> ../Resources/gui-plugin-preview
+        if let Some(contents) = exe_dir.parent() {
+            out.push(contents.join("Resources").join("gui-plugin-preview"));
+        }
+        // Windows / Linux packaged: <exe_dir>/gui-plugin-preview
+        out.push(exe_dir.join("gui-plugin-preview"));
+    }
+    out
+}
+
+fn pick_preview_dir(dev: bool, bundle: &[PathBuf], workspace: &[PathBuf]) -> Option<PathBuf> {
+    let ordered: Vec<&PathBuf> = if dev {
+        workspace.iter().chain(bundle.iter()).collect()
+    } else {
+        bundle.iter().chain(workspace.iter()).collect()
+    };
+    for p in ordered {
+        if has_index_html(p) {
+            return p.canonicalize().ok().or_else(|| Some(p.clone()));
+        }
+    }
+    None
 }
 
 pub(crate) fn resolve_preview_dir() -> Option<PathBuf> {
@@ -76,47 +132,11 @@ pub(crate) fn resolve_preview_dir() -> Option<PathBuf> {
         }
     }
 
-    if let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) {
-        if let Some(exe_dir) = exe.parent() {
-            // macOS .app bundle: <App>.app/Contents/MacOS/YuriNative -> ../Resources/gui-plugin-preview
-            if let Some(contents) = exe_dir.parent() {
-                let res = contents.join("Resources").join("gui-plugin-preview");
-                if has_index_html(&res) {
-                    return res.canonicalize().ok().or(Some(res));
-                }
-            }
-            // Windows / Linux packaged: <exe_dir>/gui-plugin-preview
-            let sibling = exe_dir.join("gui-plugin-preview");
-            if has_index_html(&sibling) {
-                return sibling.canonicalize().ok().or(Some(sibling));
-            }
-        }
-    }
-
-    if let Ok(cwd) = std::env::current_dir() {
-        let cwd_preview = cwd.join(".nsh").join("gui-plugin-preview");
-        if has_index_html(&cwd_preview) {
-            return cwd_preview.canonicalize().ok().or(Some(cwd_preview));
-        }
-        let pkg_preview = cwd
-            .join("packages")
-            .join("nsh")
-            .join(".nsh")
-            .join("gui-plugin-preview");
-        if has_index_html(&pkg_preview) {
-            return pkg_preview.canonicalize().ok().or(Some(pkg_preview));
-        }
-    }
-
-    let manifest_preview = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join(".nsh")
-        .join("gui-plugin-preview");
-    if has_index_html(&manifest_preview) {
-        return manifest_preview.canonicalize().ok().or(Some(manifest_preview));
-    }
-
-    None
+    pick_preview_dir(
+        is_dev_mode(),
+        &bundle_preview_candidates(),
+        &workspace_preview_candidates(),
+    )
 }
 
 pub(crate) async fn ensure_started(
@@ -530,7 +550,7 @@ async fn handle_connection(
             .await;
     };
 
-    let is_immutable_asset = path_only.starts_with("/assets/");
+    let is_immutable_asset = path_only.starts_with("/assets/") && !is_dev_mode();
     let cached = if is_immutable_asset {
         asset_cache
             .lock()
@@ -886,5 +906,24 @@ mod tests {
         cache.insert(huge_path.clone(), Arc::new(vec![0; MAX_STATIC_CACHE_BYTES + 1]));
         assert!(cache.get(&huge_path).is_none());
         assert_eq!(cache.total_bytes, 4);
+    }
+
+    #[test]
+    fn preview_dir_prefers_workspace_in_dev_and_bundle_in_prod() {
+        let root = std::env::temp_dir().join(format!("yuri-gui-preview-pick-{}", std::process::id()));
+        let bundle = root.join("bundle");
+        let workspace = root.join("workspace");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(bundle.join("index.html"), b"bundle").unwrap();
+        std::fs::write(workspace.join("index.html"), b"workspace").unwrap();
+
+        let dev_pick = pick_preview_dir(true, std::slice::from_ref(&bundle), std::slice::from_ref(&workspace));
+        let prod_pick = pick_preview_dir(false, std::slice::from_ref(&bundle), std::slice::from_ref(&workspace));
+        assert_eq!(dev_pick, workspace.canonicalize().ok());
+        assert_eq!(prod_pick, bundle.canonicalize().ok());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

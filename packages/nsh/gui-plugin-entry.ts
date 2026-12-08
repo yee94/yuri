@@ -6,6 +6,7 @@ import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { readGuiPluginDocumentIntent, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { createGuiPluginDevice } from './gui-plugin-browser/device';
 import { installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls';
+import { installWorkStatusSwr, type WorkStatusSwrHit } from './gui-plugin-work-status-swr';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -37,6 +38,24 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   const channel = createGuiPluginChannel({ scope, port: input.port, isCurrent }), device = createGuiPluginDevice({ scope, window: input.window, port: input.port, isCurrent: () => current, prompt: input.storagePrompt, asyncToastMirror: isDesktopPort });
   const file = 'path' in intent ? intent : undefined, path = file?.path ?? (intent.directory === undefined ? undefined : intent.directory.replace(/\/$/, '') + '/');
   const resources = installGuiPluginResourceURLs({ window: input.window, directory: intent.directory, path, networkReady, directNetwork: record(network) && network.mode === 'direct' });
+  const workStatusSwr = isDesktopPort && intent.kind === 'work-status'
+    ? installWorkStatusSwr({
+        window: input.window,
+        origin,
+        isCurrent: () => current,
+        async readCache(key) {
+          if (!current) return null;
+          const res = await input.port.postMessage({ name: 'swrRead', expectedHost: scope, key });
+          if (!record(res)) return null;
+          if ((res.state !== 'fresh' && res.state !== 'stale') || res.status !== 200 || typeof res.contentType !== 'string' || typeof res.body !== 'string') return null;
+          return { state: res.state, status: 200, contentType: res.contentType, body: res.body } satisfies WorkStatusSwrHit;
+        },
+        async writeCache(key, entry) {
+          if (!current) return;
+          await input.port.postMessage({ name: 'swrWrite', expectedHost: scope, key, status: entry.status, contentType: entry.contentType, body: entry.body });
+        },
+      })
+    : undefined;
   const storage = createGuiPluginStorage({ scope, isCurrent, transact(expectedHost, operation) { const val = input.storagePrompt('yuri.gui.storage.v1', JSON.stringify({ expectedHost, operation })); if (val === null) throw new Error('GUI_STORAGE_UNAVAILABLE'); const parsed: unknown = JSON.parse(val); if (!record(parsed) || parsed.ok !== true) throw new Error('GUI_STORAGE_WRITE_FAILED'); return parsed.value; } });
 
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string) => { const n = doc.createElement(tag); if (cls) n.className = cls; return n; };
@@ -123,6 +142,10 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
       try {
         composition?.setWorkStatusInput(nextInput);
       } catch { /* Ignore stale work-status update. */ }
+      return;
+    }
+    if (payload.__yuriGuiWorkStatusVisibility === 1 && intent.kind === 'work-status' && typeof payload.visible === 'boolean') {
+      workStatusSwr?.setVisible(payload.visible, payload.revalidate === true);
     }
   };
 
@@ -134,7 +157,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     input.window.removeEventListener('pagehide', close);
     input.window.removeEventListener('yuri.gui.refresh', revalidated);
     input.window.removeEventListener('message', onHostMessage);
-    try { composition?.close(); } finally { resources.close(); device.close(); channel.close(); root?.replaceChildren(); }
+    try { composition?.close(); } finally { workStatusSwr?.close(); resources.close(); device.close(); channel.close(); root?.replaceChildren(); }
   }
   function revalidated() { if (current) { factory?.readPreferences(); void composition?.refresh().catch(() => {}); } }
 

@@ -104,6 +104,191 @@ type HostBucket = {
   entries: Map<string, CacheEntry>;
 };
 
+export type DesktopGuiSwrEntry = Readonly<{
+  status: number;
+  contentType: string;
+  body: string;
+}>;
+
+export type DesktopGuiSwrHit = DesktopGuiSwrEntry & Readonly<{
+  state: 'fresh' | 'stale';
+}>;
+
+export type DesktopGuiSwrCache = Readonly<{
+  read(scope: RuntimeScope, key: string): DesktopGuiSwrHit | null;
+  write(scope: RuntimeScope, key: string, entry: DesktopGuiSwrEntry): boolean;
+  purgeHost(hostID: string): void;
+  clear(): void;
+  stats(): Readonly<{ hosts: number; entries: number; bytes: number }>;
+}>;
+
+const DEFAULT_SWR_FRESH_TTL_MS = 15_000;
+const DEFAULT_SWR_STALE_TTL_MS = 10 * 60_000;
+const DEFAULT_SWR_MAX_ENTRIES_PER_LEASE = 128;
+const DEFAULT_SWR_MAX_ENTRY_BYTES = 256 * 1024;
+const DEFAULT_SWR_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+
+type SwrStoredEntry = {
+  status: number;
+  contentType: string;
+  body: string;
+  updatedAt: number;
+  bytes: number;
+};
+
+type SwrHostBucket = {
+  lease: string;
+  entries: Map<string, SwrStoredEntry>;
+};
+
+/**
+ * Lease-scoped, strictly in-memory client SWR cache for work-status plugin read-only GETs.
+ * - Never persists responses or keys to disk; purged immediately on Host/lease switch.
+ * - Only stores 200 OK entries within strict byte and entry bounds; never caches errors.
+ */
+export function createDesktopGuiSwrCache(options?: {
+  freshTtlMs?: number;
+  staleTtlMs?: number;
+  now?: () => number;
+  maxHosts?: number;
+  maxEntriesPerLease?: number;
+  maxEntryBytes?: number;
+  maxTotalBytes?: number;
+}): DesktopGuiSwrCache {
+  const freshTtlMs = options?.freshTtlMs ?? DEFAULT_SWR_FRESH_TTL_MS;
+  const staleTtlMs = options?.staleTtlMs ?? DEFAULT_SWR_STALE_TTL_MS;
+  const now = options?.now ?? Date.now;
+  const maxHosts = options?.maxHosts ?? MAX_HOSTS;
+  const maxEntriesPerLease = options?.maxEntriesPerLease ?? DEFAULT_SWR_MAX_ENTRIES_PER_LEASE;
+  const maxEntryBytes = options?.maxEntryBytes ?? DEFAULT_SWR_MAX_ENTRY_BYTES;
+  const maxTotalBytes = options?.maxTotalBytes ?? DEFAULT_SWR_MAX_TOTAL_BYTES;
+
+  const hosts = new Map<string, SwrHostBucket>();
+  let totalBytes = 0;
+
+  const deleteHost = (hostID: string) => {
+    const bucket = hosts.get(hostID);
+    if (!bucket) return;
+    for (const entry of bucket.entries.values()) totalBytes -= entry.bytes;
+    hosts.delete(hostID);
+  };
+
+  const ensureBucket = (scope: RuntimeScope): SwrHostBucket => {
+    const existing = hosts.get(scope.hostID);
+    if (existing) {
+      if (existing.lease !== scope.lease) {
+        deleteHost(scope.hostID);
+      } else {
+        hosts.delete(scope.hostID);
+        hosts.set(scope.hostID, existing);
+        return existing;
+      }
+    }
+    while (hosts.size >= maxHosts) {
+      const oldest = hosts.keys().next().value;
+      if (oldest === undefined) break;
+      deleteHost(oldest);
+    }
+    const bucket: SwrHostBucket = { lease: scope.lease, entries: new Map() };
+    hosts.set(scope.hostID, bucket);
+    return bucket;
+  };
+
+  const evictIfNeeded = (bucket: SwrHostBucket, incomingBytes: number) => {
+    while (bucket.entries.size >= maxEntriesPerLease) {
+      const oldestKey = bucket.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = bucket.entries.get(oldestKey)!;
+      bucket.entries.delete(oldestKey);
+      totalBytes -= oldest.bytes;
+    }
+    while (totalBytes + incomingBytes > maxTotalBytes && hosts.size > 0) {
+      let evicted = false;
+      for (const [hostID, candidate] of hosts) {
+        const oldestKey = candidate.entries.keys().next().value;
+        if (oldestKey === undefined) {
+          if (candidate !== bucket) hosts.delete(hostID);
+          continue;
+        }
+        const oldest = candidate.entries.get(oldestKey)!;
+        candidate.entries.delete(oldestKey);
+        totalBytes -= oldest.bytes;
+        if (candidate.entries.size === 0 && candidate !== bucket) hosts.delete(hostID);
+        evicted = true;
+        break;
+      }
+      if (!evicted) break;
+    }
+  };
+
+  return {
+    read(rawScope, key) {
+      const scope = runtimeScopeFrom(rawScope);
+      if (!scope || !key || key.length > 1024) return null;
+      const bucket = hosts.get(scope.hostID);
+      if (!bucket || bucket.lease !== scope.lease) return null;
+      const entry = bucket.entries.get(key);
+      if (!entry) return null;
+      const age = now() - entry.updatedAt;
+      if (age < 0 || age >= staleTtlMs) {
+        bucket.entries.delete(key);
+        totalBytes -= entry.bytes;
+        return null;
+      }
+      // Refresh LRU position on hit.
+      bucket.entries.delete(key);
+      bucket.entries.set(key, entry);
+      return {
+        state: age < freshTtlMs ? 'fresh' : 'stale',
+        status: entry.status,
+        contentType: entry.contentType,
+        body: entry.body,
+      };
+    },
+
+    write(rawScope, key, entry) {
+      const scope = runtimeScopeFrom(rawScope);
+      if (!scope || !key || key.length > 1024 || entry.status !== 200) return false;
+      if (entry.contentType.length > 256) return false;
+      const bytes = (key.length + entry.contentType.length + entry.body.length) * 2;
+      if (bytes > maxEntryBytes * 2 || entry.body.length > maxEntryBytes || bytes > maxTotalBytes) {
+        return false;
+      }
+      const bucket = ensureBucket(scope);
+      const prev = bucket.entries.get(key);
+      if (prev) {
+        totalBytes -= prev.bytes;
+        bucket.entries.delete(key);
+      }
+      evictIfNeeded(bucket, bytes);
+      bucket.entries.set(key, {
+        status: entry.status,
+        contentType: entry.contentType,
+        body: entry.body,
+        updatedAt: now(),
+        bytes,
+      });
+      totalBytes += bytes;
+      return true;
+    },
+
+    purgeHost(hostID) {
+      deleteHost(hostID);
+    },
+
+    clear() {
+      hosts.clear();
+      totalBytes = 0;
+    },
+
+    stats() {
+      let entries = 0;
+      for (const bucket of hosts.values()) entries += bucket.entries.size;
+      return { hosts: hosts.size, entries, bytes: totalBytes };
+    },
+  };
+}
+
 export type DesktopGuiWireCache = Readonly<{
   request(
     wire: GuiPluginWireRequest,

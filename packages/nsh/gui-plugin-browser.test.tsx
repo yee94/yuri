@@ -10,6 +10,7 @@ import { captureGuiPluginFactory } from './gui-plugin-factory';
 import { createGuiPluginChannel } from './gui-plugin-channel';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { createGuiPluginBrowser } from './gui-plugin-browser';
+import { installWorkStatusSwr, type WorkStatusSwrEntry, type WorkStatusSwrHit } from './gui-plugin-work-status-swr';
 import type { GuiPluginPreviewState } from './gui-plugin-preview';
 
 const cleanups: (() => void)[] = [];
@@ -239,5 +240,92 @@ describe('NSH prepared plugin content uses the actual official SDK and Solid hos
     partial.gui.mockResolvedValueOnce({ code: 'throw Error("synthetic setup failure")', revision: 'bad', options: { value: 'in-memory-synthetic-option' } });
     await partial.preview.refresh(); await settle();
     expect(partial.states.at(-1)?.phase).toBe('mounted'); expect(partial.counts.render).toBe(1);
+  });
+
+  it('serves work-status GETs via client SWR cache, hashes auth headers, pauses polls when hidden, and revalidates in place', async () => {
+    const store = new Map<string, { state: 'fresh' | 'stale'; entry: WorkStatusSwrEntry }>();
+    const seenKeys: string[] = [];
+    const origFetch = window.fetch;
+    const realSetTimeout = window.setTimeout.bind(window);
+    const wait = (ms: number) => new Promise(resolve => realSetTimeout(resolve, ms));
+    const netCalls: string[] = [];
+    let nextBody = '{"total_tokens":100,"total_cost_cny":1.2}';
+    const fakeFetch = vi.fn(async (input: RequestInfo | URL) => {
+      netCalls.push(String(input));
+      return new Response(nextBody, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    window.fetch = fakeFetch as unknown as typeof window.fetch;
+
+    const swr = installWorkStatusSwr({
+      window,
+      origin: 'http://127.0.0.1:43210',
+      isCurrent: () => true,
+      pollThresholdMs: 50,
+      async readCache(key): Promise<WorkStatusSwrHit | null> {
+        seenKeys.push(key);
+        const rec = store.get(key);
+        return rec ? { state: rec.state, ...rec.entry } : null;
+      },
+      async writeCache(key, entry) {
+        seenKeys.push(key);
+        store.set(key, { state: 'fresh', entry });
+      },
+    });
+    try {
+      const url = 'https://stats.example/v1/sessions/ses_swr_1';
+      const secret = 'sk-secret-token-never-plain';
+
+      // 1. Cold miss -> real fetch + writes cache without leaking plaintext secret.
+      const res1 = await window.fetch(url, { headers: { 'X-API-Key': secret } });
+      expect(await res1.json()).toEqual({ total_tokens: 100, total_cost_cny: 1.2 });
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+      await settle();
+      expect(seenKeys.length).toBeGreaterThan(0);
+      expect(seenKeys.every(k => !k.includes(secret))).toBe(true);
+
+      // 2. Fresh hit -> returns cached response with 0 network calls.
+      const res2 = await window.fetch(url, { headers: { 'X-API-Key': secret } });
+      expect(await res2.json()).toEqual({ total_tokens: 100, total_cost_cny: 1.2 });
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+
+      // 3. Stale hit -> returns stale immediately, revalidates in background, nudges pending poll timer
+      //    so plugin reads newly cached fresh data without a duplicate network request.
+      for (const rec of store.values()) rec.state = 'stale';
+      nextBody = '{"total_tokens":250,"total_cost_cny":3.4}';
+      let renderedTokens = 0;
+      const pollOnce = () => {
+        void window.fetch(url, { headers: { 'X-API-Key': secret } }).then(r => r.json()).then((d: { total_tokens: number }) => {
+          renderedTokens = d.total_tokens;
+        });
+      };
+      // Register a long poll timer (as Runmark does after initial render).
+      window.setTimeout(pollOnce, 1000);
+
+      const res3 = await window.fetch(url, { headers: { 'X-API-Key': secret } });
+      expect(await res3.json()).toEqual({ total_tokens: 100, total_cost_cny: 1.2 });
+      await wait(20);
+      expect(fakeFetch).toHaveBeenCalledTimes(2);
+      expect(renderedTokens).toBe(250);
+
+      // 4. Hidden visibility pauses long poll timers; reopen with revalidate=true forces network refresh.
+      let hiddenFires = 0;
+      swr.setVisible(false);
+      window.setTimeout(() => {
+        hiddenFires += 1;
+        void window.fetch(url, { headers: { 'X-API-Key': secret } });
+      }, 60);
+      await wait(90);
+      expect(hiddenFires).toBe(0);
+      expect(fakeFetch).toHaveBeenCalledTimes(2);
+
+      nextBody = '{"total_tokens":300,"total_cost_cny":4.0}';
+      swr.setVisible(true, true);
+      await wait(20);
+      expect(hiddenFires).toBe(1);
+      expect(fakeFetch).toHaveBeenCalledTimes(3);
+    } finally {
+      swr.close();
+      window.fetch = origFetch;
+    }
   });
 });
