@@ -26,7 +26,7 @@ nsh-engine = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", featur
 nsh-base = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", default-features = false, features = ["editor", "highlight", "math", "term"] }
 nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", features = ["svg", "updater"] }
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", features = ["sink"] }
 ureq = { version = "~3.5.2", features = ["platform-verifier", "socks-proxy"] }

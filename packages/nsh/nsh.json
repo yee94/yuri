@@ -130,6 +130,7 @@
       "desktop.revealInFolder",
       "desktop.openInApp",
       "desktop.getInstalledApps",
+      "desktop.githubStar",
       "desktop.saveFile",
       "desktop.pickFile",
       "desktop.pickDirectory",

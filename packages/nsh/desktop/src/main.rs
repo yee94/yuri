@@ -5,6 +5,7 @@ mod composer_inline_chip_icons;
 mod composer_inline_chips;
 #[cfg(feature = "dev")]
 mod dev_proxy;
+mod github_star;
 mod gui_plugin_server;
 mod local_server;
 mod modifiers;

@@ -3832,6 +3832,36 @@ pub fn register(
             }
         });
     }
+    {
+        let state = Arc::clone(&state);
+        handle_async(host, "desktop.githubStar", rt.clone(), move |call| {
+            let state = Arc::clone(&state);
+            async move {
+                let data = call.data();
+                let local = state.lock().unwrap_or_else(|e| e.into_inner())
+                    .store.verify_scope(data.get("expectedHost"), true)
+                    .is_ok_and(|conn| conn.relay.is_none() && conn.ssh_host_id.is_none()
+                        && url::Url::parse(&conn.url).ok().is_some_and(|url| match url.host() {
+                            Some(url::Host::Domain(host)) => host == "localhost",
+                            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                            None => false,
+                        }));
+                if !local {
+                    call.reject("local_host_required");
+                    return;
+                }
+                match data.get("action").and_then(Value::as_str) {
+                    Some("idle") => call.resolve(json!(crate::github_star::idle_ms())),
+                    Some("check") => call.resolve(json!(crate::github_star::request(false).await)),
+                    Some("star") if crate::github_star::foreground().await => {
+                        call.resolve(json!(crate::github_star::request(true).await));
+                    }
+                    _ => call.reject("invalid_github_star_action"),
+                }
+            }
+        });
+    }
     handle_async(host, "desktop.pickFile", rt.clone(), |call| async move {
         match tokio::task::spawn_blocking(|| pick_local_files(false)).await {
             Ok(Ok(paths)) => {
