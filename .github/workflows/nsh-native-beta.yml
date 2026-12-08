@@ -143,8 +143,17 @@ jobs:
           key="$directory/api.p8"
           trap 'rm -rf "$directory"' EXIT
           printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 -D > "$key"
-          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/YuriNative.ipa" \
-            --api-key "$APP_STORE_CONNECT_KEY_ID" --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" --p8-file-path "$key"
+          for attempt in 1 2 3; do
+            if xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/YuriNative.ipa" \
+              --api-key "$APP_STORE_CONNECT_KEY_ID" --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" --p8-file-path "$key"; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            echo "TestFlight upload attempt $attempt failed; retrying in 15s..." >&2
+            sleep 15
+          done
 
   android:
     if: inputs.release_tag && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'

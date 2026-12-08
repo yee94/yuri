@@ -28,6 +28,10 @@ runs:
         PLATFORM: ${{ inputs.platform }}
       run: |
         set -euo pipefail
+        if [[ -d "$HOME/.cargo/bin" ]]; then
+          export PATH="$HOME/.cargo/bin:$PATH"
+          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi
         revision=$(node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshRevision)')
         if ! rust=$(rustc +stable -vV); then
           rustup toolchain install stable --profile minimal
