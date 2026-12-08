@@ -1,0 +1,171 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import * as helpers from './chat-models-helpers';
+import * as model from './model';
+import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+
+const directory = path.dirname(fileURLToPath(import.meta.url));
+const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
+const flush = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve(); };
+
+function chatModelsClosures(observations: string, ports: Record<string, unknown>) {
+  const source = ts.createSourceFile('chat-models.tsx', readFileSync(path.join(directory, 'chat-models.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'ChatModels')!;
+  const body = declaration.body!.statements.filter(node => {
+    if (ts.isReturnStatement(node)) return false;
+    if (!ts.isVariableStatement(node)) return true;
+    return !node.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === 'content');
+  }).map(node => node.getText(source)).join('\n');
+  const output = ts.transpileModule(`function ChatModels(props) { ${body}; return { ${observations} }; }`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
+  return new Function(...Object.keys(ports), `${output}; return ChatModels;`)(...Object.values(ports));
+}
+
+function resolveDisplayNameFn() {
+  const source = ts.createSourceFile('model-picker.tsx', readFileSync(path.join(directory, 'model-picker.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'resolveModelPickerDisplayName')!;
+  const code = ts.transpileModule(declaration.getText(source).replace('export function', 'function'), { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText;
+  return new Function('getProviderModelDisplayName', `${code}; return resolveModelPickerDisplayName;`)(getProviderModelDisplayName) as (
+    selected: helpers.ModelRef,
+    providers: readonly model.Row[],
+    emptyLabel: string,
+  ) => string;
+}
+
+describe('shared ModelPicker & ChatModels controlled mode', () => {
+  it('resolves human-readable display names from provider catalog with clean fallbacks', () => {
+    const resolve = resolveDisplayNameFn();
+    const providers: model.Row[] = [
+      { id: 'magpie', name: 'Magpie Group', models: { 'deepseek-flash': { id: 'deepseek-flash', name: 'Auto Deepseek Flash' } } },
+    ];
+    expect(resolve({ providerID: '', modelID: '' }, providers, 'Not selected')).toBe('Not selected');
+    expect(resolve({ providerID: 'magpie', modelID: 'deepseek-flash' }, providers, 'Not selected')).toBe('Auto Deepseek Flash');
+    expect(resolve({ providerID: 'custom', modelID: 'my-model' }, providers, 'Not selected')).toBe('custom/my-model');
+  });
+
+  it('controlled mode loads preferences only when external providers are supplied, respects showVariants, supports clear, and skips Tab agent cycling', async () => {
+    vi.useFakeTimers();
+    try {
+      const bindings = new Map<string, () => void>();
+    const effects: Array<() => void> = [];
+    const load = vi.fn(async () => {});
+    const persistPreference = vi.fn(async () => {});
+    const onSelect = vi.fn();
+    const onDone = vi.fn();
+    const providers: model.Row[] = [
+      { id: 'openai', name: 'OpenAI', models: { 'gpt-6': { id: 'gpt-6', name: 'GPT-6', variants: { low: {}, high: {} } } } },
+    ];
+    const catalog = {
+      load,
+      dispose: () => {},
+      preferences: signal<model.Row>({}),
+      preferencesReady: () => true,
+      providersReady: () => true,
+      partial: () => false,
+      persistPreference,
+      agents: signal<model.Row[]>([]),
+      providers: signal<model.Row[]>([]),
+      busy: signal(false),
+      error: signal(''),
+    };
+    const factory = chatModelsClosures(
+      'selectModel, clearControlledModel, selectedModel, highlightedHasVariants',
+      {
+        ...model,
+        ...helpers,
+        scoreByFuzzyQuery,
+        signal,
+        computed: (work: () => unknown) => work,
+        untracked: (work: () => unknown) => work(),
+        effect: (work: () => void) => { effects.push(work); work(); },
+        cleanup: () => {},
+        t: (key: string) => key,
+        effectiveLocale: () => 'en',
+        app: { runtimeScope: () => null, connection: () => null },
+        epoch: () => 1,
+        platform: { os: 'macos', desktop: true },
+        token: (name: string) => name,
+        safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+        stableCatalogScope: () => undefined,
+        catalogHydrationRevision: signal(0),
+        createNewSessionCatalog: () => catalog,
+        captureHostRequest: () => vi.fn(async () => ({})),
+        captureHostOperation: () => ({ current: () => true, request: vi.fn(async () => ({})) }),
+        openModelVariantMemory: () => ({ read: async () => ({}), save: async () => ({}) }),
+        chatPressFeedback: () => {},
+        keymap: {
+          bind: (map: Record<string, () => void> | string, handler?: () => void) => {
+            if (typeof map === 'string') { if (handler) bindings.set(map, handler); return () => bindings.delete(map); }
+            for (const [k, fn] of Object.entries(map)) bindings.set(k, fn);
+            return () => { for (const k of Object.keys(map)) bindings.delete(k); };
+          },
+        },
+        View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each',
+        NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants',
+        NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null,
+      },
+    );
+
+    const selected = signal<helpers.ModelRef>({ providerID: 'openai', modelID: 'gpt-6' });
+    const api = factory({
+      controlled: {
+        directory: '',
+        selected,
+        providers: () => providers,
+        providersReady: () => true,
+        onSelect,
+        allowClear: true,
+        showVariants: false,
+      },
+      embedded: true,
+      active: () => true,
+      onDone,
+    });
+    await flush();
+
+    // Desktop warm-refresh defers background revalidation past popover entrance, then loads preferences only
+    expect(load).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(180);
+    await flush();
+    expect(load).toHaveBeenCalledWith('preferences');
+    expect(api.selectedModel()).toEqual({ providerID: 'openai', modelID: 'gpt-6' });
+    // showVariants: false hides variant keyboard cycling
+    expect(api.highlightedHasVariants()).toBe(false);
+    // Controlled mode never binds Tab/Shift+Tab to session agent switching
+    expect(bindings.has('tab')).toBe(false);
+    expect(bindings.has('shift+tab')).toBe(false);
+    expect(bindings.has('escape')).toBe(true);
+
+    // Selecting a model omits variant when showVariants is false, records recent, and closes
+    const entry: helpers.PickerModel = { providerID: 'openai', modelID: 'gpt-6', provider: providers[0]!, model: (providers[0]!.models as Record<string, model.Row>)['gpt-6']! };
+    api.selectModel(entry, 'high');
+    await flush();
+    expect(onSelect).toHaveBeenCalledWith({ providerID: 'openai', modelID: 'gpt-6' });
+    expect(persistPreference).toHaveBeenCalledWith('recent', { providerID: 'openai', modelID: 'gpt-6' }, expect.any(Function), expect.any(Function));
+    expect(onDone).toHaveBeenCalledTimes(1);
+
+    // Clearing calls onSelect with empty ref and closes
+    api.clearControlledModel();
+    expect(onSelect).toHaveBeenLastCalledWith({ providerID: '', modelID: '', variant: '' });
+    expect(onDone).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('all settings and editor model selectors delegate to the shared ModelPicker', () => {
+    for (const file of ['settings-defaults.tsx', 'settings-projects.tsx', 'settings-basics.tsx', 'features-model-picker.tsx']) {
+      const content = readFileSync(path.join(directory, file), 'utf8');
+      expect(content, file).toContain("from './model-picker'");
+      expect(content, file).toContain('<ModelPicker');
+    }
+    const pickerSource = readFileSync(path.join(directory, 'model-picker.tsx'), 'utf8');
+    expect(pickerSource).toContain("from './chat-models'");
+    expect(pickerSource).toContain('<ChatModels');
+    expect(pickerSource).toContain('<Popover');
+    expect(pickerSource).toContain('<NativeSheet');
+  });
+});

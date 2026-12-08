@@ -1,5 +1,6 @@
 import { effect, platform, Scroll, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
+import { parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
 import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
@@ -7,6 +8,8 @@ import { Icon } from './Icon';
 import { projectsFrom, record, text, type Row } from './model';
 import { app } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
+import type { ModelRef } from './chat-models-helpers';
+import { ModelPicker } from './model-picker';
 import { confirmDiscardChanges, createSettingsHeader, createStore, createTimeout, SettingsActionButton, SettingsConfirmButton, SettingsErrorToast, SettingsInputRow, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelectRow, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject, settingsRows } from './settings-protocol';
 import { settingsProjectColors, settingsProjectIcons, settingsProjectPatch } from './settings-projects-core';
@@ -30,7 +33,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   const isDesktop = () => platform?.desktop === true;
   const state = settingsPageLifetime();
   const [s, setS] = createStore({
-    projects: [] as Row[], draft: {} as Row, changes: {} as Row, models: [] as { value: string; title: string }[],
+    projects: [] as Row[], draft: {} as Row, changes: {} as Row, providers: [] as Row[], modelsLoading: false, modelsReady: false,
     modelError: '', committed: false, auxiliary: emptyProjectSettings(), confirming: false, expanded: {} as Record<string, boolean>,
     iconPicker: null as string | null, identityReadback: false, git: null as boolean | null, gitError: '', workspace: null as WorkspaceDraft | null,
   });
@@ -48,11 +51,11 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   async function loadModels(op: SettingsOperation | null = state.operation()) {
     if (!op?.current()) return;
     const directory = value('path'), ok = () => op.current() && directory === value('path');
-    setS('modelError', '');
+    setS({ modelError: '', modelsLoading: true });
     try {
       const providers = await readSettingsCollection(op.request, 'providers', directory);
-      if (ok()) setS('models', providers.flatMap(p => Object.entries(record(p.models)).map(([id, m]) => ({ value: `${text(p.id)}/${id}`, title: `${text(p.name) || text(p.id)} / ${text(record(m).name) || id}` }))));
-    } catch { if (ok()) setS('modelError', t('native.feedback.operation')); }
+      if (ok()) setS({ providers, modelsReady: true, modelsLoading: false });
+    } catch { if (ok()) setS({ modelError: t('native.feedback.operation'), modelsLoading: false }); }
   }
   async function loadRepository(op: SettingsOperation | null = state.operation()) {
     if (!op?.current()) return;
@@ -66,7 +69,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   }
   function loadProjectResources(selected: Row, op: SettingsOperation) {
     editor?.replaceLane(null);
-    setS({ auxiliary: emptyProjectSettings(), expanded: {}, git: null, models: [] });
+    setS({ auxiliary: emptyProjectSettings(), expanded: {}, git: null, providers: [], modelsReady: false, modelsLoading: false });
     editor = createProjectSettingsEditor(op.request, op.current, { id: text(selected.id), path: text(selected.path) }, next => setS('auxiliary', next));
     void editor.load(); void loadModels(op); void loadRepository(op);
   }
@@ -217,7 +220,10 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
     <SettingsConfirmButton testID={`project-${sec}-save`} icon={auxiliary().pending === sec ? 'refresh' : 'check'} disabled={busy() || !!auxiliary().pending && auxiliary().pending !== sec || sec === 'actions' && !projectSettingsActionsValid(auxiliary().actions)} onPress={() => { void editor?.save(sec); }} label={t(auxiliary().pending === sec ? 'settings.voice.volcengine.retry' : sec === 'actions' ? 'settings.projects.actions.actions.save' : 'settings.common.actions.saveChanges')} />
   </If>;
   const none = () => ({ value: '', title: t('settings.projects.page.field.none') });
-  const modelOptions = () => [none(), ...s.models(), ...(value('defaultModel') && !s.models().some(i => i.value === value('defaultModel')) ? [{ value: value('defaultModel'), title: value('defaultModel') }] : [])];
+  const selectedModelRef = (): ModelRef => {
+    const parsed = parseModelIdentifier(value('defaultModel'));
+    return { providerID: parsed?.providerId || '', modelID: parsed?.modelId || '' };
+  };
   const saveLabel = () => s.workspace() ? t(s.workspace()?.verifying ? 'settings.voice.volcengine.retry' : 'projectEditDialog.actions.save') : t(s.committed() ? 'gitView.common.done' : s.identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save');
   const canSave = () => state.current() && !busy() && (s.workspace() ? workspaceDirty() : s.committed() || Object.keys(s.changes()).length > 0 || s.identityReadback());
 
@@ -235,7 +241,26 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       <SettingsGroup>
         <SettingsInputRow testID="settings-project-label" label={t('settings.projects.page.field.projectName')} description={value('path')} placeholder={t('settings.projects.page.field.projectNamePlaceholder')} value={value('label')} disabled={disabled()} onChange={next => update('label', next)} />
         <If when={projectWorkspacePaths(s.draft()) !== null}><SettingsRow testID="settings-workspace-edit-row" label={t('workspace.paths.sectionTitle')} description={t('workspace.paths.count', { count: projectWorkspacePaths(s.draft())?.length ?? 0 })} separated labelDisabled={disabled() || dirty()} onLabelPress={() => { void openWorkspace(); }} /></If>
-        <SettingsSelectRow label={t('settings.yuri.defaults.field.defaultModel')} separated value={value('defaultModel')} items={modelOptions()} disabled={disabled()} searchable onChange={next => update('defaultModel', next || null)} />
+        <SettingsRow label={t('settings.yuri.defaults.field.defaultModel')} separated>
+          <ModelPicker
+            testID="settings-project-default-model"
+            value={selectedModelRef()}
+            directory={value('path')}
+            providers={s.providers()}
+            providersReady={s.modelsReady()}
+            loading={s.modelsLoading()}
+            error={s.modelError()}
+            reload={() => loadModels()}
+            current={state.current}
+            request={(...args) => { const lane = state.operation(); return lane?.current() ? lane.request(...args) : Promise.reject(new Error('Runtime changed')); }}
+            disabled={disabled()}
+            showVariants={false}
+            allowClear
+            emptyLabel={t('settings.projects.page.field.none')}
+            accessibilityLabel={t('settings.yuri.defaults.field.defaultModel')}
+            onChange={next => update('defaultModel', next.providerID && next.modelID ? `${next.providerID}/${next.modelID}` : null)}
+          />
+        </SettingsRow>
         <SettingsSelectRow label={t('settings.projects.page.field.accentColor')} separated value={value('color')} items={[none(), ...settingsProjectColors.map(c => ({ value: c, title: c }))]} disabled={disabled()} onChange={next => update('color', next || null)} />
         <SettingsRow label={t('settings.projects.page.field.projectIcon')} separated layout="stacked">
           <View class="flex-row flex-wrap gap-2"><Button class={isDesktop() ? 'size-8 rounded-md bg-secondary hover:bg-accent items-center justify-center' : 'min-h-11 min-w-11 rounded-xl bg-secondary items-center justify-center'} disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" size={isDesktop() ? 15 : 20} /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={(isDesktop() ? 'size-8 rounded-md hover:bg-accent items-center justify-center ' : 'min-h-11 min-w-11 rounded-xl items-center justify-center ') + (value('icon') === pair()[0] ? 'bg-accent' : 'bg-secondary')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} size={isDesktop() ? 15 : 20} /></Button>}</Each></View>

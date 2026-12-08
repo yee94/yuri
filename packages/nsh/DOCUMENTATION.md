@@ -81,7 +81,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `composer-command-router.ts` / `chat-composer-commands.ts` | Chat/新会话共用的本地命令 identity、上下文准入、候选与提交分流和正文 CAS；Chat 只装配既有历史、compact、导航、模型、BTW 与 Timeline owner，不拥有传输或主发送 flight |
 | `composer-send.tsx` | 手机端单一发送/停止触区、语义反色圆盘与提交中反馈 |
 | `voice-activity-icon.tsx` | 会话听写与朗读共用的原生图标，沿用 WebView 的固定语音绿、双层呼吸光晕和减少动态效果设置 |
-| `chat-composer-selection.tsx` / `chat-models*.ts*` | 独立 Agent/模型按钮、原生 Sheet、最近/收藏、variant 与权威选择 |
+| `chat-composer-selection.tsx` / `chat-models*.ts*` / `model-picker.tsx` | 独立 Agent/模型按钮、左侧服务商 Logo 轨道、最近/收藏、模糊搜索、variant 与权威选择；`model-picker.tsx` 封装可复用的受控 `ModelPicker`（基于 `ChatModels` `controlled` 模式），PC 端统一为会话同款液态玻璃下拉 Popover、移动端统一为会话同款系统半浮层 `NativeSheet`，同一平台内会话、默认模型、智能摘要、项目、助理、定时任务、Agent 与 Command 的模型选择保持一致交互 |
 | `model-picker-presentation.tsx` / `provider-logo.tsx` / `model-variant-memory.ts` | Chat/新会话共用的 variant 选项与二级页、非 iOS 高度手势 fallback、Provider 原始 artwork、设备内按 Host/目录/会话/Agent/model 隔离的 variant 偏好 |
 | `native-sheet.tsx` / `sheet-presentation.ts` / `ios/SheetPresentation.swift` | iOS 系统 pageSheet、detents、关闭保护与真实 completion；非 iOS 使用 NSH Sheet |
 | `native-select.tsx` / `select-keyboard.ts` / `native-date-picker.tsx` / `ios/DatePicker.swift` | 系统 Sheet 承载的搜索选择器、键盘导航与系统单日期控件。`NativeSelect` 选中即收起，取消交给 Sheet 的下滑或返回交互 |

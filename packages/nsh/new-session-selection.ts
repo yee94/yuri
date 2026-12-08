@@ -114,7 +114,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     busy: false, refreshing: false, error: '', partial: seed?.partial ?? false, resolved: false,
   });
   let alive = true, serial = 0;
-  const ready = (mode: 'model' | 'agent') => mode === 'model' ? state.providersReady() && state.preferencesReady() : state.agentsReady();
+  const ready = (mode: 'model' | 'agent' | 'preferences') => mode === 'model' ? state.providersReady() && state.preferencesReady() : mode === 'preferences' ? state.preferencesReady() : state.agentsReady();
 
   function syncFromCache() {
     if (!alive) return;
@@ -147,7 +147,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     if (response.ok === false || response.success === false) throw new Error(t('assistants.composer.selectionSaveFailed'));
     setPreferences({ ...latest, ...patch });
   }
-  async function load(mode: 'model' | 'agent') {
+  async function load(mode: 'model' | 'agent' | 'preferences') {
     if (!alive || !current()) return;
     syncFromCache();
     const ticket = ++serial, valid = () => alive && ticket === serial && current(), isReady = ready(mode), failures: string[] = [];
@@ -156,6 +156,18 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
       try { const value = await cache.refresh(key(domain), read); if (valid()) { publish(value); const done = ready(mode); setState({ resolved: done, busy: !done }); } }
       catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', [...new Set(failures)].join('\n')); } }
     };
+    const loadPreferences = () => apply<Row>('preferences', async previous => {
+      const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));
+      if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
+      const picked = pickPreferences(value);
+      if (previous && sameJsonValue(previous, picked)) return previous;
+      persistCatalogPreferences(scope, picked); return picked;
+    }, value => {
+      const patch: Partial<ReturnType<typeof setState.peek>> = {};
+      if (!sameJsonValue(state.preferences(), value)) patch.preferences = value;
+      if (!state.preferencesReady()) patch.preferencesReady = true;
+      if (Object.keys(patch).length) setState(patch);
+    });
     try {
       if (mode === 'agent') await apply<Row[]>('agents', async previous => {
         const value = await send(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`), envelope = record(value), response = unwrap(value);
@@ -169,9 +181,10 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
         if (!state.agentsReady()) patch.agentsReady = true;
         if (Object.keys(patch).length) setState(patch);
       });
+      else if (mode === 'preferences') await loadPreferences();
       else await Promise.all([
         apply<Providers>('providers', async previous => {
-          const body = record(await send(`/api/config/catalog/providers?${query(directory)}`));
+          const body = record(await send(directory ? `/api/config/catalog/providers?${query(directory)}` : '/api/config/catalog/providers'));
           if (body.schemaVersion !== 1 || body.ok === false || body.failed === true || !Array.isArray(body.providers)) throw new Error('new-session-invalid-model-catalog');
           const partial = body.partial === true || body.complete === false, retainComplete = partial && previous?.complete && populated(previous.providers);
           const rawProviders = retainComplete ? previous.providers : list(body.providers);
@@ -188,18 +201,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
           if (state.providersReady() !== nextReady) patch.providersReady = nextReady;
           if (Object.keys(patch).length) setState(patch);
         }),
-        apply<Row>('preferences', async previous => {
-          const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));
-          if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
-          const picked = pickPreferences(value);
-          if (previous && sameJsonValue(previous, picked)) return previous;
-          persistCatalogPreferences(scope, picked); return picked;
-        }, value => {
-          const patch: Partial<ReturnType<typeof setState.peek>> = {};
-          if (!sameJsonValue(state.preferences(), value)) patch.preferences = value;
-          if (!state.preferencesReady()) patch.preferencesReady = true;
-          if (Object.keys(patch).length) setState(patch);
-        }),
+        loadPreferences(),
       ]);
     } finally {
       // Never leave `busy` or `refreshing` stuck when a background transition retires `current()` mid-flight.

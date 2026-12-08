@@ -68,7 +68,7 @@ test('other platforms own their detents', () => {
 
 test('picker sheets pass detent as an attribute, which a spread call result would freeze at its first value', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
-  for (const file of ['chat-composer-selection.tsx', 'new-session-modal.tsx', 'features-model-picker.tsx']) {
+  for (const file of ['chat-composer-selection.tsx', 'new-session-modal.tsx', 'model-picker.tsx']) {
     const source = ts.createSourceFile(file, readFileSync(path.join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const bound: string[] = [];
     const visit = (node: ts.Node): void => {

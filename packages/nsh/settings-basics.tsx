@@ -31,6 +31,8 @@ import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognit
 import type { VoiceTestAsrAdapter, VoiceTestConfirmation, VoiceTestKind } from './settings-voice-test-core';
 import { SettingsSessions } from './settings-sessions';
 import { SettingsVoiceCatalog } from './settings-voice-catalog';
+import { parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
+import { ModelPicker } from './model-picker';
 
 const OPTION_LABELS: Record<string, Record<string, I18nKey>> = {
   sessionRetentionAction: { archive: 'settings.yuri.sessionRetention.action.archive', delete: 'settings.yuri.sessionRetention.action.delete' },
@@ -291,8 +293,22 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     return <SettingsTarget id={settingsBasicTarget(props.page, f())} target={props.target} onReveal={reveal}>
       <If when={f().kind === 'boolean'}><SettingsToggleRow testID={`settings-basics-${f().key}`} label={label()} accessibilityLabel={fieldAX()} checked={s.data()[f().key] === true} separated={i() > 0} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
       <If when={f().kind !== 'boolean'}><SettingsRow label={label()} separated={i() > 0} layout={stacked() ? 'stacked' : 'inline'} description={desc()}>
-        <If when={!f().local && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(f().options ?? []).map(v => ({ value: v, title: optionTitle(f().key, v) }))} onChange={next => update(f().key, next)} /></If>
-        <If when={!f().local && !f().options}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} inputStyle={stacked() && props.page === 'behavior' ? { fontFamily: nativeChatTextStyle('code').fontFamily } : undefined} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind === 'model'}>
+          <ModelPicker
+            testID={`settings-basics-${f().key}`}
+            value={(() => { const p = parseModelIdentifier(text(s.data()[f().key])); return { providerID: p?.providerId || '', modelID: p?.modelId || '' }; })()}
+            directory={props.directory}
+            current={state.current}
+            request={(...args) => { const lane = state.operation(); return lane?.current() ? lane.request(...args) : Promise.reject(new Error('Runtime changed')); }}
+            disabled={fieldsDisabled()}
+            showVariants={false}
+            allowClear
+            accessibilityLabel={fieldAX()}
+            onChange={next => update(f().key, next.providerID && next.modelID ? `${next.providerID}/${next.modelID}` : '')}
+          />
+        </If>
+        <If when={!f().local && f().kind !== 'model' && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(f().options ?? []).map(v => ({ value: v, title: optionTitle(f().key, v) }))} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind !== 'model' && !f().options}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} inputStyle={stacked() && props.page === 'behavior' ? { fontFamily: nativeChatTextStyle('code').fontFamily } : undefined} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
       </SettingsRow></If>
     </SettingsTarget>;
   }}</Each>;

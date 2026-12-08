@@ -2,7 +2,7 @@ import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { speechDefaults } from '../ui/src/lib/voice/speechSettings';
 
 type SettingsBasicField = {
-  key: string; title: I18nKey; kind: 'boolean' | 'text' | 'number' | 'multiline' | 'secret';
+  key: string; title: I18nKey; kind: 'boolean' | 'text' | 'number' | 'multiline' | 'secret' | 'model';
   options?: readonly string[]; local?: boolean; managed?: boolean; min?: number; max?: number; label?: I18nKey;
   /** Shown only while one of these providers is selected (any match). */
   visibleWhen?: Partial<Record<'voiceProvider' | 'sttProvider', string>>;
@@ -52,7 +52,7 @@ export const settingsBasicSections: readonly { page: 'sessions' | 'notifications
   { page: 'sessions', fields: [
     bf('showDeletionDialog', 'settings.yuri.defaults.field.showDeletionDialog', 'boolean'),
     bf('smallModelUseDefault', 'settings.yuri.defaults.smallModel.useDefault', 'boolean'),
-    bf('smallModelOverride', 'settings.yuri.defaults.smallModel.overrideModel', 'text'),
+    bf('smallModelOverride', 'settings.yuri.defaults.smallModel.overrideModel', 'model'),
   ] },
   { page: 'notifications', fields: [
     bf('nativeNotificationsEnabled', 'settings.notifications.page.delivery.enableLabel', 'boolean'),

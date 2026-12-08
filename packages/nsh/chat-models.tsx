@@ -102,41 +102,66 @@ function DesktopGlassSearch(props: {
   );
 }
 
-type ModelPickerSource =
-  | { target: ChatTarget; draft?: never; sessionSelection?: { value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose?: (ref: ModelRef) => void; onSaved?: (body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) => void; catalogScope?: string }; active?: () => boolean }
-  | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
+export type ControlledModelPickerSource = {
+  directory?: string;
+  selected: () => ModelRef;
+  providers?: () => Row[];
+  providersReady?: () => boolean;
+  loading?: () => boolean;
+  error?: () => string;
+  partial?: () => boolean;
+  reload?: () => void | Promise<void>;
+  current?: () => boolean;
+  request?: ReturnType<typeof captureHostRequest>;
+  onSelect: (ref: ModelRef) => void | Promise<void>;
+  allowClear?: boolean;
+  clearLabel?: string;
+  onClear?: () => void | Promise<void>;
+  showVariants?: boolean;
+  rememberRecent?: boolean;
+};
 
-/** The picker renders the same controls for a draft, a session, and an assistant. */
+type ModelPickerSource =
+  | { target: ChatTarget; draft?: never; controlled?: never; sessionSelection?: { value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose?: (ref: ModelRef) => void; onSaved?: (body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) => void; catalogScope?: string }; active?: () => boolean }
+  | { target?: never; controlled?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean }
+  | { target?: never; draft?: never; sessionSelection?: never; controlled: ControlledModelPickerSource; active?: () => boolean };
+
+/** The picker renders the same controls for a draft, a session, an assistant, and controlled settings/editors. */
 export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; onCycleAgent?: (dir: 1 | -1) => void | Promise<void>; focusSearchRef?: (focus: (() => void) | null) => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
-  const tab = props.initialTab ?? 'model', desktop = platform?.desktop === true, compact = platform.os === 'android' && tab === 'model';
+  const controlled = props.controlled, hasExternalProviders = !!controlled?.providers, showVariants = controlled?.showVariants !== false;
+  const tab = controlled ? 'model' : (props.initialTab ?? 'model'), desktop = platform?.desktop === true, compact = platform.os === 'android' && tab === 'model';
   const autoHeight = desktop && tab === 'agent' && props.embedded;
   const rowLayout = compact
     ? { minHeight: 48, minHeightWithProvider: 60, estimatedHeight: 58, paddingVertical: 6, title: { fontSize: 13, lineHeight: 19 }, meta: { fontSize: 11.5, lineHeight: 15 }, providerLineHeight: 14, logoSize: 13, checkSize: 15, capabilitySize: 11, capabilityBox: 14, dividerHeight: 10, chevronSize: 13, starSize: 15 }
     : { minHeight: 52, minHeightWithProvider: 66, estimatedHeight: 64, paddingVertical: 8, title: { fontSize: 14, lineHeight: 20 }, meta: { fontSize: 12, lineHeight: 16 }, providerLineHeight: 15, logoSize: 14, checkSize: 16, capabilitySize: 12, capabilityBox: 15, dividerHeight: 11, chevronSize: 14, starSize: 16 };
-  const draft = props.draft, target = props.target, remote = draft?.remoteProject?.remote ?? target?.remote, directory = draft?.directory ?? target!.directory;
+  const draft = props.draft, target = props.target, remote = draft?.remoteProject?.remote ?? target?.remote, directory = controlled ? (controlled.directory ?? '') : (draft?.directory ?? target!.directory);
   const captured = epoch();
   let alive = true, attempt = 0; cleanup(() => { alive = false; attempt++; });
-  const baseRequest = remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest();
+  const baseRequest = controlled?.request ?? (remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest());
   const request: ReturnType<typeof captureHostRequest> = (p, m, b) => draft?.captureOperation ? draft.captureOperation().request(p, m, b) : baseRequest(p, m, b);
   const isActive = () => (props.active ? props.active() : true);
-  const current = () => alive && epoch() === captured && isActive() && (!draft || draft.current()), sessionSelection = props.sessionSelection;
+  const current = () => alive && epoch() === captured && isActive() && (!draft || draft.current()) && (!controlled?.current || controlled.current()), sessionSelection = props.sessionSelection;
   const resolvedScope = sessionSelection?.catalogScope ?? stableCatalogScope(app.connection?.(), remote) ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
   const catalog = createNewSessionCatalog(directory, current, request, resolvedScope, !!remote);
   cleanup(catalog.dispose);
   effect(() => { catalogHydrationRevision(); untracked(() => catalog.syncFromCache?.()); });
-  const { providers, agents, preferences, preferencesReady, partial, persistPreference } = catalog;
+  const { agents, preferences, preferencesReady, persistPreference } = catalog;
+  const providers = hasExternalProviders ? controlled!.providers! : catalog.providers;
+  const providersReady = hasExternalProviders ? (controlled!.providersReady ?? (() => true)) : catalog.providersReady;
+  const partial = hasExternalProviders ? (controlled!.partial ?? (() => false)) : catalog.partial;
   const localSelection = signal<Row>({}), localSelectionReady = signal(false), search = signal(''), expandedModel = signal('');
   const readingSelection = signal(false), pending = signal(false), error = signal(''), variantTarget = signal<PickerModel | null>(null), memory = signal<Row>({}), activeProvider = signal<string | null>(null);
-  const selection = draft?.selection ?? sessionSelection?.value ?? localSelection, selectionReady = draft ? () => draft.status() === 'ready' : sessionSelection?.ready ?? localSelectionReady;
-  const loading = () => catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection());
-  const loadError = () => error() || catalog.error() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
+  const selection = draft?.selection ?? sessionSelection?.value ?? localSelection, selectionReady = controlled ? () => true : draft ? () => draft.status() === 'ready' : sessionSelection?.ready ?? localSelectionReady;
+  const loading = () => controlled ? Boolean(controlled.loading?.()) || (!hasExternalProviders && catalog.busy()) : (catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection()));
+  const loadError = () => error() || controlled?.error?.() || catalog.error() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
   const hostID = app.connection?.()?.id ?? app.runtimeScope()?.hostID, variantMemory = openModelVariantMemory(target?.kind === 'session' && hostID ? { hostID: variantHostID(hostID, remote), directory, sessionID: target.id } : null);
-  const selectedModel = (): ModelRef => { const v = record(selection()), m = target?.kind === 'assistant' ? { providerID: v.providerID, id: v.modelID, variant: v.variant } : record(v.model); return { providerID: text(m.providerID), modelID: text(m.id), ...(text(m.variant) ? { variant: text(m.variant) } : {}) }; };
+  const selectedModel = (): ModelRef => { if (controlled) return controlled.selected(); const v = record(selection()), m = target?.kind === 'assistant' ? { providerID: v.providerID, id: v.modelID, variant: v.variant } : record(v.model); return { providerID: text(m.providerID), modelID: text(m.id), ...(text(m.variant) ? { variant: text(m.variant) } : {}) }; };
 
-  async function load(preserveError = false) {
+  async function load(preserveError = false, includeExternalReload = false) {
     const serial = ++attempt; if (!current()) return;
     readingSelection.set(!selectionReady()); if (!preserveError) error.set('');
     const applySelection = async () => {
+      if (controlled) { if (includeExternalReload) await controlled.reload?.(); return; }
       if (!target) return;
       if (sessionSelection) { if (!selectionReady() && !sessionSelection.loading()) await sessionSelection.reload(); return; }
       const value = await request(target.kind === 'session' ? `/api/session/${encodeURIComponent(target.id)}?${query(directory)}` : '/api/yuri/assistants/snapshot');
@@ -145,7 +170,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       if (!result || result.id !== target.id) throw new Error(t('assistants.state.invalidConfiguration'));
       localSelection.set(result); localSelectionReady.set(true); readingSelection.set(false);
     };
-    const results = await Promise.allSettled([catalog.load(tab), applySelection(), tab === 'model' ? variantMemory.read().then(v => {
+    const catalogMode = controlled && hasExternalProviders ? 'preferences' : tab;
+    const results = await Promise.allSettled([catalog.load(catalogMode), applySelection(), tab === 'model' && !controlled ? variantMemory.read().then(v => {
       if (!current() || serial !== attempt) return;
       const next = record(v), prev = untracked(memory);
       const nextKeys = Object.keys(next), prevKeys = Object.keys(prev);
@@ -231,10 +257,14 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   function rememberRecent(model: { providerID: string; id: string; variant?: string }) {
     const ref: ModelRef = { providerID: text(model.providerID), modelID: text(model.id), ...(text(model.variant) ? { variant: text(model.variant) } : {}) }, agent = text(selection().agent);
     let capturedOp: { current: () => boolean; request: typeof request } | undefined;
-    try { capturedOp = draft?.captureOperation ? draft.captureOperation() : captureHostOperation(remote); } catch { /* fallback below */ }
+    if (controlled?.request) {
+      capturedOp = { current: controlled.current ?? (() => epoch() === captured), request: controlled.request };
+    } else {
+      try { capturedOp = draft?.captureOperation ? draft.captureOperation() : captureHostOperation(remote); } catch { /* fallback below */ }
+    }
     if (!capturedOp || !capturedOp.current()) capturedOp = { current: () => epoch() === captured, request: baseRequest };
     const { current: valid, request: sendRecent } = capturedOp;
-    void (async () => { if (!draft) memory.set(await variantMemory.save(agent, ref, valid)); await persistPreference('recent', ref, valid, sendRecent); })().catch(() => {});
+    void (async () => { if (!draft && !controlled) memory.set(await variantMemory.save(agent, ref, valid)); await persistPreference('recent', ref, valid, sendRecent); })().catch(() => {});
   }
   async function save(body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) {
     if (!current() || busyOrLocked()) return;
@@ -262,14 +292,29 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     } catch (c) { if (current()) { error.set(c instanceof Error ? c.message : String(c)); await load(true); } }
     finally { if (current()) pending.set(false); }
   }
-  const retry = async () => { if (current() && !pending() && !loading()) await load(); };
+  const retry = async () => { if (current() && !pending() && !loading()) await load(false, true); };
   const selectModel = (entry: PickerModel, variant?: string) => {
     if (!current() || busyOrLocked() || !(preferencesReady() || hasModels())) return;
     chatPressFeedback();
-    if (sessionSelection?.choose) sessionSelection.choose({ providerID: entry.providerID, modelID: entry.modelID, variant });
-    else void save({ model: wireModelOf({ providerID: entry.providerID, modelID: entry.modelID, variant }) });
+    const resolved = showVariants ? variant : undefined;
+    if (controlled) {
+      const ref: ModelRef = { providerID: entry.providerID, modelID: entry.modelID, ...(resolved ? { variant: resolved } : {}) };
+      void controlled.onSelect(ref);
+      if (controlled.rememberRecent !== false) rememberRecent(wireModelOf(ref));
+      props.onDone();
+      return;
+    }
+    if (sessionSelection?.choose) sessionSelection.choose({ providerID: entry.providerID, modelID: entry.modelID, variant: resolved });
+    else void save({ model: wireModelOf({ providerID: entry.providerID, modelID: entry.modelID, variant: resolved }) });
   };
-  const warmRefreshReady = () => desktop && selectionReady() && (tab === 'model' ? Boolean(catalog.providersReady?.() && catalog.preferencesReady?.()) : Boolean(catalog.agentsReady?.()));
+  const clearControlledModel = () => {
+    if (!controlled || !current() || busyOrLocked()) return;
+    chatPressFeedback();
+    if (controlled.onClear) void controlled.onClear();
+    else void controlled.onSelect({ providerID: '', modelID: '', variant: '' });
+    props.onDone();
+  };
+  const warmRefreshReady = () => desktop && selectionReady() && (tab === 'model' ? Boolean((hasExternalProviders ? providersReady() : catalog.providersReady?.()) && catalog.preferencesReady?.()) : Boolean(catalog.agentsReady?.()));
   let warmRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   const clearWarmRefresh = () => { if (warmRefreshTimer !== undefined) { clearTimeout(warmRefreshTimer); warmRefreshTimer = undefined; } };
   cleanup(clearWarmRefresh);
@@ -282,9 +327,9 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     }
     void load();
   };
-  if (draft || props.active) {
+  if (draft || controlled || props.active) {
     let wasActive = false;
-    effect(() => { const a = current(); if (a !== wasActive) { wasActive = a; if (a) untracked(scheduleLoad); else clearWarmRefresh(); } });
+    effect(() => { const a = current(); if (a !== wasActive) { wasActive = a; if (a) untracked(scheduleLoad); else { clearWarmRefresh(); variantTarget.set(null); } } });
   } else scheduleLoad();
 
   const variantLabel = (variant?: string) => formatPickerVariantLabel(variant, t('chat.modelControls.default'));
@@ -310,6 +355,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const highlightedModelKey = computed(() => highlightedModelRow()?.key);
   const highlightedAgent = computed(() => tab === 'agent' ? filteredAgents()[highlightedIndex()] : undefined);
   const highlightedHasVariants = computed(() => {
+    if (!showVariants) return false;
     const entry = highlightedModelRow()?.entry;
     return !!entry && modelVariants(entry).length > 0;
   });
@@ -432,7 +478,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       cleanup(keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) }, { when: 'always', repeat: true, overFocused: true }));
       cleanup(keymap.bind({ enter: selectHighlighted }, { when: 'always', overFocused: true }));
       if (props.embedded) {
-        cleanup(keymap.bind({ tab: () => cycleAgent(1), 'shift+tab': () => cycleAgent(-1), escape: () => props.onDone() }, { when: 'always', overFocused: true }));
+        cleanup(keymap.bind(controlled ? { escape: () => props.onDone() } : { tab: () => cycleAgent(1), 'shift+tab': () => cycleAgent(-1), escape: () => props.onDone() }, { when: 'always', overFocused: true }));
       }
     });
     // Separate effect for variant left/right so up/down never unbind/rebind on highlight changes.
@@ -449,7 +495,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const inset = desktop ? '' : compact ? 'px-3' : tab === 'model' ? 'px-4' : 'px-2', usesGrabber = props.embedded && platform.os === 'ios';
   const bottomPad = () => (desktop ? 8 : 24) + (props.embedded ? safeArea().bottom : 0) + (props.sheet?.clippedBottom() ?? 0);
   const showingModels = () => tab === 'model' && !variantTarget(), hasItems = () => tab === 'model' ? groups().length > 0 : agents().length > 0;
-  const blockingError = () => !variantTarget() && !loading() && !!loadError() && !hasItems(), blockingCatalogEmpty = () => !variantTarget() && !loading() && !loadError() && !hasItems() && (tab === 'model' ? preferencesReady() && catalog.providersReady() : (catalog.agentsReady?.() ?? true));
+  const blockingError = () => !variantTarget() && !loading() && !!loadError() && !hasItems(), blockingCatalogEmpty = () => !variantTarget() && !loading() && !loadError() && !hasItems() && (tab === 'model' ? (hasExternalProviders ? providersReady() : preferencesReady() && providersReady()) : (catalog.agentsReady?.() ?? true));
   const blockingEmpty = () => blockingError() || blockingCatalogEmpty(), searchEmpty = () => !variantTarget() && !loading() && !blockingEmpty() && hasQuery() && (tab === 'model' ? results().length === 0 : filteredAgents().length === 0);
   let searchInputRef: InputRef | null = null;
   if (desktop && props.focusSearchRef) {
@@ -517,7 +563,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, paddingLeft: 20, numberOfLines: 1, textOverflow: 'ellipsis', opacity: 0.78 }}>{subtitle()}</Text>
           </If>
         </Button>
-        <If when={modelVariants(entry()).length > 0}>
+        <If when={showVariants && modelVariants(entry()).length > 0}>
           <Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="flex-row items-center gap-1" style={desktopVariantButtonStyle} hoverStyle={{ backgroundColor: desktopGlassInsetFill() }} accessibilityLabel={t('chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => variantTarget.set({ ...entry(), variant: effectiveDisplayVariant(entry(), showProvider()) })}>
             <Icon name="brain-ai-3" size={12} color={token('muted-foreground')} />
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500' }}>{variantLabel(effectiveDisplayVariant(entry(), showProvider()))}</Text>
@@ -538,10 +584,10 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             <View class="flex-row items-center gap-1.5"><If when={ctx()}><Text class="text-muted-foreground" style={rowLayout.meta}>{ctx()}</Text></If><If when={ctx() && modelCapabilities(entry().model).length > 0}><View class="bg-border/50" style={{ width: 1, height: rowLayout.dividerHeight }} /></If><View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{cap => <View class="items-center justify-center" style={{ width: rowLayout.capabilityBox, height: rowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${cap().label}`)}><Icon name={cap().icon} size={rowLayout.capabilitySize} /></View>}</Each></View></View>
           </View>
         </Button>
-        <If when={modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>
+        <If when={showVariants && modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>
         <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={rowLayout.starSize} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
       </View>
-      <If when={expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={busyOrLocked()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={v => selectModel(entry(), v)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
+      <If when={showVariants && expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={busyOrLocked()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={v => selectModel(entry(), v)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
     </View>;
   };
 
@@ -569,6 +615,25 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       <Scroll testID="model-results" ref={n => { modelScroll = n; }} class={autoHeight ? 'w-full' : 'flex-1'} style={autoHeight ? { maxHeight: 220 } : undefined} contentClass={blockingEmpty() || searchEmpty() ? 'grow justify-center' : desktop ? 'p-1 gap-0.5' : 'gap-2'} contentStyle={{ paddingBottom: autoHeight ? 4 : bottomPad() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined} onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
         <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={busyOrLocked()} id="model-variant-option" full onSelect={v => selectModel(variantTarget()!, v)} /></If>
         <If when={!!emptySpec()}><NativeModelPickerEmpty {...emptySpec()!} /></If>
+        <If when={!!controlled?.allowClear && showingModels() && !hasQuery() && !blockingEmpty()}>
+          <View class={desktop ? '' : 'bg-card rounded-2xl overflow-hidden'}>
+            <Button
+              testID="model-picker-clear"
+              class={desktop ? 'flex-row items-center gap-1.5 disabled:opacity-40' : 'min-h-11 px-3 flex-row items-center justify-between gap-2 active:bg-accent disabled:opacity-40'}
+              style={desktop ? { marginHorizontal: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 0, backgroundColor: !selectedModel().modelID ? desktopGlassHoverFill() : 'transparent', ...desktopRowInstantStyle } : undefined}
+              hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+              disabled={busyOrLocked()}
+              onPress={clearControlledModel}
+            >
+              <Text class="flex-1 min-w-0 text-muted-foreground" style={desktop ? { fontSize: 12.5, lineHeight: 17, fontWeight: '500', numberOfLines: 1, textOverflow: 'ellipsis' } : { ...rowLayout.title, fontWeight: '500', numberOfLines: 1 }}>
+                {controlled?.clearLabel || t('settings.agents.modelSelector.notSelected')}
+              </Text>
+              <If when={!selectedModel().modelID}>
+                <Icon name="check" size={desktop ? 13 : rowLayout.checkSize} color={desktop ? token('primary') : undefined} />
+              </If>
+            </Button>
+          </View>
+        </If>
         <If when={showingModels() && rows().length > 0}><View class={desktop ? '' : 'bg-card rounded-2xl overflow-hidden pb-1.5'}>
           {/* Keep List mounted across search edits to avoid tearing down all native rows on every keystroke. */}
           <List viewport="parent" ref={n => { if (n) modelList = n; }} each={rows()} keyExtractor={r => r.key} estimatedItemSize={desktop ? 48 : rowLayout.estimatedHeight} viewabilityConfig={desktop ? modelListViewabilityConfig : undefined} onViewableItemsChange={({ viewableItems }) => { handleModelViewableChange(viewableItems); }}>{(row, index) => <View testID={sectionID(row())}><If when={row().entry} else={<View class={desktop ? 'px-2.5 pt-2 pb-1' : index() > 0 ? 'px-3 pt-4 pb-1' : 'px-3 pt-2.5 pb-1'}><Text class={desktop ? 'text-[11px] font-medium text-muted-foreground' : 'font-semibold text-muted-foreground'} style={desktop ? undefined : { fontSize: 12, lineHeight: 16 }}>{row().title}</Text></View>}>{() => renderModel(row)}</If></View>}</List>
@@ -614,10 +679,12 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             <DesktopKbd token="↑↓" variant="hint" />
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintNavigate').replace(/^↑↓\s*/, '')}</Text>
           </View>
-          <View class="flex-row items-center gap-1">
-            <DesktopKbd token="Tab" variant="hint" />
-            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
-          </View>
+          <If when={!controlled}>
+            <View class="flex-row items-center gap-1">
+              <DesktopKbd token="Tab" variant="hint" />
+              <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
+            </View>
+          </If>
           <If when={highlightedHasVariants()}>
             <View class="flex-row items-center gap-1">
               <DesktopKbd token="←→" variant="hint" />

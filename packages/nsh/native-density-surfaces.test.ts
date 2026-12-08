@@ -66,6 +66,14 @@ function settingsControls(density: ReturnType<typeof nativeLayoutDensity>) {
     if (id === './error-notice') return { NativeToast: 'NativeToast' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
     if (id === './navigation-inset') return { androidNavigationHeaderTopInset: () => 0 };
+    if (id === './desktop-theme') return {
+      DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),
+      desktopColorWithAlpha: (c: string) => c, desktopGlassActiveFill: () => 'transparent',
+      desktopGlassDividerColor: () => 'transparent', desktopGlassHoverFill: () => 'transparent',
+      desktopGlassInsetFill: () => 'transparent', desktopGlassSegmentThumbStyle: () => ({}),
+      desktopGlassSegmentTrackStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}),
+      desktopIconButtonStyle: () => ({}), desktopPalette: () => ({ dark: false, foreground: '#000', mutedForeground: '#666', border: '#ccc', error: '#f00', success: '#0a0' }),
+    };
     if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') return {
       createInterval: inert('createInterval'), createPullToRefresh: inert('createPullToRefresh'),
       createScopeLane: inert('createScopeLane'), createStore: inert('createStore'),

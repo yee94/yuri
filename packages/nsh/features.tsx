@@ -201,13 +201,13 @@ function modelCatalog(state: EditorState, initial: Row, includeAgent = true) {
   return { current: state.interactive, request: state.request, ...st, set: setSt, load };
 }
 
-function CatalogFields(props: { catalog: ReturnType<typeof modelCatalog>; disabled: boolean; reload: () => void; includeAgent?: boolean }) {
+function CatalogFields(props: { catalog: ReturnType<typeof modelCatalog>; directory?: string; disabled: boolean; reload: () => void; includeAgent?: boolean }) {
   const c = props.catalog;
-  const picker = <FeaturesModelPicker providers={c.providers()} selected={{ providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() }} disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current} request={c.request} reload={props.reload} botSettings={props.includeAgent === false} onChange={v => c.set({ providerID: v.providerID, modelID: v.modelID, variant: v.variant ?? '' })} />;
+  const picker = <FeaturesModelPicker providers={c.providers()} directory={props.directory} selected={{ providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() }} disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current} request={c.request} reload={props.reload} botSettings={props.includeAgent === false} onChange={v => c.set({ providerID: v.providerID, modelID: v.modelID, variant: v.variant ?? '' })} />;
   if (props.includeAgent === false) return picker;
   return <>
     <SettingsGroup>
-      <SettingsRow label={t('assistants.settings.model')} layout="stacked">{picker}</SettingsRow>
+      <SettingsRow label={t('assistants.settings.model')}>{picker}</SettingsRow>
       <SettingsRow label={t('assistants.settings.agent')} separated><SettingsSelect label={t('assistants.settings.agent')} value={c.agent()} searchable items={[{ value: '', title: t('sessions.scheduledTasks.editor.thinkingLevel.default') }, ...c.agents().map(i => ({ value: text(i.id), title: text(i.name) || text(i.id) }))]} disabled={props.disabled || c.loading()} onChange={v => c.set('agent', v)} /></SettingsRow>
     </SettingsGroup>
     <SettingsErrorToast testID="features-task-catalog-error" title={!!c.error() && t('chat.modelControls.loadFailed')} />
@@ -316,7 +316,7 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       <AssistantAvatarPicker seed={f.avatarSeed()} disabled={disabled()} onChange={v => form.setField('avatarSeed', v)} />
       <SettingsGroup>
         {textRow(t("assistants.settings.name"), f.name, disabled, v => form.setField('name', v), { testID: 'features-bot-name' })}
-        <SettingsRow label={t('assistants.settings.model')} layout="stacked" separated><CatalogFields catalog={c} includeAgent={false} disabled={disabled()} reload={() => { void c.load(directory()); }} /></SettingsRow>
+        <SettingsRow label={t('assistants.settings.model')} separated><CatalogFields catalog={c} directory={directory() ?? undefined} includeAgent={false} disabled={disabled()} reload={() => { void c.load(directory()); }} /></SettingsRow>
         {textRow(t("assistants.settings.defaultPrompt"), f.prompt, disabled, v => form.setField('prompt', v), { separated: true, multiline: true, placeholder: t("assistants.settings.defaultPromptPlaceholder") })}
       </SettingsGroup>
       <SettingsField label={t("assistants.settings.workspace")} description={t("assistants.settings.workspaceChangeHint")} descriptionPlacement="outside"><SettingsSelect label={t("assistants.settings.workspace")} value={f.workspace()} items={projectItems()} searchable disabled={disabled()} onChange={v => { form.setField('workspace', v); void c.load(directory()); }} /></SettingsField>
@@ -532,7 +532,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
         <If when={f.kind() === "weekly"}><SettingsRow label={t('sessions.scheduledTasks.editor.weekdays.label')} layout="stacked" separated><View class="flex-row flex-wrap" style={nativeDensity().settings.rowValue}><Each of={weekdayItems()}>{item => { const sel = () => f.weekdays().includes(item().day); return <Button class={`${settingsActionCompact} flex-row gap-1`} selected={sel()} disabled={disabled()} onPress={() => form.setField('weekdays', sel() ? f.weekdays().filter(d => d !== item().day) : [...f.weekdays(), item().day])}><SettingsCheckMark selected={sel()} /><Text class="text-sm font-medium text-foreground">{item().title}</Text></Button>; }}</Each></View></SettingsRow></If>
       </SettingsGroup>
       <If when={f.kind() === 'cron'}><SettingsGroup label={t('sessions.scheduledTasks.editor.cronExpression.examples')}><Each of={CRON_EXAMPLES}>{(ex, i) => { const sel = () => f.cron().trim() === ex().expression; return <SettingsRow layout="flush" separated={i() > 0}><Button class={isDesktop() ? 'flex-row items-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'flex-row items-center active:bg-accent disabled:opacity-40'} style={nativeDensity().settings.row} selected={sel()} disabled={disabled()} onPress={() => form.setField('cron', ex().expression)}><Text class="flex-1 min-w-0" style={{ ...settingsType('label'), color: settingsPalette().label }}>{t(ex().labelKey as Key)}</Text><SettingsValue numeric>{ex().expression}</SettingsValue><SettingsCheckMark selected={sel()} /></Button></SettingsRow>; }}</Each></SettingsGroup></If>
-      <CatalogFields catalog={c} disabled={disabled()} reload={() => { if (directory()) void c.load(directory()); else c.set('error', t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')); }} />
+      <CatalogFields catalog={c} directory={directory() || undefined} disabled={disabled()} reload={() => { if (directory()) void c.load(directory()); else c.set('error', t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')); }} />
       <SettingsField label={t('sessions.scheduledTasks.editor.prompt.label')} layout="stacked"><TaskEditorPrompt value={f.prompt()} disabled={disabled()} onChange={v => form.setField('prompt', v)} scope={{ host: capturedHost, draft: `task-editor:${f.projectID()}:${taskID() || creationID}`, directory: directory() }} active={props.active} current={state.current} commandContext={creationContext?.commandContext} /></SettingsField>
       <SettingsGroup>
         <SettingsToggleRow testID="features-goal" label={t('sessions.scheduledTasks.editor.goal.label')} accessibilityLabel={t('sessions.scheduledTasks.editor.goal.aria')} checked={f.goalEnabled()} disabled={disabled()} onChange={v => form.setField('goalEnabled', v)} />
