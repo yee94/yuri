@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -16,11 +15,20 @@ use crate::local_server::LocalServerManager;
 use crate::os::{
     app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
     pick_local_directory, pick_local_files, platform_name, random_uuid, reveal_in_file_manager,
-    save_text_file, write_atomic_private,
+    save_bytes_file, save_text_file, write_atomic_private,
 };
 use crate::relay::RelayTunnel;
+use crate::resources::{
+    MAX_LEASES, RESOURCE_BINARY_LIMIT, RESOURCE_TEXT_LIMIT, ResourceLease,
+    attach_desktop_media_url, build_resource_content, classify_resource_kind, encode_uri_component,
+    file_uri_from_host_path, materialize_lease, remote_headers_and_prefix, remove_lease_files,
+    resource_leases_root, sha256_hex, validate_resource_path,
+};
 use crate::ssh::{SshManager, discover_ssh_config};
-use crate::store::{ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection};
+use crate::store::{
+    ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
+    StagedAttachmentStore, staged_attachments_dir,
+};
 use crate::stream::{TerminalSession, open_terminal_socket, spawn_event_stream};
 
 struct ActiveStream {
@@ -42,10 +50,13 @@ pub(crate) struct BridgeState {
     tunnels: HashMap<String, RelayTunnel>,
     streams: HashMap<(String, String), ActiveStream>,
     terminals: HashMap<String, TerminalEntry>,
-    staged_attachments: HashMap<String, PathBuf>,
+    staged_attachments: StagedAttachmentStore,
+    resource_leases: HashMap<String, ResourceLease>,
+    resource_reads: HashMap<String, tokio::task::AbortHandle>,
     cleanup_owner: String,
     diagnostics_enabled: bool,
     diagnostics_events: VecDeque<Value>,
+    voice_invalidator: Option<crate::voice::VoiceInvalidator>,
     pub(crate) gui_plugin_server: Option<crate::gui_plugin_server::GuiPluginServerInfo>,
 }
 
@@ -70,10 +81,13 @@ impl BridgeState {
             tunnels: HashMap::new(),
             streams: HashMap::new(),
             terminals: HashMap::new(),
-            staged_attachments: HashMap::new(),
+            staged_attachments: StagedAttachmentStore::load(),
+            resource_leases: HashMap::new(),
+            resource_reads: HashMap::new(),
             cleanup_owner: format!("desktop_cache_{}", random_uuid().replace('-', "")),
             diagnostics_enabled: false,
             diagnostics_events: VecDeque::new(),
+            voice_invalidator: None,
             gui_plugin_server: None,
         }
     }
@@ -139,6 +153,17 @@ impl BridgeState {
             }
         }
         self.terminals.retain(|_, entry| entry.host_id != host_id);
+        let stale_leases: Vec<String> = self
+            .resource_leases
+            .iter()
+            .filter(|(_, lease)| lease.host_id == host_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stale_leases {
+            if let Some(lease) = self.resource_leases.remove(&key) {
+                remove_lease_files(&lease);
+            }
+        }
 
         let mut referenced_relays: HashSet<String> = self.store.active_relay_keys(Some(host_id));
         for active in self.streams.values() {
@@ -447,6 +472,255 @@ where
     });
 }
 
+const MAX_ATTACHMENT_BATCH: usize = 10;
+
+fn is_valid_mime(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some((top, sub)) = trimmed.split_once('/') else {
+        return false;
+    };
+    !top.is_empty()
+        && !sub.is_empty()
+        && !sub.contains('/')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'))
+}
+
+fn mime_extension(mime: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/avif" => Some("avif"),
+        "image/bmp" => Some("bmp"),
+        "image/heic" => Some("heic"),
+        "image/heif" => Some("heif"),
+        "image/tiff" => Some("tiff"),
+        "image/svg+xml" => Some("svg"),
+        "application/pdf" => Some("pdf"),
+        _ => None,
+    }
+}
+
+fn sanitize_attachment_filename(raw: &str, mime: &str) -> String {
+    let candidate = std::path::Path::new(raw)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .trim();
+    let mut cleaned: String = candidate
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\'))
+        .map(|c| if matches!(c, '[' | ']' | '\u{2003}') { '-' } else { c })
+        .collect();
+    cleaned = cleaned.trim().to_owned();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." || cleaned.contains("..") {
+        let ext = mime_extension(mime).unwrap_or("png");
+        return format!("image.{ext}");
+    }
+    if std::path::Path::new(&cleaned).extension().is_none()
+        && let Some(ext) = mime_extension(mime)
+    {
+        cleaned.push('.');
+        cleaned.push_str(ext);
+    }
+    if cleaned.len() > 255 {
+        cleaned.truncate(255);
+    }
+    cleaned
+}
+
+fn cleanup_staged_temp(entry: &StagedAttachment) {
+    if let Some(ref dir) = entry.temp_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn stage_local_file(state: &mut BridgeState, entry: StagedAttachment) -> Value {
+    let name = entry
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_owned();
+    let mime = entry.mime.clone();
+    let uri = format!("local-attachment:{}", random_uuid());
+    state.staged_attachments.insert(uri.clone(), entry);
+    json!({ "uri": uri, "name": name, "mime": mime })
+}
+
+/// Pasted bytes are written to a private temporary file; copied files are staged in place.
+fn collect_pasted_attachments(args: &Value) -> Result<Vec<StagedAttachment>, &'static str> {
+    let mut staged = Vec::new();
+    let cleanup_all = |items: &[StagedAttachment]| {
+        for item in items {
+            cleanup_staged_temp(item);
+        }
+    };
+    for file in args
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if staged.len() >= MAX_ATTACHMENT_BATCH {
+            break;
+        }
+        let encoded = file.get("base64").and_then(Value::as_str).unwrap_or("");
+        let bytes = match STANDARD.decode(encoded) {
+            Ok(b) => b,
+            Err(_) => {
+                cleanup_all(&staged);
+                return Err("attachment_read_failed");
+            }
+        };
+        if bytes.is_empty() || bytes.len() > RESOURCE_BINARY_LIMIT {
+            cleanup_all(&staged);
+            return Err("attachment_too_large");
+        }
+        let explicit_mime = file
+            .get("mime")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| is_valid_mime(m))
+            .map(str::to_owned);
+        let raw_name = file.get("name").and_then(Value::as_str).unwrap_or("");
+        let fallback_mime = explicit_mime
+            .as_deref()
+            .unwrap_or_else(|| guess_mime(std::path::Path::new(raw_name)));
+        let name = sanitize_attachment_filename(raw_name, fallback_mime);
+        let mime = explicit_mime.unwrap_or_else(|| guess_mime(std::path::Path::new(&name)).to_owned());
+        let directory = staged_attachments_dir().join(random_uuid());
+        if std::fs::create_dir_all(&directory).is_err() {
+            cleanup_all(&staged);
+            return Err("attachment_write_failed");
+        }
+        let path = directory.join(&name);
+        if std::fs::write(&path, &bytes).is_err() {
+            let _ = std::fs::remove_dir_all(&directory);
+            cleanup_all(&staged);
+            return Err("attachment_write_failed");
+        }
+        staged.push(StagedAttachment {
+            path,
+            mime,
+            temp_dir: Some(directory),
+        });
+    }
+    for uri in args
+        .get("uris")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if staged.len() >= MAX_ATTACHMENT_BATCH {
+            break;
+        }
+        let path = uri
+            .as_str()
+            .and_then(|u| url::Url::parse(u).ok())
+            .and_then(|u| u.to_file_path().ok());
+        if let Some(path) = path.filter(|p| p.is_file()) {
+            let meta = match std::fs::metadata(&path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
+                cleanup_all(&staged);
+                return Err("attachment_too_large");
+            }
+            let mime = guess_mime(&path).to_owned();
+            staged.push(StagedAttachment {
+                path,
+                mime,
+                temp_dir: None,
+            });
+        }
+    }
+    Ok(staged)
+}
+
+async fn upload_contact_attachment(
+    conn: &SavedConnection,
+    tunnel: Option<RelayTunnel>,
+    assistant_id: &str,
+    generation: u64,
+    entry: &StagedAttachment,
+) -> Result<Value, &'static str> {
+    let read_path = entry.path.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&read_path).map_err(|_| "attachment_read_failed")?;
+        if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
+            return Err("attachment_too_large");
+        }
+        std::fs::read(&read_path).map_err(|_| "attachment_read_failed")
+    })
+    .await
+    .map_err(|_| "attachment_read_failed")??;
+
+    if bytes.is_empty() || bytes.len() > RESOURCE_BINARY_LIMIT {
+        return Err("attachment_too_large");
+    }
+    let name = entry
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| sanitize_attachment_filename(s, &entry.mime))
+        .unwrap_or_else(|| sanitize_attachment_filename("attachment", &entry.mime));
+    let mime = if is_valid_mime(&entry.mime) {
+        entry.mime.clone()
+    } else {
+        guess_mime(&entry.path).to_owned()
+    };
+    let size = bytes.len();
+    let digest = sha256_hex(&bytes);
+    let upload_id = random_uuid();
+    let path = format!(
+        "/api/yuri/assistants/{}/contact/attachments/{}?generation={}",
+        encode_uri_component(assistant_id),
+        encode_uri_component(&upload_id),
+        generation
+    );
+    let mut extra = HashMap::new();
+    extra.insert(
+        "accept".into(),
+        "application/vnd.yuri.contact-upload+json".into(),
+    );
+    extra.insert("content-type".into(), mime.clone());
+    extra.insert("x-content-sha256".into(), digest.clone());
+    extra.insert("x-content-size".into(), size.to_string());
+    extra.insert("x-attachment-filename".into(), encode_uri_component(&name));
+    let (status, ct, resp_bytes) = perform_http_bytes(
+        conn,
+        tunnel,
+        &path,
+        "PUT",
+        Some(bytes),
+        extra,
+        120,
+    )
+    .await
+    .map_err(|_| "attachment_upload_failed")?;
+    if status != 201 && status != 200 {
+        return Err("attachment_upload_failed");
+    }
+    let decoded = decode_response_body(&ct, &resp_bytes);
+    let is_file = decoded.get("type").and_then(Value::as_str) == Some("file");
+    let has_id = decoded
+        .get("attachmentID")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    let resp_sha = decoded.get("sha256").and_then(Value::as_str).unwrap_or("");
+    let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let resp_gen = decoded.get("generation").and_then(Value::as_u64);
+    if !is_file || !has_id || resp_sha != digest || resp_size != size || resp_gen != Some(generation) {
+        return Err("attachment_upload_failed");
+    }
+    Ok(decoded)
+}
+
 pub fn register(
     host: &HostChannel,
     rt: Handle,
@@ -675,16 +949,22 @@ pub fn register(
                 let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let voice_inv = guard.voice_invalidator.clone();
                     guard
                         .store
                         .select(&id)
-                        .map(|_| guard.store.snapshot())
+                        .map(|_| (guard.store.snapshot(), voice_inv))
                 })
                 .await
                 .map_err(|e| format!("task_join_failed: {e}"))
                 .and_then(|r| r);
                 match res {
-                    Ok(snap) => call.resolve(snap),
+                    Ok((snap, voice_inv)) => {
+                        if let Some(inv) = voice_inv {
+                            inv.invalidate_all();
+                        }
+                        call.resolve(snap);
+                    }
                     Err(e) => call.reject(e),
                 }
             }
@@ -704,21 +984,25 @@ pub fn register(
                     .map(str::to_owned);
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let voice_inv = guard.voice_invalidator.clone();
                     guard.store.disconnect(id.as_deref()).map(|target| {
                         let old = match target {
                             Some(ref hid) => guard.stop_streams_for_host(hid),
                             None => Vec::new(),
                         };
-                        (guard.store.snapshot(), old)
+                        (guard.store.snapshot(), old, voice_inv)
                     })
                 })
                 .await
                 .map_err(|e| format!("task_join_failed: {e}"))
                 .and_then(|r| r);
                 match res {
-                    Ok((snap, old)) => {
+                    Ok((snap, old, voice_inv)) => {
                         if !old.is_empty() {
                             close_tunnels(&rt_clone, old);
+                        }
+                        if let Some(inv) = voice_inv {
+                            inv.invalidate_all();
                         }
                         call.resolve(snap);
                     }
@@ -1222,6 +1506,18 @@ pub fn register(
 
                 match perform_http(&conn, tunnel, path, &method, body, HashMap::new(), 60).await {
                     Ok((status, ct, bytes)) => {
+                        if (200..300).contains(&status)
+                            && method == "PUT"
+                            && matches!(path, "/api/voice/settings" | "/api/voice/volcengine")
+                        {
+                            let inv = {
+                                let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.voice_invalidator.clone()
+                            };
+                            if let Some(inv) = inv {
+                                inv.invalidate_speech();
+                            }
+                        }
                         let decoded = decode_response_body(&ct, &bytes);
                         call.resolve(json!({ "status": status, "body": decoded }));
                     }
@@ -1419,10 +1715,33 @@ pub fn register(
         handle_async(host, "runtime.pickAttachment", rt.clone(), move |call| {
             let st = Arc::clone(&st);
             async move {
-                let kind = call
-                    .data()
+                let args = call.data().clone();
+                let expected = args.get("expectedHost");
+                let assistant_id = args
+                    .get("assistantID")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let contact_generation = args.get("contactGeneration").and_then(Value::as_u64);
+                let target_conn = if assistant_id.is_some() || expected.is_some() {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.verify_scope_and_tunnel(expected, true) {
+                        Ok(pair) => Some(pair),
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if assistant_id.is_some() && contact_generation.is_none() {
+                    call.reject("contact_attachment_generation_required");
+                    return;
+                }
+                let kind = args
                     .get("kind")
-                    .or_else(|| call.data().get("mode"))
+                    .or_else(|| args.get("mode"))
                     .and_then(Value::as_str)
                     .unwrap_or("files");
                 let images_only = kind == "images" || kind == "photo";
@@ -1432,31 +1751,152 @@ pub fn register(
                     .and_then(Result::ok)
                     .unwrap_or_default();
 
-                let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                let mut picked = Vec::new();
-                for path in paths {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file")
-                        .to_owned();
-                    let mime = guess_mime(&path).to_owned();
-                    let id = random_uuid();
-                    let uri = format!("local-attachment:{id}");
-                    guard.staged_attachments.insert(uri.clone(), path);
-                    picked.push(json!({
-                        "uri": uri,
-                        "name": name,
-                        "mime": mime,
-                    }));
-                }
-                if picked.is_empty() {
+                let entries: Vec<StagedAttachment> = paths
+                    .into_iter()
+                    .take(MAX_ATTACHMENT_BATCH)
+                    .map(|path| {
+                        let mime = guess_mime(&path).to_owned();
+                        StagedAttachment {
+                            path,
+                            mime,
+                            temp_dir: None,
+                        }
+                    })
+                    .collect();
+
+                if entries.is_empty() {
                     call.resolve(Value::Null);
-                } else {
-                    call.resolve(Value::Array(picked));
+                    return;
                 }
+
+                if let (Some(aid), Some(generation), Some((conn, tunnel))) =
+                    (assistant_id, contact_generation, target_conn)
+                {
+                    let mut uploaded = Vec::new();
+                    for entry in &entries {
+                        match upload_contact_attachment(&conn, tunnel.clone(), &aid, generation, entry)
+                            .await
+                        {
+                            Ok(desc) => uploaded.push(desc),
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        }
+                    }
+                    if uploaded.len() == 1 {
+                        call.resolve(uploaded.into_iter().next().unwrap_or(Value::Null));
+                    } else {
+                        call.resolve(Value::Array(uploaded));
+                    }
+                    return;
+                }
+
+                let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                let picked: Vec<Value> = entries
+                    .into_iter()
+                    .map(|entry| stage_local_file(&mut guard, entry))
+                    .collect();
+                call.resolve(Value::Array(picked));
             }
         });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(
+            host,
+            "runtime.stagePastedAttachments",
+            rt.clone(),
+            move |call| {
+                let st = Arc::clone(&st);
+                async move {
+                    let args = call.data().clone();
+                    let expected = args.get("expectedHost");
+                    let assistant_id = args
+                        .get("assistantID")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let contact_generation = args.get("contactGeneration").and_then(Value::as_u64);
+                    let (conn, tunnel) = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        match guard.verify_scope_and_tunnel(expected, true) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        }
+                    };
+                    if assistant_id.is_some() && contact_generation.is_none() {
+                        call.reject("contact_attachment_generation_required");
+                        return;
+                    }
+                    let entries = match tokio::task::spawn_blocking(move || {
+                        collect_pasted_attachments(&args)
+                    })
+                    .await
+                    {
+                        Ok(Ok(entries)) => entries,
+                        Ok(Err(e)) => {
+                            call.reject(e);
+                            return;
+                        }
+                        Err(_) => {
+                            call.reject("attachment_read_failed");
+                            return;
+                        }
+                    };
+                    if entries.is_empty() {
+                        call.resolve(Value::Null);
+                        return;
+                    }
+                    if let (Some(aid), Some(generation)) = (assistant_id, contact_generation) {
+                        let mut uploaded = Vec::new();
+                        let mut failed: Option<&'static str> = None;
+                        for entry in &entries {
+                            if failed.is_none() {
+                                match upload_contact_attachment(
+                                    &conn,
+                                    tunnel.clone(),
+                                    &aid,
+                                    generation,
+                                    entry,
+                                )
+                                .await
+                                {
+                                    Ok(desc) => uploaded.push(desc),
+                                    Err(e) => failed = Some(e),
+                                }
+                            }
+                        }
+                        let _ = tokio::task::spawn_blocking(move || {
+                            for entry in &entries {
+                                cleanup_staged_temp(entry);
+                            }
+                        })
+                        .await;
+                        if let Some(err) = failed {
+                            call.reject(err);
+                            return;
+                        }
+                        if uploaded.len() == 1 {
+                            call.resolve(uploaded.into_iter().next().unwrap_or(Value::Null));
+                        } else {
+                            call.resolve(Value::Array(uploaded));
+                        }
+                        return;
+                    }
+
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let staged: Vec<Value> = entries
+                        .into_iter()
+                        .map(|entry| stage_local_file(&mut guard, entry))
+                        .collect();
+                    call.resolve(Value::Array(staged));
+                }
+            },
+        );
     }
     {
         let st = Arc::clone(&state);
@@ -1470,27 +1910,24 @@ pub fn register(
                     let args = call.data().clone();
                     let uri = args.get("uri").and_then(Value::as_str).unwrap_or("");
                     let expected = args.get("expectedHost");
-                    let (conn, tunnel, path) = {
+                    let (conn, tunnel, entry) = {
                         let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        let Some(p) = guard.staged_attachments.get(uri).cloned() else {
+                        let Some(entry) = guard.staged_attachments.get(uri).cloned() else {
                             call.reject("staged_attachment_not_found");
                             return;
                         };
-                        match guard.store.verify_scope(expected, true) {
-                            Ok(c) => {
-                                let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                                (c, t, p)
-                            }
+                        match guard.verify_scope_and_tunnel(expected, true) {
+                            Ok((c, t)) => (c, t, entry),
                             Err(e) => {
                                 call.reject(e);
                                 return;
                             }
                         }
                     };
-                    let read_path = path.clone();
+                    let read_path = entry.path.clone();
                     let bytes = match tokio::task::spawn_blocking(move || {
                         let meta = std::fs::metadata(&read_path).map_err(|_| "attachment_read_failed")?;
-                        if meta.len() > 32 * 1024 * 1024 {
+                        if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
                             return Err("attachment_too_large");
                         }
                         std::fs::read(&read_path).map_err(|_| "attachment_read_failed")
@@ -1512,27 +1949,85 @@ pub fn register(
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(random_uuid);
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("attachment");
-                    let mime = guess_mime(&path);
+                    let name = args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            entry
+                                .path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("attachment")
+                                .to_owned()
+                        });
+                    let mime = args
+                        .get("mime")
+                        .and_then(Value::as_str)
+                        .filter(|s| is_valid_mime(s))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            if is_valid_mime(&entry.mime) {
+                                entry.mime.clone()
+                            } else {
+                                guess_mime(&entry.path).to_owned()
+                            }
+                        });
+                    if bytes.is_empty() || bytes.len() > RESOURCE_BINARY_LIMIT {
+                        call.reject("attachment_too_large");
+                        return;
+                    }
+                    let size = bytes.len();
+                    let digest = sha256_hex(&bytes);
                     let mut extra = HashMap::new();
-                    extra.insert("content-type".into(), mime.to_owned());
-                    extra.insert("x-yuri-filename".into(), name.to_owned());
+                    let upload_path = if let Some(remote_target) = args.get("remoteTarget").filter(|v| !v.is_null()) {
+                        let (prefix, remote_headers) = match remote_headers_and_prefix(remote_target) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        };
+                        extra.extend(remote_headers);
+                        format!("{prefix}/api/fs/prompt-attachments/{attachment_id}?storage=temporary")
+                    } else {
+                        format!("/api/fs/prompt-attachments/{attachment_id}?storage=temporary")
+                    };
+                    extra.insert("content-type".into(), mime.clone());
+                    extra.insert("x-yuri-mime".into(), mime.clone());
+                    extra.insert("x-yuri-content-length".into(), size.to_string());
+                    extra.insert("x-yuri-sha256".into(), digest.clone());
+                    extra.insert("x-yuri-filename".into(), encode_uri_component(&name));
                     match perform_http_bytes(
                         &conn,
                         tunnel,
-                        &format!("/api/fs/prompt-attachments/{attachment_id}"),
+                        &upload_path,
                         "PUT",
                         Some(bytes),
                         extra,
-                        60,
+                        120,
                     )
                     .await
                     {
-                        Ok((status, ct, resp_bytes)) if status < 300 => {
-                            call.resolve(decode_response_body(&ct, &resp_bytes));
+                        Ok((status, ct, resp_bytes)) if (200..300).contains(&status) => {
+                            let decoded = decode_response_body(&ct, &resp_bytes);
+                            let ok = decoded.get("success").and_then(Value::as_bool) == Some(true);
+                            let host_path = decoded.get("path").and_then(Value::as_str).unwrap_or("");
+                            let resp_sha = decoded.get("sha256").and_then(Value::as_str).unwrap_or("");
+                            let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            if !ok || resp_sha != digest || resp_size != size {
+                                call.reject("attachment_upload_failed");
+                                return;
+                            }
+                            match file_uri_from_host_path(host_path) {
+                                Ok(file_uri) => call.resolve(json!({
+                                    "uri": file_uri,
+                                    "name": name,
+                                    "mime": mime,
+                                })),
+                                Err(e) => call.reject(e),
+                            }
                         }
                         _ => call.reject("attachment_upload_failed"),
                     }
@@ -1542,13 +2037,23 @@ pub fn register(
     }
     {
         let st = Arc::clone(&state);
+        let rt_discard = rt.clone();
         host.handle("runtime.discardStagedAttachment", move |call| {
             let uri = call
                 .data()
                 .get("uri")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            st.lock().unwrap_or_else(|e| e.into_inner()).staged_attachments.remove(uri);
+            let removed = st
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .staged_attachments
+                .remove(uri);
+            if let Some(entry) = removed
+                && entry.temp_dir.is_some()
+            {
+                rt_discard.spawn_blocking(move || cleanup_staged_temp(&entry));
+            }
             call.resolve(json!(true));
         });
     }
@@ -1557,29 +2062,36 @@ pub fn register(
         handle_async(host, "runtime.previewStagedAttachment", rt.clone(), move |call| {
             let st = Arc::clone(&st);
             async move {
-                let uri = call
-                    .data()
+                let args = call.data().clone();
+                let uri = args
                     .get("uri")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                let path = st
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .staged_attachments
-                    .get(&uri)
-                    .cloned();
-                let Some(path) = path else {
+                let expected = args.get("expectedHost");
+                let entry = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    if expected.is_some() && guard.store.verify_scope(expected, true).is_err() {
+                        call.resolve(Value::Null);
+                        return;
+                    }
+                    guard.staged_attachments.get(&uri).cloned()
+                };
+                let Some(entry) = entry else {
                     call.resolve(Value::Null);
                     return;
                 };
                 let data_uri = tokio::task::spawn_blocking(move || {
-                    let meta = std::fs::metadata(&path).ok()?;
-                    if meta.len() > 8 * 1024 * 1024 {
+                    let meta = std::fs::metadata(&entry.path).ok()?;
+                    if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
                         return None;
                     }
-                    let bytes = std::fs::read(&path).ok()?;
-                    let mime = guess_mime(&path);
+                    let bytes = std::fs::read(&entry.path).ok()?;
+                    let mime = if is_valid_mime(&entry.mime) {
+                        entry.mime.as_str()
+                    } else {
+                        guess_mime(&entry.path)
+                    };
                     Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
                 })
                 .await
@@ -1606,34 +2118,55 @@ pub fn register(
     // ---- Resources ----
     {
         let st = Arc::clone(&state);
-        handle_async(host, "resources.read", rt.clone(), move |call| {
+        let rt_read = rt.clone();
+        host.handle("resources.read", move |call| {
+            let st_track = Arc::clone(&st);
             let st = Arc::clone(&st);
-            async move {
-                let args = call.data().clone();
+            let args = call.data().clone();
+            let request_id = args
+                .get("requestId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .map(str::to_owned);
+            let request_id_cleanup = request_id.clone();
+            let st_cleanup = Arc::clone(&st);
+
+            let task = rt_read.spawn(async move {
+                struct CleanupGuard {
+                    st: Arc<Mutex<BridgeState>>,
+                    request_id: Option<String>,
+                }
+                impl Drop for CleanupGuard {
+                    fn drop(&mut self) {
+                        if let Some(ref rid) = self.request_id {
+                            self.st
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .resource_reads
+                                .remove(rid);
+                        }
+                    }
+                }
+                let _guard = CleanupGuard {
+                    st: st_cleanup,
+                    request_id: request_id_cleanup,
+                };
+
                 let source = args.get("source").and_then(Value::as_object);
                 let source_kind = source
                     .and_then(|s| s.get("kind"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let route = if source_kind == "projectIcon" {
-                    let pid = source
-                        .and_then(|s| s.get("projectID").or_else(|| s.get("id")))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    format!("/api/projects/{pid}/icon")
-                } else {
-                    args.get("route")
-                        .or_else(|| args.get("path"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned()
-                };
                 let expected = args.get("expectedHost");
                 let (conn, tunnel) = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     match guard.store.verify_scope(expected, false) {
                         Ok(c) => {
-                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
+                            let t = if c.ssh_host_id.is_some() {
+                                None
+                            } else {
+                                c.relay.as_ref().map(|r| guard.tunnel_for(r))
+                            };
                             (c, t)
                         }
                         Err(e) => {
@@ -1642,40 +2175,465 @@ pub fn register(
                         }
                     }
                 };
-                match perform_http(&conn, tunnel, &route, "GET", None, HashMap::new(), 30).await {
-                    Ok((status, ct, bytes)) => {
-                        if source_kind == "projectIcon" && status == 200 {
-                            let mime = if ct.is_empty() { "image/png" } else { ct.as_str() };
+
+                // 1) Project icon -> returns "data:<mime>;base64,..."
+                if source_kind == "projectIcon" {
+                    let Some(src) = source else {
+                        call.reject("invalid_resource_source");
+                        return;
+                    };
+                    let pid = src
+                        .get("projectID")
+                        .or_else(|| src.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if pid.is_empty() {
+                        call.reject("invalid_project_id");
+                        return;
+                    }
+                    let mut headers = HashMap::new();
+                    headers.insert("accept".into(), "*/*".into());
+                    let route = if let Some(remote_target) = src.get("remote").filter(|v| !v.is_null()) {
+                        let (prefix, remote_headers) = match remote_headers_and_prefix(remote_target) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        };
+                        headers.extend(remote_headers);
+                        format!("{prefix}/api/projects/{}/icon", encode_uri_component(pid))
+                    } else {
+                        format!("/api/projects/{}/icon", encode_uri_component(pid))
+                    };
+                    match perform_http(&conn, tunnel, &route, "GET", None, headers, 30).await {
+                        Ok((200, ct, bytes)) if !bytes.is_empty() && bytes.len() <= 5 * 1024 * 1024 => {
+                            let mime = ct
+                                .split(';')
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .to_ascii_lowercase();
+                            let mime = if mime.is_empty() { "image/png" } else { mime.as_str() };
                             let encoded = STANDARD.encode(&bytes);
                             call.resolve(Value::String(format!("data:{mime};base64,{encoded}")));
-                        } else {
-                            let size = bytes.len();
-                            let b64 = STANDARD.encode(&bytes);
-                            let text_val = if ct.to_ascii_lowercase().starts_with("text/")
-                                || ct.to_ascii_lowercase().contains("json")
-                            {
-                                String::from_utf8(bytes).ok()
-                            } else {
-                                None
-                            };
-                            call.resolve(json!({
-                                "status": status,
-                                "mime": ct,
-                                "base64": b64,
-                                "text": text_val,
-                                "size": size,
-                            }));
                         }
+                        Ok((status, _, _)) => call.reject(format!("http_{status}")),
+                        Err(e) => call.reject(e),
                     }
+                    return;
+                }
+
+                // 2) Inline media -> base64 payload directly into a lease
+                if source_kind == "inlineMedia" {
+                    let Some(src) = source else {
+                        call.reject("invalid_resource_source");
+                        return;
+                    };
+                    let name = src.get("name").and_then(Value::as_str).unwrap_or("media");
+                    let mime = src.get("mime").and_then(Value::as_str).unwrap_or("application/octet-stream");
+                    let encoded = src.get("data").and_then(Value::as_str).unwrap_or("");
+                    let Ok(bytes) = STANDARD.decode(encoded) else {
+                        call.reject("invalid_inline_media");
+                        return;
+                    };
+                    if bytes.len() > RESOURCE_BINARY_LIMIT {
+                        call.reject("resource_too_large");
+                        return;
+                    }
+                    let virtual_path = format!("/{name}");
+                    let host_id = conn.id.clone();
+                    let (lease_id, lease) = match tokio::task::spawn_blocking({
+                        let bytes = bytes.clone();
+                        let vp = virtual_path.clone();
+                        move || materialize_lease(&host_id, &vp, &bytes)
+                    })
+                    .await
+                    {
+                        Ok(Ok(pair)) => pair,
+                        _ => {
+                            call.reject("lease_write_failed");
+                            return;
+                        }
+                    };
+                    let mut content = match build_resource_content(&virtual_path, mime, &bytes, &lease_id, None) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            remove_lease_files(&lease);
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    attach_desktop_media_url(&mut content, &lease.path);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.resource_leases.insert(lease_id, lease);
+                    }
+                    call.resolve(content);
+                    return;
+                }
+
+                // 3) Contact attachment -> /api/yuri/assistants/:id/contact/attachments/:attachmentID
+                if source_kind == "contact" {
+                    let Some(src) = source else {
+                        call.reject("invalid_resource_source");
+                        return;
+                    };
+                    let assistant_id = src.get("assistantID").and_then(Value::as_str).unwrap_or("");
+                    let Some(desc) = src.get("descriptor").and_then(Value::as_object) else {
+                        call.reject("invalid_contact_attachment");
+                        return;
+                    };
+                    let attachment_id = desc.get("attachmentID").and_then(Value::as_str).unwrap_or("");
+                    let expected_sha = desc.get("sha256").and_then(Value::as_str).unwrap_or("");
+                    let expected_size = desc.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let mime = desc.get("mime").and_then(Value::as_str).unwrap_or("application/octet-stream");
+                    let filename = desc
+                        .get("filename")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(attachment_id);
+                    if assistant_id.is_empty()
+                        || attachment_id.is_empty()
+                        || expected_sha.len() != 64
+                        || expected_size == 0
+                        || expected_size > RESOURCE_BINARY_LIMIT
+                    {
+                        call.reject("invalid_contact_attachment");
+                        return;
+                    }
+                    let route = format!(
+                        "/api/yuri/assistants/{}/contact/attachments/{}",
+                        encode_uri_component(assistant_id),
+                        encode_uri_component(attachment_id)
+                    );
+                    let mut headers = HashMap::new();
+                    headers.insert("accept".into(), "*/*".into());
+                    let bytes = match perform_http(&conn, tunnel, &route, "GET", None, headers, 60).await {
+                        Ok((200, _, b)) if b.len() == expected_size && sha256_hex(&b) == expected_sha => b,
+                        Ok((status, _, _)) => {
+                            call.reject(format!("contact_read_failed_{status}"));
+                            return;
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    let virtual_path = format!("/{filename}");
+                    let host_id = conn.id.clone();
+                    let (lease_id, lease) = match tokio::task::spawn_blocking({
+                        let bytes = bytes.clone();
+                        let vp = virtual_path.clone();
+                        move || materialize_lease(&host_id, &vp, &bytes)
+                    })
+                    .await
+                    {
+                        Ok(Ok(pair)) => pair,
+                        _ => {
+                            call.reject("lease_write_failed");
+                            return;
+                        }
+                    };
+                    let mut content = match build_resource_content(&virtual_path, mime, &bytes, &lease_id, None) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            remove_lease_files(&lease);
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    attach_desktop_media_url(&mut content, &lease.path);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.resource_leases.insert(lease_id, lease);
+                    }
+                    call.resolve(content);
+                    return;
+                }
+
+                // 4) Remote file/media or local host file -> /api/fs/stat + /api/fs/raw
+                let (file_path, prefix, base_headers, directory_query) =
+                    if source_kind == "remoteFile" || source_kind == "remoteMedia" {
+                        let Some(src) = source else {
+                            call.reject("invalid_resource_source");
+                            return;
+                        };
+                        let raw_path = src.get("path").and_then(Value::as_str).unwrap_or("");
+                        let raw_dir = src.get("directory").and_then(Value::as_str).unwrap_or("");
+                        let Some(target) = src.get("target") else {
+                            call.reject("invalid_remote_target");
+                            return;
+                        };
+                        let validated_path = match validate_resource_path(raw_path) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        };
+                        let validated_dir = match validate_resource_path(raw_dir) {
+                            Ok(d) => d,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        };
+                        let (pfx, hdrs) = match remote_headers_and_prefix(target) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        };
+                        (validated_path, pfx, hdrs, Some(validated_dir))
+                    } else {
+                        let raw_path = args
+                            .get("path")
+                            .or_else(|| args.get("route"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let validated_path = match validate_resource_path(raw_path) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        };
+                        (validated_path, String::new(), HashMap::new(), None)
+                    };
+
+                let encoded_path = encode_uri_component(&file_path);
+                let dir_suffix = directory_query
+                    .as_deref()
+                    .map(|d| format!("&directory={}", encode_uri_component(d)))
+                    .unwrap_or_default();
+                let stat_route = format!("{prefix}/api/fs/stat?path={encoded_path}{dir_suffix}");
+                let raw_route = format!("{prefix}/api/fs/raw?path={encoded_path}{dir_suffix}");
+
+                let (stat_size, stat_mtime, stat_is_binary, stat_mime) =
+                    match perform_http(&conn, tunnel.clone(), &stat_route, "GET", None, base_headers.clone(), 20).await {
+                        Ok((status, ct, bytes)) if (200..300).contains(&status) => {
+                            let body = decode_response_body(&ct, &bytes);
+                            if body.get("isFile").and_then(Value::as_bool) != Some(true) {
+                                call.reject("resource_not_a_file");
+                                return;
+                            }
+                            let size = body.get("size").and_then(Value::as_u64).unwrap_or(0);
+                            let mtime = body.get("mtimeMs").and_then(Value::as_f64).unwrap_or(0.0);
+                            let is_bin = body.get("isBinary").and_then(Value::as_bool).unwrap_or(false);
+                            let mime = body
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            (size, mtime, is_bin, mime)
+                        }
+                        Ok((status, _, _)) => {
+                            call.reject(format!("resource_stat_http_{status}"));
+                            return;
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    };
+
+                let initial_kind = classify_resource_kind(&file_path, &stat_mime, stat_is_binary, false);
+                let max_bytes = if initial_kind == "text" {
+                    RESOURCE_TEXT_LIMIT as u64
+                } else {
+                    RESOURCE_BINARY_LIMIT as u64
+                };
+                if stat_size > max_bytes {
+                    call.reject("resource_too_large");
+                    return;
+                }
+
+                let mut raw_headers = base_headers;
+                raw_headers.insert("accept".into(), "*/*".into());
+                let (resp_ct, bytes) =
+                    match perform_http(&conn, tunnel, &raw_route, "GET", None, raw_headers, 60).await {
+                        Ok((status, ct, b)) if (200..300).contains(&status) => {
+                            if b.len() as u64 > max_bytes {
+                                call.reject("resource_too_large");
+                                return;
+                            }
+                            (ct, b)
+                        }
+                        Ok((status, _, _)) => {
+                            call.reject(format!("resource_raw_http_{status}"));
+                            return;
+                        }
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    };
+
+                let effective_mime = if !resp_ct.is_empty() && !resp_ct.starts_with("application/octet-stream") {
+                    resp_ct
+                } else {
+                    stat_mime
+                };
+                let host_id = conn.id.clone();
+                let (lease_id, lease) = match tokio::task::spawn_blocking({
+                    let bytes = bytes.clone();
+                    let fp = file_path.clone();
+                    move || materialize_lease(&host_id, &fp, &bytes)
+                })
+                .await
+                {
+                    Ok(Ok(pair)) => pair,
+                    _ => {
+                        call.reject("lease_write_failed");
+                        return;
+                    }
+                };
+
+                let mut content = match build_resource_content(
+                    &file_path,
+                    &effective_mime,
+                    &bytes,
+                    &lease_id,
+                    Some((stat_size, stat_mtime, stat_is_binary)),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        remove_lease_files(&lease);
+                        call.reject(e);
+                        return;
+                    }
+                };
+                attach_desktop_media_url(&mut content, &lease.path);
+
+                {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.resource_leases.len() >= MAX_LEASES
+                        && let Some(oldest_key) = guard
+                            .resource_leases
+                            .iter()
+                            .min_by_key(|(_, l)| l.created_ms)
+                            .map(|(k, _)| k.clone())
+                        && let Some(evicted) = guard.resource_leases.remove(&oldest_key)
+                    {
+                        remove_lease_files(&evicted);
+                    }
+                    guard.resource_leases.insert(lease_id, lease);
+                }
+
+                call.resolve(content);
+            });
+
+            if let Some(rid) = request_id {
+                let mut guard = st_track.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(prev) = guard.resource_reads.insert(rid, task.abort_handle()) {
+                    prev.abort();
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "resources.present", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let lease_key = args.get("lease").and_then(Value::as_str).unwrap_or("");
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("preview");
+                let lease = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.resource_leases.get(lease_key).cloned()
+                };
+                let Some(lease) = lease else {
+                    call.reject("resource_lease_not_found");
+                    return;
+                };
+                let action_owned = action.to_owned();
+                let res = tokio::task::spawn_blocking(move || match action_owned.as_str() {
+                    "save" => {
+                        let bytes = std::fs::read(&lease.path).map_err(|e| format!("read_failed: {e}"))?;
+                        let saved = save_bytes_file(&lease.file_name, &bytes)?;
+                        Ok(json!({ "completed": saved.is_some() }))
+                    }
+                    "share" => {
+                        reveal_in_file_manager(&lease.path.to_string_lossy())?;
+                        Ok(json!({ "completed": true }))
+                    }
+                    _ => {
+                        open_in_external_app(&lease.path.to_string_lossy(), None, None)?;
+                        Ok(json!({ "completed": true }))
+                    }
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok(val) => call.resolve(val),
                     Err(e) => call.reject(e),
                 }
             }
         });
     }
+    {
+        let st = Arc::clone(&state);
+        host.handle("resources.release", move |call| {
+            let lease_key = call
+                .data()
+                .get("lease")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let removed = st
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resource_leases
+                .remove(lease_key);
+            if let Some(lease) = removed {
+                remove_lease_files(&lease);
+            }
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        host.handle("resources.cancel", move |call| {
+            let rid = call
+                .data()
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(handle) = st
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resource_reads
+                .remove(rid)
+            {
+                handle.abort();
+            }
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "resources.clearCache", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let leases: Vec<ResourceLease> = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.resource_leases.drain().map(|(_, v)| v).collect()
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    for lease in leases {
+                        remove_lease_files(&lease);
+                    }
+                    let _ = std::fs::remove_dir_all(resource_leases_root());
+                })
+                .await;
+                call.resolve(json!(true));
+            }
+        });
+    }
     for noop in [
-        "resources.present",
-        "resources.release",
-        "resources.cancel",
         "resources.close",
         "resources.web.present",
         "resources.web.close",
@@ -2331,7 +3289,11 @@ pub fn register(
         host.handle(name, |call| call.resolve(Value::Null));
     }
 
-    crate::voice::register(host, rt.clone(), Arc::clone(&state));
+    let voice_inv = crate::voice::register(host, rt.clone(), Arc::clone(&state));
+    {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.voice_invalidator = Some(voice_inv);
+    }
 
     for name in [
         "navigation.anchor",

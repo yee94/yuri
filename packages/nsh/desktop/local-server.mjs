@@ -10,6 +10,7 @@ const __dirname = path.dirname(__filename);
 const EVENT_PREFIX = '__YURI_LOCAL_SERVER__ ';
 const DEFAULT_DESKTOP_PORT = 3456;
 const LOOPBACK_HOST = '127.0.0.1';
+const IS_BUN = typeof globalThis.Bun !== 'undefined';
 
 function emitEvent(payload) {
   try {
@@ -57,6 +58,11 @@ function resolveAppDataDir() {
   return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'com.yee94.yuri.nsh');
 }
 
+function resolveGatewayDataDir(appDataDir) {
+  const fromEnv = (process.env.YURI_DATA_DIR || '').trim();
+  return fromEnv || appDataDir;
+}
+
 function readLocalState(statePath) {
   try {
     const raw = fs.readFileSync(statePath, 'utf8');
@@ -78,18 +84,33 @@ function writeLocalState(statePath, next) {
   }
 }
 
-function resolveWebServerEntry() {
-  const override = (process.env.YURI_WEB_SERVER_ENTRY || '').trim();
-  if (override && fs.existsSync(override)) return override;
+function resolveGatewayEntry() {
+  for (const key of ['YURI_GATEWAY_ENTRY', 'YURI_WEB_SERVER_ENTRY']) {
+    const override = (process.env[key] || '').trim();
+    if (override && fs.existsSync(override)) return override;
+  }
+
   const candidates = [
-    path.resolve(__dirname, '../../web/server/index.js'),
-    path.resolve(__dirname, '../web/server/index.js'),
-    path.resolve(__dirname, 'web/server/index.js'),
+    // Packaged inside YuriNative.app/Contents/Resources/server/ or YuriNative-win/server/
+    path.resolve(__dirname, 'dist-gateway/index.mjs'),
+    // Workspace monorepo layout (packages/nsh/desktop -> packages/web/dist-gateway/index.mjs)
+    path.resolve(__dirname, '../../web/dist-gateway/index.mjs'),
+    path.resolve(__dirname, '../web/dist-gateway/index.mjs'),
+    path.resolve(__dirname, 'web/dist-gateway/index.mjs'),
   ];
+  if (IS_BUN) {
+    // Bun can directly execute TypeScript gateway sources if dist-gateway has not been built yet.
+    candidates.push(
+      path.resolve(__dirname, '../../gateway/src/web-entry.ts'),
+      path.resolve(__dirname, '../gateway/src/web-entry.ts'),
+    );
+  }
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
   }
-  throw new Error(`Unable to locate @yuriai/web server entrypoint from ${__dirname}`);
+  throw new Error(
+    `Unable to locate Yuri Gateway entrypoint (dist-gateway/index.mjs) from ${__dirname}. Run "bun run --cwd packages/web build:gateway".`,
+  );
 }
 
 // The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
@@ -99,7 +120,9 @@ process.stderr.on('error', () => {});
 
 async function main() {
   const appDataDir = resolveAppDataDir();
+  const gatewayDataDir = resolveGatewayDataDir(appDataDir);
   fs.mkdirSync(appDataDir, { recursive: true });
+  fs.mkdirSync(gatewayDataDir, { recursive: true });
 
   const localStatePath = path.join(appDataDir, 'local-server.json');
   const saved = readLocalState(localStatePath);
@@ -121,31 +144,44 @@ async function main() {
     chosenPort = await pickUnusedPort(LOOPBACK_HOST);
   }
 
-  // Match Electron main.mjs env contract before importing @yuriai/web/server/index.js.
+  // Match Yuri desktop runtime env contract before loading the Effect v4 Gateway.
   process.env.YURI_HOST = LOOPBACK_HOST;
-  process.env.YURI_RUNTIME = 'desktop';
+  process.env.YURI_RUNTIME = process.env.YURI_RUNTIME || 'desktop';
   process.env.YURI_API_ONLY = 'true';
+  process.env.YURI_DATA_DIR = gatewayDataDir;
   process.env.YURI_OPENCODE_CWD = process.env.YURI_OPENCODE_CWD || os.homedir();
   process.env.YURI_DESKTOP_NOTIFY = 'true';
   process.env.YURI_SKIP_API_COMPRESSION = process.env.YURI_SKIP_API_COMPRESSION || 'true';
   process.env.NO_PROXY = process.env.NO_PROXY || 'localhost,127.0.0.1';
   process.env.no_proxy = process.env.no_proxy || 'localhost,127.0.0.1';
 
-  const serverEntry = resolveWebServerEntry();
-  const { startWebUiServer } = await import(pathToFileURL(serverEntry).href);
+  const gatewayEntry = resolveGatewayEntry();
+  const mod = await import(pathToFileURL(gatewayEntry).href);
+  const startServer = typeof mod.startWebUiServer === 'function'
+    ? mod.startWebUiServer
+    : mod.startGatewayServer;
+  if (typeof startServer !== 'function') {
+    throw new Error(`Gateway entrypoint ${gatewayEntry} does not export startWebUiServer/startGatewayServer`);
+  }
 
-  const handle = await startWebUiServer({
+  const handle = await startServer({
     port: chosenPort,
     host: LOOPBACK_HOST,
+    dataDir: gatewayDataDir,
     attachSignals: false,
     exitOnShutdown: false,
     apiOnly: true,
     onDesktopNotification: (payload) => {
       emitEvent({ type: 'notification', payload });
     },
-    sessionIndexDbPath: path.join(appDataDir, 'session-index.sqlite'),
-    messageQueueDbPath: path.join(appDataDir, 'message-queue.sqlite'),
-    transcriptCacheDbPath: path.join(appDataDir, 'transcript-cache.sqlite'),
+    sessionIndexDbPath: path.join(gatewayDataDir, 'session-index.sqlite'),
+    messageQueueDbPath: path.join(gatewayDataDir, 'message-queue.sqlite'),
+    transcriptCacheDbPath: path.join(gatewayDataDir, 'transcript-cache.sqlite'),
+    hostUpdateAdapter: {
+      host: 'nsh',
+      supported: false,
+      reason: 'Updates for Yuri Native are managed by the native desktop shell.',
+    },
   });
 
   const port = handle.getPort();
@@ -160,6 +196,15 @@ async function main() {
     desktopLocalClientToken: clientToken,
   });
 
+  const runtimeKind = IS_BUN ? 'bun' : 'node';
+  const nativeEngineMode = typeof handle.nativeEngineMode === 'function'
+    ? String(handle.nativeEngineMode())
+    : 'ts-fallback';
+  let openCodeMode = typeof handle.config?.opencodeMode === 'string' && handle.config.opencodeMode
+    ? handle.config.opencodeMode
+    : typeof handle.isBuiltinOpenCode === 'function' && handle.isBuiltinOpenCode()
+      ? 'builtin'
+      : 'shared-service';
   let openCodeReady = typeof handle.isReady === 'function' ? Boolean(handle.isReady()) : false;
   let openCodeRunning = openCodeReady;
   try {
@@ -169,8 +214,13 @@ async function main() {
     if (res.ok) {
       const body = await res.json().catch(() => null);
       if (body && typeof body === 'object') {
-        openCodeReady = body.isOpenCodeReady === true || body.openCodeRunning === true;
-        openCodeRunning = body.openCodeRunning === true;
+        if (typeof body.isOpenCodeReady === 'boolean' || typeof body.openCodeRunning === 'boolean') {
+          openCodeReady = body.isOpenCodeReady === true || body.openCodeRunning === true;
+          openCodeRunning = body.openCodeRunning === true;
+        }
+        if (typeof body.openCodeMode === 'string' && body.openCodeMode) {
+          openCodeMode = body.openCodeMode;
+        }
       }
     }
   } catch {
@@ -184,6 +234,9 @@ async function main() {
     clientToken: clientToken || '',
     openCodeReady,
     openCodeRunning,
+    runtimeKind,
+    nativeEngineMode,
+    openCodeMode,
   });
 
   let shuttingDown = false;

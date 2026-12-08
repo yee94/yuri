@@ -1,15 +1,19 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod bridge;
+#[cfg(feature = "dev")]
+mod dev_proxy;
 mod gui_plugin_server;
 mod local_server;
 mod modifiers;
 mod os;
 mod relay;
+mod resources;
 mod ssh;
 mod store;
 mod stream;
 mod voice;
+mod volcengine_voice;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -136,7 +140,18 @@ fn main() -> ExitCode {
 
     #[cfg(feature = "dev")]
     if let Some(ws_url) = dev_server {
-        let code = platform::run_app(platform::AppSource::DevServer(ws_url), options);
+        // In NSH v0.8.0's window model v2, closing the hidden host container window (e.g. if an
+        // uncaught runtime error unhides it) should hide that host window instead of quitting the
+        // entire app and closing the real Yuri workspace window underneath.
+        options.keep_alive_on_close = true;
+        let effective_ws_url = match dev_proxy::start(rt.handle(), &ws_url) {
+            Ok(proxy_url) => proxy_url,
+            Err(err) => {
+                eprintln!("[desktop:dev] dev proxy unavailable ({err}); connecting directly");
+                ws_url
+            }
+        };
+        let code = platform::run_app(platform::AppSource::DevServer(effective_ws_url), options);
         ssh_manager.shutdown_all();
         local_server.shutdown();
         return code;

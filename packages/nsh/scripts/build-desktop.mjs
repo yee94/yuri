@@ -14,6 +14,9 @@ const hostOnly = args.has('--host-only');
 const withDev = args.has('--dev') || debug;
 const release = args.has('--release') || (!debug && !hostOnly);
 const skipBundle = args.has('--no-bundle');
+const skipGateway = args.has('--no-gateway');
+const repoRoot = path.resolve(packageRoot, '../..');
+const webDir = path.join(repoRoot, 'packages', 'web');
 
 const cargoArgs = ['build', '--manifest-path', path.join(desktopDir, 'Cargo.toml')];
 if (release) cargoArgs.push('--release');
@@ -116,6 +119,32 @@ if (!skipBundle) {
   );
 }
 
+const gatewayDistDir = path.join(webDir, 'dist-gateway');
+const gatewayNativeStageDir = path.join(webDir, 'native');
+if (!skipGateway) {
+  const bunBin = process.env.YURI_BUN_BIN?.trim() || 'bun';
+  execFileSync(bunBin, ['run', '--cwd', webDir, 'build:gateway'], {
+    cwd: repoRoot,
+    env: { ...env, YURI_STAGE_LOCAL_NATIVE: '1' },
+    stdio: 'inherit',
+  });
+}
+
+const stageGatewayServer = dst => {
+  if (skipGateway) return;
+  mkdirSync(dst, { recursive: true });
+  cpSync(path.join(desktopDir, 'local-server.mjs'), path.join(dst, 'local-server.mjs'));
+  if (existsSync(gatewayDistDir)) {
+    cpSync(gatewayDistDir, path.join(dst, 'dist-gateway'), {
+      recursive: true,
+      filter: entryPath => !entryPath.endsWith('.map'),
+    });
+  }
+  if (existsSync(gatewayNativeStageDir)) {
+    cpSync(gatewayNativeStageDir, path.join(dst, 'native'), { recursive: true });
+  }
+};
+
 const writeStartupChunksManifest = dir => {
   const visited = [];
   const seen = new Set();
@@ -177,6 +206,7 @@ if (process.platform === 'darwin') {
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(contents, 'Resources', 'gui-plugin-preview'), { recursive: true });
   }
+  stageGatewayServer(path.join(contents, 'Resources', 'server'));
 
   writeFileSync(
     path.join(contents, 'Info.plist'),
@@ -244,6 +274,7 @@ if (process.platform === 'darwin') {
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(winOut, 'gui-plugin-preview'), { recursive: true });
   }
+  stageGatewayServer(path.join(winOut, 'server'));
   console.log(winOut);
 } else {
   console.log(builtBin);

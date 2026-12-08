@@ -20,6 +20,9 @@ pub struct LocalServerReady {
     pub client_token: String,
     pub open_code_ready: bool,
     pub open_code_running: bool,
+    pub runtime_kind: String,
+    pub native_engine_mode: String,
+    pub open_code_mode: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,9 @@ impl Inner {
             "port": self.ready.as_ref().map(|r| r.port),
             "openCodeReady": self.ready.as_ref().map(|r| r.open_code_ready).unwrap_or(false),
             "openCodeRunning": self.ready.as_ref().map(|r| r.open_code_running).unwrap_or(false),
+            "runtimeKind": self.ready.as_ref().map(|r| r.runtime_kind.as_str()),
+            "nativeEngineMode": self.ready.as_ref().map(|r| r.native_engine_mode.as_str()),
+            "openCodeMode": self.ready.as_ref().map(|r| r.open_code_mode.as_str()),
             "error": self.error,
             "logs": self.logs.iter().cloned().collect::<Vec<_>>(),
         })
@@ -168,7 +174,7 @@ impl LocalServerManager {
             return Ok(());
         }
 
-        let node_bin = match find_node_binary() {
+        let (runtime_bin, runtime_kind) = match find_gateway_runtime() {
             Ok(p) => p,
             Err(err) => {
                 guard.phase = LocalServerPhase::Error;
@@ -194,13 +200,14 @@ impl LocalServerManager {
         guard.error = None;
         guard.logs.clear();
 
-        let mut cmd = Command::new(&node_bin);
+        let mut cmd = Command::new(&runtime_bin);
         cmd.arg(&entry)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", resolve_login_path())
             .env("YURI_NSH_DESKTOP_APP_DATA", app_data_dir())
+            .env("YURI_GATEWAY_RUNTIME_KIND", runtime_kind)
             .env("NO_PROXY", "localhost,127.0.0.1")
             .env("no_proxy", "localhost,127.0.0.1");
 
@@ -218,7 +225,10 @@ impl LocalServerManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                let msg = format!("Failed to spawn local Node.js server ({}): {err}", node_bin.display());
+                let msg = format!(
+                    "Failed to spawn local Yuri Gateway ({runtime_kind} at {}): {err}",
+                    runtime_bin.display()
+                );
                 guard.phase = LocalServerPhase::Error;
                 guard.error = Some(msg.clone());
                 self.notify.notify_waiters();
@@ -260,6 +270,21 @@ impl LocalServerManager {
                                             .get("openCodeRunning")
                                             .and_then(Value::as_bool)
                                             .unwrap_or(false);
+                                        let ready_runtime_kind = val
+                                            .get("runtimeKind")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or(runtime_kind)
+                                            .to_owned();
+                                        let native_engine_mode = val
+                                            .get("nativeEngineMode")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("ts-fallback")
+                                            .to_owned();
+                                        let open_code_mode = val
+                                            .get("openCodeMode")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("shared-service")
+                                            .to_owned();
                                         if !url.is_empty() && port > 0 {
                                             let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
                                             if g.generation == gen_id {
@@ -269,6 +294,9 @@ impl LocalServerManager {
                                                     client_token,
                                                     open_code_ready,
                                                     open_code_running,
+                                                    runtime_kind: ready_runtime_kind,
+                                                    native_engine_mode,
+                                                    open_code_mode,
                                                 });
                                                 g.phase = LocalServerPhase::Ready;
                                                 g.error = None;
@@ -438,6 +466,9 @@ fn resolve_login_path() -> &'static str {
                     .map(str::to_owned)
                     .collect();
                 for extra in [
+                    std::env::var("USERPROFILE")
+                        .map(|h| format!(r"{h}\.bun\bin"))
+                        .unwrap_or_default(),
                     r"C:\Program Files\nodejs".to_owned(),
                     std::env::var("USERPROFILE")
                         .map(|h| format!(r"{h}\.opencode\bin"))
@@ -534,33 +565,7 @@ fn augment_unix_path(base: &str) -> String {
     parts.join(":")
 }
 
-fn find_node_binary() -> Result<PathBuf, String> {
-    if let Ok(custom) = std::env::var("YURI_NODE_BIN") {
-        let p = PathBuf::from(custom.trim());
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-
-    let exe_name = if cfg!(target_os = "windows") { "node.exe" } else { "node" };
-
-    if let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) {
-        #[cfg(target_os = "macos")]
-        if let Some(contents) = exe.parent().and_then(Path::parent) {
-            let bundled = contents.join("Resources").join("node").join("bin").join(exe_name);
-            if bundled.is_file() {
-                return Ok(bundled);
-            }
-        }
-        #[cfg(target_os = "windows")]
-        if let Some(parent) = exe.parent() {
-            let bundled = parent.join("node").join(exe_name);
-            if bundled.is_file() {
-                return Ok(bundled);
-            }
-        }
-    }
-
+fn find_binary_on_path(exe_name: &str) -> Option<PathBuf> {
     let sep = if cfg!(target_os = "windows") { ';' } else { ':' };
     for dir in resolve_login_path().split(sep) {
         if dir.trim().is_empty() {
@@ -568,11 +573,80 @@ fn find_node_binary() -> Result<PathBuf, String> {
         }
         let candidate = Path::new(dir).join(exe_name);
         if candidate.is_file() {
-            return Ok(candidate);
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_bundled_runtime(folder: &str, exe_name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok()?;
+    #[cfg(target_os = "macos")]
+    if let Some(contents) = exe.parent().and_then(Path::parent) {
+        let bundled = contents.join("Resources").join(folder).join("bin").join(exe_name);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(parent) = exe.parent() {
+        let bundled = parent.join(folder).join(exe_name);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    None
+}
+
+/// Prefer Bun for the Effect v4 + Rust FFI Yuri Gateway (`Bun.serve`, `bun:sqlite`, `bun:ffi`),
+/// and fall back cleanly to Node.js >= 22.13 (`http.createServer`, `node:sqlite`, Rust sidecar).
+fn find_gateway_runtime() -> Result<(PathBuf, &'static str), String> {
+    if let Ok(custom) = std::env::var("YURI_GATEWAY_RUNTIME_BIN") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            let kind = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| if s.eq_ignore_ascii_case("bun") { "bun" } else { "node" })
+                .unwrap_or("bun");
+            return Ok((p, kind));
         }
     }
 
-    Err("Node.js 24+ was not found on PATH (set YURI_NODE_BIN or install Node.js)".to_owned())
+    // 1. Bun (primary runtime for Yuri Gateway + Rust FFI)
+    if let Ok(custom) = std::env::var("YURI_BUN_BIN") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Ok((p, "bun"));
+        }
+    }
+    let bun_exe = if cfg!(target_os = "windows") { "bun.exe" } else { "bun" };
+    if let Some(bundled) = find_bundled_runtime("bun", bun_exe) {
+        return Ok((bundled, "bun"));
+    }
+    if let Some(found) = find_binary_on_path(bun_exe) {
+        return Ok((found, "bun"));
+    }
+
+    // 2. Node.js >= 22.13 (dual-runtime fallback)
+    if let Ok(custom) = std::env::var("YURI_NODE_BIN") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Ok((p, "node"));
+        }
+    }
+    let node_exe = if cfg!(target_os = "windows") { "node.exe" } else { "node" };
+    if let Some(bundled) = find_bundled_runtime("node", node_exe) {
+        return Ok((bundled, "node"));
+    }
+    if let Some(found) = find_binary_on_path(node_exe) {
+        return Ok((found, "node"));
+    }
+
+    Err(
+        "Neither Bun nor Node.js 22.13+ was found on PATH (set YURI_BUN_BIN / YURI_NODE_BIN or install Bun)"
+            .to_owned(),
+    )
 }
 
 fn find_local_server_entry() -> Result<PathBuf, String> {
@@ -631,4 +705,79 @@ fn find_local_server_entry() -> Result<PathBuf, String> {
     }
 
     Err("Local Yuri server entrypoint (local-server.mjs) not found".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boots_vnext_gateway_end_to_end_and_shuts_down_cleanly() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let unique = format!(
+            "yuri-nsh-rust-gw-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        let tmp_dir = std::env::temp_dir().join(unique);
+        let data_dir = tmp_dir.join("yuri");
+        std::fs::create_dir_all(&data_dir).expect("create temp data dir");
+
+        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("local-server.mjs");
+        assert!(entry.is_file(), "local-server.mjs must exist");
+
+        // SAFETY: isolated single test configuring child env before spawning LocalServerManager.
+        unsafe {
+            std::env::set_var("YURI_LOCAL_SERVER_ENTRY", &entry);
+            std::env::set_var("YURI_NSH_DATA_DIR", &tmp_dir);
+            std::env::set_var("YURI_DATA_DIR", &data_dir);
+            std::env::set_var("YURI_DEV", "1");
+            std::env::set_var("YURI_OPENCODE_MODE", "builtin");
+        }
+
+        let mgr = LocalServerManager::new();
+        let ready = rt
+            .block_on(mgr.ensure_ready(20))
+            .expect("LocalServerManager should boot vNext Gateway");
+
+        assert!(ready.port > 0, "gateway port should be bound");
+        assert!(ready.url.starts_with("http://127.0.0.1:"));
+        assert!(!ready.client_token.is_empty(), "desktop-local client token should be minted");
+        assert!(ready.open_code_ready, "built-in OpenCode should be ready");
+        assert!(ready.open_code_running, "built-in OpenCode should be running");
+        assert_eq!(ready.open_code_mode, "builtin");
+        assert!(
+            ready.runtime_kind == "bun" || ready.runtime_kind == "node",
+            "unexpected runtime_kind: {}",
+            ready.runtime_kind
+        );
+
+        let status = mgr.status();
+        assert_eq!(status.get("state").and_then(Value::as_str), Some("ready"));
+        assert_eq!(status.get("openCodeMode").and_then(Value::as_str), Some("builtin"));
+
+        // Dev mode must never claim the production relay-host.lock.
+        assert!(!data_dir.join("relay-host.lock").exists());
+
+        mgr.shutdown();
+        let after = mgr.status();
+        assert_eq!(after.get("state").and_then(Value::as_str), Some("stopped"));
+
+        // SAFETY: restore env before exiting test.
+        unsafe {
+            std::env::remove_var("YURI_LOCAL_SERVER_ENTRY");
+            std::env::remove_var("YURI_NSH_DATA_DIR");
+            std::env::remove_var("YURI_DATA_DIR");
+            std::env::remove_var("YURI_DEV");
+            std::env::remove_var("YURI_OPENCODE_MODE");
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

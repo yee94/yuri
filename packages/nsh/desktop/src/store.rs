@@ -836,6 +836,94 @@ impl DraftFileStore {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedAttachment {
+    pub path: PathBuf,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedStagedAttachments {
+    version: u32,
+    entries: HashMap<String, StagedAttachment>,
+}
+
+pub fn staged_attachments_dir() -> PathBuf {
+    app_data_dir().join("staged-attachments")
+}
+
+/// Persists `local-attachment:<uuid>` mappings across desktop restarts so draft attachments remain uploadable.
+pub struct StagedAttachmentStore {
+    index_path: PathBuf,
+    entries: HashMap<String, StagedAttachment>,
+}
+
+impl StagedAttachmentStore {
+    pub fn load() -> Self {
+        Self::load_from_dir(staged_attachments_dir())
+    }
+
+    pub fn load_from_dir(dir: PathBuf) -> Self {
+        let index_path = dir.join("index.json");
+        let mut entries = HashMap::new();
+        let mut pruned = false;
+        if let Ok(raw) = std::fs::read_to_string(&index_path)
+            && let Ok(parsed) = serde_json::from_str::<PersistedStagedAttachments>(&raw)
+            && parsed.version == 1
+        {
+            for (uri, entry) in parsed.entries {
+                if entry.path.is_file() {
+                    entries.insert(uri, entry);
+                } else {
+                    pruned = true;
+                    if let Some(ref temp_dir) = entry.temp_dir {
+                        let _ = std::fs::remove_dir_all(temp_dir);
+                    }
+                }
+            }
+        }
+        let store = Self {
+            index_path,
+            entries,
+        };
+        if pruned {
+            let _ = store.persist();
+        }
+        store
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let payload = PersistedStagedAttachments {
+            version: 1,
+            entries: self.entries.clone(),
+        };
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|e| format!("staged_attachments_serialize: {e}"))?;
+        write_atomic_private(&self.index_path, &bytes)
+    }
+
+    pub fn insert(&mut self, uri: String, entry: StagedAttachment) {
+        self.entries.insert(uri, entry);
+        let _ = self.persist();
+    }
+
+    pub fn get(&self, uri: &str) -> Option<&StagedAttachment> {
+        self.entries.get(uri)
+    }
+
+    pub fn remove(&mut self, uri: &str) -> Option<StagedAttachment> {
+        let removed = self.entries.remove(uri);
+        if removed.is_some() {
+            let _ = self.persist();
+        }
+        removed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,6 +1146,60 @@ mod tests {
         assert!(!was_selected);
         assert_eq!(store.verify_scope(Some(&scope1), true).unwrap_err(), "host_scope_stale");
         assert_eq!(store.verify_scope(Some(&scope2), true).expect("c2 still valid").id, c2.id);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn staged_attachments_survive_restart_and_prune_missing_files() {
+        let dir = std::env::temp_dir().join(format!("yuri-nsh-staged-test-{}", random_uuid()));
+        let pasted_dir = dir.join("pasted-1");
+        std::fs::create_dir_all(&pasted_dir).expect("mkdir pasted");
+        let existing_file = pasted_dir.join("screenshot.png");
+        std::fs::write(&existing_file, b"png-bytes").expect("write png");
+
+        let missing_file = dir.join("missing.txt");
+        {
+            let mut store = StagedAttachmentStore::load_from_dir(dir.clone());
+            store.insert(
+                "local-attachment:11111111-1111-1111-1111-111111111111".to_owned(),
+                StagedAttachment {
+                    path: existing_file.clone(),
+                    mime: "image/png".to_owned(),
+                    temp_dir: Some(pasted_dir.clone()),
+                },
+            );
+            store.insert(
+                "local-attachment:22222222-2222-2222-2222-222222222222".to_owned(),
+                StagedAttachment {
+                    path: missing_file,
+                    mime: "text/plain".to_owned(),
+                    temp_dir: None,
+                },
+            );
+        }
+
+        let mut reloaded = StagedAttachmentStore::load_from_dir(dir.clone());
+        let restored = reloaded
+            .get("local-attachment:11111111-1111-1111-1111-111111111111")
+            .expect("existing attachment survives restart");
+        assert_eq!(restored.path, existing_file);
+        assert_eq!(restored.mime, "image/png");
+        assert!(
+            reloaded
+                .get("local-attachment:22222222-2222-2222-2222-222222222222")
+                .is_none(),
+            "missing file should be pruned on reload"
+        );
+
+        let removed = reloaded.remove("local-attachment:11111111-1111-1111-1111-111111111111");
+        assert!(removed.is_some());
+        let reloaded_after_remove = StagedAttachmentStore::load_from_dir(dir.clone());
+        assert!(
+            reloaded_after_remove
+                .get("local-attachment:11111111-1111-1111-1111-111111111111")
+                .is_none()
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

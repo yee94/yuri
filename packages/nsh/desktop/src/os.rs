@@ -707,12 +707,16 @@ pub fn pick_local_directory() -> Result<Option<PathBuf>, String> {
 }
 
 pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBuf>, String> {
+    save_bytes_file(default_name, content.as_bytes())
+}
+
+pub fn save_bytes_file(default_name: &str, content: &[u8]) -> Result<Option<PathBuf>, String> {
     let safe_name = default_name
         .trim()
         .trim_matches(|c| c == '/' || c == '\\')
         .replace(['/', '\\', '\0'], "-");
     let file_name = if safe_name.is_empty() {
-        "session.md".to_owned()
+        "file.bin".to_owned()
     } else {
         safe_name
     };
@@ -735,7 +739,7 @@ pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBu
             return Ok(None);
         }
         let path = PathBuf::from(chosen);
-        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("save_write_failed: {e}"))?;
+        std::fs::write(&path, content).map_err(|e| format!("save_write_failed: {e}"))?;
         Ok(Some(path))
     }
 
@@ -745,7 +749,7 @@ pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBu
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let escaped_name = file_name.replace('\'', "''");
         let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.FileName = '{escaped_name}'; $d.Filter = 'Markdown (*.md)|*.md|All Files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}"
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.FileName = '{escaped_name}'; $d.Filter = 'All Files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}"
         );
         let output = Command::new("powershell")
             .args(["-STA", "-NoProfile", "-Command", &script])
@@ -760,7 +764,7 @@ pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBu
             return Ok(None);
         }
         let path = PathBuf::from(chosen);
-        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("save_write_failed: {e}"))?;
+        std::fs::write(&path, content).map_err(|e| format!("save_write_failed: {e}"))?;
         Ok(Some(path))
     }
 
@@ -782,7 +786,18 @@ pub fn guess_mime(path: &Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
+        Some("heic") => "image/heic",
+        Some("heif") => "image/heif",
+        Some("tif" | "tiff") => "image/tiff",
         Some("svg") => "image/svg+xml",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("webm") => "video/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("m4a") => "audio/mp4",
         Some("pdf") => "application/pdf",
         Some("json") => "application/json",
         Some("md" | "markdown") => "text/markdown",
