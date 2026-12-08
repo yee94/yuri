@@ -39,8 +39,17 @@ const nshStub = vi.hoisted(() => {
     openUrl: async () => ({ opened: true }),
     Text: () => null,
     View: () => null,
+    Scroll: () => null,
     WebView: () => null,
     Image: () => null,
+    lifecycle: () => 'active' as const,
+    reduceMotion: () => false,
+    createAnimatedValue: (initial: number) => ({
+      set: () => {},
+      keyframes: async () => {},
+      stop: async () => {},
+      value: initial,
+    }),
   };
 });
 

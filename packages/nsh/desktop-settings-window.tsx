@@ -9,7 +9,7 @@ import { NativeConnectionEditor } from './connection-editor';
 import { BotEditor } from './features';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createActive, createScopeLane, createStore } from './kit';
+import { createActive, createStore } from './kit';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { text, type Row } from './model';
 import { DesktopNavPageProvider } from './navigation-page';
@@ -26,21 +26,25 @@ import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNa
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
-  DESKTOP_SOLID_ACTIVE_STYLE,
   DESKTOP_SPLIT_HANDLE_CLASS,
   DESKTOP_SPLIT_THUMB_CLASS,
   DesktopModalOverlay,
-  DesktopSpinner,
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
 import { desktopCurrentDirectory, desktopOpenMainTab, desktopState } from './desktop-state';
 import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassModalStyle,
+  desktopHeaderBarStyle,
+  desktopIconButtonHoverStyle,
+  desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
 import {
@@ -184,11 +188,8 @@ function DesktopSettingsWindowBody(props: {
   setNavWidth: (next: number) => void;
 }) {
   const p = () => desktopPalette();
-  const lane = createScopeLane({ active: () => desktopState.settingsOpen(), requireLifecycleActive: false });
-  const alive = createActive(undefined, false);
   const [ui, setUi] = createStore({
     search: '',
-    reloading: false,
     editingConnectionId: null as string | null,
     quotaCredentialsTarget: null as QuotaCredentialsTarget | null,
     shortcutsActive: false,
@@ -278,21 +279,7 @@ function DesktopSettingsWindowBody(props: {
     handleBack();
   }
 
-  async function reloadOpenCode() {
-    if (ui.reloading()) return;
-    const currentLane = lane.lane();
-    if (!currentLane?.current()) return;
-    setUi('reloading', true);
-    try {
-      await run(async () => {
-        await currentLane.request('/api/config/reload', 'POST', {});
-        if (!currentLane.current()) return;
-        await refresh();
-      });
-    } finally {
-      if (alive()) setUi('reloading', false);
-    }
-  }
+  const renderSettingsClose = () => <DesktopSettingsCloseButton />;
 
   return (
       <View
@@ -332,14 +319,23 @@ function DesktopSettingsWindowBody(props: {
                 flexDirection: 'column',
               }}
             >
-          <View style={{ padding: 12, borderBottomWidth: 0.5, borderBottomColor: desktopGlassDividerColor() }}>
+          <View
+            style={{
+              height: 44,
+              paddingHorizontal: 10,
+              justifyContent: 'center',
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+              flexShrink: 0,
+            }}
+          >
             <View
               style={{
-                height: 32,
-                borderRadius: 9,
+                height: 28,
+                borderRadius: 8,
                 borderWidth: 0,
                 backgroundColor: desktopGlassInsetFill(),
-                paddingHorizontal: 9,
+                paddingHorizontal: 8,
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 6,
@@ -356,8 +352,9 @@ function DesktopSettingsWindowBody(props: {
               <If when={ui.search().length > 0}>
                 <Button
                   accessibilityLabel={t('settings.view.search.clear')}
-                  style={{ width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
-                  hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                  style={{ ...desktopIconButtonStyle('ghost', 'sm'), width: 20, height: 20, borderRadius: 6 }}
+                  hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                   onPress={() => setUi('search', '')}
                 >
                   <Icon name="close" size={12} color={p().mutedForeground} />
@@ -490,64 +487,20 @@ function DesktopSettingsWindowBody(props: {
               </Each>
             </View>
           </Scroll>
-
-          <View style={{ padding: 10, borderTopWidth: 0.5, borderTopColor: desktopGlassDividerColor() }}>
-              <Button
-                disabled={ui.reloading()}
-                style={{
-                  height: 32,
-                  paddingHorizontal: 10,
-                  borderRadius: 8,
-                  backgroundColor: 'transparent',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'flex-start',
-                  gap: 8,
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
-                onPress={() => { void reloadOpenCode(); }}
-              >
-                <DesktopSpinner name="restart" size={14} color={p().mutedForeground} spinning={ui.reloading()} />
-                <Text style={{ fontSize: 12, fontWeight: '600', color: p().foreground }}>
-                  {ui.reloading() ? t('common.loading') : t('settings.view.actions.reloadOpenCode')}
-                </Text>
-              </Button>
-          </View>
         </View>
           </ResizablePanel>
 
-          {/* Right Content Pane (Electron shadow-none with floating top-right close button) */}
+          {/* Right Content Pane */}
           <ResizablePanel minSize={360}>
-            <View style={{ flex: 1, position: 'relative', flexDirection: 'column', backgroundColor: 'transparent' }}>
-              <Button
-                testID="desktop-settings-close"
-                accessibilityLabel={t('mobile.surface.closeAria')}
-                style={{
-                  position: 'absolute',
-                  top: 8,
-                  right: 8,
-                  zIndex: 20,
-                  width: 28,
-                  height: 28,
-                  borderRadius: 8,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...desktopSpringTransition(460, 26),
-                }}
-                hoverStyle={desktopCloseButtonHoverStyle(true)}
-                activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
-                onPress={() => desktopState.settingsOpen.set(false)}
-              >
-                <Icon name="close" size={16} color={p().mutedForeground} />
-              </Button>
-
+            <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}>
               <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
                 <If when={ui.editingConnectionId() !== null}>
                   <Each of={ui.editingConnectionId() ? [ui.editingConnectionId()!] : []} key={id => id}>
                     {idAccessor => (
                       <DesktopNavPageProvider
+                        showTitle
+                        headerHeight={44}
+                        trailingAction={renderSettingsClose}
                         onPop={() => setUi('editingConnectionId', null)}
                         backTestID="desktop-settings-connection-back"
                       >
@@ -571,7 +524,12 @@ function DesktopSettingsWindowBody(props: {
                     key={target => `${target.provider}:${target.directory ?? ''}`}
                   >
                     {targetAccessor => (
-                      <DesktopNavPageProvider backTestID="desktop-settings-quota-back">
+                      <DesktopNavPageProvider
+                        showTitle
+                        headerHeight={44}
+                        trailingAction={renderSettingsClose}
+                        backTestID="desktop-settings-quota-back"
+                      >
                         <SettingsQuotaCredentialsPage
                           providerId={targetAccessor().provider}
                           providerName={targetAccessor().providerName}
@@ -614,60 +572,15 @@ function DesktopSettingsWindowBody(props: {
                   />
                 </If>
                 <If when={!isSubOverlayOpen() && !isCustomDesktopPane() && !isMasterDetailPage()}>
-                  <If when={isSubEntity()}>
-                    <View
-                      testID="desktop-settings-subentity-bar"
-                      style={{
-                        height: 36,
-                        paddingLeft: 20,
-                        paddingRight: 44,
-                        borderBottomWidth: 0.5,
-                        borderBottomColor: desktopGlassDividerColor(),
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 8,
-                        flexShrink: 0,
-                      }}
-                    >
-                      <Button
-                        testID="desktop-settings-back"
-                        accessibilityLabel={t('header.actions.backAria')}
-                        style={{
-                          height: 26,
-                          paddingHorizontal: 8,
-                          borderRadius: 6,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 4,
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                        activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
-                        onPress={handleBreadcrumbBack}
-                      >
-                        <Icon name="arrow-left-s" size={15} color={p().foreground} />
-                        <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                          {t('header.actions.backAria')}
-                        </Text>
-                      </Button>
-                      <Text style={{ fontSize: 12, color: p().mutedForeground }}>/</Text>
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontWeight: '500',
-                          color: p().mutedForeground,
-                          flex: 1,
-                          numberOfLines: 1,
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {DESKTOP_PAGE_TITLE(activeRoute().page)}
-                        {activeRoute().entity ? ` · ${activeRoute().entity}` : ''}
-                      </Text>
-                    </View>
-                  </If>
                   <View style={{ flex: 1, minHeight: 0 }}>
-                    <DesktopNavPageProvider suppressBack>
+                    <DesktopNavPageProvider
+                      suppressBack={!isSubEntity()}
+                      showTitle
+                      headerHeight={44}
+                      trailingAction={renderSettingsClose}
+                      onPop={handleBreadcrumbBack}
+                      backTestID="desktop-settings-back"
+                    >
                       <Each
                         of={[activeRoute()]}
                         key={r => `${r.page}:${r.entity ?? ''}:${r.create ? '1' : '0'}:${r.directory ?? ''}`}
@@ -702,6 +615,25 @@ function DesktopSettingsWindowBody(props: {
           </ResizablePanel>
         </ResizablePanelGroup>
       </View>
+  );
+}
+
+function DesktopSettingsCloseButton() {
+  const p = () => desktopPalette();
+  return (
+    <Button
+      testID="desktop-settings-close"
+      accessibilityLabel={t('mobile.surface.closeAria')}
+      style={{
+        ...desktopIconButtonStyle('ghost', 'md'),
+        ...desktopSpringTransition(),
+      }}
+      hoverStyle={desktopCloseButtonHoverStyle(true)}
+      activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
+      onPress={() => desktopState.settingsOpen.set(false)}
+    >
+      <Icon name="close" size={16} color={p().mutedForeground} />
+    </Button>
   );
 }
 
@@ -747,7 +679,7 @@ function DesktopSettingsMasterDetailLayout(props: {
           flexDirection: 'column',
         }}
       >
-        <DesktopNavPageProvider suppressBack>
+        <DesktopNavPageProvider suppressBack showTitle headerHeight={44}>
           <SettingsCompactPaneProvider value={true}>
             <Each
               of={[`${page()}:${resolvedDirectory() ?? ''}`]}
@@ -784,44 +716,61 @@ function DesktopSettingsMasterDetailLayout(props: {
         <If
           when={hasDetail()}
           else={() => (
-            <View
-              testID="desktop-settings-master-detail-empty"
-              style={{
-                flex: 1,
-                alignItems: 'center',
-                justifyContent: 'center',
-                paddingHorizontal: 32,
-                gap: 8,
-              }}
-            >
-              <Icon name={pageIcon()} size={36} color={p().mutedForeground} opacity={0.45} />
-              <Text
+            <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
+              <View
                 style={{
-                  fontSize: 14,
-                  fontWeight: '500',
-                  color: p().mutedForeground,
-                  textAlign: 'center',
-                  marginTop: 4,
+                  ...desktopHeaderBarStyle(44),
+                  paddingLeft: 18,
+                  paddingRight: 10,
+                  justifyContent: 'flex-end',
                 }}
               >
-                {emptyHint() ? t(emptyHint()!.title) : DESKTOP_PAGE_TITLE(page())}
-              </Text>
-              <If when={!!emptyHint()?.description}>
+                <DesktopSettingsCloseButton />
+              </View>
+              <View
+                testID="desktop-settings-master-detail-empty"
+                style={{
+                  flex: 1,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 32,
+                  gap: 8,
+                }}
+              >
+                <Icon name={pageIcon()} size={36} color={p().mutedForeground} opacity={0.45} />
                 <Text
                   style={{
-                    fontSize: 12,
+                    fontSize: 14,
+                    fontWeight: '500',
                     color: p().mutedForeground,
-                    opacity: 0.75,
                     textAlign: 'center',
+                    marginTop: 4,
                   }}
                 >
-                  {t(emptyHint()!.description!)}
+                  {emptyHint() ? t(emptyHint()!.title) : DESKTOP_PAGE_TITLE(page())}
                 </Text>
-              </If>
+                <If when={!!emptyHint()?.description}>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      color: p().mutedForeground,
+                      opacity: 0.75,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {t(emptyHint()!.description!)}
+                  </Text>
+                </If>
+              </View>
             </View>
           )}
         >
-          <DesktopNavPageProvider suppressBack>
+          <DesktopNavPageProvider
+            suppressBack
+            showTitle
+            headerHeight={44}
+            trailingAction={() => <DesktopSettingsCloseButton />}
+          >
             <Each
               of={hasDetail() ? [props.route()] : []}
               key={r => `${r.page}:${r.entity ?? ''}:${r.create ? '1' : '0'}:${r.directory ?? ''}:${r.target ?? ''}`}
@@ -973,157 +922,163 @@ function DesktopShortcutsSettingsPane() {
   }
 
   return (
-    <Scroll
+    <View
       testID="desktop-settings-shortcuts-pane"
-      style={{ flex: 1, backgroundColor: 'transparent' }}
-      contentStyle={{ paddingHorizontal: 28, paddingTop: 22, paddingBottom: 32, gap: 16, width: '100%' }}
+      style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}
     >
-      <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, paddingRight: 28 }}>
-        <View style={{ gap: 4, flex: 1, minWidth: 0 }}>
-          <Text style={{ fontSize: 18, fontWeight: '600', color: p().foreground }}>
-            {t('settings.yuri.keyboardShortcuts.title')}
-          </Text>
-          <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-            {t('settings.yuri.keyboardShortcuts.tooltip')}
-          </Text>
-        </View>
-        <Button
-          testID="desktop-shortcuts-reset-all"
-          disabled={!hasOverrides()}
-          style={{
-            height: 28,
-            paddingHorizontal: 10,
-            borderRadius: 8,
-            backgroundColor: desktopGlassInsetFill(),
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: hasOverrides() ? 1 : 0.45,
-            flexShrink: 0,
-            ...DESKTOP_BTN_TRANSITION,
-          }}
-          hoverStyle={hasOverrides() ? { backgroundColor: desktopGlassHoverFill() } : undefined}
-          onPress={() => {
-            resetAllDesktopShortcutBindings();
-            setState('editing', null);
-          }}
-        >
-          <Text style={{ fontSize: 12, color: p().foreground }}>
-            {t('settings.yuri.keyboardShortcuts.actions.resetAll')}
-          </Text>
-        </Button>
-      </View>
-
       <View
         style={{
-          borderRadius: 12,
-          borderWidth: 0.5,
-          borderColor: desktopGlassDividerColor(),
-          backgroundColor: desktopGlassInsetFill(),
-          overflow: 'hidden',
+          ...desktopHeaderBarStyle(44),
+          paddingLeft: 18,
+          paddingRight: 10,
         }}
       >
-        {/* Search & Record-to-Filter Bar */}
-        <View
+        <Text
           style={{
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-            borderBottomWidth: 0.5,
-            borderBottomColor: desktopGlassDividerColor(),
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
+            fontSize: 14,
+            fontWeight: '600',
+            color: p().foreground,
+            flex: 1,
+            numberOfLines: 1,
+            textOverflow: 'ellipsis',
           }}
         >
-          <Icon name="search" size={14} color={p().mutedForeground} />
-          <If
-            when={state.recording()}
-            else={() => (
+          {t('settings.yuri.keyboardShortcuts.title')}
+        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <Button
+            testID="desktop-shortcuts-reset-all"
+            disabled={!hasOverrides()}
+            style={{
+              ...desktopButtonStyle('secondary', 'sm'),
+              opacity: hasOverrides() ? 1 : 0.45,
+              flexShrink: 0,
+            }}
+            hoverStyle={hasOverrides() ? desktopButtonHoverStyle('secondary') : undefined}
+            activeStyle={hasOverrides() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
+            onPress={() => {
+              resetAllDesktopShortcutBindings();
+              setState('editing', null);
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+              {t('settings.yuri.keyboardShortcuts.actions.resetAll')}
+            </Text>
+          </Button>
+          <View
+            accessible={false}
+            style={{ width: 0.5, height: 16, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 2 }}
+          />
+          <DesktopSettingsCloseButton />
+        </View>
+      </View>
+
+      <Scroll
+        style={{ flex: 1, backgroundColor: 'transparent' }}
+        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 14, width: '100%' }}
+      >
+        <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+          {t('settings.yuri.keyboardShortcuts.tooltip')}
+        </Text>
+
+        <View
+          style={{
+            borderRadius: 12,
+            borderWidth: 0.5,
+            borderColor: desktopGlassDividerColor(),
+            backgroundColor: desktopGlassInsetFill(),
+            overflow: 'hidden',
+          }}
+        >
+          {/* Search & Record-to-Filter Bar */}
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <Icon name="search" size={14} color={p().mutedForeground} />
+            <If
+              when={state.recording()}
+              else={() => (
+                <Input
+                  testID="desktop-shortcuts-search-input"
+                  value={state.query()}
+                  onChange={e => setState('query', e.value)}
+                  placeholder={t('settings.yuri.keyboardShortcuts.search.placeholder')}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    height: 28,
+                    fontSize: 13,
+                    color: p().foreground,
+                  }}
+                />
+              )}
+            >
               <Input
-                testID="desktop-shortcuts-search-input"
-                value={state.query()}
-                onChange={e => setState('query', e.value)}
-                placeholder={t('settings.yuri.keyboardShortcuts.search.placeholder')}
+                testID="desktop-shortcuts-record-search"
+                autoFocus
+                readonly
+                caret={false}
+                captureKeys="all"
+                value={
+                  state.recorded()
+                    ? formatDesktopShortcutDisplay(state.recorded()!)
+                    : t('settings.yuri.keyboardShortcuts.field.pressKeys')
+                }
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    stopRecording();
+                    return;
+                  }
+                  const combo = nshKeyEventToShortcutCombo(e);
+                  if (combo) setState('recorded', combo);
+                }}
                 style={{
                   flex: 1,
                   minWidth: 0,
                   height: 28,
                   fontSize: 13,
-                  color: p().foreground,
+                  color: state.recorded() ? p().foreground : p().mutedForeground,
                 }}
               />
-            )}
-          >
-            <Input
-              testID="desktop-shortcuts-record-search"
-              autoFocus
-              readonly
-              caret={false}
-              captureKeys="all"
-              value={
-                state.recorded()
-                  ? formatDesktopShortcutDisplay(state.recorded()!)
-                  : t('settings.yuri.keyboardShortcuts.field.pressKeys')
-              }
-              onKeyDown={e => {
-                if (e.key === 'Escape') {
-                  stopRecording();
-                  return;
-                }
-                const combo = nshKeyEventToShortcutCombo(e);
-                if (combo) setState('recorded', combo);
-              }}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: 28,
-                fontSize: 13,
-                color: state.recorded() ? p().foreground : p().mutedForeground,
-              }}
-            />
-          </If>
-          <If when={searchActive()}>
+            </If>
+            <If when={searchActive()}>
+              <Button
+                testID="desktop-shortcuts-search-clear"
+                accessibilityLabel={t('settings.yuri.keyboardShortcuts.search.clear')}
+                style={desktopIconButtonStyle('ghost', 'sm')}
+                hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={clearSearch}
+              >
+                <Icon name="close" size={13} color={p().mutedForeground} />
+              </Button>
+            </If>
             <Button
-              testID="desktop-shortcuts-search-clear"
-              accessibilityLabel={t('settings.yuri.keyboardShortcuts.search.clear')}
-              style={{
-                width: 24,
-                height: 24,
-                borderRadius: 6,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
+              testID="desktop-shortcuts-record-toggle"
+              accessibilityLabel={t('settings.yuri.keyboardShortcuts.search.recordKeys')}
+              style={desktopIconButtonStyle(state.recording() ? 'solid' : 'ghost', 'sm')}
+              hoverStyle={desktopIconButtonHoverStyle(state.recording() ? 'solid' : 'ghost')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+              onPress={() => {
+                if (state.recording()) stopRecording();
+                else setState({ editing: null, recorded: null, recording: true });
               }}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={clearSearch}
             >
-              <Icon name="close" size={13} color={p().mutedForeground} />
+              <Icon
+                name="keyboard"
+                size={14}
+                color={state.recording() ? p().foreground : p().mutedForeground}
+              />
             </Button>
-          </If>
-          <Button
-            testID="desktop-shortcuts-record-toggle"
-            accessibilityLabel={t('settings.yuri.keyboardShortcuts.search.recordKeys')}
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: state.recording() ? desktopGlassActiveFill() : 'transparent',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: state.recording() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
-            onPress={() => {
-              if (state.recording()) stopRecording();
-              else setState({ editing: null, recorded: null, recording: true });
-            }}
-          >
-            <Icon
-              name="keyboard"
-              size={14}
-              color={state.recording() ? p().foreground : p().mutedForeground}
-            />
-          </Button>
-        </View>
+          </View>
 
         <If
           when={visibleRows().length > 0}
@@ -1195,15 +1150,9 @@ function DesktopShortcutsSettingsPane() {
                             <Button
                               testID={`desktop-shortcut-reset-${row().action.id}`}
                               accessibilityLabel={t('settings.common.actions.reset')}
-                              style={{
-                                width: 24,
-                                height: 24,
-                                borderRadius: 6,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                ...DESKTOP_BTN_TRANSITION,
-                              }}
-                              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                              style={desktopIconButtonStyle('ghost', 'sm')}
+                              hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                               onPress={() => resetDesktopShortcutBinding(row().action.id)}
                             >
                               <Icon name="arrow-go-back" size={13} color={p().mutedForeground} />
@@ -1218,14 +1167,11 @@ function DesktopShortcutsSettingsPane() {
                                   action: row().label,
                                 })}
                                 style={{
-                                  height: 26,
+                                  ...desktopButtonStyle('ghost', 'sm'),
                                   paddingHorizontal: 8,
-                                  borderRadius: 7,
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  ...DESKTOP_BTN_TRANSITION,
                                 }}
-                                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                hoverStyle={desktopButtonHoverStyle('ghost')}
+                                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                                 onPress={() => {
                                   stopRecording();
                                   setState('editing', { id: row().action.id, index: 0, draft: null });
@@ -1255,15 +1201,11 @@ function DesktopShortcutsSettingsPane() {
                                       action: row().label,
                                     })}
                                     style={{
-                                      minHeight: 26,
+                                      ...desktopButtonStyle('ghost', 'sm'),
                                       paddingHorizontal: 6,
-                                      paddingVertical: 3,
-                                      borderRadius: 7,
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      ...DESKTOP_BTN_TRANSITION,
                                     }}
-                                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                    hoverStyle={desktopButtonHoverStyle('ghost')}
+                                    activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                                     onPress={() => {
                                       stopRecording();
                                       setState('editing', { id: row().action.id, index: comboIdx, draft: null });
@@ -1362,19 +1304,14 @@ function DesktopShortcutsSettingsPane() {
                           testID={`desktop-shortcut-save-${row().action.id}`}
                           disabled={!canSave()}
                           style={{
-                            height: 26,
-                            paddingHorizontal: 9,
-                            borderRadius: 7,
-                            backgroundColor: p().buttonSolid,
-                            alignItems: 'center',
-                            justifyContent: 'center',
+                            ...desktopButtonStyle('solid', 'sm'),
                             opacity: canSave() ? 1 : 0.45,
-                            ...DESKTOP_BTN_TRANSITION,
                           }}
-                          hoverStyle={canSave() ? { backgroundColor: p().buttonSolidHover } : undefined}
+                          hoverStyle={canSave() ? desktopButtonHoverStyle('solid') : undefined}
+                          activeStyle={canSave() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
                           onPress={saveEditing}
                         >
-                          <Text style={{ fontSize: 11.5, color: p().foreground }}>
+                          <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
                             {draftConflicts().length > 0
                               ? t('settings.yuri.keyboardShortcuts.actions.overwrite')
                               : t('settings.common.actions.saveChanges')}
@@ -1383,15 +1320,9 @@ function DesktopShortcutsSettingsPane() {
                         <Button
                           testID={`desktop-shortcut-unassign-${row().action.id}`}
                           accessibilityLabel={t('settings.yuri.keyboardShortcuts.actions.unassign')}
-                          style={{
-                            width: 24,
-                            height: 24,
-                            borderRadius: 6,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          style={desktopIconButtonStyle('ghost', 'sm')}
+                          hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => {
                             const idxNow = state.editing()?.index ?? 0;
                             applyDesktopShortcutBinding(row().action, DESKTOP_UNASSIGNED_SHORTCUT, idxNow);
@@ -1403,15 +1334,9 @@ function DesktopShortcutsSettingsPane() {
                         <Button
                           testID={`desktop-shortcut-cancel-${row().action.id}`}
                           accessibilityLabel={t('settings.common.actions.cancel')}
-                          style={{
-                            width: 24,
-                            height: 24,
-                            borderRadius: 6,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          style={desktopIconButtonStyle('ghost', 'sm')}
+                          hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => setState('editing', null)}
                         >
                           <Icon name="close" size={13} color={p().mutedForeground} />
@@ -1439,8 +1364,9 @@ function DesktopShortcutsSettingsPane() {
             }}
           </Each>
         </If>
-      </View>
-    </Scroll>
+        </View>
+      </Scroll>
+    </View>
   );
 }
 
@@ -1559,13 +1485,9 @@ function DesktopAssistantsSettingsPane(props: {
       >
         <View
           style={{
-            height: 44,
-            paddingHorizontal: 12,
-            borderBottomWidth: 0.5,
-            borderBottomColor: desktopGlassDividerColor(),
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
+            ...desktopHeaderBarStyle(44),
+            paddingLeft: 14,
+            paddingRight: 10,
             gap: 8,
           }}
         >
@@ -1575,17 +1497,9 @@ function DesktopAssistantsSettingsPane(props: {
           <Button
             testID="desktop-settings-assistant-add"
             accessibilityLabel={t('assistants.settings.create')}
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: 6,
-              backgroundColor: state.creating() ? p().selection : p().buttonSolid,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            style={desktopIconButtonStyle(state.creating() ? 'solid' : 'secondary', 'sm')}
+            hoverStyle={desktopIconButtonHoverStyle(state.creating() ? 'solid' : 'secondary')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={requestCreate}
           >
             <Icon name="add" size={14} color={p().foreground} />
@@ -1672,34 +1586,47 @@ function DesktopAssistantsSettingsPane(props: {
         <If
           when={state.creating() || selectedBot() !== null}
           else={() => (
-            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 }}>
-              <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-                {t('assistants.onboarding.title')}
-              </Text>
-              <Button
+            <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
+              <View
                 style={{
-                  height: 32,
-                  paddingHorizontal: 14,
-                  borderRadius: 8,
-                  backgroundColor: p().buttonSolid,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  ...DESKTOP_BTN_TRANSITION,
+                  ...desktopHeaderBarStyle(44),
+                  paddingLeft: 18,
+                  paddingRight: 10,
+                  justifyContent: 'flex-end',
                 }}
-                hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                onPress={requestCreate}
               >
-                <Icon name="add" size={14} color={p().foreground} />
-                <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                  {t('assistants.onboarding.action')}
+                <DesktopSettingsCloseButton />
+              </View>
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 }}>
+                <Text style={{ fontSize: 13, color: p().mutedForeground }}>
+                  {t('assistants.onboarding.title')}
                 </Text>
-              </Button>
+                <Button
+                  style={desktopButtonStyle('solid', 'md')}
+                  hoverStyle={desktopButtonHoverStyle('solid')}
+                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                  onPress={requestCreate}
+                >
+                  <Icon name="add" size={14} color={p().foreground} />
+                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                    {t('assistants.onboarding.action')}
+                  </Text>
+                </Button>
+              </View>
             </View>
           )}
         >
-          <DesktopNavPageProvider suppressBack>
+          <DesktopNavPageProvider
+            suppressBack
+            showTitle
+            headerHeight={44}
+            trailingAction={() => <DesktopSettingsCloseButton />}
+            titleOverride={() =>
+              state.creating()
+                ? t('assistants.settings.create')
+                : (selectedBot() ? text(selectedBot()!.name) || text(selectedBot()!.id) : t('assistants.title'))
+            }
+          >
             <AssistantAvatarDirtyProvider onDirty={() => setState('editorDirty', true)}>
               <Each of={editorKey() ? [editorKey()] : []} key={k => k}>
                 {() => (
@@ -1762,218 +1689,218 @@ function DesktopHostsSettingsPane(props: {
   const [state, setState] = createStore({ busyId: null as string | null });
 
   return (
-    <Scroll
-      style={{ flex: 1, backgroundColor: 'transparent' }}
-      contentStyle={{ paddingHorizontal: 28, paddingTop: 22, paddingBottom: 32, gap: 18, width: '100%' }}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingRight: 32 }}>
-        <View style={{ gap: 4 }}>
-          <Text style={{ fontSize: 18, fontWeight: '600', color: p().foreground }}>
-            {t('desktopHostSwitcher.title')}
-          </Text>
-          <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-            {t('desktopHostSwitcher.description')}
-          </Text>
-        </View>
-        <Button
-          testID="desktop-settings-add-host"
-          style={{
-            height: 32,
-            paddingHorizontal: 12,
-            borderRadius: 8,
-            backgroundColor: p().buttonSolid,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            ...DESKTOP_BTN_TRANSITION,
-          }}
-          hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-          activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-          onPress={props.onAddHost}
-        >
-          <Icon name="add" size={14} color={p().foreground} />
-          <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-            {t('desktopHostSwitcher.actions.addInstance')}
-          </Text>
-        </Button>
-      </View>
-
+    <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}>
       <View
         style={{
-          borderRadius: 12,
-          borderWidth: 0.5,
-          borderColor: desktopGlassDividerColor(),
-          backgroundColor: desktopGlassInsetFill(),
-          overflow: 'hidden',
+          ...desktopHeaderBarStyle(44),
+          paddingLeft: 18,
+          paddingRight: 10,
         }}
       >
-        <Each of={app.connections()} key={c => c.id}>
-          {(conn, idx) => {
-            const isSelected = () => app.connection()?.id === conn().id;
-            const isLocal = () => conn().id === 'local';
-            const isBusy = () => state.busyId() === conn().id;
-            return (
-              <View
-                style={{
-                  paddingHorizontal: 14,
-                  paddingVertical: 12,
-                  borderTopWidth: idx() > 0 ? 0.5 : 0,
-                  borderTopColor: desktopGlassDividerColor(),
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 12,
-                }}
-              >
-                <View
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 8,
-                    backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Icon
-                    name={
-                      isLocal()
-                        ? 'computer'
-                        : conn().transport === 'ssh'
-                          ? 'terminal-box'
-                          : conn().transport === 'relay'
-                            ? 'cloud'
-                            : 'server'
-                    }
-                    size={16}
-                    color={isSelected() ? p().foreground : p().mutedForeground}
-                  />
-                </View>
-
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                      {isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label}
-                    </Text>
-                    <If when={isSelected()}>
-                      <View
-                        style={{
-                          paddingHorizontal: 6,
-                          paddingVertical: 1,
-                          borderRadius: 5,
-                          backgroundColor: desktopGlassActiveFill(),
-                        }}
-                      >
-                        <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
-                          {t('desktopHostSwitcher.header.current')}
-                        </Text>
-                      </View>
-                    </If>
-                  </View>
-                  <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                    {conn().url}
-                  </Text>
-                </View>
-
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <If when={!isSelected()}>
-                    <Button
-                      disabled={isBusy()}
-                      style={{
-                        height: 28,
-                        paddingHorizontal: 10,
-                        borderRadius: 6,
-                        backgroundColor: p().buttonSolid,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...DESKTOP_BTN_TRANSITION,
-                      }}
-                      hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                      onPress={() => {
-                        setState('busyId', conn().id);
-                        void switchDesktopWindowConnection(conn().id)
-                          .finally(() => { if (alive()) setState('busyId', null); });
-                      }}
-                    >
-                      <Text style={{ fontSize: 12, color: p().foreground }}>
-                        {t('mobile.connect.connectButton')}
-                      </Text>
-                    </Button>
-                  </If>
-                  <Button
-                    testID={`desktop-settings-open-window-${conn().id}`}
-                    accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
-                    style={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: 6,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                    onPress={() => {
-                      desktopState.settingsOpen.set(false);
-                      openNewDesktopWindow({ connectionId: conn().id });
-                    }}
-                  >
-                    <Icon name="external-link" size={14} color={p().mutedForeground} />
-                  </Button>
-                  <If when={!isLocal() && conn().transport !== 'ssh'}>
-                    <Button
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 6,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...DESKTOP_BTN_TRANSITION,
-                      }}
-                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                      onPress={() => props.onEdit(conn().id)}
-                    >
-                      <Icon name="pencil" size={14} color={p().mutedForeground} />
-                    </Button>
-                    <Button
-                      disabled={isBusy()}
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 6,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...DESKTOP_BTN_TRANSITION,
-                      }}
-                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                      onPress={() => {
-                        setState('busyId', conn().id);
-                        void native('connection.remove', { id: conn().id })
-                          .then(() => Promise.all([loadConnections(), syncHostPoolFromNative()]))
-                          .catch(() => {})
-                          .finally(() => { if (alive()) setState('busyId', null); });
-                      }}
-                    >
-                      <Icon name="delete-bin" size={14} color={p().error} />
-                    </Button>
-                  </If>
-                </View>
-              </View>
-            );
+        <Text
+          style={{
+            fontSize: 14,
+            fontWeight: '600',
+            color: p().foreground,
+            flex: 1,
+            numberOfLines: 1,
+            textOverflow: 'ellipsis',
           }}
-        </Each>
+        >
+          {t('desktopHostSwitcher.title')}
+        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <Button
+            testID="desktop-settings-add-host"
+            style={{
+              ...desktopButtonStyle('solid', 'sm'),
+              flexShrink: 0,
+            }}
+            hoverStyle={desktopButtonHoverStyle('solid')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={props.onAddHost}
+          >
+            <Icon name="add" size={14} color={p().foreground} />
+            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+              {t('desktopHostSwitcher.actions.addInstance')}
+            </Text>
+          </Button>
+          <View
+            accessible={false}
+            style={{ width: 0.5, height: 16, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 2 }}
+          />
+          <DesktopSettingsCloseButton />
+        </View>
       </View>
 
-      <DesktopSshPanel
-        onConnected={({ connectionId, openInNewWindow }) => {
-          void syncHostPoolFromNative().then(() => {
-            if (openInNewWindow) {
-              desktopState.settingsOpen.set(false);
-              openNewDesktopWindow({ connectionId });
-            } else {
-              void switchDesktopWindowConnection(connectionId);
-            }
-          });
-        }}
-      />
-    </Scroll>
+      <Scroll
+        style={{ flex: 1, backgroundColor: 'transparent' }}
+        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 16, width: '100%' }}
+      >
+        <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+          {t('desktopHostSwitcher.description')}
+        </Text>
+
+        <View
+          style={{
+            borderRadius: 12,
+            borderWidth: 0.5,
+            borderColor: desktopGlassDividerColor(),
+            backgroundColor: desktopGlassInsetFill(),
+            overflow: 'hidden',
+          }}
+        >
+          <Each of={app.connections()} key={c => c.id}>
+            {(conn, idx) => {
+              const isSelected = () => app.connection()?.id === conn().id;
+              const isLocal = () => conn().id === 'local';
+              const isBusy = () => state.busyId() === conn().id;
+              return (
+                <View
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 12,
+                    borderTopWidth: idx() > 0 ? 0.5 : 0,
+                    borderTopColor: desktopGlassDividerColor(),
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 8,
+                      backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Icon
+                      name={
+                        isLocal()
+                          ? 'computer'
+                          : conn().transport === 'ssh'
+                            ? 'terminal-box'
+                            : conn().transport === 'relay'
+                              ? 'cloud'
+                              : 'server'
+                      }
+                      size={16}
+                      color={isSelected() ? p().foreground : p().mutedForeground}
+                    />
+                  </View>
+
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                        {isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label}
+                      </Text>
+                      <If when={isSelected()}>
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1,
+                            borderRadius: 5,
+                            backgroundColor: desktopGlassActiveFill(),
+                          }}
+                        >
+                          <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
+                            {t('desktopHostSwitcher.header.current')}
+                          </Text>
+                        </View>
+                      </If>
+                    </View>
+                    <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                      {conn().url}
+                    </Text>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <If when={!isSelected()}>
+                      <Button
+                        disabled={isBusy()}
+                        style={{
+                          ...desktopButtonStyle('solid', 'sm'),
+                          opacity: isBusy() ? 0.45 : 1,
+                        }}
+                        hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('solid')}
+                        activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                        onPress={() => {
+                          setState('busyId', conn().id);
+                          void switchDesktopWindowConnection(conn().id)
+                            .finally(() => { if (alive()) setState('busyId', null); });
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                          {t('mobile.connect.connectButton')}
+                        </Text>
+                      </Button>
+                    </If>
+                    <Button
+                      testID={`desktop-settings-open-window-${conn().id}`}
+                      accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
+                      style={desktopIconButtonStyle('ghost', 'md')}
+                      hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                      activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                      onPress={() => {
+                        desktopState.settingsOpen.set(false);
+                        openNewDesktopWindow({ connectionId: conn().id });
+                      }}
+                    >
+                      <Icon name="external-link" size={14} color={p().mutedForeground} />
+                    </Button>
+                    <If when={!isLocal() && conn().transport !== 'ssh'}>
+                      <Button
+                        accessibilityLabel={t('desktopHostSwitcher.actions.edit')}
+                        style={desktopIconButtonStyle('ghost', 'md')}
+                        hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                        activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                        onPress={() => props.onEdit(conn().id)}
+                      >
+                        <Icon name="pencil" size={14} color={p().mutedForeground} />
+                      </Button>
+                      <Button
+                        accessibilityLabel={t('desktopHostSwitcher.actions.delete')}
+                        disabled={isBusy()}
+                        style={{
+                          ...desktopIconButtonStyle('ghost', 'md'),
+                          opacity: isBusy() ? 0.45 : 1,
+                        }}
+                        hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('destructive')}
+                        activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                        onPress={() => {
+                          setState('busyId', conn().id);
+                          void native('connection.remove', { id: conn().id })
+                            .then(() => Promise.all([loadConnections(), syncHostPoolFromNative()]))
+                            .catch(() => {})
+                            .finally(() => { if (alive()) setState('busyId', null); });
+                        }}
+                      >
+                        <Icon name="delete-bin" size={14} color={p().error} />
+                      </Button>
+                    </If>
+                  </View>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
+
+        <DesktopSshPanel
+          onConnected={({ connectionId, openInNewWindow }) => {
+            void syncHostPoolFromNative().then(() => {
+              if (openInNewWindow) {
+                desktopState.settingsOpen.set(false);
+                openNewDesktopWindow({ connectionId });
+              } else {
+                void switchDesktopWindowConnection(connectionId);
+              }
+            });
+          }}
+        />
+      </Scroll>
+    </View>
   );
 }

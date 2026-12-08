@@ -9,11 +9,12 @@ import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
 import {
   desktopOpenRightSidebar,
   desktopOpenSession,
+  desktopOpenShellLogTab,
   desktopState,
-  desktopToggleBottomTerminal,
   desktopWorkStatusFits,
 } from './desktop-state';
-import { desktopGlassHoverFill, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
+import { desktopColorWithAlpha, desktopGlassHoverFill, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
+import { extractSessionBackgroundShells, type DesktopShellSummary } from './desktop-shell-log';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createQuery, createScopeLane, createStore, createTimeout } from './kit';
@@ -224,6 +225,15 @@ export function DesktopWorkStatusPanel(props: {
     return currentWork.shells.filter(shell => shell.sessionID === props.target.id && !blocking.has(shell.id));
   });
 
+  // Preserve completed/historical background shells from the session transcript so users can still inspect full logs
+  const historicalShells = computed<DesktopShellSummary[]>(() => {
+    const liveIds = new Set(backgroundShells().map(s => s.id));
+    const blocking = blockingShellIds();
+    return extractSessionBackgroundShells(props.messages(), props.target.directory).filter(
+      s => !liveIds.has(s.id) && !blocking.has(s.id),
+    );
+  });
+
   effect(() => {
     const activeLane = lane.lane();
     if (!visible() || !ui.subagentsExpanded() || !activeLane?.current()) return;
@@ -246,7 +256,9 @@ export function DesktopWorkStatusPanel(props: {
 
   const workingSubagents = computed(() => subagents().filter(item => item.phase === 'working'));
   const doneSubagents = computed(() => subagents().filter(item => item.phase === 'done'));
-  const totalBackgroundCount = computed(() => subagents().length + backgroundShells().length);
+  const totalBackgroundCount = computed(
+    () => subagents().length + backgroundShells().length + historicalShells().length,
+  );
   const totalWorkingCount = computed(() => workingSubagents().length + backgroundShells().length);
   const visibleFaces = computed(() =>
     (workingSubagents().length > 0 ? workingSubagents() : subagents()).slice(0, 3),
@@ -491,7 +503,7 @@ export function DesktopWorkStatusPanel(props: {
                     <Text style={labelStyle()}>
                       {totalWorkingCount() > 0
                         ? t('chat.workStatus.subagent.workingCount', { count: totalWorkingCount() })
-                        : t('chat.workStatus.subagent.doneCount', { count: doneSubagents().length })}
+                        : t('chat.workStatus.subagent.doneCount', { count: doneSubagents().length + historicalShells().length })}
                     </Text>
                     <Icon
                       name={ui.subagentsExpanded() ? 'arrow-down-s' : 'arrow-right-s'}
@@ -508,11 +520,28 @@ export function DesktopWorkStatusPanel(props: {
                             style={subRowStyle()}
                             hoverStyle={{ backgroundColor: hoverBg() }}
                             onPress={() => {
+                              const cur = shell();
                               closeOverlay();
-                              if (!desktopState.bottomTerminalOpen()) desktopToggleBottomTerminal();
+                              desktopOpenShellLogTab({
+                                id: cur.id,
+                                directory: cur.directory,
+                                command: cur.command || ui.shellCommands()[cur.id] || '',
+                              });
                             }}
                           >
-                            <Icon name="terminal" size={13} color={p().foreground} />
+                            <View
+                              style={{
+                                width: 12,
+                                height: 12,
+                                borderRadius: 6,
+                                backgroundColor: desktopColorWithAlpha(p().success, 0.2),
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: p().success }} />
+                            </View>
                             <Text
                               style={{
                                 flex: 1,
@@ -525,6 +554,45 @@ export function DesktopWorkStatusPanel(props: {
                             >
                               {shell().command || ui.shellCommands()[shell().id] || t('chat.workStatus.shell.untitled')}
                             </Text>
+                            <Icon name="eye" size={12} color={p().mutedForeground} />
+                          </Button>
+                        )}
+                      </Each>
+                      <Each of={historicalShells()} key={s => `shell-history:${s.id}`}>
+                        {shell => (
+                          <Button
+                            testID={`desktop-work-status-shell-history-${shell().id}`}
+                            style={subRowStyle()}
+                            hoverStyle={{ backgroundColor: hoverBg() }}
+                            onPress={() => {
+                              const cur = shell();
+                              closeOverlay();
+                              desktopOpenShellLogTab({
+                                id: cur.id,
+                                directory: cur.directory,
+                                command: cur.command,
+                                fallbackOutput: cur.fallbackOutput,
+                              });
+                            }}
+                          >
+                            <Icon
+                              name={shell().exitCode && shell().exitCode !== 0 ? 'alert' : 'check'}
+                              size={12}
+                              color={shell().exitCode && shell().exitCode !== 0 ? p().error : p().mutedForeground}
+                            />
+                            <Text
+                              style={{
+                                flex: 1,
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                color: p().mutedForeground,
+                                numberOfLines: 1,
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {shell().command || t('chat.workStatus.shell.untitled')}
+                            </Text>
+                            <Icon name="eye" size={12} color={p().mutedForeground} />
                           </Button>
                         )}
                       </Each>

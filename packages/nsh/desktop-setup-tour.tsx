@@ -16,7 +16,6 @@ import {
   Text,
   untracked,
   View,
-  type ViewStyle,
 } from 'nsh';
 import { Button, Switch, Tab, Tabs } from 'nsh/base';
 import {
@@ -67,7 +66,6 @@ import {
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassInsetFill,
-  desktopPalette,
 } from './desktop-theme';
 import { DesktopWindowsWindowControls } from './desktop-titlebar';
 import {
@@ -80,9 +78,11 @@ import {
   DesktopTourPrimaryCta,
   DesktopTourRise,
   DesktopTourStageCanvas,
+  desktopTourGlassCapsuleStyle,
   desktopTourGlassCardHoverStyle,
   desktopTourGlassCardStyle,
   desktopTourPalette,
+  desktopTourWindowSurfaceStyle,
 } from './desktop-tour-stage';
 
 export type DesktopSetupTourStep = 0 | 1 | 2 | 3 | 4;
@@ -296,12 +296,12 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
       }}
     >
       <DesktopTourStageCanvas active={isActive} bindFx={stage.bind} />
-      <DesktopTourEmblem size={102} orbit pulse emeraldReady active={isActive} />
+      <DesktopTourEmblem size={88} orbit pulse emeraldReady active={isActive} />
       <DesktopTourRise delay={100} style={{ alignItems: 'center', gap: 6 }}>
-        <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, textAlign: 'center' }}>
+        <Text style={{ fontSize: 21, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
           {t('tour.openCodeReadyTitle')}
         </Text>
-        <Text style={{ fontSize: 13.5, color: tp().fgMuted, textAlign: 'center', maxWidth: 420 }}>
+        <Text style={{ fontSize: 13, color: tp().fgMuted, textAlign: 'center', maxWidth: 380 }}>
           {t('tour.openCodeReadySubtitle')}
         </Text>
       </DesktopTourRise>
@@ -347,7 +347,6 @@ function DesktopTourStageHeader(props: {
     { step: 3, labelKey: 'tour.connect' },
     { step: 4, labelKey: 'tour.ready' },
   ];
-  const ratio = () => (props.activeStep() + 1) / stages.length;
 
   return (
     <View
@@ -356,134 +355,79 @@ function DesktopTourStageHeader(props: {
       style={{
         position: 'relative',
         zIndex: 10,
-        paddingTop: 0,
-        paddingBottom: 11,
+        height: 52,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingLeft: mac ? 78 : 16,
+        paddingRight: mac ? 78 : 12,
         gap: 10,
-        borderBottomWidth: 0.5,
-        borderBottomColor: desktopGlassDividerColor(),
       }}
     >
-      {/* Top Luminous Aurora Progress Thread */}
-      <View
-        style={{
-          width: '100%',
-          height: 2.5,
-          backgroundColor: tp().dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.06)',
-          overflow: 'hidden',
-        }}
-      >
-        <View
+      <View style={{ flex: 1 }} />
+      <View desktop={{ windowDrag: false }}>
+        <Tabs
+          orientation="horizontal"
           style={{
-            width: '100%',
-            height: '100%',
-            backgroundImage: `linear-gradient(90deg, ${tp().aqua} 0%, ${tp().cyan} 52%, ${tp().indigo} 100%)`,
-            transformOrigin: '0% 50%',
-            transform: [{ scaleX: ratio() }],
-            ...(reduceMotion()
-              ? {}
-              : {
-                  transitionProperty: 'transform',
-                  transitionDuration: '360ms',
-                  transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                }),
+            ...desktopTourGlassCapsuleStyle({ variant: 'regular' }),
+            flexDirection: 'row',
+            alignItems: 'center',
+            padding: 3,
+            gap: 2,
           }}
-        />
-      </View>
-
-      {/* Native Hidden-Titlebar Row: Traffic Lights Inset | Centered Liquid Glass Pill Nav | Symmetrical Right */}
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingLeft: mac ? 80 : 18,
-          paddingRight: mac ? 80 : 12,
-          minHeight: 34,
-          gap: 12,
-        }}
-      >
-        <View style={{ flex: 1 }} />
-        <View desktop={{ windowDrag: false }}>
-          <Tabs
-            orientation="horizontal"
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              backgroundColor: desktopGlassInsetFill(),
-              borderRadius: 999,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              padding: 3,
-              gap: 2,
-            }}
-            indicatorClass="inset-y-[3px]"
-            indicatorStyle={{
-              borderRadius: 999,
-              backgroundColor: tp().ctaBg,
-              ...(platform.os !== 'android'
-                ? {
-                    boxShadow: tp().dark
-                      ? '0 2px 10px rgba(255, 255, 255, 0.16)'
-                      : '0 2px 10px rgba(15, 23, 42, 0.18)',
-                  }
-                : {}),
-            }}
-          >
-            {stages.map((item, idx) => {
-              const active = () => props.activeStep() === item.step;
-              const completed = () => item.step < props.activeStep();
-              return (
-                <Tab
-                  testID={`desktop-tour-step-tab-${item.step}`}
-                  selected={active()}
-                  disabled={props.disabled()}
+          indicatorClass="inset-y-[3px]"
+          indicatorStyle={{
+            borderRadius: 999,
+            backgroundColor: tp().ctaBg,
+            ...(platform.os !== 'android'
+              ? {
+                  boxShadow: tp().dark
+                    ? '0 2px 10px rgba(255, 255, 255, 0.16)'
+                    : '0 2px 10px rgba(15, 23, 42, 0.16)',
+                }
+              : {}),
+          }}
+        >
+          {stages.map(item => {
+            const active = () => props.activeStep() === item.step;
+            const completed = () => item.step < props.activeStep();
+            return (
+              <Tab
+                testID={`desktop-tour-step-tab-${item.step}`}
+                selected={active()}
+                disabled={props.disabled()}
+                style={{
+                  height: 26,
+                  paddingHorizontal: 11,
+                  borderRadius: 999,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 4,
+                  backgroundColor: 'transparent',
+                  ...desktopSpringTransition(),
+                }}
+                onPress={() => props.onSelectStep(item.step)}
+              >
+                <If when={completed() && !active()}>
+                  <Icon name="check" size={11} color={tp().emerald} />
+                </If>
+                <Text
                   style={{
-                    height: 28,
-                    paddingHorizontal: 11,
-                    borderRadius: 999,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 5,
-                    backgroundColor: 'transparent',
-                    ...desktopSpringTransition(380, 26),
+                    fontSize: 11.5,
+                    fontWeight: active() ? '600' : '500',
+                    color: active() ? tp().ctaFg : completed() ? tp().fg : tp().fgMuted,
                   }}
-                  onPress={() => props.onSelectStep(item.step)}
                 >
-                  <If
-                    when={completed() && !active()}
-                    else={
-                      <Text
-                        style={{
-                          fontSize: 10,
-                          fontWeight: '600',
-                          color: active() ? tp().ctaFg : tp().fgSubtle,
-                          opacity: active() ? 0.72 : 0.85,
-                        }}
-                      >
-                        {String(idx + 1).padStart(2, '0')}
-                      </Text>
-                    }
-                  >
-                    <Icon name="check" size={11} color={tp().emerald} />
-                  </If>
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: active() ? '600' : '500',
-                      color: active() ? tp().ctaFg : completed() ? tp().fg : tp().fgMuted,
-                    }}
-                  >
-                    {t(item.labelKey)}
-                  </Text>
-                </Tab>
-              );
-            })}
-          </Tabs>
-        </View>
-        <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'flex-end' }} desktop={{ windowDrag: false }}>
-          <DesktopWindowsWindowControls visible={!mac} height={34} testID="desktop-tour-window-controls" />
-        </View>
+                  {t(item.labelKey)}
+                </Text>
+              </Tab>
+            );
+          })}
+        </Tabs>
+      </View>
+      <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'flex-end' }} desktop={{ windowDrag: false }}>
+        <DesktopWindowsWindowControls visible={!mac} height={34} testID="desktop-tour-window-controls" />
       </View>
     </View>
   );
@@ -722,13 +666,10 @@ function DesktopTourPairingPanel(props: {
         {/* QR Code Glass Frame */}
         <View
           style={{
-            width: 176,
-            height: 176,
-            borderRadius: 16,
+            ...desktopTourGlassCardStyle({ variant: 'clear', radius: 16 }),
+            width: 174,
+            height: 174,
             padding: 6,
-            backgroundColor: desktopGlassInsetFill(),
-            borderWidth: 0.75,
-            borderColor: tp().border,
             alignItems: 'center',
             justifyContent: 'center',
             flexShrink: 0,
@@ -801,18 +742,19 @@ function DesktopTourPairingPanel(props: {
             <If when={Boolean(st.pairingCode())}>
               <Button
                 style={{
+                  ...desktopTourGlassCapsuleStyle({ variant: 'clear' }),
                   height: 32,
                   paddingHorizontal: 12,
-                  borderRadius: 999,
-                  backgroundColor: desktopGlassInsetFill(),
-                  borderWidth: 0.5,
-                  borderColor: desktopGlassDividerColor(),
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 6,
-                  ...desktopSpringTransition(420, 26),
+                  ...desktopSpringTransition(),
                 }}
-                hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                hoverStyle={
+                  platform.os === 'macos'
+                    ? { glassTintColor: tp().glassTintHover }
+                    : desktopGlassPillHoverStyle({ prominent: true })
+                }
                 activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                 onPress={() => { void handleCopyCode(); }}
               >
@@ -1029,13 +971,11 @@ export function DesktopSetupTour(props?: {
       const key = untracked(hostKey);
       if (props?.initialStep !== undefined) {
         setTour({ step: props.initialStep, page: 'tour', error: '', awake: false, inlineProvider: null });
-        if (props.initialStep === 0) stage.fx.gather(0.5, 0.34, 112);
         if (props.initialStep === 4) stage.fx.confetti();
       } else {
         void readDesktopSetupTourProgress(key).then(saved => {
           if (!untracked(isOpen)) return;
           setTour({ step: saved.step, page: 'tour', error: '', awake: false, inlineProvider: null });
-          if (saved.step === 0) stage.fx.gather(0.5, 0.34, 112);
           if (saved.step === 4) stage.fx.confetti();
         });
       }
@@ -1091,7 +1031,6 @@ export function DesktopSetupTour(props?: {
     });
     void saveDesktopSetupTourProgress(untracked(hostKey), { step: next, dismissed: false });
     stage.fx.stepPulse((next + 1) / 5);
-    if (next === 0) stage.fx.gather(0.5, 0.34, 112);
     if (next === 4) {
       setTimeout(() => {
         if (untracked(isOpen) && untracked(tour.step) === 4) stage.fx.confetti();
@@ -1225,32 +1164,8 @@ export function DesktopSetupTour(props?: {
 
   const welcomeTitleParts = () => t('tour.welcomeTitle').split('Yuri');
 
-  const isMac = platform.os === 'macos';
-  const windowSurfaceStyle = (): ViewStyle =>
-    isMac
-      ? {
-          flex: 1,
-          width: '100%',
-          height: '100%',
-          backgroundColor: tp().dark ? 'rgba(9, 12, 20, 0.72)' : 'rgba(246, 249, 255, 0.78)',
-          glassEffect: 'regular',
-          backdropFilter: 'blur(36px) saturate(1.5)',
-          overflow: 'hidden',
-          position: 'relative',
-          flexDirection: 'column',
-        }
-      : {
-          flex: 1,
-          width: '100%',
-          height: '100%',
-          backgroundColor: desktopPalette().background,
-          overflow: 'hidden',
-          position: 'relative',
-          flexDirection: 'column',
-        };
-
   return (
-    <View testID="desktop-setup-tour-shell" style={windowSurfaceStyle()}>
+    <View testID="desktop-setup-tour-shell" style={desktopTourWindowSurfaceStyle()}>
         {/* Behind-Glass GPU/2D Particle, Aurora & Flowing Silk Ribbon Engine */}
         <DesktopTourStageCanvas
           active={isOpen}
@@ -1258,7 +1173,7 @@ export function DesktopSetupTour(props?: {
           bindFx={stage.bind}
         />
 
-        {/* Top Luminous Progress Thread & Native Hidden-Titlebar Navigation */}
+        {/* Floating Liquid Glass Stage Pill in Native Hidden Titlebar */}
         <DesktopTourStageHeader
           activeStep={() => tour.step()}
           disabled={() => tour.busy()}
@@ -1269,9 +1184,9 @@ export function DesktopSetupTour(props?: {
         <Scroll
           style={{ flex: 1, minHeight: 0, zIndex: 4 }}
           contentStyle={{
-            paddingHorizontal: 32,
-            paddingTop: 18,
-            paddingBottom: 22,
+            paddingHorizontal: 26,
+            paddingTop: 6,
+            paddingBottom: 14,
             flexGrow: 1,
           }}
         >
@@ -1407,34 +1322,34 @@ export function DesktopSetupTour(props?: {
                   flex: 1,
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 18,
-                  paddingVertical: 14,
+                  gap: 16,
+                  paddingBottom: 18,
                 }}
               >
-                <DesktopTourEmblem size={112} orbit assemble active={() => isOpen() && tour.step() === 0} />
+                <DesktopTourEmblem size={92} orbit assemble active={() => isOpen() && tour.step() === 0} />
 
-                <DesktopTourRise delay={880} style={{ alignItems: 'center', gap: 10 }}>
+                <DesktopTourRise delay={860} style={{ alignItems: 'center', gap: 8 }}>
                   <View
                     style={{
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
                       flexWrap: 'wrap',
-                      gap: 10,
+                      gap: 8,
                     }}
                   >
                     {welcomeTitleParts().map((part, idx) => (
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                         <If when={idx > 0}>
-                          <YuriWordmark pixelWidth={76} />
+                          <YuriWordmark pixelWidth={68} />
                         </If>
                         <If when={Boolean(part.trim())}>
                           <Text
                             style={{
-                              fontSize: 30,
+                              fontSize: 27,
                               fontWeight: '600',
                               color: tp().fg,
-                              letterSpacing: -0.6,
+                              letterSpacing: -0.5,
                             }}
                           >
                             {part.trim()}
@@ -1446,11 +1361,11 @@ export function DesktopSetupTour(props?: {
 
                   <Text
                     style={{
-                      fontSize: 14.5,
-                      lineHeight: 23,
+                      fontSize: 13.5,
+                      lineHeight: 21,
                       color: tp().fgMuted,
                       textAlign: 'center',
-                      maxWidth: 480,
+                      maxWidth: 390,
                     }}
                   >
                     {t('tour.welcomeSubtitle')}
@@ -1458,12 +1373,12 @@ export function DesktopSetupTour(props?: {
                 </DesktopTourRise>
 
                 <DesktopTourRise
-                  delay={1120}
+                  delay={1080}
                   style={{
                     flexDirection: 'row',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 12,
+                    gap: 10,
                     marginTop: 6,
                   }}
                 >
@@ -1477,6 +1392,7 @@ export function DesktopSetupTour(props?: {
                   <DesktopTourGhostCta
                     testID="desktop-tour-skip-guide"
                     label={t('tour.skipGuide')}
+                    bordered
                     onPress={dismissTour}
                   />
                 </DesktopTourRise>
@@ -1488,30 +1404,41 @@ export function DesktopSetupTour(props?: {
               <If
                 when={tour.awake()}
                 else={
-                  <View testID="desktop-tour-act-models" style={{ gap: 14 }}>
-                    <DesktopTourRise delay={0} style={{ gap: 4 }}>
-                      <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, letterSpacing: -0.4 }}>
+                  <View
+                    testID="desktop-tour-act-models"
+                    style={{
+                      gap: 12,
+                      ...(tour.inlineProvider() ? {} : { flex: 1, justifyContent: 'center', paddingBottom: 10 }),
+                    }}
+                  >
+                    <DesktopTourRise delay={0} style={{ gap: 3 }}>
+                      <Text style={{ fontSize: 19, fontWeight: '600', color: tp().fg, letterSpacing: -0.35 }}>
                         {t('tour.modelsHeading')}
                       </Text>
-                      <Text style={{ fontSize: 13, lineHeight: 19, color: tp().fgMuted }}>
+                      <Text style={{ fontSize: 12.5, lineHeight: 18, color: tp().fgMuted }}>
                         {t('tour.modelsSubtitle')}
                       </Text>
                     </DesktopTourRise>
 
                     {/* Flagship Magpie Hero Liquid Glass Card + Live Constellation */}
-                    <DesktopTourRise delay={60}>
+                    <DesktopTourRise delay={50}>
                       <Button
                         testID="desktop-tour-magpie-card"
                         style={{
-                          ...desktopTourGlassCardStyle({ selected: tour.providerMode() === 'magpie', radius: 20 }),
-                          padding: 18,
+                          ...desktopTourGlassCardStyle({
+                            selected: tour.providerMode() === 'magpie',
+                            variant: 'regular',
+                            radius: 18,
+                          }),
+                          paddingHorizontal: 16,
+                          paddingVertical: 14,
                           flexDirection: 'row',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          gap: 16,
+                          gap: 14,
                           position: 'relative',
                           overflow: 'hidden',
-                          ...desktopSpringTransition(380, 26),
+                          ...desktopSpringTransition(),
                         }}
                         hoverStyle={desktopTourGlassCardHoverStyle(tour.providerMode() === 'magpie')}
                         activeStyle={{ transform: [{ scale: 0.992 }] }}
@@ -1523,53 +1450,15 @@ export function DesktopSetupTour(props?: {
                           });
                         }}
                       >
-                        {/* Top Luminous Optical Thread */}
-                        <View
-                          style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 24,
-                            right: 24,
-                            height: 2,
-                            borderRadius: 2,
-                            backgroundImage: `linear-gradient(90deg, transparent 0%, ${tp().cyan} 38%, ${tp().indigo} 68%, transparent 100%)`,
-                            opacity: tour.providerMode() === 'magpie' ? 0.92 : 0.35,
-                          }}
-                        />
-
-                        {/* Corner Selection Check Circle */}
-                        <View
-                          style={{
-                            position: 'absolute',
-                            top: 14,
-                            right: 14,
-                            width: 22,
-                            height: 22,
-                            borderRadius: 11,
-                            borderWidth: 1,
-                            borderColor: tour.providerMode() === 'magpie' ? tp().cyan : tp().border,
-                            backgroundColor: tour.providerMode() === 'magpie' ? tp().cyan : 'transparent',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            zIndex: 4,
-                            ...desktopSpringTransition(460, 24),
-                          }}
-                        >
-                          <If when={tour.providerMode() === 'magpie'}>
-                            <Icon name="check" size={12} color="#FFFFFF" />
-                          </If>
-                        </View>
-
-                        <View style={{ flex: 1, minWidth: 0, gap: 12 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 11 }}>
                             <View
                               style={{
-                                width: 40,
-                                height: 40,
-                                borderRadius: 12,
+                                width: 36,
+                                height: 36,
+                                borderRadius: 11,
+                                ...(platform.os !== 'android' && platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
                                 backgroundColor: tp().dark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(14, 165, 233, 0.12)',
-                                borderWidth: 0.75,
-                                borderColor: tp().dark ? 'rgba(125, 211, 252, 0.32)' : 'rgba(2, 132, 199, 0.24)',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 flexShrink: 0,
@@ -1579,16 +1468,16 @@ export function DesktopSetupTour(props?: {
                                 src={magpieLogo}
                                 accessible={false}
                                 style={{
-                                  width: 22,
-                                  height: 22,
+                                  width: 20,
+                                  height: 20,
                                   objectFit: 'contain',
                                   tintColor: tp().cyan,
                                 }}
                               />
                             </View>
                             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                <Text style={{ fontSize: 16, fontWeight: '600', color: tp().fg }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                <Text style={{ fontSize: 15.5, fontWeight: '600', color: tp().fg }}>
                                   Magpie
                                 </Text>
                                 <View
@@ -1596,76 +1485,67 @@ export function DesktopSetupTour(props?: {
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     gap: 4,
-                                    paddingHorizontal: 8,
-                                    paddingVertical: 2.5,
+                                    paddingHorizontal: 7.5,
+                                    paddingVertical: 2,
                                     borderRadius: 999,
-                                    backgroundColor: tp().dark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(14, 165, 233, 0.12)',
+                                    backgroundColor: tour.providerMode() === 'magpie'
+                                      ? (tp().dark ? 'rgba(56, 189, 248, 0.22)' : 'rgba(14, 165, 233, 0.16)')
+                                      : desktopGlassInsetFill(),
                                   }}
                                 >
-                                  <Icon name="sparkling" size={11} color={tp().cyan} />
-                                  <Text style={{ fontSize: 11, fontWeight: '600', color: tp().cyan }}>
+                                  <Icon
+                                    name={tour.providerMode() === 'magpie' ? 'check' : 'sparkling'}
+                                    size={10.5}
+                                    color={tp().cyan}
+                                  />
+                                  <Text style={{ fontSize: 10.5, fontWeight: '600', color: tp().cyan }}>
                                     {t(tour.providerMode() === 'magpie' ? 'tour.recommendedChecked' : 'tour.recommended')}
                                   </Text>
                                 </View>
                               </View>
-                              <Text style={{ fontSize: 12.5, lineHeight: 18, color: tp().fgMuted }}>
+                              <Text style={{ fontSize: 12, lineHeight: 17.5, color: tp().fgMuted }}>
                                 {t('tour.magpieShortDesc')}
                               </Text>
                             </View>
                           </View>
 
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                            <View
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 5,
-                                paddingHorizontal: 8,
-                                paddingVertical: 3,
-                                borderRadius: 999,
-                                backgroundColor: desktopGlassInsetFill(),
-                              }}
-                            >
-                              <Icon name="route" size={11} color={tp().fgMuted} />
-                              <Text style={{ fontSize: 11, color: tp().fgMuted, fontFamily: 'monospace' }}>
-                                magpie
-                              </Text>
-                            </View>
-                            <Button
-                              style={{ paddingVertical: 2 }}
-                              onPress={() => { void openUrl(MAGPIE_DOCS_URL).catch(() => {}); }}
-                            >
-                              <Text style={{ fontSize: 11.5, color: tp().cyan }}>{t('tour.docs')} ↗</Text>
-                            </Button>
-                          </View>
+                          <Button
+                            style={{ alignSelf: 'flex-start', paddingVertical: 1 }}
+                            onPress={() => { void openUrl(MAGPIE_DOCS_URL).catch(() => {}); }}
+                          >
+                            <Text style={{ fontSize: 11.5, color: tp().cyan }}>{t('tour.docs')} ↗</Text>
+                          </Button>
                         </View>
 
-                        <View style={{ marginRight: 22 }}>
-                          <DesktopTourMagpieConstellation
-                            active={() => tour.providerMode() === 'magpie'}
-                            running={() => isOpen() && tour.step() === 1 && !tour.awake()}
-                          />
-                        </View>
+                        <DesktopTourMagpieConstellation
+                          active={() => tour.providerMode() === 'magpie'}
+                          running={() => isOpen() && tour.step() === 1 && !tour.awake()}
+                        />
                       </Button>
                     </DesktopTourRise>
 
                     {/* 2-Column Direct Flagship Providers: OpenAI Codex & DeepSeek */}
-                    <DesktopTourRise delay={120} style={{ flexDirection: 'row', gap: 12 }}>
+                    <DesktopTourRise delay={100} style={{ flexDirection: 'row', gap: 10 }}>
                       {FEATURED_PROVIDERS.map(prov => {
                         const expanded = () => tour.inlineProvider() === prov.id;
                         return (
                           <Button
                             testID={`desktop-tour-provider-${prov.id}`}
                             style={{
-                              ...desktopTourGlassCardStyle({ selected: expanded(), radius: 18 }),
+                              ...desktopTourGlassCardStyle({
+                                selected: expanded(),
+                                variant: expanded() ? 'regular' : 'clear',
+                                radius: 16,
+                              }),
                               flex: 1,
                               minWidth: 0,
-                              padding: 16,
-                              gap: 10,
+                              paddingHorizontal: 14,
+                              paddingVertical: 12,
+                              gap: 8,
                               position: 'relative',
                               overflow: 'hidden',
                               alignItems: 'flex-start',
-                              ...desktopSpringTransition(380, 26),
+                              ...desktopSpringTransition(),
                             }}
                             hoverStyle={desktopTourGlassCardHoverStyle(expanded())}
                             activeStyle={{ transform: [{ scale: 0.985 }] }}
@@ -1682,57 +1562,44 @@ export function DesktopSetupTour(props?: {
                               }
                             }}
                           >
-                            <View
-                              style={{
-                                position: 'absolute',
-                                top: 0,
-                                left: 18,
-                                right: 18,
-                                height: 1.5,
-                                backgroundImage: `linear-gradient(90deg, transparent 0%, ${prov.threadColor} 50%, transparent 100%)`,
-                                opacity: expanded() ? 0.9 : 0.42,
-                              }}
-                            />
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8 }}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
                                 <View
                                   style={{
-                                    width: 32,
-                                    height: 32,
-                                    borderRadius: 10,
+                                    width: 28,
+                                    height: 28,
+                                    borderRadius: 9,
                                     backgroundColor: desktopGlassInsetFill(),
                                     alignItems: 'center',
                                     justifyContent: 'center',
+                                    flexShrink: 0,
                                   }}
                                 >
-                                  <NativeProviderLogo providerID={prov.id} size={18} />
+                                  <NativeProviderLogo providerID={prov.id} size={16} />
                                 </View>
-                                <Text style={{ fontSize: 14, fontWeight: '600', color: tp().fg }}>
+                                <Text style={{ fontSize: 13.5, fontWeight: '600', color: tp().fg, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                                   {prov.name}
                                 </Text>
                               </View>
-                              <View
-                                style={{
-                                  paddingHorizontal: 7,
-                                  paddingVertical: 2.5,
-                                  borderRadius: 999,
-                                  backgroundColor: desktopGlassInsetFill(),
-                                }}
-                              >
-                                <Text style={{ fontSize: 10.5, fontWeight: '500', color: tp().fgMuted }}>
-                                  {t(prov.badge)}
-                                </Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                                <View
+                                  style={{
+                                    paddingHorizontal: 6.5,
+                                    paddingVertical: 2,
+                                    borderRadius: 999,
+                                    backgroundColor: desktopGlassInsetFill(),
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 10, fontWeight: '500', color: tp().fgMuted }}>
+                                    {t(prov.badge)}
+                                  </Text>
+                                </View>
+                                <Icon name="arrow-right-s" size={14} color={expanded() ? tp().cyan : tp().fgSubtle} />
                               </View>
                             </View>
-                            <Text style={{ fontSize: 12, lineHeight: 17, color: tp().fgMuted }}>
+                            <Text style={{ fontSize: 11.5, lineHeight: 16.5, color: tp().fgMuted }}>
                               {t(prov.description)}
                             </Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 }}>
-                              <Text style={{ fontSize: 12, fontWeight: '600', color: tp().cyan }}>
-                                {t(prov.action)}
-                              </Text>
-                              <Icon name="arrow-right-s" size={14} color={tp().cyan} />
-                            </View>
                           </Button>
                         );
                       })}
@@ -1740,7 +1607,7 @@ export function DesktopSetupTour(props?: {
 
                     {/* Inline Integration Form when OpenAI or DeepSeek is selected */}
                     <If when={Boolean(tour.inlineProvider())}>
-                      <View style={{ ...desktopTourGlassCardStyle({ radius: 16, accent: 'indigo' }), padding: 14, gap: 10 }}>
+                      <View style={{ ...desktopTourGlassCardStyle({ variant: 'regular', radius: 16, accent: 'indigo' }), padding: 14, gap: 10 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                           <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
                             {tour.inlineProvider() === 'openai' ? 'OpenAI Codex' : 'DeepSeek'}
@@ -1765,10 +1632,10 @@ export function DesktopSetupTour(props?: {
                       </View>
                     </If>
 
-                    {/* More Providers Glass Pill Strip */}
-                    <DesktopTourRise delay={180} style={{ gap: 8 }}>
+                    {/* More Providers Liquid Glass Pill Strip */}
+                    <DesktopTourRise delay={150} style={{ gap: 7, marginTop: 2 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: tp().fgMuted }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '500', color: tp().fgSubtle }}>
                           {t('tour.moreProviders')}
                         </Text>
                         <Button
@@ -1781,22 +1648,23 @@ export function DesktopSetupTour(props?: {
                           </Text>
                         </Button>
                       </View>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         {MORE_PROVIDERS.map(item => (
                           <Button
                             style={{
-                              height: 30,
-                              paddingHorizontal: 11,
-                              borderRadius: 999,
-                              borderWidth: 0.5,
-                              borderColor: tp().border,
-                              backgroundColor: desktopGlassInsetFill(),
+                              ...desktopTourGlassCapsuleStyle({ variant: 'clear' }),
+                              height: 28,
+                              paddingHorizontal: 10,
                               flexDirection: 'row',
                               alignItems: 'center',
-                              gap: 6,
-                              ...desktopSpringTransition(420, 26),
+                              gap: 5,
+                              ...desktopSpringTransition(),
                             }}
-                            hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                            hoverStyle={
+                              platform.os === 'macos'
+                                ? { glassTintColor: tp().glassTintHover }
+                                : desktopGlassPillHoverStyle({ prominent: true })
+                            }
                             activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                             onPress={() => {
                               setTour({
@@ -1807,8 +1675,8 @@ export function DesktopSetupTour(props?: {
                               });
                             }}
                           >
-                            <NativeProviderLogo providerID={item.id} size={13} />
-                            <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
+                            <NativeProviderLogo providerID={item.id} size={12} />
+                            <Text style={{ fontSize: 11.5, fontWeight: '500', color: tp().fg }}>
                               {item.name}
                             </Text>
                           </Button>
@@ -1821,18 +1689,18 @@ export function DesktopSetupTour(props?: {
                 {/* Act 1 Awake Celebration State */}
                 <View
                   testID="desktop-tour-awake"
-                  style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, paddingVertical: 18 }}
+                  style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingBottom: 16 }}
                 >
-                  <DesktopTourEmblem size={104} orbit pulse active={() => isOpen() && tour.awake()} />
-                  <DesktopTourRise delay={140} style={{ alignItems: 'center', gap: 8 }}>
-                    <Text style={{ fontSize: 24, fontWeight: '600', color: tp().fg, textAlign: 'center' }}>
+                  <DesktopTourEmblem size={90} orbit pulse active={() => isOpen() && tour.awake()} />
+                  <DesktopTourRise delay={120} style={{ alignItems: 'center', gap: 6 }}>
+                    <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
                       {t('tour.awakeTitle')}
                     </Text>
-                    <Text style={{ fontSize: 13.5, color: tp().fgMuted, textAlign: 'center', maxWidth: 440 }}>
+                    <Text style={{ fontSize: 13, color: tp().fgMuted, textAlign: 'center', maxWidth: 380 }}>
                       {t('tour.credentialsLocalNote')}
                     </Text>
                   </DesktopTourRise>
-                  <DesktopTourRise delay={260} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <DesktopTourRise delay={220} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     <DesktopTourGhostCta
                       label={t('tour.addAnotherProvider')}
                       bordered
@@ -1851,115 +1719,134 @@ export function DesktopSetupTour(props?: {
 
             {/* ============ ACT 2: PLUGINS & CAPABILITIES ============ */}
             <If when={tour.step() === 2}>
-              <View testID="desktop-tour-act-capabilities" style={{ gap: 14 }}>
-                <DesktopTourRise delay={0} style={{ gap: 4 }}>
-                  <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, letterSpacing: -0.4 }}>
+              <View testID="desktop-tour-act-capabilities" style={{ gap: 10 }}>
+                <DesktopTourRise delay={0} style={{ gap: 3 }}>
+                  <Text style={{ fontSize: 19, fontWeight: '600', color: tp().fg, letterSpacing: -0.35 }}>
                     {t('tour.pluginsHeading')}
                   </Text>
-                  <Text style={{ fontSize: 13, lineHeight: 19, color: tp().fgMuted }}>
+                  <Text style={{ fontSize: 12.5, lineHeight: 18, color: tp().fgMuted }}>
                     {t('tour.pluginsSubtitle')}
                   </Text>
                 </DesktopTourRise>
 
                 {/* Live Capabilities Theater */}
-                <DesktopTourRise delay={50}>
+                <DesktopTourRise delay={40}>
                   <DesktopTourCapabilitiesTheater active={() => isOpen() && tour.step() === 2 && tour.page() === 'tour'} />
                 </DesktopTourRise>
 
-                {/* Recommended Plugins 2-Column Bento */}
-                <DesktopTourRise delay={100} style={{ gap: 8 }}>
+                {/* Recommended Plugins 2-Column Liquid Glass Bento */}
+                <DesktopTourRise delay={85} style={{ gap: 6 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: tp().fgMuted }}>
                       {t('tour.recommendedPlugins')}
                     </Text>
                     <Button onPress={() => { void openUrl(OPENCODE_PLUGINS_DOCS_URL).catch(() => {}); }}>
-                      <Text style={{ fontSize: 11.5, color: tp().cyan }}>{t('tour.morePlugins')} ↗</Text>
+                      <Text style={{ fontSize: 11, color: tp().cyan }}>{t('tour.morePlugins')} ↗</Text>
                     </Button>
                   </View>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flexDirection: 'row', gap: 9 }}>
                     {TOOL_PLUGINS.map(pl => {
                       const checked = () => tour.selectedPlugins().includes(pl.spec);
                       return (
                         <Button
                           testID={`desktop-tour-plugin-${pl.name.toLowerCase()}`}
                           style={{
-                            ...desktopTourGlassCardStyle({ selected: checked(), radius: 16 }),
+                            ...desktopTourGlassCardStyle({
+                              selected: checked(),
+                              variant: checked() ? 'regular' : 'clear',
+                              radius: 15,
+                            }),
                             flex: 1,
                             minWidth: 0,
-                            padding: 13,
-                            gap: 8,
+                            paddingHorizontal: 12,
+                            paddingVertical: 10,
+                            gap: 6,
                             position: 'relative',
                             alignItems: 'flex-start',
-                            ...desktopSpringTransition(380, 26),
+                            ...desktopSpringTransition(),
                           }}
                           hoverStyle={desktopTourGlassCardHoverStyle(checked())}
                           activeStyle={{ transform: [{ scale: 0.985 }] }}
                           onPress={() => togglePlugin(pl.spec)}
                         >
-                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 6 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
                               <View
                                 style={{
-                                  width: 28,
-                                  height: 28,
-                                  borderRadius: 8,
+                                  width: 24,
+                                  height: 24,
+                                  borderRadius: 7,
                                   backgroundColor: desktopGlassInsetFill(),
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <Icon name={pl.icon} size={13} color={pl.accent} />
+                              </View>
+                              <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                                {pl.name}
+                              </Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              <Button
+                                accessibilityLabel={t('tour.pluginHome')}
+                                style={{
+                                  width: 20,
+                                  height: 20,
+                                  borderRadius: 10,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                                hoverStyle={desktopGlassPillHoverStyle()}
+                                onPress={() => { void openUrl(pl.url).catch(() => {}); }}
+                              >
+                                <Icon name="external-link" size={11} color={tp().fgSubtle} />
+                              </Button>
+                              <View
+                                style={{
+                                  width: 18,
+                                  height: 18,
+                                  borderRadius: 9,
+                                  borderWidth: checked() ? 0 : 1,
+                                  borderColor: tp().border,
+                                  backgroundColor: checked() ? tp().cyan : 'transparent',
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                 }}
                               >
-                                <Icon name={pl.icon} size={15} color={pl.accent} />
+                                <If when={checked()}>
+                                  <Icon name="check" size={11} color="#FFFFFF" />
+                                </If>
                               </View>
-                              <Text style={{ fontSize: 13.5, fontWeight: '600', color: tp().fg }}>
-                                {pl.name}
-                              </Text>
-                            </View>
-                            <View
-                              style={{
-                                width: 20,
-                                height: 20,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: checked() ? tp().cyan : tp().border,
-                                backgroundColor: checked() ? tp().cyan : 'transparent',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}
-                            >
-                              <If when={checked()}>
-                                <Icon name="check" size={11} color="#FFFFFF" />
-                              </If>
                             </View>
                           </View>
-                          <Text style={{ fontSize: 11.5, lineHeight: 16, color: tp().fgMuted }}>
+                          <Text style={{ fontSize: 11, lineHeight: 15.5, color: tp().fgMuted, numberOfLines: 2, textOverflow: 'ellipsis' }}>
                             {t(pl.descKey)}
                           </Text>
-                          <Button onPress={() => { void openUrl(pl.url).catch(() => {}); }}>
-                            <Text style={{ fontSize: 11, color: tp().cyan }}>{t('tour.pluginHome')} ↗</Text>
-                          </Button>
                         </Button>
                       );
                     })}
                   </View>
                 </DesktopTourRise>
 
-                {/* Local Capabilities 3-Column Bento: Ego Lite, Cue, Voice */}
-                <DesktopTourRise delay={150} style={{ gap: 8 }}>
+                {/* Local Capabilities 3-Column Liquid Glass Bento: Ego Lite, Cue, Voice */}
+                <DesktopTourRise delay={130} style={{ gap: 6 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: tp().fgMuted }}>
                       {t('tour.capabilitiesHeading')}
                     </Text>
                     <Button
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 }}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}
                       hoverStyle={desktopGlassPillHoverStyle()}
                       onPress={() => { void loadCapabilitiesStatus(); }}
                     >
-                      <DesktopSpringRefreshIcon spinning={() => tour.toolsLoading()} size={12} color={tp().fgMuted} />
-                      <Text style={{ fontSize: 11.5, color: tp().fgMuted }}>{t('tour.toolRedetect')}</Text>
+                      <DesktopSpringRefreshIcon spinning={() => tour.toolsLoading()} size={11} color={tp().fgMuted} />
+                      <Text style={{ fontSize: 11, color: tp().fgMuted }}>{t('tour.toolRedetect')}</Text>
                     </Button>
                   </View>
 
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flexDirection: 'row', gap: 9 }}>
                     {(
                       [
                         { id: 'ego-lite' as const, name: 'Ego Lite', icon: 'compass-3' as TourIconName, desc: 'tour.egoLiteDesc' as I18nKey, url: EGO_LITE_URL, accent: '#38bdf8' },
@@ -1974,39 +1861,41 @@ export function DesktopSetupTour(props?: {
                             ? t('tour.toolInstallGuide')
                             : t('tour.toolUnknown');
                       const badgeColor = () =>
-                        status() === 'installed' ? tp().emerald : tp().fgMuted;
+                        status() === 'installed' ? tp().emerald : tp().fgSubtle;
                       return (
                         <View
                           style={{
                             ...desktopTourGlassCardStyle({
-                              radius: 16,
+                              variant: 'clear',
+                              radius: 15,
                               accent: status() === 'installed' ? 'emerald' : 'none',
                             }),
                             flex: 1,
                             minWidth: 0,
-                            padding: 13,
-                            gap: 8,
+                            paddingHorizontal: 11,
+                            paddingVertical: 10,
+                            gap: 6,
                             justifyContent: 'space-between',
                           }}
                         >
-                          <View style={{ gap: 6 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                                <Icon name={tool.icon} size={15} color={tool.accent} />
-                                <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
+                          <View style={{ gap: 4 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                <Icon name={tool.icon} size={13.5} color={tool.accent} />
+                                <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg, numberOfLines: 1 }}>
                                   {tool.name}
                                 </Text>
                               </View>
-                              <Text style={{ fontSize: 10.5, fontWeight: '500', color: badgeColor() }}>
+                              <Text style={{ fontSize: 10, fontWeight: '500', color: badgeColor(), flexShrink: 0 }}>
                                 {badgeText()}
                               </Text>
                             </View>
-                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: tp().fgMuted }}>
+                            <Text style={{ fontSize: 11, lineHeight: 15, color: tp().fgMuted, numberOfLines: 2, textOverflow: 'ellipsis' }}>
                               {t(tool.desc)}
                             </Text>
                           </View>
-                          <Button onPress={() => { void openUrl(tool.url).catch(() => {}); }}>
-                            <Text style={{ fontSize: 11, color: tp().cyan }}>{t('tour.toolWebsite')} ↗</Text>
+                          <Button style={{ alignSelf: 'flex-start' }} onPress={() => { void openUrl(tool.url).catch(() => {}); }}>
+                            <Text style={{ fontSize: 10.5, color: tp().cyan }}>{t('tour.toolWebsite')} ↗</Text>
                           </Button>
                         </View>
                       );
@@ -2016,52 +1905,57 @@ export function DesktopSetupTour(props?: {
                     <View
                       style={{
                         ...desktopTourGlassCardStyle({
-                          radius: 16,
+                          variant: 'clear',
+                          radius: 15,
                           accent: isVoiceConfigured() ? 'emerald' : 'none',
                         }),
                         flex: 1,
                         minWidth: 0,
-                        padding: 13,
-                        gap: 8,
+                        paddingHorizontal: 11,
+                        paddingVertical: 10,
+                        gap: 6,
                         justifyContent: 'space-between',
                       }}
                     >
-                      <View style={{ gap: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                            <Image src={doubaoIcon} accessible={false} style={{ width: 15, height: 15, objectFit: 'contain' }} />
-                            <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
+                      <View style={{ gap: 4 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <Image src={doubaoIcon} accessible={false} style={{ width: 13.5, height: 13.5, objectFit: 'contain' }} />
+                            <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg, numberOfLines: 1 }}>
                               {t('tour.voiceCardTitle')}
                             </Text>
                           </View>
                           <If when={isVoiceConfigured()}>
-                            <Text style={{ fontSize: 10.5, fontWeight: '600', color: tp().emerald }}>
+                            <Text style={{ fontSize: 10, fontWeight: '600', color: tp().emerald, flexShrink: 0 }}>
                               {t('tour.saved')}
                             </Text>
                           </If>
                         </View>
-                        <Text style={{ fontSize: 11.5, lineHeight: 16, color: tp().fgMuted }}>
+                        <Text style={{ fontSize: 11, lineHeight: 15, color: tp().fgMuted, numberOfLines: 2, textOverflow: 'ellipsis' }}>
                           {t('tour.voiceCardDesc')}
                         </Text>
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                         <Button onPress={() => { void openUrl(VOLCENGINE_SPEECH_CONSOLE_URL).catch(() => {}); }}>
-                          <Text style={{ fontSize: 11, color: tp().cyan }}>{t('tour.voiceConsole')} ↗</Text>
+                          <Text style={{ fontSize: 10.5, color: tp().cyan }}>{t('tour.voiceConsole')} ↗</Text>
                         </Button>
                         <Button
                           testID="desktop-tour-open-voice"
                           style={{
-                            paddingHorizontal: 9,
-                            paddingVertical: 4,
-                            borderRadius: 999,
-                            backgroundColor: desktopGlassInsetFill(),
-                            ...desktopSpringTransition(420, 26),
+                            ...desktopTourGlassCapsuleStyle({ variant: 'clear' }),
+                            paddingHorizontal: 8,
+                            paddingVertical: 3,
+                            ...desktopSpringTransition(),
                           }}
-                          hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                          hoverStyle={
+                            platform.os === 'macos'
+                              ? { glassTintColor: tp().glassTintHover }
+                              : desktopGlassPillHoverStyle({ prominent: true })
+                          }
                           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                           onPress={() => setTour('page', 'voice')}
                         >
-                          <Text style={{ fontSize: 11, fontWeight: '600', color: tp().fg }}>
+                          <Text style={{ fontSize: 10.5, fontWeight: '600', color: tp().fg }}>
                             {t('tour.voiceCardCta')}
                           </Text>
                         </Button>
@@ -2074,12 +1968,18 @@ export function DesktopSetupTour(props?: {
 
             {/* ============ ACT 3: CONNECT ANYWHERE ============ */}
             <If when={tour.step() === 3}>
-              <View testID="desktop-tour-act-connect" style={{ gap: 14 }}>
-                <DesktopTourRise delay={0} style={{ gap: 4 }}>
-                  <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, letterSpacing: -0.4 }}>
+              <View
+                testID="desktop-tour-act-connect"
+                style={{
+                  gap: 12,
+                  ...(tour.page() === 'pair' ? {} : { flex: 1, justifyContent: 'center', paddingBottom: 10 }),
+                }}
+              >
+                <DesktopTourRise delay={0} style={{ gap: 3 }}>
+                  <Text style={{ fontSize: 19, fontWeight: '600', color: tp().fg, letterSpacing: -0.35 }}>
                     {t(tour.pairedDevice() ? 'tour.connectHeadingLinked' : 'tour.connectHeading')}
                   </Text>
-                  <Text style={{ fontSize: 13, lineHeight: 19, color: tp().fgMuted }}>
+                  <Text style={{ fontSize: 12.5, lineHeight: 18, color: tp().fgMuted }}>
                     {t(tour.pairedDevice() ? 'tour.connectSubtitleLinked' : 'tour.connectSubtitle')}
                   </Text>
                 </DesktopTourRise>
@@ -2088,7 +1988,7 @@ export function DesktopSetupTour(props?: {
                   when={tour.page() === 'pair'}
                   else={
                     <>
-                      <DesktopTourRise delay={60}>
+                      <DesktopTourRise delay={50}>
                         <DesktopTourConnectTopology
                           active={() => isOpen() && tour.step() === 3 && tour.page() === 'tour'}
                           pairedDevice={() => tour.pairedDevice()}
@@ -2096,31 +1996,45 @@ export function DesktopSetupTour(props?: {
                         />
                       </DesktopTourRise>
 
-                      {/* 3 Security Pillars Glass Strip */}
-                      <DesktopTourRise delay={130} style={{ flexDirection: 'row', gap: 10 }}>
+                      {/* Unified 3-Column Liquid Glass Security Strip (replaces 3 boxed tiles) */}
+                      <DesktopTourRise
+                        delay={110}
+                        style={{
+                          ...desktopTourGlassCardStyle({ variant: 'clear', radius: 16 }),
+                          flexDirection: 'row',
+                          alignItems: 'stretch',
+                          paddingVertical: 11,
+                          paddingHorizontal: 4,
+                        }}
+                      >
                         {(
                           [
                             { icon: 'shield-check' as TourIconName, title: 'tour.connectPillarE2eeTitle' as I18nKey, desc: 'tour.connectPillarE2eeDesc' as I18nKey, color: tp().emerald },
                             { icon: 'lock' as TourIconName, title: 'tour.connectPillarNoAccountTitle' as I18nKey, desc: 'tour.connectPillarNoAccountDesc' as I18nKey, color: tp().cyan },
                             { icon: 'refresh' as TourIconName, title: 'tour.connectPillarSyncTitle' as I18nKey, desc: 'tour.connectPillarSyncDesc' as I18nKey, color: tp().indigo },
                           ] as const
-                        ).map(pillar => (
+                        ).map((pillar, idx) => (
                           <View
                             style={{
-                              ...desktopTourGlassCardStyle({ radius: 14 }),
                               flex: 1,
                               minWidth: 0,
-                              padding: 12,
-                              gap: 5,
+                              paddingHorizontal: 12,
+                              gap: 4,
+                              ...(idx > 0
+                                ? {
+                                    borderLeftWidth: 0.5,
+                                    borderLeftColor: desktopGlassDividerColor(),
+                                  }
+                                : {}),
                             }}
                           >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                              <Icon name={pillar.icon} size={14} color={pillar.color} />
-                              <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                              <Icon name={pillar.icon} size={13} color={pillar.color} />
+                              <Text style={{ fontSize: 12, fontWeight: '600', color: tp().fg, numberOfLines: 1 }}>
                                 {t(pillar.title)}
                               </Text>
                             </View>
-                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: tp().fgMuted }}>
+                            <Text style={{ fontSize: 11, lineHeight: 15.5, color: tp().fgMuted }}>
                               {t(pillar.desc)}
                             </Text>
                           </View>
@@ -2145,41 +2059,38 @@ export function DesktopSetupTour(props?: {
             <If when={tour.step() === 4}>
               <View
                 testID="desktop-tour-act-ready"
-                style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingVertical: 6 }}
+                style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingVertical: 4 }}
               >
-                <DesktopTourEmblem size={84} orbit active={() => isOpen() && tour.step() === 4} />
+                <DesktopTourEmblem size={74} orbit active={() => isOpen() && tour.step() === 4} />
 
-                <DesktopTourRise delay={80} style={{ alignItems: 'center', gap: 6 }}>
-                  <Text style={{ fontSize: 26, fontWeight: '600', color: tp().fg, letterSpacing: -0.5 }}>
+                <DesktopTourRise delay={70} style={{ alignItems: 'center', gap: 4 }}>
+                  <Text style={{ fontSize: 23, fontWeight: '600', color: tp().fg, letterSpacing: -0.45 }}>
                     {t('tour.readyHeading')}
                   </Text>
-                  <Text style={{ fontSize: 13.5, color: tp().fgMuted, textAlign: 'center', maxWidth: 460 }}>
+                  <Text style={{ fontSize: 12.5, color: tp().fgMuted, textAlign: 'center', maxWidth: 400 }}>
                     {t('tour.readySubtitle')}
                   </Text>
                 </DesktopTourRise>
 
-                {/* Honest Summary Pills */}
+                {/* Honest Summary Liquid Glass Pills */}
                 <If when={summaryItems().length > 0}>
                   <DesktopTourRise
-                    delay={140}
-                    style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}
+                    delay={120}
+                    style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}
                   >
                     {summaryItems().map(item => (
                       <View
                         style={{
+                          ...desktopTourGlassCapsuleStyle({ variant: 'clear', tint: tp().glassTintEmerald }),
                           flexDirection: 'row',
                           alignItems: 'center',
-                          gap: 5,
-                          paddingHorizontal: 11,
-                          paddingVertical: 4,
-                          borderRadius: 999,
-                          backgroundColor: tp().dark ? 'rgba(52, 211, 153, 0.14)' : 'rgba(16, 185, 129, 0.12)',
-                          borderWidth: 0.5,
-                          borderColor: tp().dark ? 'rgba(52, 211, 153, 0.34)' : 'rgba(5, 150, 105, 0.26)',
+                          gap: 4,
+                          paddingHorizontal: 10,
+                          paddingVertical: 3.5,
                         }}
                       >
-                        <Icon name="check" size={12} color={tp().emerald} />
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: tp().fg }}>
+                        <Icon name="check" size={11} color={tp().emerald} />
+                        <Text style={{ fontSize: 11.5, fontWeight: '600', color: tp().fg }}>
                           {item.label}
                         </Text>
                       </View>
@@ -2188,32 +2099,32 @@ export function DesktopSetupTour(props?: {
                 </If>
 
                 {/* 2×2 Liquid Glass Starter Suggestions */}
-                <DesktopTourRise delay={200} style={{ width: '100%', maxWidth: 660, gap: 8 }}>
+                <DesktopTourRise delay={170} style={{ width: '100%', maxWidth: 590, gap: 7, marginTop: 2 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: tp().fgMuted }}>
                       {t('tour.readySuggestions')}
                     </Text>
-                    <Text style={{ fontSize: 11.5, color: tp().fgSubtle }}>
+                    <Text style={{ fontSize: 11, color: tp().fgSubtle }}>
                       {t('tour.readySuggestionsHint')}
                     </Text>
                   </View>
 
-                  <View style={{ gap: 10 }}>
+                  <View style={{ gap: 8 }}>
                     {[0, 2].map(rowStart => (
-                      <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
                         {READY_SUGGESTIONS.slice(rowStart, rowStart + 2).map(sug => (
                           <Button
                             testID={`desktop-tour-ready-suggestion-${sug.id}`}
                             style={{
-                              ...desktopTourGlassCardStyle({ radius: 15 }),
+                              ...desktopTourGlassCardStyle({ variant: 'clear', radius: 14 }),
                               flex: 1,
                               minWidth: 0,
-                              paddingHorizontal: 13,
-                              paddingVertical: 11,
+                              paddingHorizontal: 11,
+                              paddingVertical: 9.5,
                               flexDirection: 'row',
                               alignItems: 'center',
-                              gap: 10,
-                              ...desktopSpringTransition(400, 26),
+                              gap: 9,
+                              ...desktopSpringTransition(),
                             }}
                             hoverStyle={desktopTourGlassCardHoverStyle(false)}
                             activeStyle={{ transform: [{ scale: 0.98 }] }}
@@ -2221,26 +2132,26 @@ export function DesktopSetupTour(props?: {
                           >
                             <View
                               style={{
-                                width: 32,
-                                height: 32,
-                                borderRadius: 10,
+                                width: 28,
+                                height: 28,
+                                borderRadius: 9,
                                 backgroundColor: desktopGlassInsetFill(),
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 flexShrink: 0,
                               }}
                             >
-                              <Icon name={sug.icon} size={15} color={sug.accent} />
+                              <Icon name={sug.icon} size={14} color={sug.accent} />
                             </View>
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                              <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().fg, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                            <View style={{ flex: 1, minWidth: 0, gap: 1.5 }}>
+                              <Text style={{ fontSize: 12, fontWeight: '600', color: tp().fg, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                                 {t(sug.label)}
                               </Text>
-                              <Text style={{ fontSize: 11, color: tp().fgMuted, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                              <Text style={{ fontSize: 10.5, color: tp().fgMuted, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                                 {t(sug.desc)}
                               </Text>
                             </View>
-                            <Icon name="arrow-right-s" size={15} color={tp().fgSubtle} />
+                            <Icon name="arrow-right-s" size={14} color={tp().fgSubtle} />
                           </Button>
                         ))}
                       </View>
@@ -2248,7 +2159,7 @@ export function DesktopSetupTour(props?: {
                   </View>
                 </DesktopTourRise>
 
-                <DesktopTourRise delay={280} style={{ marginTop: 4 }}>
+                <DesktopTourRise delay={230} style={{ marginTop: 4 }}>
                   <DesktopTourPrimaryCta
                     testID="desktop-tour-ready-start-chat"
                     label={t('tour.readyStartChat')}
@@ -2279,7 +2190,7 @@ export function DesktopSetupTour(props?: {
           </If>
         </Scroll>
 
-        {/* Bottom Glass Footer Bar (Acts 1–4 or Sub-Views) */}
+        {/* Open Floating Bottom Action Bar (no heavy hairline cut across the glass stage) */}
         <If when={tour.step() > 0 || tour.page() !== 'tour'}>
           <View
             style={{
@@ -2288,19 +2199,19 @@ export function DesktopSetupTour(props?: {
               flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'space-between',
-              paddingHorizontal: 24,
-              paddingVertical: 13,
-              borderTopWidth: 0.5,
-              borderTopColor: desktopGlassDividerColor(),
+              paddingHorizontal: 26,
+              paddingTop: 8,
+              paddingBottom: 16,
               gap: 12,
             }}
           >
-            {/* Left: Back + Contextual Trust/Docs Note */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
+            {/* Left: Native Liquid Glass Back Pill + Subtle Trust/Docs Note */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
               <DesktopTourGhostCta
                 testID="desktop-tour-back"
                 label={t('onboarding.common.actions.back')}
                 icon="arrow-left-s"
+                bordered
                 disabled={tour.busy()}
                 onPress={() => {
                   if (tour.page() !== 'tour') {
@@ -2314,37 +2225,39 @@ export function DesktopSetupTour(props?: {
               />
               <If when={tour.step() === 1 && tour.page() === 'tour' && !tour.awake()}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1, minWidth: 0 }}>
-                  <Icon name="shield-check" size={13} color={tp().fgSubtle} />
-                  <Text style={{ fontSize: 11.5, color: tp().fgSubtle, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                  <Icon name="shield-check" size={12.5} color={tp().fgSubtle} />
+                  <Text style={{ fontSize: 11, color: tp().fgSubtle, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                     {t('tour.credentialsLocalNote')}
                   </Text>
                 </View>
               </If>
               <If when={tour.step() === 2 && tour.page() === 'tour'}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1, minWidth: 0 }}>
-                  <Icon name="check" size={13} color={tp().fgSubtle} />
-                  <Text style={{ fontSize: 11.5, color: tp().fgSubtle, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                  <Icon name="check" size={12.5} color={tp().fgSubtle} />
+                  <Text style={{ fontSize: 11, color: tp().fgSubtle, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                     {t('tour.capabilitiesFooterNote')}
                   </Text>
                 </View>
               </If>
               <If when={tour.step() === 3}>
                 <Button onPress={() => { void openUrl(RELAY_DOCS_URL).catch(() => {}); }}>
-                  <Text style={{ fontSize: 11.5, color: tp().cyan }}>
+                  <Text style={{ fontSize: 11, color: tp().cyan }}>
                     {t('tour.connectRelayDocs')} ↗
                   </Text>
                 </Button>
               </If>
             </View>
 
-            {/* Right: Skip / Primary Action */}
+            {/* Right: Crisp Primary / Skip Action (zero duplicate skip buttons) */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <DesktopTourGhostCta
-                testID="desktop-tour-later"
-                label={t('tour.later')}
-                disabled={tour.busy()}
-                onPress={dismissTour}
-              />
+              <If when={!(tour.step() === 3 && tour.page() === 'tour' && !tour.pairedDevice())}>
+                <DesktopTourGhostCta
+                  testID="desktop-tour-later"
+                  label={t('tour.later')}
+                  disabled={tour.busy()}
+                  onPress={dismissTour}
+                />
+              </If>
 
               <If when={tour.step() === 3 && tour.page() === 'tour'}>
                 <If when={!tour.pairedDevice()}>

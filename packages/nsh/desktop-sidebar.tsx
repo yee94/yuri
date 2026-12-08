@@ -1,10 +1,16 @@
-import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, platform, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
-import { Button, Input, Tab, Tabs } from 'nsh/base';
+import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, platform, Scroll, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
+import { Button, Input, Popover, Tab, Tabs } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
 import { buildSessionWorkspaceMetadataPatch, getWorkspacePaths } from '../ui/src/lib/workspacePaths';
-import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import {
+  formatSessionCheckoutWorktree,
+  formatWorktreeFooterLabel,
+  readSessionWorktreeMetadata,
+  type SessionCheckout,
+} from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
 import { createLazyComponent } from './lazy-component';
 
@@ -16,6 +22,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import {
   createActive,
+  createInterval,
   createKeySet,
   createScopeLane,
   createStore,
@@ -23,14 +30,14 @@ import {
   type ScopeLane,
   type ScopeLaneController,
 } from './kit';
-import { id as randomId, list, messagesFrom, nameOf, record, sessionActivityAt, text, unwrap, type Message, type Project, type RemoteProjectDraftTarget, type Row, type Session } from './model';
+import { id as randomId, list, messagesFrom, nameOf, record, sessionActivityAt, text, unwrap, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
 import { projectsAttention } from './projects-attention';
 import { readProjectsBlocking, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
 import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
-import { app, epoch, invalidateSessionHistoryValidation, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
+import { app, epoch, invalidateSessionHistoryCache, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
 import {
   desktopBumpSessionSync,
   desktopOpenAddProject,
@@ -53,11 +60,12 @@ import {
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
-  DESKTOP_SOLID_ACTIVE_STYLE,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
   DesktopBusyRing,
   DesktopModalOverlay,
   desktopConfigureDisclosureLayout,
   desktopGlassPillHoverStyle,
+  desktopIconSpringHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
 import {
@@ -67,15 +75,20 @@ import {
   desktopVisibleSessionSlots,
 } from './desktop-shortcuts';
 import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
+  desktopColorWithAlpha,
   desktopGlassDividerColor,
-  desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassModalStyle,
+  desktopGlassPopoverStyle,
   desktopGlassTaskCardHoverBg,
   desktopGlassTaskCardStyle,
   desktopPalette,
   desktopSidebarSurfaceStyle,
 } from './desktop-theme';
+import { DesktopTasksAllDoneEmpty } from './desktop-illustrations';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { buildRemoteSessionChatTarget, DesktopSidebarRemoteSection } from './desktop-sidebar-remote';
 import { NativeShimmerText } from './text-motion';
@@ -262,6 +275,70 @@ export function formatDesktopTaskBranchLabel(branch: string, projectLabel?: stri
   const label = projectLabel?.trim();
   if (label && trimmed === label) return '';
   return trimmed;
+}
+
+/** Applies Hub layout order and sort order matching Electron's Projects sidebar. */
+export function orderDesktopProjects(
+  projects: readonly Project[],
+  layoutOrder?: readonly string[],
+  sortOrder?: ProjectSortOrder,
+): Project[] {
+  const ordered = orderProjectsById([...projects], layoutOrder);
+  if (!sortOrder || sortOrder === 'manual') return ordered;
+  return sortProjectEntries(
+    ordered.map(project => ({
+      id: project.id,
+      path: project.path,
+      label: project.label || project.name,
+      ...(project.addedAt !== undefined ? { addedAt: project.addedAt } : {}),
+      ...(project.lastOpenedAt !== undefined ? { lastOpenedAt: project.lastOpenedAt } : {}),
+      project,
+    })),
+    sortOrder,
+  ).map(item => item.project);
+}
+
+/**
+ * Formats the worktree subtitle for a session row in the Projects sidebar, matching Electron's
+ * `SessionNodeItem`: linked worktrees render `<branch> · <worktreeName>`, while main repository
+ * checkouts stay single-line.
+ */
+export function resolveDesktopProjectSessionWorktreeLabel(input: {
+  session: Session;
+  projectPath?: string | null;
+  indexedCheckout?: SessionCheckout;
+  liveBranch?: string | null;
+}): string {
+  const { session, projectPath, indexedCheckout, liveBranch } = input;
+  if (indexedCheckout) {
+    return formatSessionCheckoutWorktree(indexedCheckout) ?? '';
+  }
+  const effectiveLiveBranch = liveBranch && liveBranch !== 'HEAD' ? liveBranch : null;
+  const worktree = readSessionWorktreeMetadata(session);
+  const formatted = worktree
+    ? formatWorktreeFooterLabel(
+        {
+          path: worktree.path,
+          worktreeRoot: worktree.worktreeRoot,
+          branch: worktree.branch ?? '',
+          name: worktree.name ?? '',
+          label: worktree.branch || worktree.name || worktree.path,
+        },
+        { liveBranch: effectiveLiveBranch },
+      )
+    : null;
+  if (formatted) return formatted;
+  const rawDir = session.directory?.trim();
+  const rawRoot = projectPath?.trim();
+  if (rawDir && rawRoot) {
+    const dir = normalizePath(rawDir);
+    const root = normalizePath(rawRoot);
+    if (dir !== root) {
+      const branch = effectiveLiveBranch ?? readSessionBranch(session);
+      return formatWorktreeFooterLabel({ path: dir, branch: branch || '', label: '' }) ?? '';
+    }
+  }
+  return '';
 }
 
 /** Partitions sessions into pinned / active / settled buckets matching Electron `taskView.ts`. */
@@ -545,6 +622,341 @@ function compositeOverSidebar(baseHex: string, overlay: string): string {
   const mix = (fg: number, base: number) =>
     Math.max(0, Math.min(255, Math.round(fg * a + base * (1 - a)))).toString(16).padStart(2, '0');
   return `#${mix(Number(rgbaMatch[1]), br)}${mix(Number(rgbaMatch[2]), bg)}${mix(Number(rgbaMatch[3]), bb)}`;
+}
+
+const DESKTOP_FOOTER_ICON_STROKE = 1.5;
+
+export type DesktopConnectedDevice = {
+  id: string;
+  label: string;
+  devicePlatform?: string;
+};
+
+export function parseDesktopConnectedDevices(raw: unknown): DesktopConnectedDevice[] {
+  const data = record(raw);
+  if (!Array.isArray(data.clients)) throw new Error('Invalid device list');
+  const currentClientId = typeof data.currentClientId === 'string' ? data.currentClientId : null;
+  const results: DesktopConnectedDevice[] = [];
+  for (const entry of data.clients) {
+    const client = record(entry);
+    if (typeof client.connected !== 'boolean') throw new Error('Presence unavailable');
+    if (client.revokedAt || !client.connected) continue;
+    if (client.clientKind === 'desktop-local') continue;
+    const id = text(client.id).trim();
+    if (!id || (currentClientId && id === currentClientId)) continue;
+    const label = text(client.label).trim() || text(client.deviceName).trim() || id;
+    const devicePlatform = typeof client.devicePlatform === 'string' ? client.devicePlatform : undefined;
+    results.push({ id, label, devicePlatform });
+  }
+  return results;
+}
+
+export function desktopConnectedDeviceIcon(devicePlatform?: string): 'device-ios' | 'device-android' | 'device-desktop' {
+  const kind = devicePlatform?.toLowerCase();
+  if (kind === 'ios') return 'device-ios';
+  if (kind === 'android') return 'device-android';
+  return 'device-desktop';
+}
+
+function desktopFooterButtonStyle(active: boolean) {
+  const p = desktopPalette();
+  return {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    backgroundColor: active ? p.selection : 'transparent',
+    ...desktopSpringTransition(),
+  };
+}
+
+function desktopFooterIconColor(highlighted: boolean) {
+  const p = desktopPalette();
+  return highlighted ? p.foreground : desktopColorWithAlpha(p.foreground, 0.55);
+}
+
+function DesktopFooterIconButton(props: {
+  testID: string;
+  label: () => string;
+  icon: MenuIconName;
+  size?: number;
+  active: () => boolean;
+  onPress: () => void;
+}) {
+  const p = () => desktopPalette();
+  const [st, setSt] = createStore({ hovered: false });
+  return (
+    <Button
+      testID={props.testID}
+      tooltip={props.label()}
+      accessibilityLabel={props.label()}
+      onMouseEnter={() => setSt('hovered', true)}
+      onMouseLeave={() => setSt('hovered', false)}
+      style={desktopFooterButtonStyle(props.active())}
+      hoverStyle={desktopIconSpringHoverStyle(props.active() ? p().selection : p().hover)}
+      activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+      onPress={props.onPress}
+    >
+      <Icon
+        name={props.icon}
+        size={props.size ?? 16}
+        strokeWidth={DESKTOP_FOOTER_ICON_STROKE}
+        color={desktopFooterIconColor(props.active() || st.hovered())}
+      />
+    </Button>
+  );
+}
+
+function DesktopDeviceConnectionsButton() {
+  const p = () => desktopPalette();
+  const [st, setSt] = createStore<{
+    open: boolean;
+    hovered: boolean;
+    loading: boolean;
+    error: boolean;
+    loaded: boolean;
+    devices: DesktopConnectedDevice[];
+  }>({
+    open: false,
+    hovered: false,
+    loading: false,
+    error: false,
+    loaded: false,
+    devices: [],
+  });
+
+  const hostLane = createDesktopHostLane(() => st.open());
+  let flightId = 0;
+
+  const stopRetire = hostLane.onRetire(() => {
+    flightId++;
+    setSt({ devices: [], loading: false, error: false, loaded: false });
+  });
+  cleanup(() => {
+    flightId++;
+    stopRetire();
+  });
+
+  async function refreshDevices(initial: boolean) {
+    const lane = hostLane.lane();
+    if (!lane) return;
+    const myFlight = ++flightId;
+    if (initial) setSt({ loading: !st.loaded(), error: false });
+    try {
+      const raw = await lane.request('/api/client-auth/clients');
+      if (flightId !== myFlight || !lane.current()) return;
+      const devices = parseDesktopConnectedDevices(raw);
+      setSt({ devices, loading: false, error: false, loaded: true });
+    } catch {
+      if (flightId !== myFlight || !lane.current()) return;
+      setSt({ loading: false, error: true });
+    }
+  }
+
+  effect(() => {
+    const isOpen = st.open();
+    const lane = hostLane.lane();
+    if (!isOpen || !lane) {
+      flightId++;
+      if (!isOpen) setSt('loading', false);
+      return;
+    }
+    void refreshDevices(true);
+  });
+
+  createInterval(
+    () => {
+      if (st.open() && lifecycle() === 'active') void refreshDevices(false);
+    },
+    () => (st.open() ? 5000 : false),
+  );
+
+  function openAddDevice() {
+    setSt('open', false);
+    desktopOpenSettings({ page: 'instances' });
+  }
+
+  return (
+    <Popover
+      open={st.open()}
+      placement="top"
+      align="start"
+      offset={10}
+      margin={8}
+      closeOnEscape
+      closeOnPressOutside
+      onOpenChange={e => setSt('open', e.open)}
+      popupStyle={{
+        ...desktopGlassPopoverStyle(16),
+        width: 288,
+        maxWidth: '90%',
+        overflow: 'hidden',
+        transformOrigin: 'bottom left',
+        transitionProperty: 'opacity, transform',
+        transitionDuration: '150ms',
+        transitionTimingFunction: 'ease-out',
+      }}
+      popupStartingClass="opacity-0 scale-95"
+      popupEndingClass="opacity-0 scale-95"
+      trigger={
+        <View
+          testID="desktop-footer-connections"
+          role="button"
+          focusable
+          tooltip={t('settings.remoteInstances.quick.title')}
+          accessibilityLabel={t('settings.remoteInstances.quick.title')}
+          onMouseEnter={() => setSt('hovered', true)}
+          onMouseLeave={() => setSt('hovered', false)}
+          style={desktopFooterButtonStyle(st.open())}
+          hoverStyle={desktopIconSpringHoverStyle(st.open() ? p().selection : p().hover)}
+          activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+        >
+          <Icon
+            name="devices-connected"
+            size={18}
+            strokeWidth={DESKTOP_FOOTER_ICON_STROKE}
+            color={desktopFooterIconColor(st.open() || st.hovered())}
+          />
+        </View>
+      }
+    >
+      <View testID="desktop-device-connections-popover">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
+          <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
+            {t('settings.remoteInstances.quick.title')}
+          </Text>
+          <If when={st.devices().length > 0}>
+            <Text style={{ fontSize: 11, color: p().mutedForeground, fontVariant: ['tabular-nums'] }}>
+              {String(st.devices().length)}
+            </Text>
+          </If>
+        </View>
+
+        <Scroll style={{ maxHeight: 256 }}>
+          <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
+            <If when={st.loading() && !st.loaded()}>
+              <Text style={{ paddingHorizontal: 8, paddingVertical: 12, fontSize: 12, color: p().mutedForeground }}>
+                {t('common.loading')}
+              </Text>
+            </If>
+            <If when={st.error()}>
+              <Text style={{ paddingHorizontal: 8, paddingVertical: 12, fontSize: 12, color: p().mutedForeground }}>
+                {t('settings.remoteInstances.quick.error')}
+              </Text>
+            </If>
+            <If when={!st.error() && st.loaded() && st.devices().length === 0}>
+              <View style={{ alignItems: 'center', paddingHorizontal: 16, paddingTop: 20, paddingBottom: 16 }}>
+                <View style={{ marginBottom: 14 }}>
+                  <Icon
+                    name="devices-connected"
+                    size={56}
+                    strokeWidth={1.3}
+                    color={desktopColorWithAlpha(p().mutedForeground, 0.45)}
+                  />
+                </View>
+                <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
+                  {t('settings.remoteInstances.clientAuth.state.empty')}
+                </Text>
+                <Text style={{ marginTop: 6, fontSize: 12, lineHeight: 18, color: p().mutedForeground, textAlign: 'center' }}>
+                  {t('settings.remoteInstances.quick.emptyHint')}
+                </Text>
+              </View>
+            </If>
+            <If when={!st.error() && st.devices().length > 0}>
+              <Each of={st.devices()} key={device => device.id}>
+                {device => (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                      borderRadius: 12,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                    }}
+                  >
+                    <View style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      <Icon
+                        name={desktopConnectedDeviceIcon(device().devicePlatform)}
+                        size={20}
+                        strokeWidth={DESKTOP_FOOTER_ICON_STROKE}
+                        color={p().mutedForeground}
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
+                        {device().label}
+                      </Text>
+                      <Text style={{ marginTop: 2, fontSize: 11, color: p().success, numberOfLines: 1 }}>
+                        {t('desktopHostSwitcher.status.connected')}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </If>
+          </View>
+        </Scroll>
+
+        <View style={{ height: 0.5, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 12 }} />
+        <View style={{ flexDirection: 'row', justifyContent: 'center', paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 }}>
+          <Button
+            testID="desktop-device-connections-add"
+            style={desktopButtonStyle('secondary', 'sm')}
+            hoverStyle={desktopButtonHoverStyle('secondary')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={openAddDevice}
+          >
+            <Icon name="add" size={14} strokeWidth={DESKTOP_FOOTER_ICON_STROKE} color={p().foreground} />
+            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+              {t('settings.remoteInstances.clientAuth.actions.addDevice')}
+            </Text>
+          </Button>
+        </View>
+      </View>
+    </Popover>
+  );
+}
+
+function DesktopSidebarFooter() {
+  return (
+    <View
+      testID="desktop-sidebar-footer"
+      style={{
+        flexShrink: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'flex-start',
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        gap: 4,
+      }}
+    >
+      <DesktopFooterIconButton
+        testID="desktop-footer-settings"
+        label={() => t('sessions.sidebar.footer.actions.settings')}
+        icon="settings-3"
+        active={() => desktopState.settingsOpen()}
+        onPress={() => desktopOpenSettings()}
+      />
+      <DesktopFooterIconButton
+        testID="desktop-footer-usage"
+        label={() => t('usageInsights.entry.tooltip')}
+        icon="bar-chart-2"
+        active={() => desktopState.activeMainTab() === 'usage'}
+        onPress={() => desktopOpenMainTab('usage')}
+      />
+      <DesktopDeviceConnectionsButton />
+      <DesktopFooterIconButton
+        testID="desktop-footer-shortcuts"
+        label={() => t('sessions.sidebar.footer.actions.shortcuts')}
+        icon="question"
+        active={() => desktopState.shortcutsHelpOpen()}
+        onPress={() => desktopOpenShortcutsHelp()}
+      />
+    </View>
+  );
 }
 
 export function DesktopSidebar(props: {
@@ -850,7 +1262,7 @@ export function DesktopSidebar(props: {
     const q = searchQuery();
     const visibleIds = q ? new Set(sortedSessions().map(s => s.id)) : null;
     const result: Array<{ project: Project; sessions: Session[] }> = [];
-    for (const project of app.projects()) {
+    for (const project of orderDesktopProjects(app.projects(), projectLayoutOrder(), projectSortOrder())) {
       const ownedAll = (ownership.sessionsByProject.get(project.id) ?? []).filter(
         s => !s.archivedAt || s.archivedAt <= 0,
       );
@@ -930,15 +1342,23 @@ export function DesktopSidebar(props: {
     desktopVisibleSessionSlots.set(next);
   });
 
-  // Lazily resolve current git branch once per unique task directory when not already provided by session-index checkout.
+  // Lazily resolve current git branch once per unique session directory when not already provided by session-index checkout.
   effect(() => {
     const lane = hostLane.lane();
-    if (desktopState.sidebarView() !== 'tasks' || !desktopState.sidebarOpen() || !lane?.current()) return;
+    if (!desktopState.sidebarOpen() || !lane?.current()) return;
+    const view = desktopState.sidebarView();
     const checkouts = sessionIndexCheckouts();
     const pendingDirs: string[] = [];
     const seen = new Set<string>();
     for (const item of sidebarItems()) {
-      if (item.kind !== 'task-card' || readSessionBranch(item.session)) continue;
+      if (view === 'tasks') {
+        if (item.kind !== 'task-card' || readSessionBranch(item.session)) continue;
+      } else {
+        if (item.kind !== 'project-session' || readSessionBranch(item.session)) continue;
+        const owner = resolveProjectForSession(item.session);
+        const rawDirCheck = item.session.directory?.trim();
+        if (!rawDirCheck || (owner && normalizePath(rawDirCheck) === normalizePath(owner.path))) continue;
+      }
       const rawDir = item.session.directory?.trim();
       if (!rawDir) continue;
       const key = normalizePath(rawDir);
@@ -1118,10 +1538,14 @@ export function DesktopSidebar(props: {
     syncingSessionIds.add(session.id);
     try {
       const lane = hostLane.capture();
-      invalidateSessionHistoryValidation({ kind: 'session', id: session.id, directory: session.directory, title: session.title });
-      await lane.request(`${sessionPath(session.id, 'message')}?${query(session.directory)}&limit=20&order=desc`);
+      await invalidateSessionHistoryCache({ kind: 'session', id: session.id, directory: session.directory, title: session.title });
+      await Promise.all([
+        lane.request(`${sessionPath(session.id, 'message')}?${query(session.directory)}&limit=20&order=desc`),
+        lane.request(`/api/session/${encodeURIComponent(session.id)}?${query(session.directory)}`).catch(() => undefined),
+      ]);
       if (!lane.current()) return;
       desktopBumpSessionSync(session.id);
+      void refresh();
       desktopShowToast(t('sessions.sidebar.session.menu.refreshTranscriptSuccess'), 'success');
     } catch {
       if (alive()) desktopShowToast(t('sessions.sidebar.session.menu.refreshTranscriptFailed'), 'error');
@@ -1899,7 +2323,18 @@ export function DesktopSidebar(props: {
     const pinned = computed(() => pinnedSessionFlags.has(sessionId()));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
     const slot = computed(() => (desktopModHintsVisible() ? desktopSessionSlotNumber(sessionId()) : null));
-    const branch = computed(() => readSessionBranch(rowProps.session()));
+    const project = computed(() => resolveProjectForSession(rowProps.session()));
+    const branch = computed(() => {
+      const session = rowProps.session();
+      const rawDir = session.directory?.trim();
+      const dirKey = rawDir ? normalizePath(rawDir) : '';
+      return resolveDesktopProjectSessionWorktreeLabel({
+        session,
+        projectPath: project()?.path,
+        indexedCheckout: dirKey ? sessionIndexCheckouts().get(dirKey) : undefined,
+        liveBranch: dirKey ? dirBranches.read(dirKey) : undefined,
+      });
+    });
     const padLeft = () => {
       const depth = rowProps.depth();
       return depth === 0 ? 8 : depth === 1 ? 28 : 28 + (depth - 1) * 14;
@@ -2164,51 +2599,6 @@ export function DesktopSidebar(props: {
     justifyContent: 'center' as const,
     ...DESKTOP_BTN_TRANSITION,
   });
-
-  const footerBtnStyle = (active = false) => ({
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    backgroundColor: active ? p().selection : 'transparent',
-    ...DESKTOP_BTN_TRANSITION,
-  });
-
-  const footerItems = [
-    {
-      testID: 'desktop-footer-settings',
-      label: () => t('sessions.sidebar.footer.actions.settings'),
-      icon: 'settings-3' as const,
-      active: () => desktopState.settingsOpen(),
-      highlightIcon: false,
-      onPress: () => desktopOpenSettings(),
-    },
-    {
-      testID: 'desktop-footer-usage',
-      label: () => t('usageInsights.entry.tooltip'),
-      icon: 'bar-chart-2' as const,
-      active: () => desktopState.activeMainTab() === 'usage',
-      highlightIcon: true,
-      onPress: () => desktopOpenMainTab('usage'),
-    },
-    {
-      testID: 'desktop-footer-connections',
-      label: () => t('desktopHostSwitcher.title'),
-      icon: 'server' as const,
-      active: () => false,
-      highlightIcon: false,
-      onPress: () => desktopOpenSettings({ page: 'instances' }),
-    },
-    {
-      testID: 'desktop-footer-shortcuts',
-      label: () => t('sessions.sidebar.footer.actions.shortcuts'),
-      icon: 'question' as const,
-      active: () => desktopState.shortcutsHelpOpen(),
-      highlightIcon: false,
-      onPress: () => desktopOpenShortcutsHelp(),
-    },
-  ];
 
   return (
     <View
@@ -2548,28 +2938,42 @@ export function DesktopSidebar(props: {
               <If
                 when={app.loading()}
                 else={() => (
-                  <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 10 }}>
-                    <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
-                      {t('mobile.sessions.empty.noProjectsTitle')}
-                    </Text>
-                    <Button
-                      style={{
-                        height: 30,
-                        paddingHorizontal: 12,
-                        borderRadius: 8,
-                        backgroundColor: p().buttonSolid,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...DESKTOP_BTN_TRANSITION,
-                      }}
-                      hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                      onPress={() => desktopOpenAddProject()}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                        {t('sessions.sidebar.header.actions.addProject')}
+                  <If
+                    when={!!searchQuery()}
+                    else={() => (
+                      <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 10 }}>
+                        <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
+                          {t('mobile.sessions.empty.noProjectsTitle')}
+                        </Text>
+                        <Button
+                          style={{
+                            height: 30,
+                            paddingHorizontal: 12,
+                            borderRadius: 8,
+                            backgroundColor: p().buttonSolid,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                          onPress={() => desktopOpenAddProject()}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                            {t('sessions.sidebar.header.actions.addProject')}
+                          </Text>
+                        </Button>
+                      </View>
+                    )}
+                  >
+                    <View testID="desktop-sidebar-search-empty" style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center', gap: 4 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground, textAlign: 'center' }}>
+                        {t('sessions.sidebar.empty.noMatches.title')}
                       </Text>
-                    </Button>
-                  </View>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground, textAlign: 'center' }}>
+                        {t('sessions.sidebar.empty.noMatches.description')}
+                      </Text>
+                    </View>
+                  </If>
                 )}
               >
                 <View style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center' }}>
@@ -2578,18 +2982,28 @@ export function DesktopSidebar(props: {
               </If>
             </If>
             <If when={item().kind === 'empty-tasks'}>
-              <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 8 }}>
-                <If
-                  when={app.loading()}
-                  else={() => (
-                    <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
-                      {t('sessions.sidebar.task.empty')}
-                    </Text>
-                  )}
-                >
+              <If
+                when={app.loading()}
+                else={() => (
+                  <If
+                    when={!!searchQuery()}
+                    else={() => <DesktopTasksAllDoneEmpty />}
+                  >
+                    <View testID="desktop-sidebar-search-empty" style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center', gap: 4 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground, textAlign: 'center' }}>
+                        {t('sessions.sidebar.empty.noMatches.title')}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground, textAlign: 'center' }}>
+                        {t('sessions.sidebar.empty.noMatches.description')}
+                      </Text>
+                    </View>
+                  </If>
+                )}
+              >
+                <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 8 }}>
                   <NativeShimmerText active text={t('common.loading')} style={{ fontSize: 12, color: p().mutedForeground }} />
-                </If>
-              </View>
+                </View>
+              </If>
             </If>
           </View>
         )}
@@ -2692,35 +3106,8 @@ export function DesktopSidebar(props: {
         </View>
       </If>
 
-      {/* Bottom Footer matching Electron SidebarFooter (no top border, no extra refresh icon) */}
-      <View
-        testID="desktop-sidebar-footer"
-        style={{
-          flexShrink: 0,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'flex-start',
-          paddingHorizontal: 10,
-          paddingVertical: 8,
-          gap: 4,
-        }}
-      >
-        {footerItems.map(item => (
-          <Button
-            testID={item.testID}
-            accessibilityLabel={item.label()}
-            style={footerBtnStyle(item.active())}
-            hoverStyle={{ backgroundColor: p().hover }}
-            onPress={item.onPress}
-          >
-            <Icon
-              name={item.icon}
-              size={16}
-              color={item.highlightIcon && item.active() ? p().foreground : p().mutedForeground}
-            />
-          </Button>
-        ))}
-      </View>
+      {/* Bottom Footer matching Electron SidebarFooter */}
+      <DesktopSidebarFooter />
 
       {/* Create Session Folder Modal (Liquid Glass) */}
       <DesktopModalOverlay
@@ -2784,7 +3171,7 @@ export function DesktopSidebar(props: {
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: sidebar.newFolderBusy() || !sidebar.newFolderName().trim() ? 0.45 : 1,
-                ...desktopSpringTransition(420, 26),
+                ...desktopSpringTransition(),
               }}
               hoverStyle={
                 sidebar.newFolderBusy() || !sidebar.newFolderName().trim()

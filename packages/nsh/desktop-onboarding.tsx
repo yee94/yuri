@@ -21,7 +21,6 @@ import {
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassInsetFill,
-  desktopGlassModalStyle,
   desktopPalette,
 } from './desktop-theme';
 import { DesktopOpenCodeReadyCelebration } from './desktop-setup-tour';
@@ -31,6 +30,7 @@ import {
   DesktopTourStageCanvas,
   desktopTourGlassCardStyle,
   desktopTourPalette,
+  desktopTourWindowSurfaceStyle,
 } from './desktop-tour-stage';
 
 const INSTALL_COMMAND = 'curl -fsSL https://opencode.ai/v2/install | bash';
@@ -447,15 +447,10 @@ export function DesktopOnboardingChooser(props: {
     <View
       testID="desktop-onboarding-chooser"
       style={{
-        flex: 1,
-        width: '100%',
-        height: '100%',
+        ...desktopTourWindowSurfaceStyle(),
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: p().background,
-        padding: 28,
-        position: 'relative',
-        overflow: 'hidden',
+        padding: 24,
       }}
     >
       {/* Hidden-titlebar drag strip */}
@@ -483,23 +478,23 @@ export function DesktopOnboardingChooser(props: {
           <DesktopTourRise
             delay={40}
             style={{
-              ...desktopGlassModalStyle(24),
-              width: 540,
+              ...desktopTourGlassCardStyle({ variant: 'regular', radius: 22 }),
+              width: 472,
               maxWidth: '94%',
-              padding: 28,
-              gap: 20,
+              padding: 24,
+              gap: 16,
               zIndex: 2,
               overflow: 'hidden',
             }}
           >
             {/* Header with Compact Orbiting Emblem */}
-            <View style={{ alignItems: 'center', gap: 10 }}>
-              <DesktopTourEmblem size={64} orbit active={() => !celebratingReady()} />
-              <View style={{ alignItems: 'center', gap: 5 }}>
-                <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
+            <View style={{ alignItems: 'center', gap: 8 }}>
+              <DesktopTourEmblem size={60} orbit active={() => !celebratingReady()} />
+              <View style={{ alignItems: 'center', gap: 4 }}>
+                <Text style={{ fontSize: 20, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
                   {t('onboarding.chooser.title')}
                 </Text>
-                <Text style={{ fontSize: 13, color: tp().fgMuted, textAlign: 'center', lineHeight: 19 }}>
+                <Text style={{ fontSize: 12.5, color: tp().fgMuted, textAlign: 'center', lineHeight: 18 }}>
                   {t('onboarding.chooser.description')}
                 </Text>
               </View>
@@ -584,43 +579,43 @@ export function DesktopOnboardingChooser(props: {
                         {props.errorMessage}
                       </Text>
                     </If>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8 }}>
                       <Button
                         testID="desktop-onboarding-retry-server"
                         style={{
-                          flex: 1,
-                          height: 36,
+                          height: 32,
+                          paddingHorizontal: 16,
                           borderRadius: 999,
                           backgroundColor: tp().ctaBg,
                           alignItems: 'center',
                           justifyContent: 'center',
-                          ...desktopSpringTransition(440, 26),
+                          ...desktopSpringTransition(),
                         }}
-                        hoverStyle={{ backgroundColor: tp().ctaHoverBg, ...(reduceMotion() ? {} : { transform: [{ scale: 1.02 }] }) }}
+                        hoverStyle={{ backgroundColor: tp().ctaHoverBg }}
                         activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                         onPress={props.onRetryLocalServer}
                       >
-                        <Text style={{ fontSize: 13, fontWeight: '600', color: tp().ctaFg }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().ctaFg }}>
                           {t('onboarding.desktopRecovery.localUnavailable.retry')}
                         </Text>
                       </Button>
                       <Button
                         style={{
-                          flex: 1,
-                          height: 36,
+                          height: 32,
+                          paddingHorizontal: 16,
                           borderRadius: 999,
-                          borderWidth: 0.75,
+                          borderWidth: 0.5,
                           borderColor: desktopGlassDividerColor(),
-                          backgroundColor: desktopGlassInsetFill(),
+                          backgroundColor: 'transparent',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          ...desktopSpringTransition(420, 26),
+                          ...desktopSpringTransition(),
                         }}
                         hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
                         activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                         onPress={() => activeTab.set('remote')}
                       >
-                        <Text style={{ fontSize: 13, color: tp().fg }}>
+                        <Text style={{ fontSize: 12.5, color: tp().fg }}>
                           {t('onboarding.chooser.tabs.connectRemote')}
                         </Text>
                       </Button>
@@ -671,7 +666,7 @@ export function DesktopOnboardingChooser(props: {
                         backgroundColor: desktopGlassInsetFill(),
                         alignItems: 'center',
                         justifyContent: 'center',
-                        ...desktopSpringTransition(440, 26),
+                        ...desktopSpringTransition(),
                       }}
                       hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
                       activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -720,7 +715,7 @@ export function DesktopOnboardingChooser(props: {
                         backgroundColor: desktopGlassInsetFill(),
                         borderWidth: 0.5,
                         borderColor: desktopGlassDividerColor(),
-                        ...desktopSpringTransition(440, 26),
+                        ...desktopSpringTransition(),
                       }}
                       hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
                       activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -831,7 +826,7 @@ export function DesktopOnboardingChooser(props: {
                             backgroundColor: desktopGlassInsetFill(),
                             alignItems: 'center',
                             justifyContent: 'center',
-                            ...desktopSpringTransition(420, 26),
+                            ...desktopSpringTransition(),
                           }}
                           hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
                           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -842,25 +837,28 @@ export function DesktopOnboardingChooser(props: {
                           </Text>
                         </Button>
                       </View>
-                      <Button
-                        disabled={applying() || !binaryPath().trim()}
-                        style={{
-                          height: 34,
-                          borderRadius: 999,
-                          backgroundColor: tp().ctaBg,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          opacity: applying() || !binaryPath().trim() ? 0.5 : 1,
-                          ...desktopSpringTransition(440, 26),
-                        }}
-                        hoverStyle={applying() || !binaryPath().trim() ? undefined : { backgroundColor: tp().ctaHoverBg }}
-                        activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                        onPress={() => { void handleApplyBinary(); }}
-                      >
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: tp().ctaFg }}>
-                          {applying() ? t('common.loading') : t('onboarding.localSetup.actions.apply')}
-                        </Text>
-                      </Button>
+                      <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                        <Button
+                          disabled={applying() || !binaryPath().trim()}
+                          style={{
+                            height: 30,
+                            paddingHorizontal: 14,
+                            borderRadius: 999,
+                            backgroundColor: tp().ctaBg,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: applying() || !binaryPath().trim() ? 0.5 : 1,
+                            ...desktopSpringTransition(),
+                          }}
+                          hoverStyle={applying() || !binaryPath().trim() ? undefined : { backgroundColor: tp().ctaHoverBg }}
+                          activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                          onPress={() => { void handleApplyBinary(); }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: tp().ctaFg }}>
+                            {applying() ? t('common.loading') : t('onboarding.localSetup.actions.apply')}
+                          </Text>
+                        </Button>
+                      </View>
                     </View>
                   </If>
                 </View>

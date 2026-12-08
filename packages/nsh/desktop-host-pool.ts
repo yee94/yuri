@@ -3,6 +3,7 @@ import { batch, host, signal, untracked, type Accessor, type Context, type JSX, 
 import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import {
   list,
+  projectOrderFrom,
   projectsFrom,
   record,
   runtimeEventDataFrom,
@@ -12,6 +13,7 @@ import {
   type ChatTarget,
   type Connection,
   type Project,
+  type ProjectSortOrder,
   type Row,
   type RuntimeEvent,
   type Session,
@@ -29,6 +31,7 @@ import {
   type NotificationCatalogState,
   type SessionWorkSnapshot,
 } from './state';
+import { invalidateNativeVoiceSettings } from './voice-settings';
 
 type Domain = 'projects' | 'sessions' | 'bots' | 'tasks';
 type DomainStatus = 'unknown' | 'pending' | 'complete' | 'failed';
@@ -252,6 +255,7 @@ function createDesktopHostPool() {
   let stopEventListener: (() => void) | undefined;
   let stopEventsListener: (() => void) | undefined;
   let stopDisconnectedListener: (() => void) | undefined;
+  let stopVoiceSettingsListener: (() => void) | undefined;
 
   function resolveTargetEntry(envelope: Row): InternalHostEntry | undefined {
     const expected = runtimeScopeFrom(envelope.expectedHost);
@@ -316,6 +320,10 @@ function createDesktopHostPool() {
       if (!target) return;
       target.handleDisconnected(envelope);
     });
+
+    stopVoiceSettingsListener = host.on('voiceSettings.changed', () => {
+      invalidateNativeVoiceSettings();
+    });
   }
 
   function maybeTeardownHostListeners() {
@@ -325,9 +333,11 @@ function createDesktopHostPool() {
     stopEventListener?.();
     stopEventsListener?.();
     stopDisconnectedListener?.();
+    stopVoiceSettingsListener?.();
     stopEventListener = undefined;
     stopEventsListener = undefined;
     stopDisconnectedListener = undefined;
+    stopVoiceSettingsListener = undefined;
   }
 
   function applyPoolSnapshot(raw: unknown) {
@@ -371,6 +381,8 @@ function createDesktopHostPool() {
     const relayAuthFailedSig = signal(false);
     const everConnectedSig = signal(false);
     const projectsSig = signal<Project[]>([]);
+    const projectLayoutOrderSig = signal<readonly string[] | undefined>(undefined);
+    const projectSortOrderSig = signal<ProjectSortOrder | undefined>(undefined);
     const activeProjectIdSig = signal<string | null>(null);
     const sessionsSig = signal<Session[]>([]);
     const botsSig = signal<Row[]>([]);
@@ -560,9 +572,12 @@ function createDesktopHostPool() {
           const raw = record(unwrap(await request('/api/config/settings')));
           assertCompleteList(raw, 'projects', v => !!text(v.id) && !!text(v.path), 'Invalid projects catalog');
           const value = projectsFrom(raw);
+          const order = projectOrderFrom(raw);
           if (aliveScope()) {
             batch(() => {
               projectsSig.set(value);
+              projectLayoutOrderSig.set(order.layoutOrder);
+              projectSortOrderSig.set(order.sortOrder);
               activeProjectIdSig.set(text(raw.activeProjectId) || null);
             });
             catalogSources.projects = value;
@@ -828,6 +843,8 @@ function createDesktopHostPool() {
       batch(() => {
         if (identityChanged) {
           projectsSig.set([]);
+          projectLayoutOrderSig.set(undefined);
+          projectSortOrderSig.set(undefined);
           activeProjectIdSig.set(null);
           sessionsSig.set([]);
           botsSig.set([]);
@@ -880,6 +897,8 @@ function createDesktopHostPool() {
       batch(() => {
         if (identityChanged) {
           projectsSig.set([]);
+          projectLayoutOrderSig.set(undefined);
+          projectSortOrderSig.set(undefined);
           activeProjectIdSig.set(null);
           sessionsSig.set([]);
           botsSig.set([]);
@@ -931,6 +950,8 @@ function createDesktopHostPool() {
         } else if (event.type === 'yuri:session-work-ready') {
           activeWork?.enableLiveEvents();
           void activeWork?.refresh();
+        } else if (event.type === 'yuri:speech-settings-changed') {
+          invalidateNativeVoiceSettings();
         } else if (event.type === 'reconnected') {
           catalogFallbackTimer.clear();
           transportOpened = true;
@@ -1049,6 +1070,8 @@ function createDesktopHostPool() {
       relayAuthFailed: relayAuthFailedSig as Signal<boolean>,
       everConnectedForHost: everConnectedSig as Signal<boolean>,
       projects: projectsSig as Signal<Project[]>,
+      projectLayoutOrder: projectLayoutOrderSig as Signal<readonly string[] | undefined>,
+      projectSortOrder: projectSortOrderSig as Signal<ProjectSortOrder | undefined>,
       activeProjectId: activeProjectIdSig as Signal<string | null>,
       sessions: sessionsSig as Signal<Session[]>,
       bots: botsSig as Signal<Row[]>,

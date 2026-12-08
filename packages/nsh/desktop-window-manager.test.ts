@@ -410,4 +410,24 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     await syncHostPoolFromNative();
     expect(mocks.closedWindowIds).toEqual(['mini-chat:relay-1:s2']);
   });
+
+  test('handleDesktopQuitFreeze flushes pending debounced drafts before quit completes', async () => {
+    const { openDraft } = await import('./drafts');
+    const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 1, transport: 'direct' };
+    mocks.globalConnections.set([localConn]);
+    mocks.globalConnection.set(localConn);
+    createDesktopWindowState('main', { initialConnectionId: 'local' });
+
+    const target = { kind: 'session' as const, id: 'ses_quit_draft', title: 'Quit Draft', directory: '/repo/app' };
+    const draft = openDraft('local', target, { persistChatDraft: () => true });
+    await draft.ready;
+    draft.setDraftText('typed right before Cmd+Q');
+    expect(mocks.storageMap.get(draft.key)).toBeUndefined();
+
+    await handleDesktopQuitFreeze();
+    const saved = mocks.storageMap.get(draft.key);
+    expect(saved).toBeDefined();
+    expect(JSON.parse(saved!).draft).toBe('typed right before Cmd+Q');
+    await draft.close();
+  });
 });

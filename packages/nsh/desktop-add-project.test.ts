@@ -10,6 +10,9 @@ import * as workspacePaths from '../ui/src/lib/workspacePaths';
 
 type PaletteExports = Pick<
   typeof import('./desktop-command-palette'),
+  | 'resolveDesktopCommandPaletteFocusDirectory'
+  | 'resolveDesktopFileTabPath'
+  | 'mergeDesktopSessionHits'
   | 'parseRecentRepositoriesResponse'
   | 'collectAddedProjectPaths'
   | 'filterVisibleRecentRepositories'
@@ -99,32 +102,60 @@ beforeAll(() => {
       switchConnection: async () => {},
     },
     './model': model,
+    './desktop-ssh-panel': { DesktopSshPanel: noop },
+    './desktop-window-manager': {
+      openNewDesktopWindow: noop,
+      switchDesktopWindowConnection: async () => {},
+      syncHostPoolFromNative: async () => {},
+    },
     './projects-directory': {
       createProjectDirectoryController: () => ({}),
       projectDirectoryLocation,
     },
+    './projects-remote-list': {
+      createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }),
+    },
+    './projects-search-core': {
+      mergeSearchConversations: () => [],
+      searchFilesFrom: () => [],
+      searchMessagesFrom: () => [],
+      searchSessionsFrom: () => [],
+    },
     '../ui/src/lib/pathNormalization': { normalizePath },
+    '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults: (items: unknown[]) => items },
+    '../ui/src/lib/search/fuzzySearch': { scoreByFuzzyQuery: () => [] },
     '../ui/src/lib/workspacePaths': workspacePaths,
     './desktop-state': {
+      desktopOpenContextTab: noop,
       desktopOpenMainTab: noop,
       desktopOpenNewSession: noop,
       desktopOpenRightSidebar: noop,
       desktopOpenSession: noop,
       desktopOpenSettings: noop,
+      desktopOpenSetupTour: noop,
       desktopOpenShortcutsHelp: noop,
+      desktopResetZoom: noop,
       desktopState: {},
       desktopToggleBottomTerminal: noop,
       desktopToggleContextPanel: noop,
       desktopToggleSidebar: noop,
+      desktopZoomIn: noop,
+      desktopZoomOut: noop,
     },
     './desktop-motion': {
       DESKTOP_BTN_TRANSITION: {},
+      DESKTOP_CLOSE_ACTIVE_STYLE: {},
+      DESKTOP_GLASS_PILL_ACTIVE_STYLE: {},
       DESKTOP_SOLID_ACTIVE_STYLE: {},
       DesktopModalOverlay: noop,
       DesktopSpinner: noop,
+      desktopCloseButtonHoverStyle: () => ({}),
+      desktopGlassPillHoverStyle: () => ({}),
+      desktopSpringTransition: () => ({}),
     },
     './desktop-theme': {
       cycleDesktopTheme: noop,
+      desktopColorWithAlpha: (c: string) => c,
       desktopGlassActiveFill: () => '',
       desktopGlassDividerColor: () => '',
       desktopGlassHoverFill: () => '',
@@ -340,5 +371,59 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     expect(mod.mapAddProjectError('Invalid project catalog', 'add')).toBe(
       'directoryExplorerDialog.toast.failedToAddProject',
     );
+  });
+});
+
+describe('DesktopCommandPalette global search helpers', () => {
+  it('resolves focus directory preferring active local session, then draft, active project, and last session', () => {
+    const projects = [{ id: 'p1', name: 'Yuri', path: '/workspace/yuri/' }];
+    expect(
+      mod.resolveDesktopCommandPaletteFocusDirectory({
+        activeChat: { kind: 'session', directory: '/workspace/yuri-wt/' },
+        draftDirectory: '/workspace/draft',
+        activeProjectId: 'p1',
+        lastSessionDirectory: '/workspace/last',
+        projects,
+      }),
+    ).toBe('/workspace/yuri-wt');
+
+    // Remote sessions do not leak remote directories into local /api/fs/find
+    expect(
+      mod.resolveDesktopCommandPaletteFocusDirectory({
+        activeChat: { kind: 'session', directory: '/remote/repo', remote: { hostId: 'h1' } },
+        draftDirectory: '',
+        activeProjectId: 'p1',
+        lastSessionDirectory: '/workspace/last',
+        projects,
+      }),
+    ).toBe('/workspace/yuri');
+
+    expect(
+      mod.resolveDesktopCommandPaletteFocusDirectory({
+        activeChat: null,
+        draftDirectory: '',
+        activeProjectId: null,
+        lastSessionDirectory: '/workspace/last/',
+        projects,
+      }),
+    ).toBe('/workspace/last');
+  });
+
+  it('joins relative file search paths against their root directory while preserving absolute paths', () => {
+    expect(mod.resolveDesktopFileTabPath('/workspace/yuri/', 'src/app.ts')).toBe('/workspace/yuri/src/app.ts');
+    expect(mod.resolveDesktopFileTabPath('/workspace/yuri', '/abs/path/file.ts')).toBe('/abs/path/file.ts');
+  });
+
+  it('merges authoritative server session title hits with locally cached matches without duplicating IDs', () => {
+    const merged = mod.mergeDesktopSessionHits(
+      [{ id: 's1', title: 'VPS Tunnel Setup', directory: '/w', updated: 200 }],
+      [
+        { id: 's1', title: 'VPS Tunnel Setup', directory: '/w', updated: 200 },
+        { id: 's2', title: 'Local vps note', directory: '/w', updated: 100 },
+        { id: 's3', title: 'Unrelated', directory: '/w', updated: 300 },
+      ],
+      'vps',
+    );
+    expect(merged.map(s => s.id)).toEqual(['s1', 's2']);
   });
 });

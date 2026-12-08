@@ -102,6 +102,28 @@ const USER_TYPES = new Set(['user', 'peer', 'shell', 'synthetic']);
 const BUSY_TRUE = new Set(['session.execution.started', 'session.step.started', 'session.retry.scheduled', 'yuri:contact-turn-start']);
 const BUSY_FALSE = new Set(['session.execution.succeeded', 'session.execution.failed', 'session.idle', 'session.error', 'yuri:contact-turn-end']);
 
+export type ProjectSortOrder = 'manual' | 'a-z' | 'z-a' | 'date-added' | 'recent';
+
+export function projectOrderFrom(settings: unknown): {
+  layoutOrder: readonly string[] | undefined;
+  sortOrder: ProjectSortOrder | undefined;
+} {
+  const raw = record(unwrap(settings));
+  const layout = record(raw.hubProjectLayout);
+  const rawOrder = Array.isArray(layout.order)
+    ? layout.order.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const sortRaw = raw.projectSortOrder;
+  const sortOrder: ProjectSortOrder | undefined =
+    sortRaw === 'manual' || sortRaw === 'a-z' || sortRaw === 'z-a' || sortRaw === 'date-added' || sortRaw === 'recent'
+      ? sortRaw
+      : undefined;
+  return {
+    layoutOrder: rawOrder.length > 0 ? [...new Set(rawOrder)] : undefined,
+    sortOrder,
+  };
+}
+
 export const projectsFrom = (settings: unknown): Project[] => list(record(unwrap(settings)).projects).map(p => {
   const img = record(p.iconImage), updatedAt = typeof img.updatedAt === 'number' ? Math.round(img.updatedAt) : 0;
   const hasImage = (img.source === 'auto' || img.source === 'custom') && !!text(img.mime).trim() && Number.isSafeInteger(updatedAt) && updatedAt > 0;

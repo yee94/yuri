@@ -69,5 +69,6 @@ describe('strict search authorities', () => {
   });
   it('deduplicates file identities inside one Focus without widening their scope', () => {
     expect(searchFilesFrom({ data: ['src/a.ts', { path: 'src/a.ts' }, { path: 'b.ts' }] }, '/focus')).toEqual([{ path: 'src/a.ts', directory: '/focus' }, { path: 'b.ts', directory: '/focus' }]);
+    expect(searchFilesFrom({ files: [{ path: '/focus/src/c.ts', relativePath: 'src/c.ts' }, { path: '/focus/src/c.ts', relativePath: 'src/c.ts' }] }, '/focus')).toEqual([{ path: 'src/c.ts', directory: '/focus' }]);
   });
 });

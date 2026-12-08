@@ -52,7 +52,7 @@ const contactLanguage = () => {
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -115,6 +115,8 @@ export type ActiveHostRuntime = Readonly<{
   relayAuthFailed: Accessor<boolean>;
   everConnectedForHost: Accessor<boolean>;
   projects: Accessor<Project[]>;
+  projectLayoutOrder?: Accessor<readonly string[] | undefined>;
+  projectSortOrder?: Accessor<ProjectSortOrder | undefined>;
   activeProjectId: Accessor<string | null>;
   sessions: Accessor<Session[]>;
   bots: Accessor<Row[]>;
@@ -234,10 +236,14 @@ const singletonSessionWork = signal(emptySessionWork);
 const singletonSessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
 const singletonSessionIndexPins = signal<readonly string[]>([]);
 const singletonSessionIndexSupportsTaskSettle = signal(false);
+const singletonProjectLayoutOrder = signal<readonly string[] | undefined>(undefined);
+const singletonProjectSortOrder = signal<ProjectSortOrder | undefined>(undefined);
 export const sessionWork = routedSignal(singletonSessionWork, rt => rt.sessionWork);
 export const sessionIndexCheckouts = routedSignal(singletonSessionIndexCheckouts, rt => rt.sessionIndexCheckouts);
 export const sessionIndexPins = routedSignal(singletonSessionIndexPins, rt => rt.sessionIndexPins);
 export const sessionIndexSupportsTaskSettle = routedSignal(singletonSessionIndexSupportsTaskSettle, rt => rt.sessionIndexSupportsTaskSettle);
+export const projectLayoutOrder = routedSignal(singletonProjectLayoutOrder, rt => rt.projectLayoutOrder ?? singletonProjectLayoutOrder);
+export const projectSortOrder = routedSignal(singletonProjectSortOrder, rt => rt.projectSortOrder ?? singletonProjectSortOrder);
 let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0;
 const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 }, dirtyDomains = new Set<Domain>();
 
@@ -450,6 +456,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       if (changed || authorizationChanged) {
         singletonApp.projects.set([]); singletonApp.activeProjectId.set(null); singletonApp.sessions.set([]); singletonApp.bots.set([]); singletonApp.botsEnabled.set(false); singletonApp.tasks.set([]);
         singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
+        singletonProjectLayoutOrder.set(undefined); singletonProjectSortOrder.set(undefined);
         singletonApp.authExpired.set(false); singletonApp.relayAuthFailed.set(false); singletonApp.everConnectedForHost.set(false);
       }
       singletonApp.online.set(false); singletonApp.loading.set(false);
@@ -510,7 +517,13 @@ export async function refresh() {
       const raw = record(unwrap(await request('/api/config/settings')));
       assertCompleteList(raw, 'projects', v => !!text(v.id) && !!text(v.path), 'Invalid projects catalog');
       const value = projectsFrom(raw);
-      if (aliveScope()) { setApp({ projects: value, activeProjectId: text(raw.activeProjectId) || null }); catalogSources.projects = value; }
+      const order = projectOrderFrom(raw);
+      if (aliveScope()) {
+        setApp({ projects: value, activeProjectId: text(raw.activeProjectId) || null });
+        singletonProjectLayoutOrder.set(order.layoutOrder);
+        singletonProjectSortOrder.set(order.sortOrder);
+        catalogSources.projects = value;
+      }
       if (connectivityCurrent()) setApp({ authExpired: false, relayAuthFailed: false, everConnectedForHost: true, online: true });
     },
     sessions: async () => {
@@ -725,6 +738,11 @@ const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
 export const clearHistoryCache = async (): Promise<void> => { await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
+export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise<void> => {
+  const key = nativeHistoryCacheKey(app.connection(), target);
+  historyCache.invalidateValidation(key);
+  await historyCache.invalidate(key).catch(() => {});
+};
 export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID)]); };
 
 const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
@@ -1114,7 +1132,7 @@ export function createChat(target: ChatTarget, dependencies: {
 
   let attachmentOperation = 0;
   /** Capture before native presentation. UI also retires its exact picker port on page retirement. */
-  function captureAttachment(page?: Readonly<{ scope: RuntimeScope | null; current: () => boolean }>, selection?: { start: number; end: number }) {
+  function captureAttachment(page?: Readonly<{ scope: RuntimeScope | null; current: () => boolean }>, selection?: { start: number; end: number }, citationOptions?: { includeIconSlot?: boolean }) {
     const lane = operationLane, expectedHost = lane.scope ? Object.freeze({ ...lane.scope }) : null, capturedTarget = Object.freeze({ ...target });
     const revision = durable.revision(), draftRevision = durable.draftRevision(), capturedGeneration = contactGeneration;
     const pageOperation = `attachment_${owner}_${++attachmentOperation}`, authoritative = !isAssistant || messagesResolved() && isNonNegInt(capturedGeneration);
@@ -1131,7 +1149,7 @@ export function createChat(target: ChatTarget, dependencies: {
         // An ACK/storage interruption may leave this exact descriptor already
         // persisted. Confirm it without appending a second attachment.
         if (!files.every(f => attachments().some(e => sameAttachment(e, f)))) return false;
-      } else { caret = durable.addPickedAttachments(files, selection); caretRevision = durable.draftRevision(); }
+      } else { caret = durable.addPickedAttachments(files, selection, citationOptions); caretRevision = durable.draftRevision(); }
       settled = true; adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {}); return true;
     }
     return {

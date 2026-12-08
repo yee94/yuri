@@ -458,5 +458,132 @@ describe('createDesktopScrollController', () => {
     expect(ctrl.distanceFromBottom()).toBe(0);
     expect(ctrl.showJumpToBottom()).toBe(false);
     expect(ctrl.viewport()).toBeNull();
+    expect(ctrl.viewportMetrics()).toBeNull();
+  });
+
+  it('proactively triggers older history when scrolling up into the top lead threshold while detached', () => {
+    const { ref } = makeListRef();
+    let clock = 1000;
+    let canLoad = true;
+    let loading = false;
+    const onNeedOlderHistory = vi.fn();
+    const ctrl = createDesktopScrollController({
+      listRef: () => ref,
+      now: () => clock,
+      canLoadOlderHistory: () => canLoad,
+      isLoadingOlderHistory: () => loading,
+      onNeedOlderHistory,
+    });
+
+    // Establish bottom baseline on a tall transcript (contentHeight 4000, viewport 800 -> lead = 1000)
+    ctrl.onScroll({
+      x: 0,
+      y: 3200,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(onNeedOlderHistory).not.toHaveBeenCalled();
+
+    // Scroll up, still well below the top lead threshold (y = 2000 > 1000)
+    clock += 500;
+    ctrl.onScroll({
+      x: 0,
+      y: 2000,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(ctrl.following()).toBe(false);
+    expect(onNeedOlderHistory).not.toHaveBeenCalled();
+
+    // Cross into the lead threshold (y = 850 <= 1000) -> auto-loads older history proactively
+    clock += 500;
+    ctrl.onScroll({
+      x: 0,
+      y: 850,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(onNeedOlderHistory).toHaveBeenCalledTimes(1);
+
+    // Burst wheel tick within cooldown does not duplicate request
+    clock += 50;
+    ctrl.onScroll({
+      x: 0,
+      y: 780,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(onNeedOlderHistory).toHaveBeenCalledTimes(1);
+
+    // While loading, even after cooldown, does not fire again
+    clock += 1000;
+    loading = true;
+    ctrl.onScroll({
+      x: 0,
+      y: 600,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(onNeedOlderHistory).toHaveBeenCalledTimes(1);
+
+    // Once finished and still scrolling up near top -> triggers next page
+    loading = false;
+    ctrl.onScroll({
+      x: 0,
+      y: 400,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(onNeedOlderHistory).toHaveBeenCalledTimes(2);
+
+    // Exhausted history never triggers again
+    canLoad = false;
+    clock += 1000;
+    ctrl.onScroll({
+      x: 0,
+      y: 100,
+      contentWidth: 800,
+      contentHeight: 4000,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(onNeedOlderHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('never triggers older history while pinned at bottom of a tall transcript', () => {
+    const { ref } = makeListRef();
+    const onNeedOlderHistory = vi.fn();
+    const ctrl = createDesktopScrollController({
+      listRef: () => ref,
+      canLoadOlderHistory: () => true,
+      isLoadingOlderHistory: () => false,
+      onNeedOlderHistory,
+    });
+
+    // Even when contentHeight is modest (1400, viewport 800, y = 600 <= lead 1000),
+    // staying pinned at bottom (following === true) must not trigger older history on downward/steady frames.
+    ctrl.onScroll({
+      x: 0,
+      y: 600,
+      contentWidth: 800,
+      contentHeight: 1400,
+      viewportWidth: 800,
+      viewportHeight: 800,
+    });
+    expect(ctrl.following()).toBe(true);
+    expect(onNeedOlderHistory).not.toHaveBeenCalled();
+    expect(ctrl.viewportMetrics()).toEqual({ contentHeight: 1400, viewportHeight: 800 });
   });
 });

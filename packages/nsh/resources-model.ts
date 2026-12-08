@@ -3,7 +3,7 @@ export type ResourceKind = 'text' | 'svg' | 'image' | 'pdf' | 'video' | 'audio' 
 export type ResourcePreview = 'quicklook' | 'avkit' | 'svg-image' | 'unsupported';
 export type DirectResourcePreviewKind = 'image' | 'media';
 export type ResourceStat = { size: number; mtimeMs: number; isBinary: boolean };
-export type ResourceContent = { kind: ResourceKind; preview?: ResourcePreview; previewError?: string; text?: string; thumbnail?: string; width?: number; height?: number; lease: string; size: number; stat?: ResourceStat };
+export type ResourceContent = { kind: ResourceKind; preview?: ResourcePreview; previewError?: string; text?: string; thumbnail?: string; mediaUrl?: string; width?: number; height?: number; lease: string; size: number; stat?: ResourceStat };
 export const RESOURCE_TEXT_LIMIT = 1_000_000, RESOURCE_BINARY_LIMIT = 25 * 1024 * 1024;
 
 const PLAYLIST_EXTS = new Set(['m3u', 'm3u8', 'pls', 'mpd']);

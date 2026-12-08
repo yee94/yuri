@@ -24,6 +24,19 @@ export const JUMP_BUTTON_THRESHOLD = 140;
 /** Upward delta required to detach on macOS mouse wheel / keyboard (no drag events). */
 export const WHEEL_UP_DETACH_DELTA = 18;
 
+/**
+ * Proactive lead distance from the top at which desktop automatically starts
+ * loading older history (aligned with WebView `useChatTimelineController`).
+ */
+export const HISTORY_LOAD_LEAD_MIN_PX = 900;
+export const HISTORY_LOAD_VIEWPORT_FACTOR = 1.25;
+export const HISTORY_AUTO_LOAD_COOLDOWN_MS = 400;
+
+export function resolveDesktopHistoryLoadThreshold(viewportHeight: number): number {
+  const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 0;
+  return Math.max(HISTORY_LOAD_LEAD_MIN_PX, height * HISTORY_LOAD_VIEWPORT_FACTOR);
+}
+
 const DRAG_UP_DETACH_DELTA = 4;
 const PIN_DRIFT_TOLERANCE = 4;
 const DEFAULT_PROGRAMMATIC_GUARD_MS = 650;
@@ -53,10 +66,15 @@ export type DesktopScrollControllerDeps = Readonly<{
   programmaticGuardMs?: number;
   readingHoldFrame?: () => Promise<void>;
   readingHoldSettle?: () => Promise<void>;
+  canLoadOlderHistory?: () => boolean;
+  isLoadingOlderHistory?: () => boolean;
+  onNeedOlderHistory?: () => void;
+  autoLoadCooldownMs?: number;
 }>;
 export type DesktopScrollController = Readonly<{
   following: Signal<boolean>;
   distanceFromBottom: Signal<number>;
+  viewportMetrics: Signal<TranscriptViewport | null>;
   maintainVisibleContentPosition: Accessor<typeof DESKTOP_FOLLOW_BOTTOM | typeof DESKTOP_DETACHED_ANCHOR>;
   showJumpToBottom: Accessor<boolean>;
   viewport: () => TranscriptViewport | null;
@@ -98,8 +116,10 @@ const calcDist = (contentHeight: number, viewportHeight: number, y: number) =>
 export function createDesktopScrollController(deps: DesktopScrollControllerDeps): DesktopScrollController {
   const now = deps.now ?? (() => Date.now());
   const guardMs = deps.programmaticGuardMs ?? DEFAULT_PROGRAMMATIC_GUARD_MS;
+  const autoLoadCooldownMs = deps.autoLoadCooldownMs ?? HISTORY_AUTO_LOAD_COOLDOWN_MS;
   const following = signal(true);
   const distanceFromBottom = signal(0);
+  const viewportMetrics = signal<TranscriptViewport | null>(null);
 
   const s = {
     dragging: false,
@@ -110,6 +130,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     prevViewportHeight: null as number | null,
     programmaticTarget: null as 'end' | null,
     programmaticUntilMs: 0,
+    lastAutoLoadAt: -Infinity,
     lastViewport: null as TranscriptViewport | null,
   };
 
@@ -154,7 +175,17 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
   function onScroll(raw: DesktopScrollInput) {
     const { y, contentHeight, viewportHeight } = normalizeScrollInput(raw);
     if (!Number.isFinite(y) || !Number.isFinite(contentHeight) || !Number.isFinite(viewportHeight)) return;
-    if (viewportHeight > 0) s.lastViewport = { contentHeight, viewportHeight };
+    if (viewportHeight > 0) {
+      const prev = s.lastViewport;
+      s.lastViewport = { contentHeight, viewportHeight };
+      if (
+        !prev ||
+        Math.abs(prev.contentHeight - contentHeight) > 2 ||
+        Math.abs(prev.viewportHeight - viewportHeight) > 2
+      ) {
+        viewportMetrics.set(s.lastViewport);
+      }
+    }
 
     const dist = calcDist(contentHeight, viewportHeight, y);
     distanceFromBottom.set(dist);
@@ -185,6 +216,11 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
       Math.abs(viewportHeight - s.prevViewportHeight) < 2 &&
       dist > BOTTOM_ENGAGE_THRESHOLD;
 
+    const scrolledUp =
+      dragUp ||
+      wheelOrKeyUp ||
+      (s.prevY !== null && y < s.prevY - DRAG_UP_DETACH_DELTA);
+
     if (dragUp || wheelOrKeyUp) {
       if (wheelOrKeyUp) s.interaction++;
       if (currentlyFollowing) following.set(false);
@@ -201,6 +237,23 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     ) {
       // 3. Viewport shrunk while idle & following (e.g. composer grew taller, queue/attachments appeared).
       pinToEnd(false);
+    }
+
+    // 4. Proactive desktop top-lead pagination (WebView-aligned):
+    //    Trigger older-history loading once the reader scrolls within lead distance
+    //    of the top while detached (never while pinned at the bottom of a tall list).
+    if (
+      deps.onNeedOlderHistory &&
+      deps.canLoadOlderHistory?.() &&
+      !deps.isLoadingOlderHistory?.()
+    ) {
+      const leadThreshold = resolveDesktopHistoryLoadThreshold(viewportHeight);
+      const detachedNearTop = !untracked(following) && y <= leadThreshold && (scrolledUp || y <= 80);
+      const shortContentUp = scrolledUp && contentHeight <= viewportHeight + 60 && y <= 80;
+      if ((detachedNearTop || shortContentUp) && now() - s.lastAutoLoadAt >= autoLoadCooldownMs) {
+        s.lastAutoLoadAt = now();
+        deps.onNeedOlderHistory();
+      }
     }
 
     remember(y, contentHeight, viewportHeight);
@@ -232,7 +285,9 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     s.prevY = s.prevContentHeight = s.prevViewportHeight = null;
     s.programmaticTarget = null;
     s.programmaticUntilMs = 0;
+    s.lastAutoLoadAt = -Infinity;
     s.lastViewport = null;
+    viewportMetrics.set(null);
     following.set(true);
     distanceFromBottom.set(0);
   }
@@ -240,6 +295,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
   return Object.freeze({
     following,
     distanceFromBottom,
+    viewportMetrics,
     maintainVisibleContentPosition,
     showJumpToBottom,
     viewport: () => s.lastViewport,

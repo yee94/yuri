@@ -32,11 +32,8 @@ import { native } from './runtime';
 import { type RuntimeScope } from './runtime-scope';
 import { app } from './state';
 import { createActive, createScopeLane, createStore, createTimeout } from './kit';
-import {
-  DESKTOP_BTN_TRANSITION,
-  DESKTOP_SOLID_ACTIVE_STYLE,
-  DesktopSpinner,
-} from './desktop-motion';
+import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
+import { DesktopFilePreviewError, DesktopGuiPreviewLoading } from './desktop-illustrations';
 import {
   createDesktopGuiPluginBridgeHandler,
   desktopCurrentDirectory,
@@ -358,6 +355,7 @@ function normalizeSurfaceIntent(
 export function DesktopGuiPluginSurface(props: {
   intent: DesktopGuiPluginSurfaceIntent;
   onPhaseChange?: (phase: DesktopGuiPluginPhase) => void;
+  onViewSource?: () => void;
   reloadTrigger?: () => number;
   testID?: string;
 }) {
@@ -475,61 +473,33 @@ export function DesktopGuiPluginSurface(props: {
       </If>
 
       <If when={st.phase() === 'loading'}>
-        <View
+        <DesktopGuiPreviewLoading
           testID="desktop-gui-plugin-loading"
-          style={{ ...OVERLAY_FILL_STYLE, gap: 8, backgroundColor: p().background }}
-        >
-          <DesktopSpinner name="loader-4" size={18} color={p().mutedForeground} spinning />
-          <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-            {t('guiPlugins.preview.loadingTitle')}
-          </Text>
-        </View>
+          onViewSource={props.intent.kind === 'file' ? props.onViewSource : undefined}
+          style={{ ...OVERLAY_FILL_STYLE, backgroundColor: p().background }}
+        />
       </If>
 
       <If when={st.phase() === 'error'}>
         <View
           testID="desktop-gui-plugin-error"
-          style={{ ...OVERLAY_FILL_STYLE, padding: 24, backgroundColor: p().background }}
+          style={{ ...OVERLAY_FILL_STYLE, backgroundColor: p().background }}
         >
-          <View
-            style={{
-              maxWidth: 360,
-              padding: 20,
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: p().border,
-              backgroundColor: p().card,
-              alignItems: 'center',
-              gap: 12,
+          <DesktopFilePreviewError
+            message={t('guiPlugins.error')}
+            retryTestID="desktop-gui-plugin-retry"
+            retryLabel={t('contextPanel.preview.actions.retry')}
+            onRetry={() => {
+              setPhase('loading');
+              setSt('localReload', v => v + 1);
             }}
-          >
-            <Icon name="alert" size={22} color={p().error} />
-            <Text style={{ fontSize: 13, color: p().foreground, textAlign: 'center' }}>
-              {t('guiPlugins.error')}
-            </Text>
-            <Button
-              testID="desktop-gui-plugin-retry"
-              style={{
-                height: 30,
-                paddingHorizontal: 14,
-                borderRadius: 8,
-                backgroundColor: p().buttonSolid,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => {
-                setPhase('loading');
-                setSt('localReload', v => v + 1);
-              }}
-            >
-              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                {t('contextPanel.preview.actions.retry')}
-              </Text>
-            </Button>
-          </View>
+            secondaryLabel={
+              props.intent.kind === 'file' && props.onViewSource
+                ? t('guiPlugins.preview.viewSource')
+                : undefined
+            }
+            onSecondary={props.intent.kind === 'file' ? props.onViewSource : undefined}
+          />
         </View>
       </If>
     </View>

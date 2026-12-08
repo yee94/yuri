@@ -26,17 +26,18 @@ export type DesktopShortcutCommand =
   | 'toggle-dictation'
   | 'open-new-terminal'
   | 'new-terminal-tab'
+  | 'close-terminal-tab'
   | 'previous-terminal-tab'
   | 'next-terminal-tab';
 
-type ShortcutListener = (cmd: DesktopShortcutCommand) => void;
+type ShortcutListener = (cmd: DesktopShortcutCommand, targetWindowId?: string) => void;
 const commandListeners = new Set<ShortcutListener>();
 
 /** Lightweight event bus connecting global desktop keymaps / Ctrl+X chords to active chat or draft views. */
-export function emitDesktopShortcutCommand(cmd: DesktopShortcutCommand): void {
+export function emitDesktopShortcutCommand(cmd: DesktopShortcutCommand, targetWindowId?: string): void {
   for (const listener of [...commandListeners]) {
     try {
-      listener(cmd);
+      listener(cmd, targetWindowId);
     } catch {
       // One handler error must not block other shortcut consumers.
     }
@@ -55,6 +56,27 @@ export const desktopVisibleSessionSlots = signal<readonly Session[]>([]);
 
 /** Tracks whether the bottom terminal dock currently owns keyboard focus (for terminal-scoped shortcuts). */
 export const desktopTerminalFocused = signal(false);
+const desktopTerminalFocusedWindowId = signal<string | null>(null);
+
+export function setDesktopTerminalFocused(focused: boolean, windowId?: string): void {
+  if (focused) {
+    desktopTerminalFocusedWindowId.set(windowId ?? null);
+    desktopTerminalFocused.set(true);
+    return;
+  }
+  const currentWindowId = untracked(desktopTerminalFocusedWindowId);
+  if (!windowId || !currentWindowId || currentWindowId === windowId) {
+    desktopTerminalFocusedWindowId.set(null);
+    desktopTerminalFocused.set(false);
+  }
+}
+
+export function isDesktopTerminalFocused(windowId?: string): boolean {
+  if (!desktopTerminalFocused()) return false;
+  const focusedWindowId = desktopTerminalFocusedWindowId();
+  if (!windowId || !focusedWindowId) return true;
+  return focusedWindowId === windowId;
+}
 
 /** Suspends global desktop keymap handlers while the user is recording a shortcut in Settings. */
 export const desktopShortcutCaptureActive = signal(false);

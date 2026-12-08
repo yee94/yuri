@@ -138,9 +138,35 @@ describe('desktop-model-catalog', () => {
       );
     });
 
-    it('falls back to id-only lookup and then raw modelID when absent from catalog', () => {
+    it('humanizes slug-style or missing catalog names identically to webview modelDisplay', () => {
+      const slugCatalog = parseDesktopProviderCatalog([
+        {
+          id: 'magpie-vsp-claude',
+          models: [
+            { id: 'vsp-claude/claude/claude-sonnet-5-5' },
+            { id: 'group/auto-deepseek-v4-1-flash', name: 'Deepseek-V4.1-Flash' },
+            { id: 'vsp-claude/claude/claude-opus-5-5', name: 'vsp-claude/claude/claude-opus-5-5' },
+          ],
+        },
+      ]);
+      expect(resolveModelDisplayName('magpie-vsp-claude', 'vsp-claude/claude/claude-sonnet-5-5', slugCatalog)).toBe(
+        'Claude Sonnet 5.5',
+      );
+      expect(resolveModelDisplayName('magpie-vsp-claude', 'group/auto-deepseek-v4-1-flash', slugCatalog)).toBe(
+        'DeepSeek V4.1 Flash',
+      );
+      expect(resolveModelDisplayName('magpie-vsp-claude', 'vsp-claude/claude/claude-opus-5-5', slugCatalog)).toBe(
+        'Claude Opus 5.5',
+      );
+    });
+
+    it('falls back to id-only lookup and humanized modelID when absent from catalog', () => {
       expect(resolveModelDisplayName(undefined, 'gemini-4-neon', catalog)).toBe('Gemini 4 Neon');
-      expect(resolveModelDisplayName('unknown', 'custom-model-v1', catalog)).toBe('custom-model-v1');
+      expect(resolveModelDisplayName('unknown', 'custom-model-v1', catalog)).toBe('Custom Model V1');
+      expect(resolveModelDisplayName('magpie-vsp-claude', 'vsp-claude/claude/claude-sonnet-5-5', [])).toBe(
+        'Claude Sonnet 5.5',
+      );
+      expect(resolveModelDisplayName('codex', 'codex/gpt-6.2-sol#high', [])).toBe('GPT-6.2 Sol');
       expect(resolveModelDisplayName(undefined, undefined, catalog)).toBe('');
     });
   });

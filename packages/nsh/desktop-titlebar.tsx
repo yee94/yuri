@@ -13,6 +13,7 @@ import {
   untracked,
   View,
   windowSize,
+  type ViewRef,
 } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, titleBar } from 'nsh/desktop';
@@ -24,6 +25,7 @@ import {
   type OpenInApp,
 } from '../ui/src/lib/openInApps';
 import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { YuriMark, YuriWordmark } from './branding';
 import { HeaderProviderLogo } from './chat-header-provider-logo';
 import {
@@ -83,12 +85,17 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
   DESKTOP_GEOMETRY,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassPopoverStyle,
+  desktopIconButtonHoverStyle,
+  desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
 import { DesktopShortcutKbd } from './desktop-shortcuts';
@@ -641,7 +648,8 @@ function DesktopOpenInAppIcon(props: { app: DesktopOpenInAppOption }) {
 
 function DesktopOpenInAppButton(props: { directory: () => string }) {
   const p = () => desktopPalette();
-  const [st, setSt] = createStore({ menuOpen: false });
+  const [st, setSt] = createStore({ menuOpen: false, activeIndex: 0 });
+  const menuRowRefs = new Map<number, ViewRef>();
   ensureOpenInAppsInitialized();
 
   const apps = openInState.apps;
@@ -674,6 +682,42 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
     const dir = props.directory();
     if (dir) void Clipboard.writeText(dir).catch(() => {});
   };
+
+  const menuItemCount = computed(() => 1 + apps().length + (openInState.cacheStale() ? 1 : 0));
+
+  effect(() => {
+    if (!st.menuOpen()) return;
+    const step = (delta: number) => {
+      const len = menuItemCount();
+      if (len > 0) setSt('activeIndex', prev => (prev + delta + len) % len);
+    };
+    const confirm = () => {
+      const idx = st.activeIndex();
+      if (idx === 0) {
+        copyPath();
+        return;
+      }
+      const listItems = apps();
+      if (idx >= 1 && idx <= listItems.length) {
+        selectAndOpen(listItems[idx - 1]!);
+        return;
+      }
+      if (openInState.cacheStale() && idx === listItems.length + 1) {
+        setSt('menuOpen', false);
+        void refreshInstalledOpenInApps(true);
+      }
+    };
+    cleanup(keymap.bind({ up: () => step(-1), down: () => step(1) }, { when: 'always', repeat: true, overFocused: true }));
+    cleanup(keymap.bind({ enter: confirm, escape: () => setSt('menuOpen', false) }, { when: 'always', overFocused: true }));
+  });
+
+  effect(() => {
+    if (!st.menuOpen()) return;
+    const idx = st.activeIndex();
+    untracked(() => {
+      menuRowRefs.get(idx)?.reveal({ vertical: 'nearest', animated: false });
+    });
+  });
 
   const pillBorderColor = () => (p().dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)');
 
@@ -720,7 +764,15 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
         margin={8}
         closeOnEscape
         closeOnPressOutside
-        onOpenChange={e => setSt('menuOpen', e.open)}
+        onOpenChange={e => {
+          if (e.open) {
+            const listItems = apps();
+            const selIdx = listItems.findIndex(item => item.id === selectedApp()?.id);
+            setSt({ menuOpen: true, activeIndex: selIdx >= 0 ? selIdx + 1 : 0 });
+          } else {
+            setSt('menuOpen', false);
+          }
+        }}
         popupStyle={{ ...desktopGlassPopoverStyle(14), width: 224, maxHeight: 360, padding: 6, ...glassPopoverTransition('top right') }}
         popupStartingClass="opacity-0 scale-95"
         popupEndingClass="opacity-0 scale-95"
@@ -738,9 +790,17 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
         <Scroll style={{ maxHeight: 344 }}>
           <View testID="desktop-header-open-in-app-menu" style={{ gap: 1 }}>
             <Button
+              ref={node => {
+                if (node) menuRowRefs.set(0, node);
+                else menuRowRefs.delete(0);
+              }}
               testID="desktop-open-in-app-copy-path"
-              style={glassMenuRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              style={{
+                ...glassMenuRowStyle(),
+                backgroundColor: st.activeIndex() === 0 ? desktopGlassActiveFill() : 'transparent',
+              }}
+              hoverStyle={{ backgroundColor: st.activeIndex() === 0 ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+              onMouseEnter={() => setSt('activeIndex', 0)}
               onPress={copyPath}
             >
               <Icon name="file-copy" size={15} color={p().mutedForeground} />
@@ -750,29 +810,53 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
             <GlassDivider />
 
             <Each of={apps()} key={item => item.id}>
-              {item => (
-                <Button
-                  testID={`desktop-open-in-app-${item().id}`}
-                  style={glassMenuRowStyle()}
-                  hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                  onPress={() => selectAndOpen(item())}
-                >
-                  <DesktopOpenInAppIcon app={item()} />
-                  <Text style={{ flex: 1, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                    {item().label}
-                  </Text>
-                  <If when={selectedApp()?.id === item().id}>
-                    <Icon name="check" size={14} color={p().primary} />
-                  </If>
-                </Button>
-              )}
+              {(item, idx) => {
+                const rowIndex = () => idx() + 1;
+                const focused = () => st.activeIndex() === rowIndex();
+                return (
+                  <Button
+                    ref={node => {
+                      const i = rowIndex();
+                      if (node) menuRowRefs.set(i, node);
+                      else menuRowRefs.delete(i);
+                    }}
+                    testID={`desktop-open-in-app-${item().id}`}
+                    style={{
+                      ...glassMenuRowStyle(),
+                      backgroundColor: focused() ? desktopGlassActiveFill() : 'transparent',
+                    }}
+                    hoverStyle={{ backgroundColor: focused() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                    onMouseEnter={() => setSt('activeIndex', rowIndex())}
+                    onPress={() => selectAndOpen(item())}
+                  >
+                    <DesktopOpenInAppIcon app={item()} />
+                    <Text style={{ flex: 1, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                      {item().label}
+                    </Text>
+                    <If when={selectedApp()?.id === item().id}>
+                      <Icon name="check" size={14} color={p().primary} />
+                    </If>
+                  </Button>
+                );
+              }}
             </Each>
 
             <If when={openInState.cacheStale()}>
               <GlassDivider />
               <Button
-                style={glassMenuRowStyle()}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                ref={node => {
+                  const i = apps().length + 1;
+                  if (node) menuRowRefs.set(i, node);
+                  else menuRowRefs.delete(i);
+                }}
+                style={{
+                  ...glassMenuRowStyle(),
+                  backgroundColor: st.activeIndex() === apps().length + 1 ? desktopGlassActiveFill() : 'transparent',
+                }}
+                hoverStyle={{
+                  backgroundColor: st.activeIndex() === apps().length + 1 ? desktopGlassActiveFill() : desktopGlassHoverFill(),
+                }}
+                onMouseEnter={() => setSt('activeIndex', apps().length + 1)}
                 onPress={() => {
                   setSt('menuOpen', false);
                   void refreshInstalledOpenInApps(true);
@@ -1026,10 +1110,10 @@ export function DesktopHeader(props: {
   });
 
   const filteredSessions = computed(() => {
-    const q = header.switcherQuery().trim().toLowerCase();
-    const listItems = app.sessions().slice(0, 40);
+    const q = header.switcherQuery().trim();
+    const listItems = app.sessions();
     if (!q) return listItems.slice(0, 12);
-    return listItems.filter(s => s.title.toLowerCase().includes(q) || s.directory.toLowerCase().includes(q)).slice(0, 12);
+    return scoreByFuzzyQuery(listItems, q, s => [s.title, s.directory], { limit: 12 }).map(entry => entry.item);
   });
 
   const selectSwitcherSession = (
@@ -1046,6 +1130,8 @@ export function DesktopHeader(props: {
     if (desktopState.sessionSwitcherOpen()) untracked(() => setHeader('switcherIndex', 0));
   });
 
+  const switcherRowRefs = new Map<string, ViewRef>();
+
   effect(() => {
     if (!desktopState.sessionSwitcherOpen()) return;
     const step = (delta: number) => {
@@ -1053,11 +1139,28 @@ export function DesktopHeader(props: {
       if (len > 0) setHeader('switcherIndex', prev => (prev + delta + len) % len);
     };
     const unbinds = [
-      keymap.bind('arrowdown', () => step(1), { when: 'always', repeat: true }),
-      keymap.bind('arrowup', () => step(-1), { when: 'always', repeat: true }),
-      keymap.bind('enter', () => selectSwitcherSession(filteredSessions()[header.switcherIndex()]), { when: 'always' }),
+      keymap.bind({ down: () => step(1), up: () => step(-1) }, { when: 'always', repeat: true, overFocused: true }),
+      keymap.bind(
+        {
+          enter: () => selectSwitcherSession(filteredSessions()[header.switcherIndex()]),
+          escape: () => {
+            setHeader('switcherQuery', '');
+            desktopState.sessionSwitcherOpen.set(false);
+          },
+        },
+        { when: 'always', overFocused: true },
+      ),
     ];
     cleanup(() => { for (const unbind of unbinds) unbind(); });
+  });
+
+  effect(() => {
+    if (!desktopState.sessionSwitcherOpen()) return;
+    const item = filteredSessions()[header.switcherIndex()];
+    if (!item) return;
+    untracked(() => {
+      switcherRowRefs.get(item.id)?.reveal({ vertical: 'nearest', animated: false });
+    });
   });
 
   const runMoreAction = (action: () => void) => {
@@ -1279,6 +1382,11 @@ export function DesktopHeader(props: {
                     const isFocused = () => header.switcherIndex() === idx();
                     return (
                       <Button
+                        ref={node => {
+                          const id = session().id;
+                          if (node) switcherRowRefs.set(id, node);
+                          else switcherRowRefs.delete(id);
+                        }}
                         onMouseEnter={() => setHeader('switcherIndex', idx())}
                         style={{
                           paddingHorizontal: 10,
@@ -1731,21 +1839,18 @@ function DesktopServicesPopover(props: {
   });
 
   const refreshBtnStyle = () => ({
-    width: 26,
-    height: 26,
-    borderRadius: 6,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    ...DESKTOP_BTN_TRANSITION,
+    ...desktopIconButtonStyle('ghost', 'sm'),
   });
 
-  const footerActionBtnStyle = () => ({
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: p().buttonSolid,
+  const footerRowContainerStyle = () => ({
+    flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    ...DESKTOP_BTN_TRANSITION,
+    justifyContent: 'space-between' as const,
+    gap: 8,
+    paddingTop: 6,
+    marginTop: 2,
+    borderTopWidth: 0.5,
+    borderTopColor: desktopGlassDividerColor(),
   });
 
   const [sshStatuses, setSshStatuses] = createStore({
@@ -1952,27 +2057,33 @@ function DesktopServicesPopover(props: {
               </Each>
             </View>
           </Scroll>
-          <View style={{ flexDirection: 'row', gap: 8, paddingTop: 4 }}>
+          <View style={footerRowContainerStyle()}>
             <Button
-              style={{ ...footerActionBtnStyle(), flex: 1, flexDirection: 'row', gap: 6 }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+              style={{
+                ...desktopButtonStyle('ghost', 'sm'),
+                paddingHorizontal: 8,
+                gap: 6,
+              }}
+              hoverStyle={desktopButtonHoverStyle('ghost')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => desktopOpenAddConnection()}
             >
-              <Icon name="add" size={14} color={p().foreground} />
-              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+              <Icon name="add" size={14} color={p().mutedForeground} />
+              <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
                 {t('desktopHostSwitcher.actions.addInstance')}
               </Text>
             </Button>
             <Button
               accessibilityLabel={t('sessions.sidebar.footer.actions.settings')}
-              style={{ ...footerActionBtnStyle(), paddingHorizontal: 10 }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+              style={desktopIconButtonStyle('ghost', 'md')}
+              hoverStyle={desktopIconButtonHoverStyle('ghost')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => {
                 desktopState.servicesMenuOpen.set(false);
                 desktopOpenSettings({ page: 'instances' });
               }}
             >
-              <Icon name="settings-3" size={14} color={p().foreground} />
+              <Icon name="settings-3" size={14} color={p().mutedForeground} />
             </Button>
           </View>
         </View>
@@ -2104,16 +2215,25 @@ function DesktopServicesPopover(props: {
             </Scroll>
           </If>
 
-          <Button
-            style={footerActionBtnStyle()}
-            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-            onPress={() => {
-              desktopState.servicesMenuOpen.set(false);
-              desktopOpenMainTab('usage');
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>{t('usageInsights.title')}</Text>
-          </Button>
+          <View style={footerRowContainerStyle()}>
+            <Button
+              style={{
+                ...desktopButtonStyle('ghost', 'sm'),
+                paddingHorizontal: 8,
+                gap: 6,
+              }}
+              hoverStyle={desktopButtonHoverStyle('ghost')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+              onPress={() => {
+                desktopState.servicesMenuOpen.set(false);
+                desktopOpenMainTab('usage');
+              }}
+            >
+              <Icon name="bar-chart-2" size={14} color={p().mutedForeground} />
+              <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>{t('usageInsights.title')}</Text>
+              <Icon name="arrow-right-s" size={14} color={p().mutedForeground} />
+            </Button>
+          </View>
         </View>
       </If>
 
@@ -2197,21 +2317,14 @@ function DesktopServicesPopover(props: {
                           </Text>
                         </View>
                         <Button
-                          style={{
-                            height: 24,
-                            paddingHorizontal: 8,
-                            borderRadius: 6,
-                            backgroundColor: p().buttonSolid,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                          style={desktopIconButtonStyle('ghost', 'sm')}
+                          hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => { if (!isBusy()) void toggleMcpServer(srv()); }}
                         >
                           <If
                             when={isBusy()}
-                            else={<Text style={{ fontSize: 11, color: p().foreground }}>{isConnected() ? '×' : '✓'}</Text>}
+                            else={<Text style={{ fontSize: 12, color: p().mutedForeground }}>{isConnected() ? '×' : '✓'}</Text>}
                           >
                             <DesktopSpinner size={11} color={p().foreground} />
                           </If>
@@ -2232,18 +2345,27 @@ function DesktopServicesPopover(props: {
             </View>
           </If>
 
-          <Button
-            style={footerActionBtnStyle()}
-            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-            onPress={() => {
-              desktopState.servicesMenuOpen.set(false);
-              desktopOpenSettings({ page: 'mcp' });
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-              {t('sessions.sidebar.footer.actions.settings')}
-            </Text>
-          </Button>
+          <View style={footerRowContainerStyle()}>
+            <Button
+              style={{
+                ...desktopButtonStyle('ghost', 'sm'),
+                paddingHorizontal: 8,
+                gap: 6,
+              }}
+              hoverStyle={desktopButtonHoverStyle('ghost')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+              onPress={() => {
+                desktopState.servicesMenuOpen.set(false);
+                desktopOpenSettings({ page: 'mcp' });
+              }}
+            >
+              <Icon name="settings-3" size={14} color={p().mutedForeground} />
+              <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
+                {t('sessions.sidebar.footer.actions.settings')}
+              </Text>
+              <Icon name="arrow-right-s" size={14} color={p().mutedForeground} />
+            </Button>
+          </View>
         </View>
       </If>
     </View>

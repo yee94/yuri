@@ -95,41 +95,90 @@ export function desktopTourPalette() {
     fg: p.foreground,
     fgMuted: p.mutedForeground,
     fgSubtle: dark ? 'rgba(255, 255, 255, 0.44)' : 'rgba(15, 23, 42, 0.46)',
-    border: dark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.09)',
-    borderStrong: dark ? 'rgba(125, 211, 252, 0.36)' : 'rgba(2, 132, 199, 0.34)',
-    cardBg: dark ? 'rgba(22, 25, 36, 0.56)' : 'rgba(255, 255, 255, 0.68)',
-    cardBgHover: dark ? 'rgba(30, 35, 50, 0.72)' : 'rgba(255, 255, 255, 0.86)',
-    cardBgSelected: dark ? 'rgba(24, 38, 56, 0.68)' : 'rgba(240, 249, 255, 0.84)',
+    border: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)',
+    borderStrong: dark ? 'rgba(125, 211, 252, 0.34)' : 'rgba(2, 132, 199, 0.30)',
+    cardBg: dark ? 'rgba(22, 25, 36, 0.62)' : 'rgba(255, 255, 255, 0.74)',
+    cardBgHover: dark ? 'rgba(30, 35, 50, 0.76)' : 'rgba(255, 255, 255, 0.88)',
+    cardBgSelected: dark ? 'rgba(24, 38, 56, 0.74)' : 'rgba(240, 249, 255, 0.88)',
+    glassTintSelected: dark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.10)',
+    glassTintEmerald: dark ? 'rgba(52, 211, 153, 0.14)' : 'rgba(16, 185, 129, 0.11)',
+    glassTintIndigo: dark ? 'rgba(129, 140, 248, 0.14)' : 'rgba(79, 70, 229, 0.09)',
+    glassTintHover: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.34)',
     cardSheen: dark
-      ? 'linear-gradient(155deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 44%, rgba(56, 189, 248, 0.03) 100%)'
-      : 'linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.58) 52%, rgba(224, 242, 254, 0.35) 100%)',
+      ? 'linear-gradient(155deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.015) 48%, rgba(56, 189, 248, 0.025) 100%)'
+      : 'linear-gradient(155deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.60) 55%, rgba(224, 242, 254, 0.32) 100%)',
     cardSelectedSheen: dark
-      ? 'linear-gradient(155deg, rgba(56, 189, 248, 0.16) 0%, rgba(129, 140, 248, 0.08) 54%, rgba(15, 23, 42, 0.16) 100%)'
-      : 'linear-gradient(155deg, rgba(224, 242, 254, 0.88) 0%, rgba(255, 255, 255, 0.80) 56%, rgba(238, 242, 255, 0.76) 100%)',
+      ? 'linear-gradient(155deg, rgba(56, 189, 248, 0.15) 0%, rgba(129, 140, 248, 0.07) 56%, rgba(15, 23, 42, 0.14) 100%)'
+      : 'linear-gradient(155deg, rgba(224, 242, 254, 0.86) 0%, rgba(255, 255, 255, 0.80) 58%, rgba(238, 242, 255, 0.74) 100%)',
     cardShadow: dark
-      ? '0 10px 30px rgba(0, 0, 0, 0.30), inset 0 0.5px 0 rgba(255, 255, 255, 0.16)'
-      : '0 8px 24px rgba(15, 23, 42, 0.06), inset 0 0.5px 0 rgba(255, 255, 255, 0.92)',
+      ? '0 8px 24px rgba(0, 0, 0, 0.24)'
+      : '0 6px 20px rgba(15, 23, 42, 0.06)',
     cardSelectedShadow: dark
-      ? '0 14px 36px rgba(0, 0, 0, 0.36), 0 0 26px rgba(56, 189, 248, 0.14), inset 0 0.5px 0 rgba(186, 230, 253, 0.28)'
-      : '0 12px 28px rgba(2, 132, 199, 0.10), 0 0 0 1px rgba(14, 165, 233, 0.18), inset 0 0.5px 0 rgba(255, 255, 255, 0.96)',
+      ? '0 12px 30px rgba(0, 0, 0, 0.30), 0 0 22px rgba(56, 189, 248, 0.12)'
+      : '0 10px 24px rgba(2, 132, 199, 0.10)',
     ctaBg: dark ? '#FFFFFF' : '#0F172A',
     ctaFg: dark ? '#050810' : '#FFFFFF',
-    ctaHoverBg: dark ? '#E2F2FF' : '#1E293B',
+    ctaHoverBg: dark ? '#E8F4FF' : '#1E293B',
     fxColors: dark
       ? ['#FFFFFF', '#38BDF8', '#818CF8', '#22E1C9', '#C084FC', '#F472B6']
       : ['#0284C7', '#4F46E5', '#0D9488', '#9333EA', '#EC4899', '#38BDF8'],
   };
 }
 
-/** Shared tactile Liquid Glass card surface used across all onboarding acts. */
+/** Canonical compact yet spacious golden bounds for standalone onboarding windows. */
+export const DESKTOP_ONBOARDING_WINDOW_SIZE = Object.freeze({ width: 680, height: 588 });
+export const DESKTOP_ONBOARDING_WINDOW_MIN_SIZE = Object.freeze({ width: 640, height: 560 });
+
+/**
+ * Translucent atmospheric window stage behind native macOS 26 Liquid Glass cards.
+ * Relies on `<Window backdrop="window">` rather than painting a heavy opaque sheet over the root,
+ * so the desktop vibrancy and underlying aurora field genuinely refract through foreground glass controls.
+ */
+export function desktopTourWindowSurfaceStyle(): ViewStyle {
+  const tp = desktopTourPalette();
+  return platform.os === 'macos'
+    ? {
+        flex: 1,
+        width: '100%',
+        height: '100%',
+        backgroundColor: tp.dark ? 'rgba(8, 11, 19, 0.44)' : 'rgba(246, 249, 255, 0.48)',
+        overflow: 'hidden',
+        position: 'relative',
+        flexDirection: 'column',
+      }
+    : {
+        flex: 1,
+        width: '100%',
+        height: '100%',
+        backgroundColor: desktopPalette().background,
+        overflow: 'hidden',
+        position: 'relative',
+        flexDirection: 'column',
+      };
+}
+
+/**
+ * Native macOS 26 Liquid Glass (`NSGlassEffectView`) card surface used across all onboarding acts.
+ * Omits opaque borders on macOS so Apple's native refracted specular rim shines cleanly over the aurora field.
+ */
 export function desktopTourGlassCardStyle(options?: {
   selected?: boolean;
   radius?: number;
+  variant?: 'regular' | 'clear';
   accent?: 'cyan' | 'emerald' | 'indigo' | 'none';
 }): ViewStyle {
   const tp = desktopTourPalette();
-  const radius = options?.radius ?? 18;
+  const radius = options?.radius ?? 16;
   const selected = options?.selected === true;
+  const variant = options?.variant ?? (selected ? 'regular' : 'clear');
+  const tint =
+    options?.accent === 'emerald'
+      ? tp.glassTintEmerald
+      : options?.accent === 'indigo'
+        ? tp.glassTintIndigo
+        : selected || options?.accent === 'cyan'
+          ? tp.glassTintSelected
+          : undefined;
   const accentBorder =
     options?.accent === 'emerald'
       ? (tp.dark ? 'rgba(52, 211, 153, 0.36)' : 'rgba(5, 150, 105, 0.30)')
@@ -139,32 +188,80 @@ export function desktopTourGlassCardStyle(options?: {
           ? tp.borderStrong
           : tp.border;
 
-  return {
-    borderRadius: radius,
-    ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
-    borderWidth: 0.75,
-    borderColor: accentBorder,
-    backgroundColor: selected ? tp.cardBgSelected : tp.cardBg,
-    backgroundImage: selected ? tp.cardSelectedSheen : tp.cardSheen,
-    ...(platform.os !== 'android'
-      ? { boxShadow: selected ? tp.cardSelectedShadow : tp.cardShadow }
-      : {}),
-  };
+  return platform.os !== 'android' && platform.os === 'macos'
+    ? {
+        borderRadius: radius,
+        borderCurve: 'continuous',
+        borderWidth: 0,
+        backgroundColor: 'transparent',
+        glassEffect: variant,
+        ...(tint ? { glassTintColor: tint } : {}),
+        backdropFilter: variant === 'regular' ? 'blur(26px) saturate(1.5)' : 'blur(18px) saturate(1.4)',
+        boxShadow: selected ? tp.cardSelectedShadow : tp.cardShadow,
+      }
+    : {
+        borderRadius: radius,
+        borderWidth: 0.75,
+        borderColor: accentBorder,
+        backgroundColor: selected ? tp.cardBgSelected : tp.cardBg,
+        backgroundImage: selected ? tp.cardSelectedSheen : tp.cardSheen,
+        ...(platform.os !== 'android'
+          ? { boxShadow: selected ? tp.cardSelectedShadow : tp.cardShadow }
+          : {}),
+      };
 }
 
-/** Hover elevation for interactive Liquid Glass tour cards. */
+/** Native macOS 26 Liquid Glass pill / capsule surface (floating step nav, chips, secondary actions). */
+export function desktopTourGlassCapsuleStyle(options?: {
+  variant?: 'regular' | 'clear';
+  tint?: string;
+  radius?: number;
+}): ViewStyle {
+  const tp = desktopTourPalette();
+  const radius = options?.radius ?? 999;
+  const variant = options?.variant ?? 'clear';
+
+  return platform.os !== 'android' && platform.os === 'macos'
+    ? {
+        borderRadius: radius,
+        ...(radius < 999 ? { borderCurve: 'continuous' as const } : {}),
+        borderWidth: 0,
+        backgroundColor: 'transparent',
+        glassEffect: variant,
+        ...(options?.tint ? { glassTintColor: options.tint } : {}),
+        backdropFilter: variant === 'regular' ? 'blur(24px) saturate(1.5)' : 'blur(16px) saturate(1.35)',
+        boxShadow: variant === 'regular'
+          ? (tp.dark ? '0 8px 24px rgba(0, 0, 0, 0.28)' : '0 6px 20px rgba(15, 23, 42, 0.09)')
+          : (tp.dark ? '0 4px 14px rgba(0, 0, 0, 0.18)' : '0 4px 12px rgba(15, 23, 42, 0.05)'),
+      }
+    : {
+        borderRadius: radius,
+        borderWidth: 0.5,
+        borderColor: tp.border,
+        backgroundColor: options?.tint ?? desktopGlassInsetFill(),
+      };
+}
+
+/** Hover highlight for interactive Liquid Glass tour cards (preserves native refracted rim on macOS without transform op-list snap). */
 export function desktopTourGlassCardHoverStyle(selected = false): ViewStyle {
   const tp = desktopTourPalette();
+  if (platform.os === 'macos') {
+    return {
+      glassTintColor: selected ? tp.glassTintSelected : tp.glassTintHover,
+    };
+  }
   return {
     backgroundColor: selected ? tp.cardBgSelected : tp.cardBgHover,
     borderColor: selected
       ? (tp.dark ? 'rgba(125, 211, 252, 0.50)' : 'rgba(2, 132, 199, 0.44)')
       : (tp.dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.16)'),
-    ...(reduceMotion() ? {} : { transform: [{ translateY: -2 }, { scale: 1.008 }] }),
   };
 }
 
-/** Smooth 60fps animation clock that pauses automatically when inactive, backgrounded, or reduced-motion. */
+const isDesktopPlatform = () =>
+  platform.os === 'macos' || platform.os === 'windows' || platform.os === 'linux';
+
+/** Smooth 60fps animation clock that pauses when inactive, reduced-motion, or mobile-backgrounded. */
 function createAnimationClock(active: () => boolean) {
   const tick = signal(0);
   let rafId: number | undefined;
@@ -180,7 +277,8 @@ function createAnimationClock(active: () => boolean) {
   };
 
   effect(() => {
-    const running = active() && lifecycle() === 'active' && !reduceMotion();
+    const lifecycleOk = isDesktopPlatform() ? true : lifecycle() === 'active';
+    const running = active() && lifecycleOk && !reduceMotion();
     stop();
     if (!running || typeof requestAnimationFrame !== 'function') return;
     lastFrameAt = Date.now();
@@ -310,7 +408,7 @@ export function DesktopTourStageCanvas(props: {
   const clock = createAnimationClock(props.active);
   const particles: StageParticle[] = [];
   const waves: Shockwave[] = [];
-  let lastSize = { width: 820, height: 680 };
+  let lastSize = { width: 680, height: 588 };
   let seeded = false;
   let lastTick = 0;
   let gatherBurstTimer: ReturnType<typeof setTimeout> | undefined;
@@ -327,7 +425,7 @@ export function DesktopTourStageCanvas(props: {
     for (let i = particles.length - 1; i >= 0; i--) {
       if (particles[i]!.kind === 'ambient') particles.splice(i, 1);
     }
-    for (let i = 0; i < 36; i++) {
+    for (let i = 0; i < 22; i++) {
       const x = Math.random() * w;
       const y = Math.random() * h;
       particles.push({
@@ -338,9 +436,9 @@ export function DesktopTourStageCanvas(props: {
         py: y,
         tx: x,
         ty: y,
-        vx: (Math.random() - 0.5) * 0.28,
-        vy: -0.14 - Math.random() * 0.26,
-        r: 1.0 + Math.random() * 1.6,
+        vx: (Math.random() - 0.5) * 0.22,
+        vy: -0.10 - Math.random() * 0.20,
+        r: 0.9 + Math.random() * 1.25,
         len: 4,
         rot: Math.random() * Math.PI * 2,
         vrot: 0.01,
@@ -355,20 +453,20 @@ export function DesktopTourStageCanvas(props: {
   };
 
   const impl: DesktopTourStageFx = {
-    gather(rx = 0.5, ry = 0.34, emblemSize = 112) {
+    gather(rx = 0.5, ry = 0.40, emblemSize = 92) {
       if (reduceMotion()) return;
       clearGatherTimer();
       const { width: w, height: h } = lastSize;
       const cx = w * rx;
       const cy = h * ry;
-      const scale = (emblemSize * 0.8) / 100;
-      const count = 98;
+      const scale = (emblemSize * 0.70) / 100;
+      const count = 96;
       for (let i = 0; i < count; i++) {
         const pt = YURI_CONTOUR_FLAT[Math.floor((i / count) * YURI_CONTOUR_FLAT.length)]!;
         const tx = cx + (pt[0] - 50) * scale;
         const ty = cy + (pt[1] - 50) * scale;
-        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-        const dist = Math.max(w, h) * (0.28 + Math.random() * 0.26);
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+        const dist = 120 + Math.random() * 110;
         const sx = cx + Math.cos(angle) * dist;
         const sy = cy + Math.sin(angle) * dist;
         particles.push({
@@ -379,23 +477,23 @@ export function DesktopTourStageCanvas(props: {
           py: sy,
           tx,
           ty,
-          vx: Math.cos(angle + 1.35) * (2.2 + Math.random() * 2.0),
-          vy: Math.sin(angle + 1.35) * (2.2 + Math.random() * 2.0),
-          r: 1.2 + Math.random() * 1.4,
-          len: 7 + Math.random() * 6,
+          vx: 0,
+          vy: 0,
+          r: 1.0 + Math.random() * 0.9,
+          len: 6,
           rot: angle,
-          vrot: 0.08,
+          vrot: 0,
           age: 0,
-          life: 62 + Math.floor(Math.random() * 18),
+          life: 72 + Math.floor(Math.random() * 18),
           delay: Math.floor(Math.random() * 14),
           colorIndex: i % 6,
-          shape: i % 3 === 0 ? 'streak' : 'dot',
+          shape: 'dot',
         });
       }
       gatherBurstTimer = setTimeout(() => {
         if (!untracked(props.active) || reduceMotion()) return;
-        impl.burst(rx, ry, 44);
-      }, 860);
+        impl.burst(rx, ry, 28);
+      }, 820);
     },
     burst(rx = 0.5, ry = 0.38, count = 54, emerald = false) {
       if (reduceMotion()) return;
@@ -517,104 +615,104 @@ export function DesktopTourStageCanvas(props: {
 
         cx.clearRect(0, 0, w, h);
 
-        // 1. Drifting Liquid Glass Aurora Orbs (breathe smoothly behind glass cards)
-        const orb1x = w * (0.26 + Math.sin(sec * 0.34) * 0.08);
-        const orb1y = h * (0.14 + Math.cos(sec * 0.27) * 0.06);
-        const orb1r = Math.max(w, h) * 0.44;
+        // 1. Drifting Liquid Glass Aurora Orbs (crafted to refract gently through NSGlassEffectView cards)
+        const orb1x = w * (0.24 + Math.sin(sec * 0.30) * 0.07);
+        const orb1y = h * (0.16 + Math.cos(sec * 0.24) * 0.05);
+        const orb1r = Math.max(w, h) * 0.48;
         const g1 = cx.createRadialGradient(orb1x, orb1y, 0, orb1x, orb1y, orb1r);
-        g1.addColorStop(0, dark ? 'rgba(56, 189, 248, 0.19)' : 'rgba(14, 165, 233, 0.14)');
-        g1.addColorStop(0.5, dark ? 'rgba(129, 140, 248, 0.08)' : 'rgba(99, 102, 241, 0.06)');
+        g1.addColorStop(0, dark ? 'rgba(56, 189, 248, 0.22)' : 'rgba(14, 165, 233, 0.16)');
+        g1.addColorStop(0.5, dark ? 'rgba(129, 140, 248, 0.09)' : 'rgba(99, 102, 241, 0.07)');
         g1.addColorStop(1, 'rgba(56, 189, 248, 0)');
         cx.fillStyle = g1;
         cx.fillRect(0, 0, w, h);
 
-        const orb2x = w * (0.76 + Math.cos(sec * 0.29) * 0.09);
-        const orb2y = h * (0.78 + Math.sin(sec * 0.23) * 0.07);
-        const orb2r = Math.max(w, h) * 0.42;
+        const orb2x = w * (0.78 + Math.cos(sec * 0.26) * 0.08);
+        const orb2y = h * (0.76 + Math.sin(sec * 0.21) * 0.06);
+        const orb2r = Math.max(w, h) * 0.46;
         const g2 = cx.createRadialGradient(orb2x, orb2y, 0, orb2x, orb2y, orb2r);
-        g2.addColorStop(0, dark ? 'rgba(192, 132, 252, 0.16)' : 'rgba(168, 85, 247, 0.11)');
-        g2.addColorStop(0.52, dark ? 'rgba(244, 114, 182, 0.06)' : 'rgba(236, 72, 153, 0.05)');
+        g2.addColorStop(0, dark ? 'rgba(192, 132, 252, 0.18)' : 'rgba(168, 85, 247, 0.12)');
+        g2.addColorStop(0.52, dark ? 'rgba(34, 225, 201, 0.07)' : 'rgba(13, 148, 136, 0.05)');
         g2.addColorStop(1, 'rgba(192, 132, 252, 0)');
         cx.fillStyle = g2;
         cx.fillRect(0, 0, w, h);
 
         // 2. Flowing Optical Fiber Silk Ribbons
         if (props.showRibbons?.() !== false) {
-          const swayA = Math.sin(sec * 0.55) * 26;
-          const swayB = Math.cos(sec * 0.44) * 24;
+          const swayA = Math.sin(sec * 0.50) * 20;
+          const swayB = Math.cos(sec * 0.40) * 18;
           const ribGradA = cx.createLinearGradient(0, 0, w, 0);
           ribGradA.addColorStop(0, 'rgba(56, 189, 248, 0)');
-          ribGradA.addColorStop(0.28, dark ? 'rgba(56, 189, 248, 0.34)' : 'rgba(2, 132, 199, 0.22)');
-          ribGradA.addColorStop(0.68, dark ? 'rgba(129, 140, 248, 0.30)' : 'rgba(79, 70, 229, 0.20)');
+          ribGradA.addColorStop(0.28, dark ? 'rgba(56, 189, 248, 0.28)' : 'rgba(2, 132, 199, 0.18)');
+          ribGradA.addColorStop(0.68, dark ? 'rgba(129, 140, 248, 0.24)' : 'rgba(79, 70, 229, 0.16)');
           ribGradA.addColorStop(1, 'rgba(192, 132, 252, 0)');
 
           cx.save();
           cx.beginPath();
-          cx.moveTo(-20, h * 0.26 + swayA * 0.4);
+          cx.moveTo(-20, h * 0.25 + swayA * 0.4);
           cx.bezierCurveTo(
             w * 0.28,
-            h * 0.11 - swayA,
+            h * 0.12 - swayA,
             w * 0.66,
-            h * 0.42 + swayA,
+            h * 0.40 + swayA,
             w + 20,
             h * 0.22 - swayA * 0.4,
           );
           cx.strokeStyle = ribGradA;
-          cx.lineWidth = 1.5;
+          cx.lineWidth = 1.25;
           cx.stroke();
 
           // Soft halo ribbon shadow
-          cx.lineWidth = 7;
-          cx.globalAlpha = dark ? 0.16 : 0.10;
+          cx.lineWidth = 6;
+          cx.globalAlpha = dark ? 0.12 : 0.08;
           cx.stroke();
           cx.restore();
 
           // Fiber bead gliding along ribbon A
           if (!reduced) {
-            const pNorm = (sec * 0.14) % 1;
+            const pNorm = (sec * 0.13) % 1;
             const [bx, by] = cubicPoint(
               pNorm,
               -20,
-              h * 0.26 + swayA * 0.4,
+              h * 0.25 + swayA * 0.4,
               w * 0.28,
-              h * 0.11 - swayA,
+              h * 0.12 - swayA,
               w * 0.66,
-              h * 0.42 + swayA,
+              h * 0.40 + swayA,
               w + 20,
               h * 0.22 - swayA * 0.4,
             );
             const fade = Math.sin(pNorm * Math.PI);
             cx.save();
-            cx.globalAlpha = fade * (dark ? 0.85 : 0.62);
+            cx.globalAlpha = fade * (dark ? 0.78 : 0.56);
             cx.fillStyle = tp.cyanSoft;
             cx.beginPath();
-            cx.arc(bx, by, 2.6, 0, Math.PI * 2);
+            cx.arc(bx, by, 2.2, 0, Math.PI * 2);
             cx.fill();
-            cx.globalAlpha = fade * 0.25;
+            cx.globalAlpha = fade * 0.22;
             cx.beginPath();
-            cx.arc(bx, by, 7.5, 0, Math.PI * 2);
+            cx.arc(bx, by, 6.5, 0, Math.PI * 2);
             cx.fill();
             cx.restore();
           }
 
           const ribGradB = cx.createLinearGradient(0, h, w, 0);
           ribGradB.addColorStop(0, 'rgba(129, 140, 248, 0)');
-          ribGradB.addColorStop(0.45, dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(99, 102, 241, 0.18)');
-          ribGradB.addColorStop(0.75, dark ? 'rgba(34, 225, 201, 0.24)' : 'rgba(13, 148, 136, 0.18)');
+          ribGradB.addColorStop(0.45, dark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(99, 102, 241, 0.15)');
+          ribGradB.addColorStop(0.75, dark ? 'rgba(34, 225, 201, 0.20)' : 'rgba(13, 148, 136, 0.14)');
           ribGradB.addColorStop(1, 'rgba(56, 189, 248, 0)');
           cx.save();
           cx.beginPath();
           cx.moveTo(-20, h * 0.78 - swayB * 0.5);
           cx.bezierCurveTo(
             w * 0.34,
-            h * 0.88 + swayB,
+            h * 0.87 + swayB,
             w * 0.68,
-            h * 0.64 - swayB,
+            h * 0.66 - swayB,
             w + 20,
-            h * 0.74 + swayB * 0.5,
+            h * 0.75 + swayB * 0.5,
           );
           cx.strokeStyle = ribGradB;
-          cx.lineWidth = 1.25;
+          cx.lineWidth = 1.1;
           cx.stroke();
           cx.restore();
         }
@@ -679,22 +777,19 @@ export function DesktopTourStageCanvas(props: {
           let alpha = 1 - progress;
 
           if (pt.kind === 'gather') {
-            const dx = pt.tx - pt.x;
-            const dy = pt.ty - pt.y;
-            pt.vx = pt.vx * Math.pow(0.87, dtScale) + dx * 0.075 * dtScale;
-            pt.vy = pt.vy * Math.pow(0.87, dtScale) + dy * 0.075 * dtScale;
-            pt.x += pt.vx * dtScale;
-            pt.y += pt.vy * dtScale;
-            alpha = progress < 0.16 ? progress / 0.16 : progress > 0.76 ? (1 - progress) / 0.24 : 1;
+            const easeStep = 1 - Math.pow(1 - 0.092, dtScale);
+            pt.x += (pt.tx - pt.x) * easeStep;
+            pt.y += (pt.ty - pt.y) * easeStep;
+            alpha = progress < 0.14 ? progress / 0.14 : progress > 0.72 ? (1 - progress) / 0.28 : 1;
           } else if (pt.kind === 'burst') {
-            pt.vx *= Math.pow(0.955, dtScale);
-            pt.vy *= Math.pow(0.955, dtScale);
+            pt.vx *= Math.pow(0.945, dtScale);
+            pt.vy = pt.vy * Math.pow(0.945, dtScale) + 0.025 * dtScale;
             pt.x += pt.vx * dtScale;
             pt.y += pt.vy * dtScale;
             pt.rot += pt.vrot * dtScale;
           } else if (pt.kind === 'confetti') {
             pt.vx *= Math.pow(0.985, dtScale);
-            pt.vy = pt.vy * Math.pow(0.985, dtScale) + 0.23 * dtScale;
+            pt.vy = pt.vy * Math.pow(0.985, dtScale) + 0.20 * dtScale;
             pt.x += pt.vx * dtScale;
             pt.y += pt.vy * dtScale;
             pt.rot += pt.vrot * dtScale;
@@ -705,20 +800,41 @@ export function DesktopTourStageCanvas(props: {
             : colors[pt.colorIndex % colors.length]!;
 
           cx.save();
-          cx.globalAlpha = Math.max(0, Math.min(1, alpha)) * (dark ? 0.92 : 0.78);
-          if (pt.shape === 'ring') {
-            cx.strokeStyle = fillColor;
-            cx.lineWidth = 1.3;
+          const peakAlpha = pt.kind === 'confetti' ? (dark ? 0.72 : 0.56) : (dark ? 0.86 : 0.66);
+          cx.globalAlpha = Math.max(0, Math.min(1, alpha * peakAlpha));
+          if (pt.kind === 'gather') {
+            const sdx = pt.x - pt.px;
+            const sdy = pt.y - pt.py;
+            if (sdx * sdx + sdy * sdy > 1.8) {
+              cx.strokeStyle = fillColor;
+              cx.lineWidth = Math.max(1.0, pt.r * 0.9);
+              cx.lineCap = 'round';
+              cx.globalAlpha = Math.max(0, Math.min(1, alpha * peakAlpha * 0.55));
+              cx.beginPath();
+              cx.moveTo(pt.px, pt.py);
+              cx.lineTo(pt.x, pt.y);
+              cx.stroke();
+            }
+            cx.globalAlpha = Math.max(0, Math.min(1, alpha * peakAlpha));
+            cx.fillStyle = fillColor;
             cx.beginPath();
-            cx.arc(pt.x, pt.y, pt.r * 1.8, 0, Math.PI * 2);
+            cx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+            cx.fill();
+          } else if (pt.shape === 'ring') {
+            cx.strokeStyle = fillColor;
+            cx.lineWidth = 1.25;
+            cx.beginPath();
+            cx.arc(pt.x, pt.y, pt.r + 1.1, 0, Math.PI * 2);
             cx.stroke();
           } else if (pt.shape === 'streak') {
+            cx.translate(pt.x, pt.y);
+            cx.rotate(pt.rot);
             cx.strokeStyle = fillColor;
-            cx.lineWidth = pt.r * 1.15;
+            cx.lineWidth = 1.65;
             cx.lineCap = 'round';
             cx.beginPath();
-            cx.moveTo(pt.x, pt.y);
-            cx.lineTo(pt.x - pt.vx * 2.1, pt.y - pt.vy * 2.1);
+            cx.moveTo(-pt.len * 0.42, 0);
+            cx.lineTo(pt.len * 0.42, 0);
             cx.stroke();
           } else {
             cx.fillStyle = fillColor;
@@ -737,6 +853,31 @@ export function DesktopTourStageCanvas(props: {
 // 2. DesktopTourEmblem — Liquid Glass Orb, Dual 3D Orbits & Aurora Contour Trace
 // ============================================================================
 
+const EMBLEM_ASSEMBLE_COLORS = ['#38bdf8', '#7dd3fc', '#a5b4fc', '#e0f2fe', '#ffffff'] as const;
+
+interface EmblemGatherDot {
+  x: number;
+  y: number;
+  px: number;
+  py: number;
+  tx: number;
+  ty: number;
+  r: number;
+  delayMs: number;
+  lifeMs: number;
+  colorIndex: number;
+}
+
+interface EmblemBurstDot {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  lifeMs: number;
+  colorIndex: number;
+}
+
 export function DesktopTourEmblem(props: {
   size?: number;
   orbit?: boolean;
@@ -745,12 +886,51 @@ export function DesktopTourEmblem(props: {
   emeraldReady?: boolean;
   active?: () => boolean;
 }) {
-  const size = props.size ?? 108;
-  const logoSize = Math.round(size * 0.72);
-  const canvasW = Math.round(size * 2.12);
-  const canvasH = Math.round(size * 1.68);
+  const size = props.size ?? 92;
+  const logoSize = Math.round(size * 0.70);
+  const canvasW = Math.round(size * 1.96);
+  const canvasH = Math.round(size * 1.54);
+  // Concentric self-contained canvas (never relies on negative-offset overflow) so assemble stardust & lens share exact (w/2, h/2).
+  const boxW = props.assemble ? Math.max(canvasW, 360) : canvasW;
+  const boxH = props.assemble ? Math.max(canvasH, 224) : canvasH;
+  const vTrim = props.assemble ? Math.round((boxH - canvasH) / 2) : 0;
   const isActive = () => props.active?.() ?? true;
   const clock = createAnimationClock(isActive);
+
+  // Build refined concentric stardust assembly locked strictly around (boxW/2, boxH/2)
+  const gatherDots: EmblemGatherDot[] = [];
+  const burstDots: EmblemBurstDot[] = [];
+  let lastDrawElapsed = 0;
+  let burstSpawned = false;
+
+  if (props.assemble && !reduceMotion()) {
+    const midX = boxW / 2;
+    const midY = boxH / 2;
+    const scale = logoSize / 100;
+    const count = 84;
+    for (let i = 0; i < count; i++) {
+      const pt = YURI_CONTOUR_FLAT[Math.floor((i / count) * YURI_CONTOUR_FLAT.length)]!;
+      const tx = midX + (pt[0] - 50) * scale;
+      const ty = midY + (pt[1] - 50) * scale;
+      // Symmetric elliptical halo strictly inside boxW x boxH so convergence is calm, centered, and unclipped
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const ring = 0.62 + Math.random() * 0.34;
+      const sx = midX + Math.cos(angle) * (midX - 16) * ring;
+      const sy = midY + Math.sin(angle) * (midY - 12) * ring;
+      gatherDots.push({
+        x: sx,
+        y: sy,
+        px: sx,
+        py: sy,
+        tx,
+        ty,
+        r: 0.95 + Math.random() * 0.6,
+        delayMs: (i % 14) * 14,
+        lifeMs: 840 + Math.random() * 140,
+        colorIndex: i % EMBLEM_ASSEMBLE_COLORS.length,
+      });
+    }
+  }
 
   // Guaranteed-visible spring ignition state (never gets stuck at opacity 0)
   const ignited = signal(!props.assemble || reduceMotion());
@@ -759,7 +939,7 @@ export function DesktopTourEmblem(props: {
     igniteTimer = setTimeout(() => {
       igniteTimer = undefined;
       ignited.set(true);
-    }, 820);
+    }, 780);
   }
   cleanup(() => {
     if (igniteTimer !== undefined) {
@@ -771,27 +951,31 @@ export function DesktopTourEmblem(props: {
   return (
     <View
       style={{
-        width: canvasW,
-        height: canvasH,
+        width: boxW,
+        height: boxH,
+        ...(vTrim > 0 ? { marginTop: -vTrim, marginBottom: -vTrim } : {}),
         alignItems: 'center',
         justifyContent: 'center',
         position: 'relative',
         flexShrink: 0,
       }}
     >
-      {/* Orbit rings, traveling photon beads, ripples, contour trace, and emerald checkmark */}
+      {/* Concentric gather stardust, orbit rings, traveling photon beads, ripples & contour trace */}
       <Canvas
         accessible={false}
         style={{
           position: 'absolute',
           top: 0,
           left: 0,
-          width: canvasW,
-          height: canvasH,
+          width: boxW,
+          height: boxH,
           pointerEvents: 'none',
         }}
         draw={(cx, { width: w, height: h }) => {
           const elapsed = clock.elapsed();
+          const dtMs = Math.min(48, Math.max(0, elapsed - lastDrawElapsed));
+          lastDrawElapsed = elapsed;
+          const dtScale = dtMs > 0 ? dtMs / 16.67 : 0;
           const sec = elapsed / 1000;
           const tp = desktopTourPalette();
           const reduced = reduceMotion();
@@ -799,6 +983,88 @@ export function DesktopTourEmblem(props: {
           const midY = h / 2;
 
           cx.clearRect(0, 0, w, h);
+
+          // 0. Calm, symmetric concentric stardust convergence (zero overshoot, fine optical trails)
+          if (props.assemble && !reduced && gatherDots.length > 0 && elapsed < 1260) {
+            const easeStep = dtScale > 0 ? 1 - Math.pow(1 - 0.088, dtScale) : 0;
+            for (const dot of gatherDots) {
+              const local = elapsed - dot.delayMs;
+              if (local <= 0 || local >= dot.lifeMs) continue;
+              if (easeStep > 0) {
+                dot.px = dot.x;
+                dot.py = dot.y;
+                dot.x += (dot.tx - dot.x) * easeStep;
+                dot.y += (dot.ty - dot.y) * easeStep;
+              }
+              const p = local / dot.lifeMs;
+              const alpha = p < 0.16 ? p / 0.16 : p > 0.66 ? (1 - p) / 0.34 : 1;
+              const color = tp.dark
+                ? EMBLEM_ASSEMBLE_COLORS[dot.colorIndex]!
+                : tp.fxColors[dot.colorIndex % tp.fxColors.length]!;
+              const dx = dot.x - dot.px;
+              const dy = dot.y - dot.py;
+              cx.save();
+              if (dx * dx + dy * dy > 1.4) {
+                cx.strokeStyle = color;
+                cx.lineWidth = 0.9;
+                cx.lineCap = 'round';
+                cx.globalAlpha = alpha * (tp.dark ? 0.30 : 0.24);
+                cx.beginPath();
+                cx.moveTo(dot.px, dot.py);
+                cx.lineTo(dot.x, dot.y);
+                cx.stroke();
+              }
+              cx.fillStyle = color;
+              cx.globalAlpha = alpha * (tp.dark ? 0.85 : 0.65);
+              cx.beginPath();
+              cx.arc(dot.x, dot.y, dot.r, 0, Math.PI * 2);
+              cx.fill();
+              cx.restore();
+            }
+          }
+
+          // Concentric soft micro-sparkle shimmer at ignition (780ms) — fine dots only, never harsh sticks
+          if (props.assemble && !reduced && elapsed >= 780) {
+            if (!burstSpawned) {
+              burstSpawned = true;
+              for (let i = 0; i < 18; i++) {
+                const a = (i / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.16;
+                const spd = 1.1 + Math.random() * 1.4;
+                burstDots.push({
+                  x: midX + Math.cos(a) * (size * 0.38),
+                  y: midY + Math.sin(a) * (size * 0.38),
+                  vx: Math.cos(a) * spd,
+                  vy: Math.sin(a) * spd,
+                  r: 0.9 + Math.random() * 0.65,
+                  lifeMs: 540 + Math.random() * 200,
+                  colorIndex: i % EMBLEM_ASSEMBLE_COLORS.length,
+                });
+              }
+            }
+            const sinceBurst = elapsed - 780;
+            if (sinceBurst < 820) {
+              for (const b of burstDots) {
+                if (sinceBurst >= b.lifeMs) continue;
+                if (dtScale > 0) {
+                  b.x += b.vx * dtScale;
+                  b.y += b.vy * dtScale;
+                  b.vx *= Math.pow(0.93, dtScale);
+                  b.vy *= Math.pow(0.93, dtScale);
+                }
+                const alpha = Math.max(0, 1 - sinceBurst / b.lifeMs);
+                const color = tp.dark
+                  ? EMBLEM_ASSEMBLE_COLORS[b.colorIndex]!
+                  : tp.fxColors[b.colorIndex % tp.fxColors.length]!;
+                cx.save();
+                cx.globalAlpha = alpha * (tp.dark ? 0.72 : 0.56);
+                cx.fillStyle = color;
+                cx.beginPath();
+                cx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+                cx.fill();
+                cx.restore();
+              }
+            }
+          }
 
           // Soft luminous halo behind glass lens
           const haloR = size * 0.82;
@@ -900,18 +1166,18 @@ export function DesktopTourEmblem(props: {
 
           // Expanding pulse ripples (Assemble ignition / Awake / OpenCode Ready)
           if ((props.pulse || props.assemble || props.emeraldReady) && !reduced) {
-            const rippleStart = props.assemble ? 820 : 80;
+            const rippleStart = props.assemble ? 780 : 80;
             const period = props.emeraldReady ? 1400 : 2100;
-            for (const offset of [0, 420]) {
+            for (const offset of [0, 360]) {
               const local = elapsed - rippleStart - offset;
               if (local < 0) continue;
               const tNorm = props.assemble && !props.pulse && !props.emeraldReady
-                ? Math.min(1, local / 1450)
+                ? Math.min(1, local / 1350)
                 : (local % period) / period;
-              if (props.assemble && !props.pulse && !props.emeraldReady && local > 1450) continue;
+              if (props.assemble && !props.pulse && !props.emeraldReady && local > 1350) continue;
               const ease = 1 - Math.pow(1 - tNorm, 3);
-              const rad = size * (0.44 + ease * 0.72);
-              const alpha = (1 - tNorm) * 0.58;
+              const rad = size * (0.46 + ease * 0.68);
+              const alpha = (1 - tNorm) * 0.44;
               cx.save();
               cx.beginPath();
               cx.arc(midX, midY, rad, 0, Math.PI * 2);
@@ -919,18 +1185,18 @@ export function DesktopTourEmblem(props: {
                 ? tp.emerald
                 : offset === 0
                   ? tp.cyanSoft
-                  : tp.violet;
+                  : tp.indigo;
               cx.globalAlpha = alpha;
-              cx.lineWidth = 1.6;
+              cx.lineWidth = 1.15;
               cx.stroke();
               cx.restore();
             }
           }
 
-          // Welcome Aurora Luminous Contour Trace along actual Yuri B path (240ms..1360ms)
-          if (props.assemble && !reduced && elapsed >= 220 && elapsed <= 1480) {
-            const drawProgress = Math.max(0, Math.min(1, (elapsed - 240) / 760));
-            const fadeOut = elapsed > 960 ? Math.max(0, 1 - (elapsed - 960) / 460) : 1;
+          // Welcome Aurora Luminous Contour Trace along actual Yuri B path (220ms..1260ms)
+          if (props.assemble && !reduced && elapsed >= 220 && elapsed <= 1320) {
+            const drawProgress = Math.max(0, Math.min(1, (elapsed - 220) / 680));
+            const fadeOut = elapsed > 860 ? Math.max(0, 1 - (elapsed - 860) / 420) : 1;
             const s = logoSize / 100;
             const ox = midX - logoSize / 2;
             const oy = midY - logoSize / 2;
@@ -944,7 +1210,7 @@ export function DesktopTourEmblem(props: {
             cx.strokeStyle = traceGrad;
             cx.lineCap = 'round';
             cx.lineJoin = 'round';
-            cx.globalAlpha = fadeOut * 0.96;
+            cx.globalAlpha = fadeOut * 0.90;
 
             for (const sub of YURI_CONTOUR_SUBPATHS) {
               const limit = Math.max(2, Math.floor(sub.length * drawProgress));
@@ -953,20 +1219,20 @@ export function DesktopTourEmblem(props: {
               for (let k = 1; k < limit; k++) {
                 cx.lineTo(ox + sub[k]![0] * s, oy + sub[k]![1] * s);
               }
-              cx.lineWidth = 2.1;
+              cx.lineWidth = 1.65;
               cx.stroke();
               // Soft bloom
-              cx.globalAlpha = fadeOut * 0.28;
-              cx.lineWidth = 6.5;
+              cx.globalAlpha = fadeOut * 0.22;
+              cx.lineWidth = 4.6;
               cx.stroke();
-              cx.globalAlpha = fadeOut * 0.96;
+              cx.globalAlpha = fadeOut * 0.90;
 
               // Bright moving pen tip spark
               if (drawProgress < 0.99 && limit < sub.length) {
                 const tip = sub[limit - 1]!;
                 cx.fillStyle = '#FFFFFF';
                 cx.beginPath();
-                cx.arc(ox + tip[0] * s, oy + tip[1] * s, 2.8, 0, Math.PI * 2);
+                cx.arc(ox + tip[0] * s, oy + tip[1] * s, 2.0, 0, Math.PI * 2);
                 cx.fill();
               }
             }
@@ -975,29 +1241,42 @@ export function DesktopTourEmblem(props: {
         }}
       />
 
-      {/* Frosted Liquid Glass Lens Core holding YuriMark (always intact after ignition) */}
+      {/* Native macOS 26 Liquid Glass Lens Core holding YuriMark (always intact after ignition) */}
       <View
         style={{
           width: size,
           height: size,
           borderRadius: size / 2,
-          borderWidth: 0.75,
-          borderColor: props.emeraldReady
-            ? (desktopTourPalette().dark ? 'rgba(52, 211, 153, 0.45)' : 'rgba(5, 150, 105, 0.34)')
-            : (desktopTourPalette().dark ? 'rgba(186, 230, 253, 0.28)' : 'rgba(255, 255, 255, 0.85)'),
-          backgroundColor: desktopTourPalette().dark
-            ? 'rgba(18, 24, 38, 0.52)'
-            : 'rgba(255, 255, 255, 0.72)',
-          backgroundImage: desktopTourPalette().dark
-            ? 'linear-gradient(145deg, rgba(255, 255, 255, 0.16) 0%, rgba(56, 189, 248, 0.08) 46%, rgba(15, 23, 42, 0.28) 100%)'
-            : 'linear-gradient(145deg, rgba(255, 255, 255, 0.96) 0%, rgba(224, 242, 254, 0.56) 55%, rgba(238, 242, 255, 0.70) 100%)',
-          ...(platform.os !== 'android'
+          ...(platform.os !== 'android' && platform.os === 'macos'
             ? {
+                borderWidth: 0,
+                backgroundColor: 'transparent',
+                glassEffect: 'clear' as const,
+                ...(props.emeraldReady ? { glassTintColor: desktopTourPalette().glassTintEmerald } : {}),
+                backdropFilter: 'blur(20px) saturate(1.5)',
                 boxShadow: desktopTourPalette().dark
-                  ? '0 16px 42px rgba(0, 0, 0, 0.42), 0 0 32px rgba(56, 189, 248, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.30)'
-                  : '0 14px 36px rgba(14, 165, 233, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.98)',
+                  ? '0 14px 36px rgba(0, 0, 0, 0.34), 0 0 28px rgba(56, 189, 248, 0.14)'
+                  : '0 10px 26px rgba(15, 23, 42, 0.10)',
               }
-            : {}),
+            : {
+                borderWidth: 0.75,
+                borderColor: props.emeraldReady
+                  ? (desktopTourPalette().dark ? 'rgba(52, 211, 153, 0.45)' : 'rgba(5, 150, 105, 0.34)')
+                  : (desktopTourPalette().dark ? 'rgba(186, 230, 253, 0.28)' : 'rgba(255, 255, 255, 0.85)'),
+                backgroundColor: desktopTourPalette().dark
+                  ? 'rgba(18, 24, 38, 0.56)'
+                  : 'rgba(255, 255, 255, 0.78)',
+                backgroundImage: desktopTourPalette().dark
+                  ? 'linear-gradient(145deg, rgba(255, 255, 255, 0.14) 0%, rgba(56, 189, 248, 0.08) 46%, rgba(15, 23, 42, 0.26) 100%)'
+                  : 'linear-gradient(145deg, rgba(255, 255, 255, 0.96) 0%, rgba(224, 242, 254, 0.56) 55%, rgba(238, 242, 255, 0.70) 100%)',
+                ...(platform.os !== 'android'
+                  ? {
+                      boxShadow: desktopTourPalette().dark
+                        ? '0 14px 36px rgba(0, 0, 0, 0.38)'
+                        : '0 10px 26px rgba(15, 23, 42, 0.10)',
+                    }
+                  : {}),
+              }),
           alignItems: 'center',
           justifyContent: 'center',
           position: 'relative',
@@ -1040,7 +1319,7 @@ export function DesktopTourEmblem(props: {
               borderColor: desktopTourPalette().dark ? '#0B101C' : '#FFFFFF',
               alignItems: 'center',
               justifyContent: 'center',
-              boxShadow: '0 4px 14px rgba(16, 185, 129, 0.45)',
+              ...(platform.os !== 'android' ? { boxShadow: '0 4px 14px rgba(16, 185, 129, 0.45)' } : {}),
             }}
           >
             <Icon name="check" size={14} color="#FFFFFF" />
@@ -1104,12 +1383,12 @@ export function DesktopTourRise(props: {
 // ============================================================================
 
 const CONSTELLATION_SATELLITES = [
-  { id: 'claude', x: 36, y: 26, color: '#D97757', icon: claudeIcon, tintDark: false },
-  { id: 'gpt', x: 22, y: 66, color: '#38BDF8', icon: gptIcon, tintDark: true },
-  { id: 'deepseek', x: 42, y: 106, color: '#4D6BFE', icon: deepseekIcon, tintDark: false },
-  { id: 'gemini', x: 192, y: 26, color: '#818CF8', icon: geminiIcon, tintDark: false },
-  { id: 'qwen', x: 206, y: 66, color: '#8B5CF6', icon: qwenIcon, tintDark: false },
-  { id: 'kimi', x: 186, y: 106, color: '#22D3EE', icon: kimiIcon, tintDark: true },
+  { id: 'claude', x: 30, y: 20, color: '#D97757', icon: claudeIcon, tintDark: false },
+  { id: 'gpt', x: 18, y: 53, color: '#38BDF8', icon: gptIcon, tintDark: true },
+  { id: 'deepseek', x: 34, y: 86, color: '#4D6BFE', icon: deepseekIcon, tintDark: false },
+  { id: 'gemini', x: 162, y: 20, color: '#818CF8', icon: geminiIcon, tintDark: false },
+  { id: 'qwen', x: 174, y: 53, color: '#8B5CF6', icon: qwenIcon, tintDark: false },
+  { id: 'kimi', x: 158, y: 86, color: '#22D3EE', icon: kimiIcon, tintDark: true },
 ] as const;
 
 export function DesktopTourMagpieConstellation(props: {
@@ -1117,8 +1396,8 @@ export function DesktopTourMagpieConstellation(props: {
   running?: () => boolean;
 }) {
   const clock = createAnimationClock(() => props.running?.() ?? true);
-  const W = 228;
-  const H = 132;
+  const W = 192;
+  const H = 106;
   const cxCenter = W / 2;
   const cyCenter = H / 2;
 
@@ -1130,7 +1409,7 @@ export function DesktopTourMagpieConstellation(props: {
         position: 'relative',
         flexShrink: 0,
         opacity: props.active() ? 1 : 0.62,
-        ...desktopSpringTransition(340, 26),
+        ...desktopSpringTransition(),
       }}
     >
       <Canvas
@@ -1208,18 +1487,16 @@ export function DesktopTourMagpieConstellation(props: {
       {/* Central Magpie Core Glass Tile */}
       <View
         style={{
+          ...desktopTourGlassCapsuleStyle({
+            variant: 'regular',
+            radius: 12,
+            tint: desktopTourPalette().glassTintSelected,
+          }),
           position: 'absolute',
-          left: cxCenter - 21,
-          top: cyCenter - 21,
-          width: 42,
-          height: 42,
-          borderRadius: 14,
-          borderWidth: 1,
-          borderColor: desktopTourPalette().dark ? 'rgba(125, 211, 252, 0.48)' : 'rgba(2, 132, 199, 0.36)',
-          backgroundColor: desktopTourPalette().dark ? 'rgba(14, 30, 52, 0.88)' : 'rgba(240, 249, 255, 0.94)',
-          boxShadow: desktopTourPalette().dark
-            ? '0 0 22px rgba(56, 189, 248, 0.34), inset 0 1px 0 rgba(224, 242, 254, 0.32)'
-            : '0 6px 16px rgba(2, 132, 199, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.98)',
+          left: cxCenter - 19,
+          top: cyCenter - 19,
+          width: 38,
+          height: 38,
           alignItems: 'center',
           justifyContent: 'center',
         }}
@@ -1228,8 +1505,8 @@ export function DesktopTourMagpieConstellation(props: {
           src={magpieLogo}
           accessible={false}
           style={{
-            width: 22,
-            height: 22,
+            width: 20,
+            height: 20,
             objectFit: 'contain',
             tintColor: desktopTourPalette().dark ? '#E0F2FE' : '#0369A1',
           }}
@@ -1242,18 +1519,12 @@ export function DesktopTourMagpieConstellation(props: {
         return (
           <View
             style={{
+              ...desktopTourGlassCapsuleStyle({ variant: 'clear', radius: 8 }),
               position: 'absolute',
-              left: sat.x - 14,
-              top: sat.y - 14,
-              width: 28,
-              height: 28,
-              borderRadius: 9,
-              borderWidth: 0.75,
-              borderColor: tp().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.10)',
-              backgroundColor: tp().dark ? 'rgba(13, 17, 28, 0.88)' : 'rgba(255, 255, 255, 0.92)',
-              boxShadow: tp().dark
-                ? '0 6px 14px rgba(0, 0, 0, 0.44)'
-                : '0 4px 12px rgba(15, 23, 42, 0.08)',
+              left: sat.x - 13,
+              top: sat.y - 13,
+              width: 26,
+              height: 26,
               alignItems: 'center',
               justifyContent: 'center',
             }}
@@ -1262,8 +1533,8 @@ export function DesktopTourMagpieConstellation(props: {
               src={sat.icon}
               accessible={false}
               style={{
-                width: 15,
-                height: 15,
+                width: 14,
+                height: 14,
                 objectFit: 'contain',
                 ...(sat.tintDark ? { tintColor: tp().fg } : {}),
               }}
@@ -1349,7 +1620,7 @@ const THEATER_CARD_SLOTS: ReadonlyArray<{ icon: TourIconName; titleKey: I18nKey 
 export function DesktopTourCapabilitiesTheater(props: { active: () => boolean }) {
   const frameIdx = signal(0);
   const userPaused = signal(false);
-  const shouldTick = () => props.active() && !userPaused() && !reduceMotion() && lifecycle() === 'active';
+  const shouldTick = () => props.active() && !userPaused() && !reduceMotion() && (isDesktopPlatform() || lifecycle() === 'active');
   const clock = createAnimationClock(shouldTick);
 
   effect(() => {
@@ -1367,9 +1638,9 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
     <View
       testID="desktop-tour-capabilities-theater"
       style={{
-        ...desktopTourGlassCardStyle({ radius: 18 }),
-        padding: 14,
-        gap: 8,
+        ...desktopTourGlassCardStyle({ variant: 'regular', radius: 18 }),
+        padding: 12,
+        gap: 6,
         overflow: 'hidden',
       }}
     >
@@ -1381,10 +1652,10 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
             flexDirection: 'row',
             backgroundColor: desktopGlassInsetFill(),
             borderRadius: 999,
-            padding: 2.5,
+            padding: 2,
             gap: 2,
           }}
-          indicatorClass="inset-y-[2.5px]"
+          indicatorClass="inset-y-[2px]"
           indicatorStyle={{
             borderRadius: 999,
             backgroundColor: desktopGlassActiveFill(),
@@ -1396,8 +1667,8 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
               <Tab
                 selected={isSelected()}
                 style={{
-                  height: 24,
-                  paddingHorizontal: 10,
+                  height: 22,
+                  paddingHorizontal: 9,
                   borderRadius: 999,
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1408,7 +1679,7 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
               >
                 <Text
                   style={{
-                    fontSize: 11,
+                    fontSize: 10.5,
                     fontWeight: isSelected() ? '600' : '500',
                     color: isSelected() ? tp().fg : tp().fgMuted,
                   }}
@@ -1423,30 +1694,30 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <View
             style={{
-              width: 6,
-              height: 6,
-              borderRadius: 3,
+              width: 5,
+              height: 5,
+              borderRadius: 2.5,
               backgroundColor: userPaused() ? tp().fgSubtle : tp().cyan,
             }}
           />
-          <Text style={{ fontSize: 11, color: tp().fgSubtle }}>{t('tour.theaterDemo')}</Text>
+          <Text style={{ fontSize: 10.5, color: tp().fgSubtle }}>{t('tour.theaterDemo')}</Text>
           <Button
             testID="desktop-tour-theater-pause"
             accessibilityLabel={t(userPaused() ? 'chat.goal.action.resume' : 'chat.goal.action.pause')}
             style={{
-              width: 24,
-              height: 24,
-              borderRadius: 12,
+              width: 22,
+              height: 22,
+              borderRadius: 11,
               backgroundColor: desktopGlassInsetFill(),
               alignItems: 'center',
               justifyContent: 'center',
-              ...desktopSpringTransition(440, 26),
+              ...desktopSpringTransition(),
             }}
-            hoverStyle={desktopIconSpringHoverStyle(desktopGlassActiveFill(), 1.08)}
+            hoverStyle={desktopIconSpringHoverStyle(desktopGlassActiveFill())}
             activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
             onPress={() => userPaused.set(!userPaused())}
           >
-            <Icon name={userPaused() ? 'play' : 'pause'} size={11} color={tp().fgMuted} />
+            <Icon name={userPaused() ? 'play' : 'pause'} size={10} color={tp().fgMuted} />
           </Button>
         </View>
       </View>
@@ -1454,20 +1725,17 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
       {/* Yuri Hub Caption Capsule */}
       <View
         style={{
+          ...desktopTourGlassCapsuleStyle({ variant: 'clear', tint: tp().glassTintSelected }),
           alignSelf: 'center',
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: 6,
-          borderRadius: 999,
-          borderWidth: 0.75,
-          borderColor: tp().dark ? 'rgba(125, 211, 252, 0.24)' : 'rgba(2, 132, 199, 0.20)',
-          backgroundColor: tp().dark ? 'rgba(56, 189, 248, 0.09)' : 'rgba(224, 242, 254, 0.65)',
+          gap: 7,
+          paddingHorizontal: 11,
+          paddingVertical: 4.5,
         }}
       >
-        <YuriMark pixelSize={15} decorative />
-        <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
+        <YuriMark pixelSize={13} decorative />
+        <Text style={{ fontSize: 11.5, fontWeight: '500', color: tp().fg }}>
           {t(frame().captionKey)}
         </Text>
       </View>
@@ -1475,7 +1743,7 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
       {/* Animated 3-Way Optical Fiber Conduits */}
       <Canvas
         accessible={false}
-        style={{ width: '100%', height: 34, pointerEvents: 'none' }}
+        style={{ width: '100%', height: 24, pointerEvents: 'none' }}
         draw={(cx, { width: w, height: h }) => {
           if (w <= 0 || h <= 0) return;
           const sec = clock.elapsed() / 1000;
@@ -1548,7 +1816,7 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
       />
 
       {/* 3 Live Status Mini-Cards with Running Scan Beam */}
-      <View style={{ flexDirection: 'row', gap: 10 }}>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
         {[0, 1, 2].map(idx => {
           const card = () => frame().cards[idx]!;
           const slot = THEATER_CARD_SLOTS[idx]!;
@@ -1569,25 +1837,20 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
               style={{
                 flex: 1,
                 minWidth: 0,
-                borderRadius: 12,
-                paddingHorizontal: 10,
-                paddingVertical: 9,
-                gap: 5,
+                borderRadius: 11,
+                ...(platform.os !== 'android' && platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
+                paddingHorizontal: 9,
+                paddingVertical: 7,
+                gap: 3,
                 position: 'relative',
                 overflow: 'hidden',
-                borderWidth: 0.75,
-                borderColor: isRun()
-                  ? (tp().dark ? 'rgba(56, 189, 248, 0.40)' : 'rgba(2, 132, 199, 0.34)')
-                  : isDone()
-                    ? (tp().dark ? 'rgba(52, 211, 153, 0.28)' : 'rgba(5, 150, 105, 0.22)')
-                    : tp().border,
                 backgroundColor: isRun()
-                  ? (tp().dark ? 'rgba(56, 189, 248, 0.10)' : 'rgba(224, 242, 254, 0.62)')
+                  ? (tp().dark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(14, 165, 233, 0.10)')
                   : isDone()
-                    ? (tp().dark ? 'rgba(52, 211, 153, 0.07)' : 'rgba(236, 253, 245, 0.66)')
+                    ? (tp().dark ? 'rgba(52, 211, 153, 0.08)' : 'rgba(16, 185, 129, 0.08)')
                     : desktopGlassInsetFill(),
-                ...(reduceMotion() ? {} : { transform: [{ translateY: isRun() ? -1.5 : 0 }] }),
-                ...desktopSpringTransition(360, 26),
+                ...(reduceMotion() ? {} : { transform: [{ translateY: isRun() ? -1 : 0 }] }),
+                ...desktopSpringTransition(),
               }}
             >
               {/* Animated horizontal scan beam inside Running cards */}
@@ -1656,10 +1919,10 @@ export function DesktopTourCapabilitiesTheater(props: { active: () => boolean })
               </View>
               <Text
                 style={{
-                  fontSize: 11,
-                  lineHeight: 15,
+                  fontSize: 10.5,
+                  lineHeight: 14,
                   color: tp().fgMuted,
-                  numberOfLines: 2,
+                  numberOfLines: 1,
                   textOverflow: 'ellipsis',
                 }}
               >
@@ -1691,7 +1954,7 @@ export function DesktopTourConnectTopology(props: {
 }) {
   const routeIdx = signal(0);
   const hoveredRoute = signal<number | null>(null);
-  const shouldTick = () => props.active() && !reduceMotion() && lifecycle() === 'active';
+  const shouldTick = () => props.active() && !reduceMotion() && (isDesktopPlatform() || lifecycle() === 'active');
   const clock = createAnimationClock(shouldTick);
 
   effect(() => {
@@ -1710,17 +1973,20 @@ export function DesktopTourConnectTopology(props: {
   };
   const tp = () => desktopTourPalette();
 
+  const nodeW = 152;
+  const padX = 14;
+
   return (
     <View
       testID="desktop-tour-connect-topology"
       style={{
-        ...desktopTourGlassCardStyle({ radius: 20 }),
-        height: 224,
+        ...desktopTourGlassCardStyle({ variant: 'regular', radius: 18 }),
+        height: 192,
         position: 'relative',
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 18,
+        paddingHorizontal: padX,
         overflow: 'hidden',
       }}
     >
@@ -1741,10 +2007,11 @@ export function DesktopTourConnectTopology(props: {
           const p = tp();
           const midX = w / 2;
           const midY = h / 2;
-          const leftPortX = 196;
-          const rightPortX = w - 196;
-          const topY = h * 0.30;
-          const botY = h * 0.70;
+          const leftPortX = padX + nodeW;
+          const rightPortX = w - padX - nodeW;
+          const rowHalfOffset = (54 + 14) / 2;
+          const topY = midY - rowHalfOffset;
+          const botY = midY + rowHalfOffset;
 
           const ports: Record<TopologyNodeId, { x: number; y: number; side: 'left' | 'right' }> = {
             phone: { x: leftPortX, y: topY, side: 'left' },
@@ -1872,17 +2139,18 @@ export function DesktopTourConnectTopology(props: {
       />
 
       {/* Left Column: Phone & Channels */}
-      <View style={{ width: 178, gap: 18, zIndex: 2 }}>
+      <View style={{ width: nodeW, gap: 14, zIndex: 2 }}>
         <Button
           testID="desktop-tour-node-phone"
           style={{
-            ...desktopTourGlassCardStyle({ selected: isNodeLit('phone') || Boolean(props.pairedDevice()), radius: 14 }),
-            paddingHorizontal: 11,
-            paddingVertical: 10,
+            ...desktopTourGlassCardStyle({ selected: isNodeLit('phone') || Boolean(props.pairedDevice()), radius: 13 }),
+            minHeight: 54,
+            paddingHorizontal: 10,
+            paddingVertical: 9,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 9,
-            ...desktopSpringTransition(400, 26),
+            gap: 8,
+            ...desktopSpringTransition(),
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(true)}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -1937,13 +2205,14 @@ export function DesktopTourConnectTopology(props: {
         <Button
           testID="desktop-tour-node-channels"
           style={{
-            ...desktopTourGlassCardStyle({ selected: isNodeLit('channels'), radius: 14 }),
-            paddingHorizontal: 11,
-            paddingVertical: 10,
+            ...desktopTourGlassCardStyle({ selected: isNodeLit('channels'), radius: 13 }),
+            minHeight: 54,
+            paddingHorizontal: 10,
+            paddingVertical: 9,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 9,
-            ...desktopSpringTransition(400, 26),
+            gap: 8,
+            ...desktopSpringTransition(),
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('channels'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -1979,29 +2248,27 @@ export function DesktopTourConnectTopology(props: {
       <View style={{ alignItems: 'center', gap: 6, zIndex: 2 }}>
         <View
           style={{
+            ...desktopTourGlassCapsuleStyle({
+              variant: 'clear',
+              radius: 28,
+              tint: tp().glassTintSelected,
+            }),
             width: 56,
             height: 56,
-            borderRadius: 28,
-            borderWidth: 1,
-            borderColor: tp().dark ? 'rgba(125, 211, 252, 0.42)' : 'rgba(2, 132, 199, 0.34)',
-            backgroundColor: tp().dark ? 'rgba(14, 24, 40, 0.86)' : 'rgba(255, 255, 255, 0.92)',
-            boxShadow: tp().dark
-              ? '0 0 28px rgba(56, 189, 248, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.32)'
-              : '0 8px 24px rgba(14, 165, 233, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.98)',
             alignItems: 'center',
             justifyContent: 'center',
           }}
         >
-          <YuriMark pixelSize={32} decorative />
+          <YuriMark pixelSize={28} decorative />
         </View>
         <View
           style={{
+            ...desktopTourGlassCapsuleStyle({
+              variant: 'clear',
+              tint: tp().glassTintEmerald,
+            }),
             paddingHorizontal: 8,
             paddingVertical: 2.5,
-            borderRadius: 999,
-            backgroundColor: tp().dark ? 'rgba(52, 211, 153, 0.14)' : 'rgba(16, 185, 129, 0.12)',
-            borderWidth: 0.5,
-            borderColor: tp().dark ? 'rgba(52, 211, 153, 0.34)' : 'rgba(5, 150, 105, 0.28)',
             flexDirection: 'row',
             alignItems: 'center',
             gap: 4,
@@ -2015,17 +2282,18 @@ export function DesktopTourConnectTopology(props: {
       </View>
 
       {/* Right Column: Local Host & SSH Hosts */}
-      <View style={{ width: 178, gap: 18, zIndex: 2 }}>
+      <View style={{ width: nodeW, gap: 14, zIndex: 2 }}>
         <Button
           testID="desktop-tour-node-local"
           style={{
-            ...desktopTourGlassCardStyle({ selected: isNodeLit('local'), radius: 14 }),
-            paddingHorizontal: 11,
-            paddingVertical: 10,
+            ...desktopTourGlassCardStyle({ selected: isNodeLit('local'), radius: 13 }),
+            minHeight: 54,
+            paddingHorizontal: 10,
+            paddingVertical: 9,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 9,
-            ...desktopSpringTransition(400, 26),
+            gap: 8,
+            ...desktopSpringTransition(),
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('local'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -2059,13 +2327,14 @@ export function DesktopTourConnectTopology(props: {
         <Button
           testID="desktop-tour-node-ssh"
           style={{
-            ...desktopTourGlassCardStyle({ selected: isNodeLit('ssh'), radius: 14 }),
-            paddingHorizontal: 11,
-            paddingVertical: 10,
+            ...desktopTourGlassCardStyle({ selected: isNodeLit('ssh'), radius: 13 }),
+            minHeight: 54,
+            paddingHorizontal: 10,
+            paddingVertical: 9,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 9,
-            ...desktopSpringTransition(400, 26),
+            gap: 8,
+            ...desktopSpringTransition(),
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('ssh'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
@@ -2118,46 +2387,45 @@ export function DesktopTourPrimaryCta(props: {
       testID={props.testID}
       disabled={isDisabled()}
       style={{
-        height: props.large ? 42 : 34,
-        minWidth: props.large ? 132 : 84,
-        paddingHorizontal: props.large ? 24 : 18,
+        height: props.large ? 38 : 32,
+        minWidth: props.large ? 124 : 80,
+        paddingHorizontal: props.large ? 22 : 16,
         borderRadius: 999,
         backgroundColor: tp().ctaBg,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 7,
+        gap: 6,
         flexShrink: 0,
         opacity: isDisabled() ? 0.56 : 1,
         ...(platform.os !== 'android'
           ? {
               boxShadow: tp().dark
-                ? '0 8px 24px rgba(56, 189, 248, 0.20), 0 2px 6px rgba(0, 0, 0, 0.28)'
-                : '0 8px 22px rgba(15, 23, 42, 0.18), 0 2px 5px rgba(15, 23, 42, 0.08)',
+                ? '0 6px 20px rgba(56, 189, 248, 0.18), 0 2px 6px rgba(0, 0, 0, 0.24)'
+                : '0 6px 18px rgba(15, 23, 42, 0.16), 0 2px 5px rgba(15, 23, 42, 0.08)',
             }
           : {}),
-        ...desktopSpringTransition(440, 26),
+        ...desktopSpringTransition(),
       }}
       hoverStyle={
         isDisabled()
           ? undefined
           : {
               backgroundColor: tp().ctaHoverBg,
-              ...(reduceMotion() ? {} : { transform: [{ translateY: -1.5 }, { scale: 1.03 }] }),
             }
       }
       activeStyle={isDisabled() ? undefined : DESKTOP_GLASS_PILL_ACTIVE_STYLE}
       onPress={props.onPress}
     >
       <If when={props.busy === true}>
-        <DesktopSpinner size={13} color={tp().ctaFg} />
+        <DesktopSpinner size={12} color={tp().ctaFg} />
       </If>
       <If when={!props.busy && Boolean(props.icon)}>
-        <Icon name={props.icon!} size={props.large ? 16 : 14} color={tp().ctaFg} />
+        <Icon name={props.icon!} size={props.large ? 15 : 13} color={tp().ctaFg} />
       </If>
       <Text
         style={{
-          fontSize: props.large ? 14 : 12.5,
+          fontSize: props.large ? 13.5 : 12.5,
           fontWeight: '600',
           color: tp().ctaFg,
           flexShrink: 0,
@@ -2166,7 +2434,7 @@ export function DesktopTourPrimaryCta(props: {
         {props.label}
       </Text>
       <If when={!props.busy && Boolean(props.trailingIcon)}>
-        <Icon name={props.trailingIcon!} size={props.large ? 16 : 14} color={tp().ctaFg} />
+        <Icon name={props.trailingIcon!} size={props.large ? 15 : 13} color={tp().ctaFg} />
       </If>
     </Button>
   );
@@ -2187,26 +2455,33 @@ export function DesktopTourGhostCta(props: {
       testID={props.testID}
       disabled={props.disabled}
       style={{
-        height: 34,
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        borderWidth: props.bordered ? 0.75 : 0,
-        borderColor: desktopGlassDividerColor(),
-        backgroundColor: props.bordered ? desktopGlassInsetFill() : 'transparent',
+        ...(props.bordered
+          ? desktopTourGlassCapsuleStyle({ variant: 'clear' })
+          : { borderRadius: 999, backgroundColor: 'transparent' }),
+        height: 32,
+        paddingHorizontal: props.bordered ? 14 : 11,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 5,
         flexShrink: 0,
         opacity: props.disabled ? 0.45 : 1,
-        ...desktopSpringTransition(420, 26),
+        ...desktopSpringTransition(),
       }}
-      hoverStyle={props.disabled ? undefined : desktopGlassPillHoverStyle({ prominent: props.bordered })}
+      hoverStyle={
+        props.disabled
+          ? undefined
+          : props.bordered && platform.os === 'macos'
+            ? {
+                glassTintColor: tp().glassTintHover,
+              }
+            : desktopGlassPillHoverStyle({ prominent: props.bordered })
+      }
       activeStyle={props.disabled ? undefined : DESKTOP_GLASS_PILL_ACTIVE_STYLE}
       onPress={props.onPress}
     >
       <If when={Boolean(props.icon)}>
-        <Icon name={props.icon!} size={14} color={tp().fgMuted} />
+        <Icon name={props.icon!} size={13.5} color={props.bordered ? tp().fg : tp().fgMuted} />
       </If>
       <Text style={{ fontSize: 12.5, fontWeight: '500', color: props.bordered ? tp().fg : tp().fgMuted, flexShrink: 0 }}>
         {props.label}

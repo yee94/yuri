@@ -36,11 +36,22 @@ vi.mock('./appearance', () => ({
 }));
 
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
+import {
+  formatSessionCheckoutWorktree,
+  formatWorktreeFooterLabel,
+  readSessionWorktreeMetadata,
+  type SessionCheckout,
+} from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { desktopGlassTaskCardHoverBg, desktopGlassTaskCardStyle } from './desktop-theme';
+import { projectOrderFrom, record, text, type Project, type ProjectSortOrder, type Session } from './model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
-function loadSidebarFunction<T extends (...args: never[]) => unknown>(name: string): T {
+function loadSidebarFunction<T extends (...args: never[]) => unknown>(
+  name: string,
+  context: Record<string, unknown> = {},
+): T {
   const filename = path.join(root, 'desktop-sidebar.tsx');
   const source = ts.createSourceFile(
     filename,
@@ -68,7 +79,7 @@ function loadSidebarFunction<T extends (...args: never[]) => unknown>(name: stri
   }).outputText;
 
   const exportsObj: Record<string, unknown> = {};
-  vm.runInNewContext(compiled, { exports: exportsObj });
+  vm.runInNewContext(compiled, { exports: exportsObj, ...context });
   return exportsObj[name] as T;
 }
 
@@ -171,5 +182,114 @@ describe('worktree session ownership resolution', () => {
       new Map([['oc_proj_yuri', '/repos/yuri']]),
     );
     expect(resolved.bySessionId.get('ses_wt_1')?.projectId).toBe('proj_yuri');
+  });
+});
+
+describe('project ordering and worktree footer labels', () => {
+  const normalizePath = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const readSessionBranch = loadSidebarFunction<(session: Session) => string>('readSessionBranch', {
+    readSessionWorktreeMetadata,
+    record,
+    text,
+  });
+  const orderDesktopProjects = loadSidebarFunction<
+    (projects: readonly Project[], layoutOrder?: readonly string[], sortOrder?: ProjectSortOrder) => Project[]
+  >('orderDesktopProjects', {
+    orderProjectsById,
+    sortProjectEntries,
+  });
+  const resolveDesktopProjectSessionWorktreeLabel = loadSidebarFunction<
+    (input: {
+      session: Session;
+      projectPath?: string | null;
+      indexedCheckout?: SessionCheckout;
+      liveBranch?: string | null;
+    }) => string
+  >('resolveDesktopProjectSessionWorktreeLabel', {
+    formatSessionCheckoutWorktree,
+    formatWorktreeFooterLabel,
+    readSessionWorktreeMetadata,
+    normalizePath,
+    readSessionBranch,
+  });
+
+  it('extracts hubProjectLayout.order and projectSortOrder from settings payload', () => {
+    expect(
+      projectOrderFrom({
+        hubProjectLayout: { hubId: 'hub-1', order: ['p2', 'p1', 'p2'], collapsed: {} },
+        projectSortOrder: 'a-z',
+      }),
+    ).toEqual({
+      layoutOrder: ['p2', 'p1'],
+      sortOrder: 'a-z',
+    });
+    expect(projectOrderFrom({ projectSortOrder: 'invalid' })).toEqual({
+      layoutOrder: undefined,
+      sortOrder: undefined,
+    });
+  });
+
+  it('applies hubProjectLayout.order and projectSortOrder matching Electron', () => {
+    const projects: Project[] = [
+      { id: 'p_yuri', name: 'yuri', path: '/repos/yuri', label: 'yuri' },
+      { id: 'p_nsh', name: 'yuri-nsh', path: '/repos/yuri-nsh', label: 'yuri-nsh' },
+      { id: 'p_wxa', name: 'wxaaiagentnodelogicsvr', path: '/repos/wxaaiagentnodelogicsvr' },
+    ];
+    expect(
+      orderDesktopProjects(projects, ['p_wxa', 'p_yuri', 'p_nsh'], 'manual').map(p => p.id),
+    ).toEqual(['p_wxa', 'p_yuri', 'p_nsh']);
+    expect(
+      orderDesktopProjects(projects, ['p_wxa', 'p_yuri', 'p_nsh'], 'a-z').map(p => p.id),
+    ).toEqual(['p_wxa', 'p_yuri', 'p_nsh']);
+    expect(
+      orderDesktopProjects(projects, ['p_wxa', 'p_yuri', 'p_nsh'], 'z-a').map(p => p.id),
+    ).toEqual(['p_nsh', 'p_yuri', 'p_wxa']);
+  });
+
+  it('shows <branch> · <worktree> for linked worktrees and omits redundant label on main checkout', () => {
+    const wtSession: Session = {
+      id: 'ses_wt',
+      title: '合并 NSH 后端',
+      directory: '/worktrees/s_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e',
+      updated: 1,
+    };
+    const mainSession: Session = {
+      id: 'ses_main',
+      title: '密钥泄露排查',
+      directory: '/repos/yuri',
+      updated: 1,
+    };
+
+    expect(
+      resolveDesktopProjectSessionWorktreeLabel({
+        session: wtSession,
+        projectPath: '/repos/yuri',
+        indexedCheckout: {
+          path: '/worktrees/s_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e',
+          linked: true,
+          branch: 'feat/nsh-desktop',
+        },
+      }),
+    ).toBe('feat/nsh-desktop · s_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e');
+
+    expect(
+      resolveDesktopProjectSessionWorktreeLabel({
+        session: mainSession,
+        projectPath: '/repos/yuri',
+        indexedCheckout: {
+          path: '/repos/yuri',
+          linked: false,
+          branch: 'main',
+        },
+      }),
+    ).toBe('');
+
+    expect(
+      resolveDesktopProjectSessionWorktreeLabel({
+        session: wtSession,
+        projectPath: '/repos/yuri',
+        liveBranch: 'feat/nsh-desktop',
+      }),
+    ).toBe('feat/nsh-desktop · s_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e');
   });
 });

@@ -1,3 +1,4 @@
+import { getModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { normalizeModelIdentifier, parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
 import { orderModelVariants } from '../ui/src/lib/modelVariantOrder';
 import { list, record, text, unwrap, type Project, type Row } from './model';
@@ -114,7 +115,7 @@ export function parseDesktopProviderCatalog(raw: unknown): DesktopCatalogModel[]
     for (const [fallbackKey, model] of modelPairs) {
       const id = (text(model.id) || text(model.modelID) || fallbackKey).trim();
       if (!id) continue;
-      const name = text(model.name).trim() || id;
+      const name = getModelDisplayName(model, id);
       const variants = extractVariants(model.variants);
       const rawLimit = record(model.limit).context;
       const contextLimit =
@@ -194,7 +195,8 @@ export function resolveModelDisplayName(
   const rawModel = modelID?.trim() ?? '';
   if (!rawModel) return '';
   const match = findCatalogModel(providerID, rawModel, catalog);
-  return match?.name || rawModel;
+  const fallbackId = parseModelIdentifier(rawModel)?.modelId ?? rawModel.split('#')[0] ?? rawModel;
+  return getModelDisplayName(match, fallbackId, { maxLength: 40 });
 }
 
 function readDefaultModelString(value: unknown): string | undefined {

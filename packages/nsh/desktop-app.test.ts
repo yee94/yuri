@@ -9,23 +9,40 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows' }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
+  const draftDir = options?.draftDir ?? null;
   const macTestDir = options?.platform ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
-    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)} };
+    import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+    import { createHash } from 'node:crypto';
+    import { join } from 'node:path';
+    const draftDir = ${JSON.stringify(draftDir)};
+    const draftFilePath = key => join(draftDir, createHash('sha256').update(String(key)).digest('hex') + '.json');
+    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(draftDir ? { draftStorage: true } : {}) };
     export function createHost() {
       let sent = false;
+      const sentSessionUsers = [];
+      const sentContactMessages = [];
       let savedContent = 'export const answer = 42;\\n';
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
       const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
       return {
         call(name, input) {
+          if (draftDir && name === 'draftStorage.read') {
+            const fp = draftFilePath(input?.key ?? '');
+            return existsSync(fp) ? readFileSync(fp, 'utf8') : null;
+          }
+          if (draftDir && name === 'draftStorage.write') {
+            mkdirSync(draftDir, { recursive: true });
+            writeFileSync(draftFilePath(input?.key ?? ''), String(input?.value ?? ''), 'utf8');
+            return true;
+          }
           if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
           if (name === 'authorization.cache.list') return [];
           if (name === 'authorization.cache.retry') return true;
@@ -88,6 +105,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p.startsWith('/api/session/ses_desk_1/message')) {
             body = {
               data: [
+                ...sentSessionUsers,
                 { id: 'turn_idle_1', type: 'idle', outcome: 'succeeded' },
                 {
                   id: 'msg_1',
@@ -137,6 +155,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { data: [] };
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
             sent = true;
+            sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text });
             body = { id: input.body.id, sessionID: 'ses_desk_1', type: 'user', payload: { text: input.body.text } };
           } else if (p.startsWith('/api/session/ses_desk_1/model')) {
             if (input.body?.model) {
@@ -163,6 +182,38 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { data: [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'plan', name: 'Plan', mode: 'primary' }] };
           } else if (p.startsWith('/api/command')) {
             body = { data: [] };
+          } else if (p.startsWith('/api/session?')) {
+            body = {
+              data: p.includes('search=vps')
+                ? [{ id: 'ses_desk_1', title: 'Desktop smoke session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() } }]
+                : [],
+            };
+          } else if (p.startsWith('/api/yuri/content-search')) {
+            body = {
+              hits: p.includes('q=vps')
+                ? [{
+                    sessionID: 'ses_desk_1',
+                    messageID: 'msg_1',
+                    role: 'assistant',
+                    createdAt: Date.now() - 5000,
+                    title: 'Desktop smoke session',
+                    directory: '/workspace/yuri',
+                    snippet: 'Switched tunnel to vps-us node successfully',
+                  }]
+                : [],
+              index: { phase: 'ready', initializationRequired: false, sessions: 1, messages: 2 },
+            };
+          } else if (p.startsWith('/api/fs/find')) {
+            body = {
+              root: '/workspace/yuri',
+              count: p.includes('query=vps') ? 1 : 0,
+              files: p.includes('query=vps')
+                ? [{ path: '/workspace/yuri/vps-config.ts', relativePath: 'vps-config.ts', type: 'file' }]
+                : [],
+              data: p.includes('query=vps')
+                ? [{ path: 'vps-config.ts', type: 'file' }]
+                : [],
+            };
           } else if (p.startsWith('/api/fs/list')) {
             body = { entries: [{ name: 'index.ts', path: '/workspace/yuri/index.ts', isDirectory: false }] };
           } else if (p.startsWith('/api/fs/read')) {
@@ -179,7 +230,15 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p.startsWith('/api/git/remotes')) {
             body = [];
           } else if (p.startsWith('/api/yuri/assistants/bot_desk_1/contact/messages')) {
-            body = { messages: [], nextCursor: null, complete: true, generation: 1, revision: 1 };
+            body = { messages: sentContactMessages, nextCursor: null, complete: true, generation: 1, revision: 1 + sentContactMessages.length };
+          } else if (p === '/api/yuri/assistants/bot_desk_1/messages') {
+            sentContactMessages.push({
+              messageID: input.body.messageID,
+              role: 'user',
+              createdAt: Date.now(),
+              parts: input.body.parts ?? [],
+            });
+            body = { admitted: true, messageID: input.body.messageID };
           } else if (p.startsWith('/api/usage/analytics')) {
             const now = Date.UTC(2026, 11, 7, 12, 0, 0);
             const is30d = p.includes('range=30d');
@@ -467,9 +526,18 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-shortcuts-dialog");
       await app.press("id:desktop-shortcuts-close");
 
-      // Open Command Palette
+      // Open Command Palette and verify global content search + file search + message navigation
       await app.press("id:desktop-global-search-button");
       await app.waitFor("id:desktop-command-palette");
+      await app.type("id:desktop-command-palette-input", "vps");
+      await app.waitFor("id:desktop-palette-item-msg:ses_desk_1:msg_1");
+      await app.waitFor("Assistant: Switched tunnel to vps-us node successfully");
+      await app.press("id:desktop-palette-tab-files");
+      await app.waitFor("id:desktop-palette-item-file:/workspace/yuri:vps-config.ts");
+      await app.press("id:desktop-palette-tab-sessions");
+      await app.press("id:desktop-palette-item-msg:ses_desk_1:msg_1");
+      await app.waitFor("id:desktop-command-palette", { state: "gone" });
+      await app.waitFor("id:desktop-chat-transcript");
     `);
   }, 60_000);
 
@@ -692,4 +760,99 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-windows-window-controls");
     `, { platform: 'windows' });
   }, 60_000);
+
+  test('runs native send-flight animation on outgoing messages in both session and assistant chats', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // Session send: type and press send, verify native send-flight pose activates and bubble settles.
+      await app.type("id:desktop-composer-input", "hello desktop flight");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "hello desktop flight");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("id:session-send-flight");
+      await app.waitFor("id:session-send-flight", { state: "gone" });
+      await app.waitFor("hello desktop flight");
+      expect(app.value("id:desktop-composer-input")).toBe("");
+
+      // Assistant send: open Assistants view (Desktop Bot is auto-selected), send first message from empty state and second from populated list.
+      await app.press("id:desktop-nav-assistants");
+      await app.waitFor("id:desktop-assistant-empty-card");
+      await app.waitFor("id:desktop-composer-input");
+      await app.type("id:desktop-composer-input", "hello bot flight");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "hello bot flight");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("id:assistant-send-flight");
+      await app.waitFor("id:assistant-send-flight", { state: "gone" });
+      await app.waitFor("hello bot flight");
+      expect(app.value("id:desktop-composer-input")).toBe("");
+
+      await app.type("id:desktop-composer-input", "second bot flight");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "second bot flight");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("id:assistant-send-flight");
+      await app.waitFor("id:assistant-send-flight", { state: "gone" });
+      await app.waitFor("second bot flight");
+      expect(app.value("id:desktop-composer-input")).toBe("");
+    `);
+  }, 60_000);
+
+  test('persists session and new-session composer drafts across conversation switches and app restarts', () => {
+    const sharedDraftDir = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-draft-restart-'));
+    try {
+      // Process 1: type in New Session, Session A, and Session B; verify switching preserves each draft.
+      runDesktopSmoke(`
+        await app.setViewport(1280, 800);
+        await app.waitFor("Yuri Workspace");
+        await app.waitFor("id:desktop-new-session-input");
+
+        await app.type("id:desktop-new-session-input", "new session draft body");
+        await app.waitUntil(() => app.value("id:desktop-new-session-input") === "new session draft body");
+
+        await app.press("Desktop smoke session");
+        await app.waitFor("Welcome to Yuri Desktop NSH");
+        await app.type("id:desktop-composer-input", "session A unfinished draft");
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === "session A unfinished draft");
+
+        await app.press("Live running task");
+        await app.waitFor("id:desktop-composer-input");
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === "");
+        await app.type("id:desktop-composer-input", "session B draft note");
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === "session B draft note");
+
+        // Switch back to Session A -> restores Session A draft
+        await app.press("Desktop smoke session");
+        await app.waitFor("Welcome to Yuri Desktop NSH");
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === "session A unfinished draft");
+
+        // Switch back to New Session -> restores New Session draft
+        await app.keyboard.press("mod+n");
+        await app.waitFor("id:desktop-new-session-input");
+        await app.waitUntil(() => app.value("id:desktop-new-session-input") === "new session draft body");
+
+        // Wait past debounce so all writes are flushed before simulated process restart
+        await app.wait(450);
+      `, { platform: 'macos', draftDir: sharedDraftDir });
+
+      // Process 2 (fresh restart): all three drafts must restore from persistent DraftStorage.
+      runDesktopSmoke(`
+        await app.setViewport(1280, 800);
+        await app.waitFor("Yuri Workspace");
+        await app.waitFor("id:desktop-new-session-input");
+        await app.waitUntil(() => app.value("id:desktop-new-session-input") === "new session draft body");
+
+        await app.press("Desktop smoke session");
+        await app.waitFor("Welcome to Yuri Desktop NSH");
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === "session A unfinished draft");
+
+        await app.press("Live running task");
+        await app.waitFor("id:desktop-composer-input");
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === "session B draft note");
+      `, { platform: 'macos', draftDir: sharedDraftDir });
+    } finally {
+      rmSync(sharedDraftDir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

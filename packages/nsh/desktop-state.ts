@@ -15,7 +15,7 @@ import type { RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { SettingsRoute } from './settings';
 import type { UsageInsightsSegment } from './usage-insights-core';
-import { desktopConfigureDisclosureLayout } from './desktop-motion';
+import { desktopConfigureDisclosureLayout, type DesktopToastAction, type DesktopToastMessage } from './desktop-motion';
 import type { DesktopLastDraftTarget } from './desktop-draft-target';
 import { DESKTOP_GEOMETRY } from './desktop-theme';
 
@@ -203,7 +203,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     contextPanelWidth: inherited?.contextPanelWidth ?? (DESKTOP_GEOMETRY.contextPanelDefaultWidth as number),
     contextTabs: [] as DesktopContextTab[],
     activeContextTabId: null as string | null,
-    rightSidebarOpen: inherited?.rightSidebarOpen ?? true,
+    rightSidebarOpen: inherited?.rightSidebarOpen ?? false,
     rightSidebarTab: inherited?.rightSidebarTab ?? ('files' as DesktopRightSidebarTab),
     rightSidebarWidth: inherited?.rightSidebarWidth ?? (DESKTOP_GEOMETRY.rightSidebarDefaultWidth as number),
     latestTurnChanges: null as Extract<ChangesSource, { kind: 'turn' }> | null,
@@ -226,6 +226,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     usageInsightsTab: 'overview' as UsageInsightsSegment,
     selectedAssistantId: null as string | null,
     selectedScheduleTask: null as Row | null,
+    editingScheduleTask: null as Row | null,
     creatingScheduleTask: false,
     editingBot: null as Row | null,
     creatingBot: false,
@@ -246,13 +247,127 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     // Session actions feedback
     renamingSessionId: null as string | null,
     renameDraft: '',
-    toast: null as { title: string; kind: 'success' | 'error' | 'info' } | null,
+    toast: null as DesktopToastMessage | null,
     sessionSyncRevision: {} as Record<string, number>,
+    pendingFocusMessage: null as { sessionId: string; directory: string; messageID: string; nonce: number } | null,
   };
 }
 
 type DesktopStateFields = ReturnType<typeof createDefaultDesktopStateFields>;
 type MirroredKeySet = ReturnType<typeof createMirroredKeySet>['keySet'];
+
+export type DesktopSessionWorkspaceSnapshot = Readonly<{
+  contextPanelOpen: boolean;
+  contextPanelExpanded: boolean;
+  contextPanelWidth: number;
+  contextTabs: readonly DesktopContextTab[];
+  activeContextTabId: string | null;
+  rightSidebarOpen: boolean;
+  rightSidebarTab: DesktopRightSidebarTab;
+  latestTurnChanges: Extract<ChangesSource, { kind: 'turn' }> | null;
+  bottomTerminalOpen: boolean;
+  bottomTerminalExpanded: boolean;
+  touchedAt: number;
+}>;
+
+const DESKTOP_SESSION_WORKSPACE_SNAPSHOT_MAX = 60;
+
+export function desktopChatSessionScopeKey(chat: ChatTarget | null | undefined): string | null {
+  if (!chat) return null;
+  const id = typeof chat.id === 'string' ? chat.id.trim() : '';
+  if (!id) return null;
+  if (chat.remote) {
+    const hubId = (chat.remote.hubId ?? '').trim();
+    const hostId = (chat.remote.hostId ?? '').trim();
+    return `remote:${hubId}:${hostId}:${id}`;
+  }
+  return `session:${id}`;
+}
+
+export function desktopTerminalScopeKey(
+  chat: ChatTarget | null | undefined,
+  draftDirectory: string,
+): string {
+  const sessionKey = desktopChatSessionScopeKey(chat);
+  if (sessionKey) return sessionKey;
+  const normalizedDir = draftDirectory.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return `draft:${normalizedDir || '.'}`;
+}
+
+function captureSessionWorkspaceSnapshot(s: DesktopStateFields): DesktopSessionWorkspaceSnapshot {
+  return {
+    contextPanelOpen: s.contextPanelOpen,
+    contextPanelExpanded: s.contextPanelExpanded,
+    contextPanelWidth: s.contextPanelWidth,
+    contextTabs: [...s.contextTabs],
+    activeContextTabId: s.activeContextTabId,
+    rightSidebarOpen: s.rightSidebarOpen,
+    rightSidebarTab: s.rightSidebarTab,
+    latestTurnChanges: s.latestTurnChanges,
+    bottomTerminalOpen: s.bottomTerminalOpen,
+    bottomTerminalExpanded: s.bottomTerminalExpanded,
+    touchedAt: Date.now(),
+  };
+}
+
+function clampSessionWorkspaceSnapshots(
+  snapshots: Map<string, DesktopSessionWorkspaceSnapshot>,
+): void {
+  if (snapshots.size <= DESKTOP_SESSION_WORKSPACE_SNAPSHOT_MAX) return;
+  const sorted = [...snapshots.entries()].sort((a, b) => b[1].touchedAt - a[1].touchedAt);
+  snapshots.clear();
+  for (const [key, value] of sorted.slice(0, DESKTOP_SESSION_WORKSPACE_SNAPSHOT_MAX)) {
+    snapshots.set(key, value);
+  }
+}
+
+function buildSessionWorkspaceSwitchPatch(
+  win: DesktopWindowState,
+  previousChat: ChatTarget | null | undefined,
+  nextChat: ChatTarget | null | undefined,
+): Partial<DesktopStateFields> {
+  const prevKey = desktopChatSessionScopeKey(previousChat);
+  const nextKey = desktopChatSessionScopeKey(nextChat);
+  if (prevKey === nextKey) return {};
+
+  const s = win.setState.peek();
+  if (prevKey) {
+    win.sessionWorkspaceSnapshots.set(prevKey, captureSessionWorkspaceSnapshot(s));
+    clampSessionWorkspaceSnapshots(win.sessionWorkspaceSnapshots);
+  }
+
+  const nextSnapshot = nextKey ? win.sessionWorkspaceSnapshots.get(nextKey) : undefined;
+  // Preserve persisted startup layout on the very first session selection before any snapshot exists.
+  if (!prevKey && !nextSnapshot && win.sessionWorkspaceSnapshots.size === 0 && s.contextTabs.length === 0) {
+    return {};
+  }
+
+  if (nextSnapshot) {
+    return {
+      contextPanelOpen: nextSnapshot.contextPanelOpen,
+      contextPanelExpanded: nextSnapshot.contextPanelExpanded,
+      contextPanelWidth: nextSnapshot.contextPanelWidth,
+      contextTabs: [...nextSnapshot.contextTabs],
+      activeContextTabId: nextSnapshot.activeContextTabId,
+      rightSidebarOpen: nextSnapshot.rightSidebarOpen,
+      rightSidebarTab: nextSnapshot.rightSidebarTab,
+      latestTurnChanges: nextSnapshot.latestTurnChanges,
+      bottomTerminalOpen: nextSnapshot.bottomTerminalOpen,
+      bottomTerminalExpanded: nextSnapshot.bottomTerminalExpanded,
+    };
+  }
+
+  return {
+    contextPanelOpen: false,
+    contextPanelExpanded: false,
+    contextTabs: [],
+    activeContextTabId: null,
+    rightSidebarOpen: false,
+    latestTurnChanges: null,
+    bottomTerminalOpen: false,
+    bottomTerminalExpanded: false,
+  };
+}
 
 export type DesktopWindowState = Readonly<{
   windowId: string;
@@ -260,6 +375,7 @@ export type DesktopWindowState = Readonly<{
   placement: Signal<unknown>;
   state: SignalStore<DesktopStateFields>;
   setState: StoreUpdater<DesktopStateFields>;
+  sessionWorkspaceSnapshots: Map<string, DesktopSessionWorkspaceSnapshot>;
   collapsedProjectKeys: MirroredKeySet;
   pinnedSessionKeys: MirroredKeySet;
   layoutStorageKey: string;
@@ -267,7 +383,11 @@ export type DesktopWindowState = Readonly<{
   schedulePersistLayout: () => void;
   hydrateLayout: () => Promise<void>;
   isLayoutHydrating: () => boolean;
-  showToast: (title: string, kind?: 'success' | 'error' | 'info') => void;
+  showToast: (
+    title: string,
+    kind?: 'success' | 'error' | 'info',
+    options?: { action?: DesktopToastAction; durationMs?: number },
+  ) => void;
   dismissToast: () => void;
   dispose: () => void;
 }>;
@@ -378,6 +498,7 @@ export function createDesktopWindowState(
 
   const boundConnectionId = createWindowSignal<string | null>(options?.initialConnectionId ?? null);
   const placement = createWindowSignal<unknown>(options?.placement);
+  const sessionWorkspaceSnapshots = new Map<string, DesktopSessionWorkspaceSnapshot>();
   const toastTimer = createModuleTimeout();
   let layoutHydrating = 0;
 
@@ -464,9 +585,14 @@ export function createDesktopWindowState(
     }
   }
 
-  const showToast = (title: string, kind: 'success' | 'error' | 'info' = 'info') => {
-    setState('toast', { title, kind });
-    toastTimer.schedule(() => setState('toast', null), 3200);
+  const showToast = (
+    title: string,
+    kind: 'success' | 'error' | 'info' = 'info',
+    options?: { action?: DesktopToastAction; durationMs?: number },
+  ) => {
+    setState('toast', { title, kind, ...(options?.action ? { action: options.action } : {}) });
+    const ms = options?.durationMs ?? (options?.action ? 6000 : 3200);
+    toastTimer.schedule(() => setState('toast', null), ms);
   };
 
   const dismissToast = () => {
@@ -477,6 +603,7 @@ export function createDesktopWindowState(
   const dispose = () => {
     toastTimer.clear();
     persistLayout.cancel();
+    sessionWorkspaceSnapshots.clear();
   };
 
   const instance: DesktopWindowState = Object.freeze({
@@ -485,6 +612,7 @@ export function createDesktopWindowState(
     placement,
     state,
     setState,
+    sessionWorkspaceSnapshots,
     collapsedProjectKeys: collapsedMirror.keySet,
     pinnedSessionKeys: pinnedMirror.keySet,
     layoutStorageKey,
@@ -516,9 +644,31 @@ export function listDesktopWindowIds(): string[] {
   return [...windowRegistry.keys()];
 }
 
+type DesktopWindowLifecycleHooks = {
+  onContextTabClose?: (windowId: string, tabId: string) => void;
+  onHostReset?: (windowId: string) => void;
+  onWindowDispose?: (windowId: string) => void;
+};
+
+const desktopLifecycleHooks = new Set<DesktopWindowLifecycleHooks>();
+
+export function registerDesktopLifecycleHooks(hooks: DesktopWindowLifecycleHooks): () => void {
+  desktopLifecycleHooks.add(hooks);
+  return () => {
+    desktopLifecycleHooks.delete(hooks);
+  };
+}
+
 export function disposeDesktopWindowState(windowId: string): void {
   const existing = windowRegistry.get(windowId);
   if (!existing) return;
+  for (const hooks of desktopLifecycleHooks) {
+    try {
+      hooks.onWindowDispose?.(windowId);
+    } catch {
+      // Ignore listener teardown errors.
+    }
+  }
   existing.dispose();
   windowRegistry.delete(windowId);
   if (focusedDesktopWindowId === windowId) {
@@ -650,8 +800,9 @@ function invalidateDesktopQueries(matcher: (key: readonly unknown[]) => boolean)
 export function desktopShowToast(
   title: string,
   kind: 'success' | 'error' | 'info' = 'info',
+  options?: { action?: DesktopToastAction; durationMs?: number },
 ) {
-  resolveDesktopWindowState().showToast(title, kind);
+  resolveDesktopWindowState().showToast(title, kind, options);
 }
 
 export function desktopDismissToast() {
@@ -978,17 +1129,43 @@ export function planDesktopWindowRestore(
   return planned;
 }
 
-export function desktopOpenSession(session: Session | ChatTarget) {
+let focusMessageSeq = 0;
+
+export function desktopOpenSession(
+  session: Session | ChatTarget,
+  options?: { messageID?: string },
+) {
+  const win = resolveDesktopWindowState();
+  const prevChat = untracked(win.state.activeChat);
   const target: ChatTarget = 'kind' in session ? session : { ...session, kind: 'session' };
-  setDesktopState({
+  const focusID = options?.messageID?.trim();
+  const workspacePatch = buildSessionWorkspaceSwitchPatch(win, prevChat, target);
+  win.setState({
+    ...workspacePatch,
     activeMainTab: 'chat',
     newSessionDraftOpen: false,
     activeChat: target,
     draftSourceSessionId: null,
     ...(target.kind === 'session' && !target.remote && target.directory ? { lastSessionDirectory: target.directory } : {}),
+    pendingFocusMessage: focusID
+      ? {
+          sessionId: target.id,
+          directory: target.directory,
+          messageID: focusID,
+          nonce: ++focusMessageSeq,
+        }
+      : null,
     sessionSwitcherOpen: false,
     commandPaletteOpen: false,
   });
+  if (Object.keys(workspacePatch).length > 0) win.schedulePersistLayout();
+}
+
+export function desktopClearPendingFocusMessage(nonce?: number) {
+  const current = untracked(desktopState.pendingFocusMessage);
+  if (!current) return;
+  if (nonce !== undefined && current.nonce !== nonce) return;
+  setDesktopState('pendingFocusMessage', null);
 }
 
 export function desktopOpenNewSession(
@@ -996,8 +1173,11 @@ export function desktopOpenNewSession(
   directory?: string,
   initialPrompt?: string,
 ) {
-  const prevChat = untracked(desktopState.activeChat);
+  const win = resolveDesktopWindowState();
+  const prevChat = untracked(win.state.activeChat);
+  const workspacePatch = buildSessionWorkspaceSwitchPatch(win, prevChat, null);
   const patch: Partial<DesktopStateFields> = {
+    ...workspacePatch,
     activeMainTab: 'chat',
     activeChat: null,
     newSessionDraftOpen: true,
@@ -1028,8 +1208,8 @@ export function desktopOpenNewSession(
     patch.draftSourceSessionId = prevChat.id;
     patch.draftDirectory = prevChat.directory;
     patch.draftDirectoryExplicit = true;
-  } else if (!untracked(desktopState.draftDirectory) && !untracked(desktopState.draftProject)) {
-    const fallbackSessionDir = untracked(desktopState.lastSessionDirectory);
+  } else if (!untracked(win.state.draftDirectory) && !untracked(win.state.draftProject)) {
+    const fallbackSessionDir = untracked(win.state.lastSessionDirectory);
     if (fallbackSessionDir) {
       patch.draftProject = null;
       patch.draftSourceSessionId = null;
@@ -1037,7 +1217,8 @@ export function desktopOpenNewSession(
       patch.draftDirectoryExplicit = true;
     }
   }
-  setDesktopState(patch);
+  win.setState(patch);
+  if (Object.keys(workspacePatch).length > 0) win.schedulePersistLayout();
 }
 
 export function desktopOpenMainTab(tab: DesktopMainTab) {
@@ -1161,31 +1342,59 @@ export function desktopUpdateDiffTabScope(tabId: string, scope: DesktopDiffScope
 }
 
 export function desktopOpenContextTab(tab: DesktopContextTab) {
-  const existing = untracked(desktopState.contextTabs);
+  const prev = setDesktopState.peek();
+  const existing = prev.contextTabs;
   const index = existing.findIndex(item => item.id === tab.id);
   const contextTabs =
     index >= 0
       ? existing.map((item, i) => (i === index ? tab : item))
       : [...(existing.length >= 12 ? existing.slice(existing.length - 11) : existing), tab];
+  const suppressRightSidebar =
+    !prev.contextPanelOpen || tab.kind === 'context' || tab.kind === 'browser' || tab.kind === 'btw';
   setDesktopState({
     contextTabs,
     activeContextTabId: tab.id,
     contextPanelOpen: true,
     activeMainTab: 'chat',
+    ...(suppressRightSidebar ? { rightSidebarOpen: false } : {}),
   });
   schedulePersistDesktopLayout();
 }
 
 export function desktopCloseContextTab(tabId: string) {
-  const s = setDesktopState.peek();
+  const win = resolveDesktopWindowState();
+  const s = win.setState.peek();
+  if (!s.contextTabs.some(tab => tab.id === tabId)) return;
   const remaining = s.contextTabs.filter(tab => tab.id !== tabId);
-  const closePanel = remaining.length === 0 && !s.rightSidebarOpen;
-  setDesktopState({
+  const closePanel = remaining.length === 0;
+  win.setState({
     contextTabs: remaining,
     ...(s.activeContextTabId === tabId ? { activeContextTabId: remaining.at(-1)?.id ?? null } : {}),
     ...(closePanel ? { contextPanelOpen: false, contextPanelExpanded: false } : {}),
   });
+  for (const hooks of desktopLifecycleHooks) {
+    try {
+      hooks.onContextTabClose?.(win.windowId, tabId);
+    } catch {
+      // Ignore listener cleanup errors.
+    }
+  }
   schedulePersistDesktopLayout();
+}
+
+export function desktopCloseActiveContextPanelTab(): boolean {
+  const s = setDesktopState.peek();
+  if (!s.contextPanelOpen) return false;
+  if (s.contextTabs.length === 0) {
+    setDesktopState({ contextPanelOpen: false, contextPanelExpanded: false });
+    schedulePersistDesktopLayout();
+    return true;
+  }
+  const activeTab =
+    s.contextTabs.find(tab => tab.id === s.activeContextTabId) ?? s.contextTabs.at(-1) ?? null;
+  if (!activeTab) return false;
+  desktopCloseContextTab(activeTab.id);
+  return true;
 }
 
 export function desktopOpenRightSidebar(tab: DesktopRightSidebarTab) {
@@ -1224,6 +1433,82 @@ export function desktopToggleContextPanel() {
         : {}),
   });
   schedulePersistDesktopLayout();
+}
+
+export type DesktopShellLogRequest = Readonly<{
+  id: string;
+  directory: string;
+  command?: string;
+  title?: string;
+  scopeKey?: string;
+  fallbackOutput?: string;
+}>;
+
+type DesktopShellLogListener = (req: DesktopShellLogRequest) => void;
+const desktopShellLogListeners = new Map<string, Set<DesktopShellLogListener>>();
+const desktopPendingShellLogRequests = new Map<string, DesktopShellLogRequest[]>();
+
+export function desktopOpenShellLogTab(request: DesktopShellLogRequest) {
+  const win = resolveDesktopWindowState();
+  const windowId = win.windowId;
+  const listeners = desktopShellLogListeners.get(windowId);
+  if (listeners && listeners.size > 0) {
+    for (const listener of [...listeners]) {
+      try {
+        listener(request);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  } else {
+    const queue = desktopPendingShellLogRequests.get(windowId) ?? [];
+    // Deduplicate same shell id in pending queue
+    const filtered = queue.filter(item => item.id !== request.id);
+    filtered.push(request);
+    desktopPendingShellLogRequests.set(windowId, filtered);
+  }
+  const s = win.setState.peek();
+  if (!s.bottomTerminalOpen || s.activeMainTab !== 'chat') {
+    win.setState({
+      bottomTerminalOpen: true,
+      activeMainTab: 'chat',
+    });
+    win.schedulePersistLayout();
+  }
+}
+
+export function hasPendingDesktopShellLogRequest(windowId: string): boolean {
+  const queue = desktopPendingShellLogRequests.get(windowId);
+  return Boolean(queue && queue.length > 0);
+}
+
+export function subscribeDesktopShellLogRequests(
+  windowId: string,
+  listener: DesktopShellLogListener,
+): () => void {
+  let set = desktopShellLogListeners.get(windowId);
+  if (!set) {
+    set = new Set();
+    desktopShellLogListeners.set(windowId, set);
+  }
+  set.add(listener);
+  const pending = desktopPendingShellLogRequests.get(windowId);
+  if (pending && pending.length > 0) {
+    desktopPendingShellLogRequests.delete(windowId);
+    for (const req of pending) {
+      try {
+        listener(req);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+  return () => {
+    const current = desktopShellLogListeners.get(windowId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) desktopShellLogListeners.delete(windowId);
+  };
 }
 
 export function desktopToggleBottomTerminal() {
@@ -1355,7 +1640,16 @@ export function desktopCurrentDirectory(projects: readonly Project[]): string {
 }
 
 export function desktopResetForHostSwitch() {
-  setDesktopState({
+  const win = resolveDesktopWindowState();
+  win.sessionWorkspaceSnapshots.clear();
+  for (const hooks of desktopLifecycleHooks) {
+    try {
+      hooks.onHostReset?.(win.windowId);
+    } catch {
+      // Ignore listener reset errors.
+    }
+  }
+  win.setState({
     activeMainTab: 'chat',
     activeChat: null,
     newSessionDraftOpen: true,
@@ -1366,11 +1660,17 @@ export function desktopResetForHostSwitch() {
     lastSessionDirectory: '',
     lastDraftTarget: null,
     activeProjectId: null,
+    contextPanelOpen: false,
+    contextPanelExpanded: false,
     contextTabs: [],
     activeContextTabId: null,
+    latestTurnChanges: null,
+    bottomTerminalOpen: false,
+    bottomTerminalExpanded: false,
     activePluginPageKey: null,
     selectedAssistantId: null,
     selectedScheduleTask: null,
+    editingScheduleTask: null,
     creatingScheduleTask: false,
     editingBot: null,
     creatingBot: false,

@@ -38,6 +38,8 @@ import {
   type ScopeLaneController,
 } from './kit';
 import { native } from './runtime';
+import { flushAllDrafts } from './drafts';
+import { deviceChatPreferences, deviceChatPreferenceStore } from './settings-preferences-device';
 import {
   app,
   disconnectConnection,
@@ -94,12 +96,13 @@ import {
   clearDesktopModHints,
   desktopLeaderKey,
   desktopShortcutCaptureActive,
-  desktopTerminalFocused,
   desktopVisibleSessionSlots,
   emitDesktopShortcutCommand,
   ensureDesktopModifierMonitor,
+  isDesktopTerminalFocused,
   subscribeDesktopShortcutCommand,
 } from './desktop-shortcuts';
+import { consumeDesktopSelectionShortcut } from './desktop-selection';
 import {
   desktopShortcutOverrides,
   getEffectiveDesktopShortcutCombo,
@@ -115,7 +118,7 @@ import {
   DESKTOP_ZOOM_MAX,
   DESKTOP_ZOOM_MIN,
   DesktopWindowStateProvider,
-  desktopCloseContextTab,
+  desktopCloseActiveContextPanelTab,
   desktopCurrentDirectory,
   desktopDismissToast,
   desktopHasOpenModal,
@@ -376,6 +379,7 @@ function DesktopHostScopeBridge(props: {
   onAttach: (lane: ScopeLaneController) => void;
   onDetach: (lane: ScopeLaneController) => void;
 }) {
+  const hostWin = isDesktopAvailable ? currentWindow() : null;
   const scopeLane = createScopeLane({ requireLifecycleActive: false });
   props.onAttach(scopeLane);
   cleanup(() => props.onDetach(scopeLane));
@@ -415,10 +419,9 @@ function DesktopHostScopeBridge(props: {
           dismissed: saved.dismissed,
         })) {
           desktopState.firstRunTourActive.set(true);
-          if (isDesktopAvailable) {
-            const win = currentWindow();
-            win.setBounds({ size: { width: 840, height: 700 }, animated: true });
-            win.center();
+          if (hostWin) {
+            hostWin.setBounds({ size: { width: 680, height: 588 }, animated: true });
+            hostWin.center();
           }
         }
       })
@@ -590,8 +593,9 @@ function YuriDesktopShell(props: {
   };
 
   // Configure hidden custom titlebar on native desktop window (48px matching Electron)
-  if (isDesktopAvailable) {
-    const win = currentWindow();
+  const hostWin = isDesktopAvailable ? currentWindow() : null;
+  if (hostWin) {
+    const win = hostWin;
     registerDesktopWindowRef(props.windowId, win);
     cleanup(() => {
       registerDesktopWindowRef(props.windowId, null);
@@ -789,7 +793,12 @@ function YuriDesktopShell(props: {
   // Bootstrap layout persistence, language, connections, and managed local Yuri server
   const initializeDesktop = async () => {
     if (!props.isPrimaryWindow) {
-      await winState.hydrateLayout();
+      await Promise.all([
+        winState.hydrateLayout(),
+        untracked(deviceChatPreferences) === null
+          ? deviceChatPreferenceStore.load().catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (!untracked(isAlive)) return;
       const boundId = untracked(winState.boundConnectionId);
       if (boundId && boundId !== 'local') {
@@ -807,6 +816,7 @@ function YuriDesktopShell(props: {
       Storage.getItem('language'),
       hydrateDesktopLayout(),
       hydrateDesktopShortcutOverridesLocal(),
+      deviceChatPreferenceStore.load().catch(() => null),
     ]);
     language.set(savedLanguage || 'system');
     await loadConnections();
@@ -856,6 +866,7 @@ function YuriDesktopShell(props: {
     if (!active) {
       clearDesktopModHints();
       desktopLeaderKey.clear();
+      void flushAllDrafts().catch(() => {});
       return;
     }
     if (desktopHasOpenModal() || desktopState.activeMainTab() !== 'chat') {
@@ -976,7 +987,10 @@ function YuriDesktopShell(props: {
   effect(() => {
     if (desktopShortcutCaptureActive()) return;
     const overrides = desktopShortcutOverrides();
-    const termFocused = desktopTerminalFocused() && desktopState.bottomTerminalOpen();
+    const termFocused =
+      desktopState.activeMainTab() === 'chat' &&
+      desktopState.bottomTerminalOpen() &&
+      isDesktopTerminalFocused(props.windowId);
     const unbinds: Array<() => void> = [];
 
     const isThisWindowFocused = () => {
@@ -1060,19 +1074,25 @@ function YuriDesktopShell(props: {
     bindConnected('open_right_sidebar_git', () => desktopOpenRightSidebar('git'));
     bindAction('cycle_right_sidebar_tab', cycleRightSidebarTab);
     bindConnected('open_browser_panel', () => {
+      if (consumeDesktopSelectionShortcut('chat', props.windowId)) return;
       desktopToggleBrowserTab(
         desktopCurrentDirectory(app.projects()),
         t('contextPanel.mode.browser'),
       );
     });
-    bindAction('close_context_panel_tab', () => {
-      clearDesktopModHints();
-      if (desktopHasOpenModal()) return;
-      const activeId = desktopState.activeContextTabId();
-      if (desktopState.contextPanelOpen() && activeId) {
-        desktopCloseContextTab(activeId);
-      }
-    });
+    bindAction(
+      'close_context_panel_tab',
+      () => {
+        clearDesktopModHints();
+        if (desktopHasOpenModal() || desktopState.activeMainTab() !== 'chat') return;
+        if (isDesktopTerminalFocused(props.windowId) && desktopState.bottomTerminalOpen()) {
+          emitDesktopShortcutCommand('close-terminal-tab', props.windowId);
+          return;
+        }
+        desktopCloseActiveContextPanelTab();
+      },
+      { when: 'always', overFocused: true },
+    );
     bindConnected('toggle_terminal', () => desktopToggleBottomTerminal());
     bindConnected('toggle_terminal_expanded', () => {
       if (!desktopState.bottomTerminalOpen()) {
@@ -1090,7 +1110,7 @@ function YuriDesktopShell(props: {
       clearDesktopModHints();
       props.onOpenNewWindow();
     });
-    bindConnected('open_new_terminal', () => emitDesktopShortcutCommand('open-new-terminal'));
+    bindConnected('open_new_terminal', () => emitDesktopShortcutCommand('open-new-terminal', props.windowId));
     bindConnected('new_chat', () => desktopOpenNewSession());
     bindConnected('new_chat_worktree', () => {
       desktopOpenNewSession();
@@ -1189,7 +1209,10 @@ function YuriDesktopShell(props: {
       { when: 'always', overFocused: true },
     );
     bindConnected('open_usage', () => toggleServicesTab('usage'));
-    bindConnected('toggle_services_menu', () => emitDesktopShortcutCommand('toggle-services-menu'));
+    bindConnected('toggle_services_menu', () => {
+      if (consumeDesktopSelectionShortcut('btw', props.windowId)) return;
+      emitDesktopShortcutCommand('toggle-services-menu');
+    });
     bindAction('cycle_services_tab', cycleServicesTab);
 
     // Quick-switch visible sidebar sessions (Mod+1..9) & assistants (Mod+Shift+1..4)
@@ -1258,7 +1281,7 @@ function YuriDesktopShell(props: {
           () => {
             clearDesktopModHints();
             if (desktopHasOpenModal()) return;
-            emitDesktopShortcutCommand(command);
+            emitDesktopShortcutCommand(command, props.windowId);
           },
           { when: 'always', overFocused: true },
         );
@@ -1587,18 +1610,16 @@ function YuriDesktopShell(props: {
             firstRun
             onClose={() => {
               desktopState.firstRunTourActive.set(false);
-              if (isDesktopAvailable) {
-                const win = currentWindow();
-                win.setBounds({ size: { width: 1280, height: 800 }, animated: true });
-                win.center();
+              if (hostWin) {
+                hostWin.setBounds({ size: { width: 1280, height: 800 }, animated: true });
+                hostWin.center();
               }
             }}
             onStartChat={initialPrompt => {
               desktopState.firstRunTourActive.set(false);
-              if (isDesktopAvailable) {
-                const win = currentWindow();
-                win.setBounds({ size: { width: 1280, height: 800 }, animated: true });
-                win.center();
+              if (hostWin) {
+                hostWin.setBounds({ size: { width: 1280, height: 800 }, animated: true });
+                hostWin.center();
               }
               desktopOpenNewSession(undefined, undefined, initialPrompt);
             }}
@@ -1964,8 +1985,9 @@ function YuriDesktopShell(props: {
               id="yuri-setup-tour"
               open={desktopState.setupTourOpen()}
               title={t('tour.welcomeTitle')}
-              defaultSize={{ width: 840, height: 700 }}
-              minSize={{ width: 760, height: 640 }}
+              defaultSize={{ width: 680, height: 588 }}
+              minSize={{ width: 640, height: 560 }}
+              maximizable={false}
               defaultPosition="center"
               {...(platform.os === 'macos' ? { backdrop: 'window' as const } : {})}
               titleBar={{

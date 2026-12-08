@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, platform, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -8,12 +8,25 @@ import { SETTINGS_ENTRIES } from './settings-entries';
 import { app, loadConnections, refresh } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
 import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
-import { nameOf, record, text, unwrap, type Project } from './model';
+import { nameOf, record, text, unwrap, type Project, type Session } from './model';
 import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
+import { createRemoteProjectsList } from './projects-remote-list';
+import {
+  mergeSearchConversations,
+  searchFilesFrom,
+  searchMessagesFrom,
+  searchSessionsFrom,
+  type SearchFile,
+  type SearchMessage,
+  type SearchSession,
+} from './projects-search-core';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRank';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { getWorkspacePaths, isWorkspaceId, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
 import type { RemoteHost } from '../ui/src/lib/remote-projects/types';
 import {
+  desktopOpenContextTab,
   desktopOpenMainTab,
   desktopOpenNewSession,
   desktopOpenRightSidebar,
@@ -33,7 +46,6 @@ import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
-  DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopModalOverlay,
   DesktopSpinner,
   desktopCloseButtonHoverStyle,
@@ -41,7 +53,11 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
   cycleDesktopTheme,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
@@ -62,31 +78,117 @@ import {
   getEffectiveDesktopShortcutCombo,
 } from './desktop-shortcut-registry';
 
-type PaletteCategory = 'all' | 'sessions' | 'projects' | 'commands' | 'settings';
+type PaletteCategory = 'all' | 'sessions' | 'files' | 'projects' | 'commands' | 'settings';
+type PaletteGroup = Exclude<PaletteCategory, 'all'>;
+type SearchDomain = 'sessions' | 'messages' | 'files';
 
 type PaletteItem = {
   id: string;
-  category: Exclude<PaletteCategory, 'all'>;
+  category: PaletteGroup;
   title: string;
+  detail?: string;
+  snippet?: string;
+  speaker?: string;
   updated?: number;
   subtitle?: string;
   shortcut?: string;
   icon: Parameters<typeof Icon>[0]['name'];
+  isMore?: boolean;
+  keepOpen?: boolean;
   run: () => void;
 };
 
 const PALETTE_CATEGORIES: readonly PaletteCategory[] = [
   'all',
   'sessions',
+  'files',
   'projects',
   'commands',
   'settings',
 ];
 
+const SEARCH_PREVIEW_LIMIT = 5;
+const SEARCH_DEBOUNCE_MS = 160;
+
 function shortDirName(directory: string): string {
   const norm = directory.replace(/\\/g, '/').replace(/\/+$/, '');
   const idx = norm.lastIndexOf('/');
   return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+/** Resolves the workspace directory used for command-palette file search (`/api/fs/find`). */
+export function resolveDesktopCommandPaletteFocusDirectory(input: {
+  activeChat: { kind: string; directory?: string; remote?: unknown } | null;
+  draftDirectory: string;
+  activeProjectId: string | null;
+  lastSessionDirectory: string;
+  projects: readonly Project[];
+}): string | null {
+  const candidates = [
+    input.activeChat?.kind === 'session' && !input.activeChat.remote ? input.activeChat.directory : '',
+    input.draftDirectory,
+    input.activeProjectId ? input.projects.find(proj => proj.id === input.activeProjectId)?.path : '',
+    input.lastSessionDirectory,
+  ];
+  for (const raw of candidates) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed) return normalizePath(trimmed) || trimmed;
+  }
+  return null;
+}
+
+/** Joins a relative file search hit against its root directory for workbench file tabs. */
+export function resolveDesktopFileTabPath(directory: string, filePath: string): string {
+  const cleanFile = filePath.trim().replace(/\\/g, '/');
+  if (!cleanFile) return '';
+  if (cleanFile.startsWith('/') || /^[a-zA-Z]:\//.test(cleanFile)) return cleanFile;
+  const cleanDir = directory.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return cleanDir ? `${cleanDir}/${cleanFile.replace(/^\/+/, '')}` : cleanFile;
+}
+
+function buildSearchHighlightPattern(query: string): RegExp | null {
+  const terms = query
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return terms.length > 0 ? new RegExp(`(${terms.join('|')})`, 'gi') : null;
+}
+
+function renderHighlightedText(value: string, pattern: RegExp | null, highlightBg: string) {
+  if (!pattern || !value) return value;
+  const parts = value.split(pattern);
+  if (parts.length <= 1) return value;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? <Text style={{ backgroundColor: highlightBg, borderRadius: 3 }}>{part}</Text> : part,
+  );
+}
+
+/** Merges authoritative server session title hits with locally cached sessions matching the query. */
+export function mergeDesktopSessionHits(
+  serverSessions: readonly SearchSession[],
+  localSessions: readonly Session[],
+  query: string,
+): SearchSession[] {
+  const norm = query.trim().toLowerCase();
+  const seen = new Set<string>();
+  const merged: SearchSession[] = [];
+  for (const row of serverSessions) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      merged.push(row);
+    }
+  }
+  if (norm) {
+    for (const ses of localSessions) {
+      if (seen.has(ses.id)) continue;
+      if ((ses.title ?? '').toLowerCase().includes(norm)) {
+        seen.add(ses.id);
+        merged.push({ id: ses.id, title: ses.title, directory: ses.directory, updated: ses.updated });
+      }
+    }
+  }
+  return merged;
 }
 
 function formatCompactDateTime(ms: number): string {
@@ -111,40 +213,185 @@ function formatCompactDateTime(ms: number): string {
 
 export function DesktopCommandPalette() {
   const p = () => desktopPalette();
+  const lane = createScopeLane({ active: () => desktopState.commandPaletteOpen() });
+  const remote = createRemoteProjectsList(() => desktopState.commandPaletteOpen());
   const [palette, setPalette] = createStore({
     queryText: '',
     category: 'all' as PaletteCategory,
     selectedIndex: 0,
   });
+  const settledTerm = signal('');
+  const serverSessions = signal<SearchSession[]>([]);
+  const contentMessages = signal<SearchMessage[]>([]);
+  const fileHits = signal<SearchFile[]>([]);
+  const remoteHits = signal<Awaited<ReturnType<typeof remote.search>>>([]);
+  const pendingDomains = signal<SearchDomain[]>([]);
+  const remotePending = signal(false);
+  const domainErrors = signal<Partial<Record<SearchDomain, string>>>({});
+  const expandedGroups = signal<PaletteGroup[]>([]);
   let listScrollRef: ScrollRef | null = null;
   let listScrollY = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchRev = 0;
+  let remoteRev = 0;
+
+  const focusDirectory = computed(() =>
+    resolveDesktopCommandPaletteFocusDirectory({
+      activeChat: desktopState.activeChat(),
+      draftDirectory: desktopState.draftDirectory(),
+      activeProjectId: desktopState.activeProjectId(),
+      lastSessionDirectory: desktopState.lastSessionDirectory(),
+      projects: app.projects(),
+    }),
+  );
+
+  function clearSearchTimers() {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+  }
+
+  function resetRemoteSearchState() {
+    clearSearchTimers();
+    searchRev++;
+    remoteRev++;
+    settledTerm.set('');
+    serverSessions.set([]);
+    contentMessages.set([]);
+    fileHits.set([]);
+    remoteHits.set([]);
+    pendingDomains.set([]);
+    remotePending.set(false);
+    domainErrors.set({});
+    expandedGroups.set([]);
+  }
+
+  async function runBackendSearch(rawQuery: string) {
+    clearSearchTimers();
+    const query = rawQuery.trim();
+    const seq = ++searchRev;
+    const rSeq = ++remoteRev;
+    if (!query || !desktopState.commandPaletteOpen() || !lane.current()) {
+      settledTerm.set('');
+      serverSessions.set([]);
+      contentMessages.set([]);
+      fileHits.set([]);
+      remoteHits.set([]);
+      pendingDomains.set([]);
+      remotePending.set(false);
+      domainErrors.set({});
+      return;
+    }
+    const op = lane.capture();
+    const dir = untracked(focusDirectory);
+    const isValid = () => desktopState.commandPaletteOpen() && op.current() && seq === searchRev;
+
+    if (query !== untracked(settledTerm)) {
+      serverSessions.set([]);
+      contentMessages.set([]);
+      fileHits.set([]);
+      remoteHits.set([]);
+    }
+    settledTerm.set(query);
+    domainErrors.set({});
+    const domains: SearchDomain[] = dir ? ['sessions', 'messages', 'files'] : ['sessions', 'messages'];
+    pendingDomains.set(domains);
+
+    const settleDomain = async (domain: SearchDomain, work: () => Promise<void>) => {
+      try {
+        await work();
+      } catch (err) {
+        if (isValid()) {
+          domainErrors.set({ ...untracked(domainErrors), [domain]: String(err) });
+        }
+      } finally {
+        if (isValid()) {
+          pendingDomains.set(untracked(pendingDomains).filter(d => d !== domain));
+        }
+      }
+    };
+
+    const remoteTask = remote.current()
+      ? (async () => {
+          remotePending.set(true);
+          try {
+            const res = await remote.search(query);
+            if (desktopState.commandPaletteOpen() && rSeq === remoteRev) {
+              remoteHits.set(res);
+            }
+          } catch {
+            // Remote host search is best-effort and never blocks local results.
+          } finally {
+            if (rSeq === remoteRev) remotePending.set(false);
+          }
+        })()
+      : Promise.resolve();
+
+    await Promise.all([
+      settleDomain('sessions', async () => {
+        const res = searchSessionsFrom(
+          await op.request(`/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}`),
+        );
+        if (isValid()) serverSessions.set(res);
+      }),
+      settleDomain('messages', async () => {
+        const res = searchMessagesFrom(
+          await op.request(`/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30`),
+        );
+        if (isValid()) contentMessages.set(res);
+      }),
+      dir
+        ? settleDomain('files', async () => {
+            const res = searchFilesFrom(
+              await op.request(
+                `/api/fs/find?location%5Bdirectory%5D=${encodeURIComponent(dir)}&query=${encodeURIComponent(query)}&limit=40&type=file`,
+              ),
+              dir,
+            );
+            if (isValid() && untracked(focusDirectory) === dir) fileHits.set(res);
+          })
+        : Promise.resolve(),
+      remoteTask,
+    ]);
+  }
+
+  function scheduleBackendSearch(value: string) {
+    clearSearchTimers();
+    const trimmed = value.trim();
+    if (!trimmed) {
+      void runBackendSearch('');
+      return;
+    }
+    searchTimer = setTimeout(() => {
+      searchTimer = undefined;
+      void runBackendSearch(trimmed);
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  lane.onRetire(() => {
+    resetRemoteSearchState();
+  });
+  cleanup(() => {
+    resetRemoteSearchState();
+  });
 
   const categoryLabels = (): Record<PaletteCategory, string> => ({
     all: t('commandPalette.filter.all'),
     sessions: t('layout.mainTab.chat'),
+    files: t('layout.mainTab.files'),
     projects: t('sessions.sidebar.projectsTitle'),
     commands: t('settings.page.commands.title'),
     settings: t('settings.view.home.title'),
   });
 
-  const allItems = computed<PaletteItem[]>(() => {
-    if (!desktopState.commandPaletteOpen()) return [];
-    const projects = app.projects();
-    const projectById = new Map(projects.map(proj => [proj.id, proj]));
-    const projectByPath = new Map<string, string>();
-    for (const proj of projects) {
-      const norm = proj.path.replace(/\\/g, '/').replace(/\/+$/, '');
-      projectByPath.set(norm, proj.name);
-      for (const extra of proj.paths ?? []) {
-        projectByPath.set(extra.replace(/\\/g, '/').replace(/\/+$/, ''), proj.name);
-      }
-    }
-
+  const staticCommandsAndSettings = computed<{ commands: PaletteItem[]; settings: PaletteItem[] }>(() => {
+    if (!desktopState.commandPaletteOpen()) return { commands: [], settings: [] };
     const overrides = desktopShortcutOverrides();
     const shortcutLabelFor = (actionId: string) =>
       formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo(actionId, overrides)) || undefined;
 
-    const items: PaletteItem[] = [
+    const commands: PaletteItem[] = [
       {
         id: 'cmd:new-session',
         category: 'commands',
@@ -277,97 +524,227 @@ export function DesktopCommandPalette() {
         icon: 'restart',
         run: () => desktopResetZoom(),
       },
-      ...(() => {
-        const settingsItems: PaletteItem[] = [];
-        for (const entry of SETTINGS_ENTRIES) {
-          if (
-            entry.page === 'usage-insights' ||
-            entry.page === 'instances' ||
-            entry.group === 'connection'
-          ) {
-            continue;
-          }
-          settingsItems.push({
-            id: `settings:${entry.page}`,
-            category: 'settings',
-            title: t(entry.title),
-            subtitle: t('settings.view.home.title'),
-            icon: entry.icon,
-            run: () => desktopOpenSettings({ page: entry.page }),
-          });
-          if (entry.page === 'summary-ai') {
-            settingsItems.push({
-              id: 'settings:shortcuts',
-              category: 'settings',
-              title: t('settings.page.shortcuts.title'),
-              subtitle: t('settings.view.home.title'),
-              shortcut: shortcutLabelFor('open_help'),
-              icon: 'keyboard',
-              run: () => desktopOpenShortcutsHelp(true),
-            });
-          }
-          if (entry.page === 'git') {
-            settingsItems.push({
-              id: 'settings:instances',
-              category: 'settings',
-              title: t('settings.page.remoteInstances.title'),
-              subtitle: t('settings.view.home.title'),
-              icon: 'server',
-              run: () => desktopOpenSettings({ page: 'instances' }),
-            });
-          }
-        }
-        return settingsItems;
-      })(),
     ];
 
-    for (const proj of projects) {
-      items.push({
-        id: `proj:${proj.id}`,
-        category: 'projects',
-        title: proj.name,
-        subtitle: proj.path,
-        icon: 'folder',
-        run: () => desktopOpenNewSession(proj, proj.path),
+    const settings: PaletteItem[] = [];
+    for (const entry of SETTINGS_ENTRIES) {
+      if (
+        entry.page === 'usage-insights' ||
+        entry.page === 'instances' ||
+        entry.group === 'connection'
+      ) {
+        continue;
+      }
+      settings.push({
+        id: `settings:${entry.page}`,
+        category: 'settings',
+        title: t(entry.title),
+        subtitle: t('settings.view.home.title'),
+        icon: entry.icon,
+        run: () => desktopOpenSettings({ page: entry.page }),
       });
+      if (entry.page === 'summary-ai') {
+        settings.push({
+          id: 'settings:shortcuts',
+          category: 'settings',
+          title: t('settings.page.shortcuts.title'),
+          subtitle: t('settings.view.home.title'),
+          shortcut: shortcutLabelFor('open_help'),
+          icon: 'keyboard',
+          run: () => desktopOpenShortcutsHelp(true),
+        });
+      }
+      if (entry.page === 'git') {
+        settings.push({
+          id: 'settings:instances',
+          category: 'settings',
+          title: t('settings.page.remoteInstances.title'),
+          subtitle: t('settings.view.home.title'),
+          icon: 'server',
+          run: () => desktopOpenSettings({ page: 'instances' }),
+        });
+      }
     }
 
-    for (const ses of app.sessions()) {
-      const normDir = ses.directory.replace(/\\/g, '/').replace(/\/+$/, '');
-      const projectName =
-        (ses.projectID ? projectById.get(ses.projectID)?.name : undefined) ??
-        projectByPath.get(normDir) ??
-        shortDirName(ses.directory);
-      items.push({
-        id: `ses:${ses.id}`,
-        category: 'sessions',
-        title: ses.title || t('commandPalette.session.untitled'),
-        updated: ses.updated,
-        subtitle: projectName || ses.directory,
-        icon: 'chat-3',
-        run: () => desktopOpenSession(ses),
-      });
-    }
-
-    return items;
+    return { commands, settings };
   });
 
-  const matchingAll = computed(() => {
-    const q = palette.queryText().trim().toLowerCase();
-    const list = allItems();
-    if (!q) return list;
-    return list.filter(
-      item =>
-        item.title.toLowerCase().includes(q) ||
-        (item.subtitle?.toLowerCase().includes(q) ?? false),
+  const projectLookup = computed(() => {
+    const projects = app.projects();
+    const byId = new Map(projects.map(proj => [proj.id, proj]));
+    const byPath = projects
+      .flatMap(project => getWorkspacePaths(project).map(path => ({ project, path })))
+      .sort((a, b) => b.path.length - a.path.length);
+    const resolveLabel = (directory: string, projectID?: string): string => {
+      if (projectID) {
+        const hit = byId.get(projectID);
+        if (hit) return hit.name;
+      }
+      const norm = normalizePath(directory) || directory.replace(/\\/g, '/').replace(/\/+$/, '');
+      const matched = byPath.find(
+        entry => norm === entry.path || norm.startsWith(entry.path.endsWith('/') ? entry.path : `${entry.path}/`),
+      );
+      return matched?.project.name || shortDirName(directory) || directory;
+    };
+    return { projects, resolveLabel };
+  });
+
+  const rankedAll = computed<PaletteItem[]>(() => {
+    if (!desktopState.commandPaletteOpen()) return [];
+    const rawQuery = palette.queryText().trim();
+    const { commands, settings } = staticCommandsAndSettings();
+    const { projects, resolveLabel } = projectLookup();
+    const localSessions = app.sessions();
+
+    if (!rawQuery) {
+      const items: PaletteItem[] = [...commands, ...settings];
+      for (const proj of projects) {
+        items.push({
+          id: `proj:${proj.id}`,
+          category: 'projects',
+          title: proj.name,
+          subtitle: proj.path,
+          icon: 'folder',
+          run: () => desktopOpenNewSession(proj, proj.path),
+        });
+      }
+      for (const ses of localSessions) {
+        items.push({
+          id: `ses:${ses.id}`,
+          category: 'sessions',
+          title: ses.title || t('commandPalette.session.untitled'),
+          updated: ses.updated,
+          subtitle: resolveLabel(ses.directory, ses.projectID),
+          icon: 'chat-3',
+          run: () => desktopOpenSession(ses),
+        });
+      }
+      return items;
+    }
+
+    const queryMatchedBackend = settledTerm() === rawQuery;
+    const titleSessions = mergeDesktopSessionHits(
+      queryMatchedBackend ? serverSessions() : [],
+      localSessions,
+      rawQuery,
+    );
+    const messageHits = queryMatchedBackend ? contentMessages() : [];
+    const conversations = mergeSearchConversations(titleSessions, messageHits);
+
+    const sessionItems: Array<PaletteItem & { time?: number }> = conversations.map(({ session, hit }) => {
+      const dir = hit?.directory || session.directory;
+      const title = hit?.title || session.title || t('commandPalette.session.untitled');
+      const timestamp = hit?.createdAt ?? session.updated;
+      const snippet = hit?.snippet ? hit.snippet.replace(/\s+/g, ' ').trim() : undefined;
+      const speaker = hit
+        ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant')
+        : undefined;
+      const projectLabel = resolveLabel(dir);
+      return {
+        id: hit ? `msg:${session.id}:${hit.messageID}` : `ses:${session.id}`,
+        category: 'sessions',
+        title,
+        detail: snippet || projectLabel,
+        snippet,
+        speaker,
+        updated: timestamp > 0 ? timestamp : undefined,
+        time: timestamp > 0 ? timestamp : undefined,
+        subtitle: projectLabel,
+        icon: 'chat-3',
+        run: () =>
+          desktopOpenSession(
+            { kind: 'session', id: session.id, title, directory: dir },
+            hit ? { messageID: hit.messageID } : undefined,
+          ),
+      };
+    });
+
+    if (queryMatchedBackend) {
+      for (const { target, draft } of remoteHits()) {
+        sessionItems.push({
+          id: `remote:${target.hostId}:${target.sessionId}`,
+          category: 'sessions',
+          title: target.title || t('commandPalette.session.untitled'),
+          detail: `${draft.project.name} · ${draft.hostLabel}`,
+          subtitle: `${draft.project.name} · ${draft.hostLabel}`,
+          icon: 'chat-3',
+          run: () =>
+            desktopOpenSession({
+              kind: 'session',
+              id: target.sessionId,
+              title: target.title,
+              directory: target.directory,
+              remote: draft.remote,
+              remoteProject: draft,
+            }),
+        });
+      }
+    }
+
+    const matchedCommands = scoreByFuzzyQuery(commands, rawQuery, item => `${item.title} ${item.subtitle ?? ''}`, {
+      limit: 7,
+      noFuzzy: true,
+    }).map(({ item }) => ({ ...item, detail: item.subtitle }));
+
+    const matchedSettings = scoreByFuzzyQuery(settings, rawQuery, item => `${item.title} ${item.subtitle ?? ''}`, {
+      limit: 7,
+      noFuzzy: true,
+    }).map(({ item }) => ({ ...item, detail: item.subtitle }));
+
+    const matchedProjects = scoreByFuzzyQuery(projects, rawQuery, proj => `${proj.name} ${proj.path}`, {
+      limit: 7,
+      threshold: 0.4,
+    }).map(({ item: proj }): PaletteItem => ({
+      id: `proj:${proj.id}`,
+      category: 'projects',
+      title: proj.name,
+      detail: proj.path,
+      subtitle: proj.path,
+      icon: 'folder',
+      run: () => desktopOpenNewSession(proj, proj.path),
+    }));
+
+    const focusDir = focusDirectory();
+    const scopedFiles =
+      queryMatchedBackend && focusDir
+        ? fileHits().filter(file => file.directory === focusDir)
+        : [];
+    const matchedFiles = scoreByFuzzyQuery(scopedFiles, rawQuery, file => nameOf(file.path), {
+      limit: 10,
+      threshold: 0.4,
+    }).map(({ item: file }): PaletteItem => {
+      const fullPath = resolveDesktopFileTabPath(file.directory, file.path);
+      const displayName = nameOf(file.path);
+      return {
+        id: `file:${file.directory}:${file.path}`,
+        category: 'files',
+        title: displayName,
+        detail: file.path,
+        subtitle: file.path,
+        icon: 'file-text',
+        run: () =>
+          desktopOpenContextTab({
+            id: `file:${fullPath}`,
+            kind: 'file',
+            title: displayName,
+            directory: file.directory,
+            path: fullPath,
+          }),
+      };
+    });
+
+    return rankCommandPaletteResults<PaletteItem & { time?: number }>(
+      [...sessionItems, ...matchedCommands, ...matchedSettings, ...matchedFiles, ...matchedProjects],
+      rawQuery,
     );
   });
 
   const categoryCounts = computed<Record<PaletteCategory, number>>(() => {
-    const list = matchingAll();
+    const list = rankedAll();
     const counts: Record<PaletteCategory, number> = {
       all: list.length,
       sessions: 0,
+      files: 0,
       projects: 0,
       commands: 0,
       settings: 0,
@@ -378,16 +755,82 @@ export function DesktopCommandPalette() {
     return counts;
   });
 
-  const filtered = computed(() => {
+  const visibleItems = computed<PaletteItem[]>(() => {
     const cat = palette.category();
-    const list = matchingAll();
+    const list = rankedAll();
+    const hasQuery = palette.queryText().trim().length > 0;
     const scoped = cat === 'all' ? list : list.filter(item => item.category === cat);
-    return scoped.slice(0, 24);
+    if (!hasQuery) return scoped.slice(0, 24);
+
+    const expanded = expandedGroups();
+    const shownByGroup = new Map<PaletteGroup, number>();
+    const totalByGroup = new Map<PaletteGroup, number>();
+    const result: PaletteItem[] = [];
+    for (const item of scoped) {
+      const total = (totalByGroup.get(item.category) ?? 0) + 1;
+      totalByGroup.set(item.category, total);
+      const shown = shownByGroup.get(item.category) ?? 0;
+      if (cat === 'all' && !expanded.includes(item.category) && shown >= SEARCH_PREVIEW_LIMIT) {
+        continue;
+      }
+      shownByGroup.set(item.category, shown + 1);
+      result.push(item);
+    }
+
+    if (cat === 'all') {
+      const labels = categoryLabels();
+      for (const [group, total] of totalByGroup.entries()) {
+        const shown = shownByGroup.get(group) ?? 0;
+        const remaining = total - shown;
+        if (remaining > 0) {
+          result.push({
+            id: `more:${group}`,
+            category: group,
+            title: t('commandPalette.group.showMore', { count: remaining }),
+            subtitle: labels[group],
+            icon: 'arrow-down',
+            isMore: true,
+            keepOpen: true,
+            run: () => {
+              if (!untracked(expandedGroups).includes(group)) {
+                expandedGroups.set([...untracked(expandedGroups), group]);
+              }
+            },
+          });
+        }
+      }
+    }
+    return result;
+  });
+
+  const visibleErrors = computed<SearchDomain[]>(() => {
+    const q = palette.queryText().trim();
+    if (!q || settledTerm() !== q) return [];
+    const errs = domainErrors();
+    return (['sessions', 'messages', 'files'] as const).filter(d => Boolean(errs[d]));
+  });
+
+  const isSearching = computed(
+    () =>
+      palette.queryText().trim().length > 0 &&
+      (pendingDomains().length > 0 || remotePending() || settledTerm() !== palette.queryText().trim()),
+  );
+
+  const highlightPattern = computed(() => buildSearchHighlightPattern(palette.queryText()));
+
+  const rowHeightFor = (item: PaletteItem) => (item.snippet ? 56 : 36);
+
+  const scrollHeight = computed(() => {
+    const items = visibleItems();
+    if (items.length === 0) return 96;
+    const total = items.reduce((sum, item) => sum + rowHeightFor(item), 16);
+    return Math.min(460, Math.max(120, total));
   });
 
   effect(() => {
     if (desktopState.commandPaletteOpen()) {
       untracked(() => {
+        resetRemoteSearchState();
         setPalette({
           queryText: '',
           category: 'all',
@@ -396,6 +839,10 @@ export function DesktopCommandPalette() {
         listScrollY = 0;
         listScrollRef?.scrollTo({ y: 0, animated: false });
       });
+    } else {
+      untracked(() => {
+        resetRemoteSearchState();
+      });
     }
   });
 
@@ -403,6 +850,7 @@ export function DesktopCommandPalette() {
     palette.queryText();
     palette.category();
     untracked(() => {
+      expandedGroups.set([]);
       setPalette('selectedIndex', 0);
       listScrollY = 0;
       listScrollRef?.scrollTo({ y: 0, animated: false });
@@ -411,12 +859,17 @@ export function DesktopCommandPalette() {
 
   effect(() => {
     if (!desktopState.commandPaletteOpen()) return;
-    const idx = palette.selectedIndex();
-    const len = filtered().length;
+    const items = visibleItems();
+    const len = items.length;
     if (len <= 0) return;
-    const viewportHeight = Math.min(440, Math.max(120, len * 36 + 16)) - 12;
-    const rowTop = idx * 36;
-    const rowBottom = rowTop + 35;
+    const idx = Math.min(palette.selectedIndex(), len - 1);
+    if (idx !== palette.selectedIndex()) {
+      untracked(() => setPalette('selectedIndex', idx));
+    }
+    const viewportHeight = scrollHeight() - 12;
+    let rowTop = 0;
+    for (let i = 0; i < idx; i++) rowTop += rowHeightFor(items[i]!);
+    const rowBottom = rowTop + rowHeightFor(items[idx]!) - 1;
     if (rowTop < listScrollY) {
       listScrollY = rowTop;
       listScrollRef?.scrollTo({ y: rowTop, animated: false });
@@ -429,67 +882,70 @@ export function DesktopCommandPalette() {
 
   function execute(item: PaletteItem | undefined) {
     if (!item || !desktopState.commandPaletteOpen()) return;
-    desktopState.commandPaletteOpen.set(false);
+    if (!item.keepOpen) {
+      desktopState.commandPaletteOpen.set(false);
+    }
     item.run();
   }
+
+  const paletteRowRefs = new Map<string, ViewRef>();
 
   effect(() => {
     if (!desktopState.commandPaletteOpen()) return;
     const unbinds = [
       keymap.bind(
-        'arrowdown',
-        () => {
-          const len = filtered().length;
-          if (len > 0) setPalette('selectedIndex', (palette.selectedIndex() + 1) % len);
+        {
+          down: () => {
+            const len = visibleItems().length;
+            if (len > 0) setPalette('selectedIndex', (palette.selectedIndex() + 1) % len);
+          },
+          up: () => {
+            const len = visibleItems().length;
+            if (len > 0) setPalette('selectedIndex', (palette.selectedIndex() - 1 + len) % len);
+          },
         },
-        { when: 'always', repeat: true },
+        { when: 'always', repeat: true, overFocused: true },
       ),
       keymap.bind(
-        'arrowup',
-        () => {
-          const len = filtered().length;
-          if (len > 0) setPalette('selectedIndex', (palette.selectedIndex() - 1 + len) % len);
+        {
+          left: () => {
+            const idx = PALETTE_CATEGORIES.indexOf(palette.category());
+            setPalette(
+              'category',
+              PALETTE_CATEGORIES[(idx - 1 + PALETTE_CATEGORIES.length) % PALETTE_CATEGORIES.length]!,
+            );
+          },
+          right: () => {
+            const idx = PALETTE_CATEGORIES.indexOf(palette.category());
+            setPalette('category', PALETTE_CATEGORIES[(idx + 1) % PALETTE_CATEGORIES.length]!);
+          },
+          enter: () => {
+            execute(visibleItems()[palette.selectedIndex()]);
+          },
         },
-        { when: 'always', repeat: true },
-      ),
-      keymap.bind(
-        'arrowleft',
-        () => {
-          const idx = PALETTE_CATEGORIES.indexOf(palette.category());
-          setPalette(
-            'category',
-            PALETTE_CATEGORIES[(idx - 1 + PALETTE_CATEGORIES.length) % PALETTE_CATEGORIES.length]!,
-          );
-        },
-        { when: 'always' },
-      ),
-      keymap.bind(
-        'arrowright',
-        () => {
-          const idx = PALETTE_CATEGORIES.indexOf(palette.category());
-          setPalette('category', PALETTE_CATEGORIES[(idx + 1) % PALETTE_CATEGORIES.length]!);
-        },
-        { when: 'always' },
-      ),
-      keymap.bind(
-        'enter',
-        () => {
-          execute(filtered()[palette.selectedIndex()]);
-        },
-        { when: 'always' },
+        { when: 'always', overFocused: true },
       ),
       ...([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map(n =>
         keymap.bind(
           `mod+${n}`,
           () => {
-            execute(filtered()[n - 1]);
+            execute(visibleItems()[n - 1]);
           },
-          { when: 'always' },
+          { when: 'always', overFocused: true },
         ),
       ),
     ];
     cleanup(() => {
       for (const unbind of unbinds) unbind();
+    });
+  });
+
+  effect(() => {
+    if (!desktopState.commandPaletteOpen()) return;
+    const item = visibleItems()[palette.selectedIndex()];
+    if (!item) return;
+    untracked(() => {
+      paletteRowRefs.get(item.id)?.reveal({ vertical: 'nearest', animated: false });
     });
   });
 
@@ -536,11 +992,21 @@ export function DesktopCommandPalette() {
               testID="desktop-command-palette-input"
               autoFocus
               value={palette.queryText()}
-              onChange={e => setPalette('queryText', e.value)}
-              onSubmit={() => execute(filtered()[palette.selectedIndex()])}
+              onChange={e => {
+                setPalette('queryText', e.value);
+                scheduleBackendSearch(e.value);
+              }}
+              onSubmit={() => {
+                const items = visibleItems();
+                if (items.length > 0) execute(items[palette.selectedIndex()]);
+                else if (palette.queryText().trim()) void runBackendSearch(palette.queryText());
+              }}
               placeholder={t('commandPalette.input.placeholder')}
               style={{ flex: 1, fontSize: 14, color: p().foreground }}
             />
+            <If when={isSearching()}>
+              <DesktopSpinner size={13} color={p().mutedForeground} />
+            </If>
             <DesktopKbd token="Esc" variant="hint" />
           </View>
         </View>
@@ -615,29 +1081,76 @@ export function DesktopCommandPalette() {
           </View>
         </View>
 
+        <If when={visibleErrors().length > 0}>
+          <View
+            testID="desktop-palette-errors"
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 6,
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <View style={{ flex: 1, gap: 2 }}>
+              <Each of={visibleErrors()}>
+                {domain => (
+                  <Text style={{ fontSize: 11, color: p().error }}>
+                    {t(
+                      domain() === 'sessions'
+                        ? 'commandPalette.error.sessions'
+                        : domain() === 'messages'
+                          ? 'commandPalette.error.messages'
+                          : 'commandPalette.error.files',
+                    )}
+                  </Text>
+                )}
+              </Each>
+            </View>
+            <Button
+              testID="desktop-palette-retry"
+              style={{
+                height: 24,
+                paddingHorizontal: 8,
+                borderRadius: 6,
+                backgroundColor: desktopGlassHoverFill(),
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              onPress={() => void runBackendSearch(palette.queryText())}
+            >
+              <Text style={{ fontSize: 11, color: p().foreground }}>
+                {t('layout.browserProvider.retry')}
+              </Text>
+            </Button>
+          </View>
+        </If>
+
         <Scroll
           ref={node => { listScrollRef = node; }}
           onScroll={e => { listScrollY = e.offset.y; }}
           style={{
-            height:
-              filtered().length > 0
-                ? Math.min(440, Math.max(120, filtered().length * 36 + 16))
-                : 96,
+            height: scrollHeight(),
             padding: 6,
           }}
         >
           <If
-            when={filtered().length > 0}
+            when={visibleItems().length > 0}
             else={() => (
               <View style={{ padding: 28, alignItems: 'center' }}>
-                <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-                  {t('commandPalette.empty.noResults')}
-                </Text>
+                <If when={!isSearching() && visibleErrors().length === 0}>
+                  <Text style={{ fontSize: 13, color: p().mutedForeground }}>
+                    {t('commandPalette.empty.noResults')}
+                  </Text>
+                </If>
               </View>
             )}
           >
             <View style={{ gap: 1 }}>
-              <Each of={filtered()} key={item => item.id}>
+              <Each of={visibleItems()} key={item => item.id}>
                 {(itemAccessor, idx) => {
                   const item = () => itemAccessor();
                   const active = () => palette.selectedIndex() === idx();
@@ -646,19 +1159,28 @@ export function DesktopCommandPalette() {
                     return updated !== undefined ? formatCompactDateTime(updated) : '';
                   });
                   const shortcutHint = () =>
-                    idx() < 9 ? keymap.label(`mod+${idx() + 1}`) : item().shortcut;
+                    !item().isMore && idx() < 9 ? keymap.label(`mod+${idx() + 1}`) : item().shortcut;
                   const showMeta = () =>
                     !!item().subtitle &&
                     (item().category === 'sessions' ||
+                      item().category === 'files' ||
                       item().category === 'projects' ||
+                      item().isMore ||
                       palette.category() === 'all');
+                  const highlightBg = () => desktopColorWithAlpha(p().primary, 0.22);
                   return (
                     <Button
+                      ref={node => {
+                        const id = item().id;
+                        if (node) paletteRowRefs.set(id, node);
+                        else paletteRowRefs.delete(id);
+                      }}
                       testID={`desktop-palette-item-${item().id}`}
                       onMouseEnter={() => setPalette('selectedIndex', idx())}
                       style={{
-                        height: 35,
+                        minHeight: item().snippet ? 54 : 35,
                         paddingHorizontal: 10,
+                        paddingVertical: item().snippet ? 6 : 0,
                         borderRadius: 10,
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -675,32 +1197,57 @@ export function DesktopCommandPalette() {
                         style={{
                           flex: 1,
                           minWidth: 0,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 6,
+                          flexDirection: 'column',
+                          justifyContent: 'center',
+                          gap: 2,
                         }}
                       >
-                        <Text
+                        <View
                           style={{
-                            fontSize: 13,
-                            color: p().foreground,
-                            flexShrink: 1,
-                            minWidth: 0,
-                            numberOfLines: 1,
-                            textOverflow: 'ellipsis',
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 6,
                           }}
                         >
-                          {item().title}
-                        </Text>
-                        <If when={!!dateLabel()}>
                           <Text
                             style={{
-                              flexShrink: 0,
-                              fontSize: 11,
-                              color: p().mutedForeground,
+                              fontSize: 13,
+                              fontWeight: item().snippet ? '500' : '400',
+                              color: item().isMore ? p().mutedForeground : p().foreground,
+                              flexShrink: 1,
+                              minWidth: 0,
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis',
                             }}
                           >
-                            {dateLabel()}
+                            {item().isMore
+                              ? item().title
+                              : renderHighlightedText(item().title, highlightPattern(), highlightBg())}
+                          </Text>
+                          <If when={!!dateLabel()}>
+                            <Text
+                              style={{
+                                flexShrink: 0,
+                                fontSize: 11,
+                                color: p().mutedForeground,
+                              }}
+                            >
+                              {dateLabel()}
+                            </Text>
+                          </If>
+                        </View>
+                        <If when={!!item().snippet}>
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              lineHeight: 16,
+                              color: p().mutedForeground,
+                              numberOfLines: 2,
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {item().speaker ? `${item().speaker}: ` : ''}
+                            {renderHighlightedText(item().snippet ?? '', highlightPattern(), highlightBg())}
                           </Text>
                         </If>
                       </View>
@@ -716,7 +1263,9 @@ export function DesktopCommandPalette() {
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {item().subtitle}
+                          {item().isMore
+                            ? item().subtitle
+                            : renderHighlightedText(item().subtitle ?? '', highlightPattern(), highlightBg())}
                         </Text>
                       </If>
                       <If when={!!shortcutHint()}>
@@ -762,10 +1311,10 @@ export function DesktopCommandPalette() {
           </View>
           <Text style={{ fontSize: 11, color: p().mutedForeground }}>
             {t(
-              matchingAll().length === 1
+              rankedAll().length === 1
                 ? 'sessions.sidebar.header.search.matchCountSingle'
                 : 'sessions.sidebar.header.search.matchCountPlural',
-              { count: matchingAll().length },
+              { count: rankedAll().length },
             )}
           </Text>
         </View>
@@ -1094,7 +1643,7 @@ export function DesktopShortcutsHelpDialog() {
               borderRadius: 7,
               alignItems: 'center',
               justifyContent: 'center',
-              ...desktopSpringTransition(460, 26),
+              ...desktopSpringTransition(),
             }}
             hoverStyle={desktopCloseButtonHoverStyle(true)}
             activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
@@ -2035,7 +2584,7 @@ export function DesktopAddProjectDialog() {
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: isBusy() ? 0.4 : 1,
-                ...desktopSpringTransition(460, 26),
+                ...desktopSpringTransition(),
               }}
               hoverStyle={desktopCloseButtonHoverStyle(true)}
               activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
@@ -2458,7 +3007,7 @@ export function DesktopAddProjectDialog() {
                         borderRadius: 4,
                         alignItems: 'center',
                         justifyContent: 'center',
-                        ...desktopSpringTransition(460, 26),
+                        ...desktopSpringTransition(),
                       }}
                       hoverStyle={desktopCloseButtonHoverStyle(true)}
                       activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
@@ -2981,7 +3530,7 @@ export function DesktopAddProjectDialog() {
                 justifyContent: 'center',
                 gap: 6,
                 opacity: canSubmitPrimary() ? 1 : 0.45,
-                ...desktopSpringTransition(420, 26),
+                ...desktopSpringTransition(),
               }}
               hoverStyle={
                 canSubmitPrimary()
@@ -3121,7 +3670,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
               borderRadius: 7,
               alignItems: 'center',
               justifyContent: 'center',
-              ...desktopSpringTransition(460, 26),
+              ...desktopSpringTransition(),
             }}
             hoverStyle={desktopCloseButtonHoverStyle(true)}
             activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
@@ -3359,31 +3908,28 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
       </If>
 
       <If when={form.mode() !== 'ssh'}>
-        <Button
-          testID="desktop-connect-submit"
-          disabled={form.busy()}
-          style={{
-            height: 38,
-            borderRadius: 10,
-            backgroundColor: p().foreground,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            opacity: form.busy() ? 0.65 : 1,
-            ...desktopSpringTransition(420, 26),
-          }}
-          hoverStyle={form.busy() ? undefined : { opacity: 0.92 }}
-          activeStyle={form.busy() ? undefined : DESKTOP_SOLID_ACTIVE_STYLE}
-          onPress={() => { void submitConnect(); }}
-        >
-          <If when={form.busy()}>
-            <DesktopSpinner size={14} color={p().background} />
-          </If>
-          <Text style={{ fontSize: 13, fontWeight: '500', color: p().background }}>
-            {form.busy() ? t('mobile.connect.connecting') : t('mobile.connect.connectButton')}
-          </Text>
-        </Button>
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingTop: 2 }}>
+          <Button
+            testID="desktop-connect-submit"
+            disabled={form.busy()}
+            style={{
+              ...desktopButtonStyle('solid', 'md'),
+              paddingHorizontal: 16,
+              gap: 6,
+              opacity: form.busy() ? 0.65 : 1,
+            }}
+            hoverStyle={form.busy() ? undefined : desktopButtonHoverStyle('solid')}
+            activeStyle={form.busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={() => { void submitConnect(); }}
+          >
+            <If when={form.busy()}>
+              <DesktopSpinner size={13} color={p().foreground} />
+            </If>
+            <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
+              {form.busy() ? t('mobile.connect.connecting') : t('mobile.connect.connectButton')}
+            </Text>
+          </Button>
+        </View>
       </If>
     </View>
   );

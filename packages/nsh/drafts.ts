@@ -13,6 +13,11 @@ let nextOwner = 0;
 
 export const draftKey = (hostID: string, target: ChatTarget) => `nsh:chat-draft:v1:${encodeURIComponent(JSON.stringify([hostID, target.directory, target.kind, target.id]))}`;
 export const sameAttachment = sameAttachmentValue;
+
+/** Flushes every open draft lane immediately (e.g. before app quit, window close, or backgrounding). */
+export async function flushAllDrafts(): Promise<void> {
+  await Promise.allSettled([...lanes.values()].map(lane => lane.flush?.()));
+}
 const sameFiles = (a: Attachment[], b: Attachment[]) => a.length === b.length && a.every((f, i) => !!b[i] && sameAttachmentValue(f, b[i]));
 const sameReferences = (a: readonly NativeReference[], b: readonly NativeReference[]) => a.length === b.length && a.every((r, i) => { const o = b[i]; return !!o && r.kind === o.kind && r.value === o.value && r.label === o.label && r.display === o.display && r.start === o.start && r.end === o.end && r.directory === o.directory && r.description === o.description; });
 const isDataUriFile = (f: { kind?: string; uri?: string }) => f.kind !== 'contact' && typeof f.uri === 'string' && /^data:/i.test(f.uri);
@@ -140,9 +145,9 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   const draft = Object.assign(() => draftField.value(), { set: setDraftText, update: (work: (previous: string) => string) => setDraftText(work(untracked(draftField.value))) });
   const attachments = filesField.value, pendingSend = pendingField.value, queueEdit = editField.value;
 
-  const addPickedAttachments = (files: Attachment[], selection?: { start: number; end: number }) => {
+  const addPickedAttachments = (files: Attachment[], selection?: { start: number; end: number }, citationOptions?: { includeIconSlot?: boolean }) => {
     if (target.kind !== 'session') { attachments.set([...untracked(attachments), ...files]); return; }
-    const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection);
+    const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection, citationOptions);
     batch(() => { setDocument({ ...inserted.document, scope }); attachments.set(inserted.files); });
     return inserted.caret;
   };

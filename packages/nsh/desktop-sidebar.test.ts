@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
-import { sessionActivityAt, type Session } from './model';
+import { record, sessionActivityAt, text, type Session } from './model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
@@ -234,5 +234,66 @@ describe('desktop sidebar brand parity with Electron SidebarBrandMark', () => {
       showPortrait: true,
       tokens: [{ id: '0:text:Yuris', kind: 'text', text: 'Yuris', accent: false }],
     });
+  });
+});
+
+function extractConnectedDeviceHelpers(): {
+  parseDesktopConnectedDevices: (raw: unknown) => Array<{ id: string; label: string; devicePlatform?: string }>;
+  desktopConnectedDeviceIcon: (devicePlatform?: string) => 'device-ios' | 'device-android' | 'device-desktop';
+} {
+  const start = sidebarSource.indexOf('export type DesktopConnectedDevice');
+  const end = sidebarSource.indexOf('\nfunction desktopFooterButtonStyle', start);
+  if (start < 0 || end < 0) throw new Error('Desktop connected device helpers not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod, record, text });
+  return mod.exports as ReturnType<typeof extractConnectedDeviceHelpers>;
+}
+
+const { parseDesktopConnectedDevices, desktopConnectedDeviceIcon } = extractConnectedDeviceHelpers();
+
+describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConnections', () => {
+  it('filters connected remote devices identically to Electron DeviceConnections', () => {
+    const parsed = parseDesktopConnectedDevices({
+      currentClientId: 'self-client',
+      clients: [
+        { id: 'self-client', label: 'Current Mac', connected: true, clientKind: 'desktop' },
+        { id: 'local-desktop', label: 'Local Desktop', connected: true, clientKind: 'desktop-local' },
+        { id: 'revoked-phone', label: 'Old iPhone', connected: true, revokedAt: '2026-01-01T00:00:00Z', devicePlatform: 'ios' },
+        { id: 'offline-pad', label: 'Offline iPad', connected: false, devicePlatform: 'ios' },
+        { id: 'live-ios', label: 'Yee iPhone', connected: true, clientKind: 'mobile', devicePlatform: 'iOS' },
+        { id: 'live-android', deviceName: 'Pixel 9', connected: true, clientKind: 'mobile', devicePlatform: 'android' },
+      ],
+    });
+    expect(parsed).toEqual([
+      { id: 'live-ios', label: 'Yee iPhone', devicePlatform: 'iOS' },
+      { id: 'live-android', label: 'Pixel 9', devicePlatform: 'android' },
+    ]);
+    expect(() => parseDesktopConnectedDevices({})).toThrow('Invalid device list');
+    expect(() => parseDesktopConnectedDevices({ clients: [{ id: 'missing-presence' }] })).toThrow('Presence unavailable');
+  });
+
+  it('maps connected device platforms to matching Electron sprite icons', () => {
+    expect(desktopConnectedDeviceIcon('iOS')).toBe('device-ios');
+    expect(desktopConnectedDeviceIcon('android')).toBe('device-android');
+    expect(desktopConnectedDeviceIcon('macos')).toBe('device-desktop');
+    expect(desktopConnectedDeviceIcon(undefined)).toBe('device-desktop');
+  });
+
+  it('uses Electron footer icon set, 1.5px stroke width, and 18px devices-connected trigger instead of server', () => {
+    expect(sidebarSource).toContain('const DESKTOP_FOOTER_ICON_STROKE = 1.5;');
+    expect(sidebarSource).toContain('name="devices-connected"');
+    expect(sidebarSource).toContain('size={18}');
+    expect(sidebarSource).toContain('icon="settings-3"');
+    expect(sidebarSource).toContain('icon="bar-chart-2"');
+    expect(sidebarSource).toContain('icon="question"');
+    const footerStart = sidebarSource.indexOf('function DesktopDeviceConnectionsButton');
+    const footerEnd = sidebarSource.indexOf('\nexport function DesktopSidebar', footerStart);
+    const footerSlice = sidebarSource.slice(footerStart, footerEnd);
+    expect(footerSlice).not.toContain("'server'");
+    expect(footerSlice).not.toContain('"server"');
   });
 });

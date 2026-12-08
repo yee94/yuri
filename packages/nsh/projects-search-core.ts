@@ -29,9 +29,23 @@ export function searchMessagesFrom(payload: unknown): SearchMessage[] {
   });
 }
 export function searchFilesFrom(payload: unknown, directory: string): SearchFile[] {
-  const value = unwrap(payload);
+  const row = record(payload);
+  const value = Array.isArray(row.data) ? row.data : Array.isArray(row.files) ? row.files : unwrap(payload);
   if (!Array.isArray(value)) throw new Error('Invalid file search response');
-  return [...new Set(value.map(r => { const p = typeof r === 'string' ? r : text(record(r).path); if (!p) throw new Error('Invalid file search hit'); return p; }))].map(path => ({ path, directory }));
+  return [
+    ...new Set(
+      value.map(r => {
+        if (typeof r === 'string') {
+          if (!r) throw new Error('Invalid file search hit');
+          return r;
+        }
+        const entry = record(r);
+        const p = text(entry.relativePath) || text(entry.path);
+        if (!p) throw new Error('Invalid file search hit');
+        return p;
+      }),
+    ),
+  ].map(path => ({ path, directory }));
 }
 export function mergeSearchConversations(sessions: SearchSession[], messages: SearchMessage[]): SearchConversation[] {
   const hits = new Map<string, SearchMessage>(), rows: SearchConversation[] = [], seen = new Set<string>();

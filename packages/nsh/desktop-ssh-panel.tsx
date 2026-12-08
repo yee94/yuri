@@ -7,15 +7,19 @@ import { createActive, createStore } from './kit';
 import { loadConnections } from './state';
 import {
   DESKTOP_BTN_TRANSITION,
-  DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopSpinner,
 } from './desktop-motion';
 import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
   desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
+  desktopIconButtonHoverStyle,
+  desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
 import {
@@ -533,27 +537,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
     justifyContent: 'center' as const,
   });
 
-  const secondaryBtnStyle = () => ({
-    height: compact() ? 26 : 28,
-    paddingHorizontal: compact() ? 8 : 10,
-    borderRadius: 6,
-    borderWidth: 0.5,
-    borderColor: desktopGlassDividerColor(),
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 5,
-    ...DESKTOP_BTN_TRANSITION,
-  });
-
-  const iconBtnStyle = () => ({
-    width: compact() ? 26 : 28,
-    height: compact() ? 26 : 28,
-    borderRadius: 6,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    ...DESKTOP_BTN_TRANSITION,
-  });
+  const controlSize = (): 'sm' | 'md' => (compact() ? 'sm' : 'md');
 
   return (
     <View
@@ -608,8 +592,9 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Button
             testID="desktop-ssh-discover-toggle"
-            style={secondaryBtnStyle()}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            style={desktopButtonStyle(state.discoverOpen() ? 'solid' : 'secondary', controlSize())}
+            hoverStyle={desktopButtonHoverStyle(state.discoverOpen() ? 'solid' : 'secondary')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={() => {
               const nextOpen = !state.discoverOpen();
               setState('discoverOpen', nextOpen);
@@ -617,25 +602,16 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
             }}
           >
             <Icon name="download" size={13} color={p().mutedForeground} />
-            <Text style={{ fontSize: 11.5, color: p().foreground }}>
+            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
               {t('settings.remoteInstances.page.import.hostsFromSshConfig')}
             </Text>
           </Button>
 
           <Button
             testID="desktop-ssh-add-button"
-            style={{
-              height: compact() ? 26 : 30,
-              paddingHorizontal: compact() ? 9 : 11,
-              borderRadius: 7,
-              backgroundColor: p().buttonSolid,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 5,
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            style={desktopButtonStyle('solid', controlSize())}
+            hoverStyle={desktopButtonHoverStyle('solid')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={() => openCreateForm()}
           >
             <Icon name="add" size={13} color={p().foreground} />
@@ -684,8 +660,9 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
           </Text>
           <Button
             accessibilityLabel={t('dialog.common.actions.close')}
-            style={{ width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            style={{ ...desktopIconButtonStyle('ghost', 'sm'), width: 22, height: 22, borderRadius: 6 }}
+            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={() => setState('notice', '')}
           >
             <Icon name="close" size={12} color={p().mutedForeground} />
@@ -734,16 +711,21 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                 testID="desktop-ssh-discovery-refresh"
                 accessibilityLabel={t('desktopHostSwitcher.actions.refresh')}
                 disabled={state.discoverLoading()}
-                style={{ width: 24, height: 24, borderRadius: 5, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                style={{
+                  ...desktopIconButtonStyle('ghost', 'sm'),
+                  opacity: state.discoverLoading() ? 0.45 : 1,
+                }}
+                hoverStyle={state.discoverLoading() ? undefined : desktopIconButtonHoverStyle('ghost')}
+                activeStyle={state.discoverLoading() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                 onPress={() => { void loadDiscovery(true); }}
               >
                 <Icon name="refresh" size={12} color={p().mutedForeground} />
               </Button>
               <Button
                 accessibilityLabel={t('dialog.common.actions.close')}
-                style={{ width: 24, height: 24, borderRadius: 5, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                style={desktopIconButtonStyle('ghost', 'sm')}
+                hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                 onPress={() => setState('discoverOpen', false)}
               >
                 <Icon name="close" size={12} color={p().mutedForeground} />
@@ -823,8 +805,9 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
             </Text>
             <Button
               accessibilityLabel={t('dialog.common.actions.close')}
-              style={{ width: 24, height: 24, borderRadius: 5, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              style={desktopIconButtonStyle('ghost', 'sm')}
+              hoverStyle={desktopIconButtonHoverStyle('ghost')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => setState({ formOpen: false, formError: '' })}
             >
               <Icon name="close" size={13} color={p().mutedForeground} />
@@ -1018,11 +1001,15 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
             <Button
               testID="desktop-ssh-form-cancel"
               disabled={state.formSaving()}
-              style={secondaryBtnStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              style={{
+                ...desktopButtonStyle('secondary', controlSize()),
+                opacity: state.formSaving() ? 0.45 : 1,
+              }}
+              hoverStyle={state.formSaving() ? undefined : desktopButtonHoverStyle('secondary')}
+              activeStyle={state.formSaving() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => setState({ formOpen: false, formError: '' })}
             >
-              <Text style={{ fontSize: 12, color: p().foreground }}>
+              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
                 {t('desktopHostSwitcher.actions.cancel')}
               </Text>
             </Button>
@@ -1030,17 +1017,11 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
               testID="desktop-ssh-form-save"
               disabled={state.formSaving()}
               style={{
-                height: compact() ? 26 : 28,
-                paddingHorizontal: 12,
-                borderRadius: 6,
-                backgroundColor: p().buttonSolid,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopButtonStyle('solid', controlSize()),
+                opacity: state.formSaving() ? 0.45 : 1,
               }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              hoverStyle={state.formSaving() ? undefined : desktopButtonHoverStyle('solid')}
+              activeStyle={state.formSaving() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => { void handleSaveForm(); }}
             >
               <If when={state.formSaving()}>
@@ -1263,17 +1244,11 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               testID={`desktop-ssh-connect-${host().id}`}
                               disabled={actionBusy()}
                               style={{
-                                height: compact() ? 26 : 28,
-                                paddingHorizontal: compact() ? 8 : 10,
-                                borderRadius: 6,
-                                backgroundColor: p().buttonSolid,
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 5,
-                                ...DESKTOP_BTN_TRANSITION,
+                                ...desktopButtonStyle('solid', 'sm'),
+                                opacity: actionBusy() ? 0.45 : 1,
                               }}
-                              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                              hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('solid')}
+                              activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                               onPress={() => { void handleConnect(host(), false); }}
                             >
                               <If when={actionBusy()}>
@@ -1288,13 +1263,25 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               testID={`desktop-ssh-connect-window-${host().id}`}
                               accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindowAria')}
                               disabled={actionBusy()}
-                              style={secondaryBtnStyle()}
-                              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                              style={{
+                                ...(compact()
+                                  ? desktopIconButtonStyle('secondary', 'sm')
+                                  : desktopButtonStyle('secondary', 'sm')),
+                                opacity: actionBusy() ? 0.45 : 1,
+                              }}
+                              hoverStyle={
+                                actionBusy()
+                                  ? undefined
+                                  : compact()
+                                    ? desktopIconButtonHoverStyle('secondary')
+                                    : desktopButtonHoverStyle('secondary')
+                              }
+                              activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                               onPress={() => { void handleConnect(host(), true); }}
                             >
                               <Icon name="window" size={12} color={p().mutedForeground} />
                               <If when={!compact()}>
-                                <Text style={{ fontSize: 11.5, color: p().foreground }}>
+                                <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
                                   {t('desktopHostSwitcher.actions.openInNewWindow')}
                                 </Text>
                               </If>
@@ -1305,10 +1292,15 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               accessibilityLabel={t('settings.remoteInstances.page.field.uiPasswordOptional')}
                               disabled={actionBusy()}
                               style={{
-                                ...iconBtnStyle(),
-                                ...(passwordOpen() ? { backgroundColor: desktopGlassActiveFill() } : {}),
+                                ...desktopIconButtonStyle(passwordOpen() ? 'solid' : 'ghost', controlSize()),
+                                opacity: actionBusy() ? 0.45 : 1,
                               }}
-                              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                              hoverStyle={
+                                actionBusy()
+                                  ? undefined
+                                  : desktopIconButtonHoverStyle(passwordOpen() ? 'solid' : 'ghost')
+                              }
+                              activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                               onPress={() => {
                                 if (passwordOpen()) {
                                   clearOneTimePassword();
@@ -1329,17 +1321,9 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                           <Button
                             testID={`desktop-ssh-open-${host().id}`}
-                            style={{
-                              height: compact() ? 26 : 28,
-                              paddingHorizontal: compact() ? 8 : 10,
-                              borderRadius: 6,
-                              backgroundColor: p().buttonSolid,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              ...DESKTOP_BTN_TRANSITION,
-                            }}
-                            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                            style={desktopButtonStyle('solid', 'sm')}
+                            hoverStyle={desktopButtonHoverStyle('solid')}
+                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                             onPress={() =>
                               props.onConnected?.({
                                 connectionId: connectionId(),
@@ -1355,8 +1339,9 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                           <Button
                             testID={`desktop-ssh-open-window-${host().id}`}
                             accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindowAria')}
-                            style={iconBtnStyle()}
-                            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                            style={desktopIconButtonStyle('ghost', controlSize())}
+                            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                             onPress={() =>
                               props.onConnected?.({
                                 connectionId: connectionId(),
@@ -1371,8 +1356,20 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                             testID={`desktop-ssh-check-update-${host().id}`}
                             accessibilityLabel={isZh() ? '检查更新' : 'Check for updates'}
                             disabled={updateBusy()}
-                            style={secondaryBtnStyle()}
-                            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                            style={{
+                              ...(compact()
+                                ? desktopIconButtonStyle('secondary', 'sm')
+                                : desktopButtonStyle('secondary', 'sm')),
+                              opacity: updateBusy() ? 0.45 : 1,
+                            }}
+                            hoverStyle={
+                              updateBusy()
+                                ? undefined
+                                : compact()
+                                  ? desktopIconButtonHoverStyle('secondary')
+                                  : desktopButtonHoverStyle('secondary')
+                            }
+                            activeStyle={updateBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                             onPress={() => { void handleCheckUpdate(host()); }}
                           >
                             <If
@@ -1382,7 +1379,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               <DesktopSpinner name="refresh" size={12} color={p().mutedForeground} spinning />
                             </If>
                             <If when={!compact()}>
-                              <Text style={{ fontSize: 11.5, color: p().foreground }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
                                 {isZh() ? '检查更新' : 'Check update'}
                               </Text>
                             </If>
@@ -1391,11 +1388,15 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                           <Button
                             testID={`desktop-ssh-disconnect-${host().id}`}
                             disabled={actionBusy()}
-                            style={secondaryBtnStyle()}
-                            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                            style={{
+                              ...desktopButtonStyle('secondary', 'sm'),
+                              opacity: actionBusy() ? 0.45 : 1,
+                            }}
+                            hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('secondary')}
+                            activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                             onPress={() => { void handleDisconnect(host()); }}
                           >
-                            <Text style={{ fontSize: 11.5, color: p().foreground }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
                               {t('settings.remoteInstances.sidebar.actions.disconnect')}
                             </Text>
                           </Button>
@@ -1406,8 +1407,12 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                         testID={`desktop-ssh-edit-${host().id}`}
                         accessibilityLabel={t('desktopHostSwitcher.actions.edit')}
                         disabled={actionBusy()}
-                        style={iconBtnStyle()}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        style={{
+                          ...desktopIconButtonStyle('ghost', controlSize()),
+                          opacity: actionBusy() ? 0.45 : 1,
+                        }}
+                        hoverStyle={actionBusy() ? undefined : desktopIconButtonHoverStyle('ghost')}
+                        activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                         onPress={() => openEditForm(host())}
                       >
                         <Icon name="pencil" size={13} color={p().mutedForeground} />
@@ -1416,11 +1421,9 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                       <Button
                         testID={`desktop-ssh-logs-${host().id}`}
                         accessibilityLabel={t('settings.remoteInstances.page.actions.logs')}
-                        style={{
-                          ...iconBtnStyle(),
-                          ...(logsOpen() ? { backgroundColor: desktopGlassActiveFill() } : {}),
-                        }}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        style={desktopIconButtonStyle(logsOpen() ? 'solid' : 'ghost', controlSize())}
+                        hoverStyle={desktopIconButtonHoverStyle(logsOpen() ? 'solid' : 'ghost')}
+                        activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                         onPress={() => {
                           if (logsOpen()) {
                             setState({ logsHostId: null, logsLines: [] });
@@ -1440,8 +1443,12 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                         testID={`desktop-ssh-remove-${host().id}`}
                         accessibilityLabel={t('desktopHostSwitcher.actions.delete')}
                         disabled={actionBusy()}
-                        style={iconBtnStyle()}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        style={{
+                          ...desktopIconButtonStyle('ghost', controlSize()),
+                          opacity: actionBusy() ? 0.45 : 1,
+                        }}
+                        hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('destructive')}
+                        activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                         onPress={() => { void handleRemove(host()); }}
                       >
                         <Icon name="delete-bin" size={13} color={p().error} />
@@ -1493,18 +1500,14 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               testID={`desktop-ssh-retry-update-${host().id}`}
                               disabled={updateBusy()}
                               style={{
-                                height: 24,
-                                paddingHorizontal: 8,
-                                borderRadius: 5,
-                                backgroundColor: p().buttonSolid,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                ...DESKTOP_BTN_TRANSITION,
+                                ...desktopButtonStyle('solid', 'sm'),
+                                opacity: updateBusy() ? 0.45 : 1,
                               }}
-                              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                              hoverStyle={updateBusy() ? undefined : desktopButtonHoverStyle('solid')}
+                              activeStyle={updateBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                               onPress={() => { void handleRetryUpdate(host()); }}
                             >
-                              <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
                                 {isZh() ? '重试升级' : 'Retry upgrade'}
                               </Text>
                             </Button>
@@ -1521,18 +1524,14 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               testID={`desktop-ssh-upgrade-now-${host().id}`}
                               disabled={updateBusy()}
                               style={{
-                                height: 24,
-                                paddingHorizontal: 8,
-                                borderRadius: 5,
-                                backgroundColor: p().buttonSolid,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                ...DESKTOP_BTN_TRANSITION,
+                                ...desktopButtonStyle('solid', 'sm'),
+                                opacity: updateBusy() ? 0.45 : 1,
                               }}
-                              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                              hoverStyle={updateBusy() ? undefined : desktopButtonHoverStyle('solid')}
+                              activeStyle={updateBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                               onPress={() => { void handleUpgrade(host(), status()?.targetVersion); }}
                             >
-                              <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
                                 {isZh() ? '立即升级' : 'Upgrade now'}
                               </Text>
                             </Button>
@@ -1634,16 +1633,21 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                             testID={`desktop-ssh-logs-refresh-${host().id}`}
                             accessibilityLabel={t('desktopHostSwitcher.actions.refresh')}
                             disabled={state.logsLoading()}
-                            style={{ width: 22, height: 22, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }}
-                            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                            style={{
+                              ...desktopIconButtonStyle('ghost', 'sm'),
+                              opacity: state.logsLoading() ? 0.45 : 1,
+                            }}
+                            hoverStyle={state.logsLoading() ? undefined : desktopIconButtonHoverStyle('ghost')}
+                            activeStyle={state.logsLoading() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                             onPress={() => { void refreshLogs(host().id); }}
                           >
                             <Icon name="refresh" size={11} color={p().mutedForeground} />
                           </Button>
                           <Button
                             accessibilityLabel={t('dialog.common.actions.close')}
-                            style={{ width: 22, height: 22, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }}
-                            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                            style={desktopIconButtonStyle('ghost', 'sm')}
+                            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                             onPress={() => setState({ logsHostId: null, logsLines: [] })}
                           >
                             <Icon name="close" size={11} color={p().mutedForeground} />

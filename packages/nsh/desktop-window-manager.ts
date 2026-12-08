@@ -1,6 +1,7 @@
 import { signal, untracked } from 'nsh';
 import { isAvailable as isDesktopAvailable, Window, type WindowPlacement, type WindowRef } from 'nsh/desktop';
 import type { ChatTarget, Connection } from './model';
+import { flushAllDrafts } from './drafts';
 import { native } from './runtime';
 import { app, loadConnections } from './state';
 import {
@@ -193,6 +194,7 @@ export function closeDesktopMainWindow(windowId: string): void {
     secondaryWindowIdsSignal.set(current.filter(id => id !== windowId));
   }
   disposeDesktopWindowState(windowId);
+  void flushAllDrafts().catch(() => {});
   void persistDesktopWindowSession();
 }
 
@@ -265,7 +267,10 @@ export async function switchDesktopWindowConnection(
 export async function handleDesktopQuitFreeze(): Promise<PersistedDesktopWindowEntry[]> {
   captureAllWindowPlacements();
   const entries = collectOpenDesktopWindowSessionEntries();
-  await freezeDesktopWindowSessionForQuit(entries);
+  await Promise.all([
+    freezeDesktopWindowSessionForQuit(entries),
+    flushAllDrafts().catch(() => {}),
+  ]);
   return entries;
 }
 

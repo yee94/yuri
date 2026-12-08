@@ -100,9 +100,11 @@ function loadPureSetupTourHelpers() {
       DesktopTourPrimaryCta: noop,
       DesktopTourRise: noop,
       DesktopTourStageCanvas: noop,
+      desktopTourGlassCapsuleStyle: () => ({}),
       desktopTourGlassCardHoverStyle: () => ({}),
       desktopTourGlassCardStyle: () => ({}),
       desktopTourPalette: () => ({}),
+      desktopTourWindowSurfaceStyle: () => ({}),
     },
   };
 
@@ -197,7 +199,12 @@ function loadTourStageFx() {
     setDark: (next: boolean) => { dark = next; },
     mod: exports as Pick<
       typeof import('./desktop-tour-stage'),
-      'createDesktopTourStageFx' | 'desktopTourPalette' | 'desktopTourGlassCardStyle'
+      | 'createDesktopTourStageFx'
+      | 'DESKTOP_ONBOARDING_WINDOW_SIZE'
+      | 'desktopTourGlassCapsuleStyle'
+      | 'desktopTourGlassCardStyle'
+      | 'desktopTourPalette'
+      | 'desktopTourWindowSurfaceStyle'
     >,
   };
 }
@@ -270,20 +277,41 @@ describe('DesktopTourStageFx and adaptive Liquid Glass tokens', () => {
     expect(burst).not.toHaveBeenCalled();
   });
 
-  test('adapts Liquid Glass card sheen and palette cleanly between dark and light macOS schemes', () => {
+  test('uses native macOS 26 Liquid Glass surfaces and compact golden bounds across dark and light schemes', () => {
     const { mod, setDark } = loadTourStageFx();
+    expect(mod.DESKTOP_ONBOARDING_WINDOW_SIZE).toEqual({ width: 680, height: 588 });
+
     setDark(true);
     const darkPalette = mod.desktopTourPalette();
     const darkCard = mod.desktopTourGlassCardStyle({ selected: true });
+    const darkCapsule = mod.desktopTourGlassCapsuleStyle({ variant: 'regular' });
+    const darkStage = mod.desktopTourWindowSurfaceStyle();
     expect(darkPalette.dark).toBe(true);
-    expect(darkCard.borderCurve).toBe('continuous');
-    expect(darkCard.backgroundImage).toContain('rgba(56, 189, 248');
+    expect(darkCard).toMatchObject({
+      borderCurve: 'continuous',
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(darkCard.glassTintColor).toContain('rgba(56, 189, 248');
+    expect(darkCapsule).toMatchObject({
+      borderRadius: 999,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(darkStage.backgroundColor).toContain('rgba(8, 11, 19');
 
     setDark(false);
     const lightPalette = mod.desktopTourPalette();
     const lightCard = mod.desktopTourGlassCardStyle({ selected: false });
     expect(lightPalette.dark).toBe(false);
     expect(lightPalette.ctaBg).toBe('#0F172A');
-    expect(lightCard.backgroundImage).toContain('rgba(255, 255, 255, 0.92)');
+    expect(lightCard).toMatchObject({
+      borderCurve: 'continuous',
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'clear',
+    });
   });
 });

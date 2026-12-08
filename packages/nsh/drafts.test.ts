@@ -310,4 +310,17 @@ describe('native durable draft storage boundary', () => {
     await expect(store.flush()).rejects.toThrow('凭据');
     expect(await readFile(pathFor(store.key), 'utf8')).not.toContain('must-not-be-stored');
   });
+  it('flushAllDrafts immediately persists debounced edits across all open draft lanes before timer expiry', async () => {
+    const { flushAllDrafts } = await import('./drafts');
+    const first = await open('host', target);
+    const second = await open('host', { ...target, id: 'session-2' });
+    await Promise.all([first.ready, second.ready]);
+    first.setDraftText('unsaved first draft');
+    second.setDraftText('unsaved second draft');
+    expect(await storage.get(first.key)).toBeNull();
+    expect(await storage.get(second.key)).toBeNull();
+    await flushAllDrafts();
+    expect(JSON.parse((await storage.get(first.key))!).draft).toBe('unsaved first draft');
+    expect(JSON.parse((await storage.get(second.key))!).draft).toBe('unsaved second draft');
+  });
 });
