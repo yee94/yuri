@@ -66,9 +66,10 @@ function attachmentFilePath(uri: string): string | undefined {
     }
   }
 }
+const PRIVATE_VAR_ALIAS_RE = /^\/private(?=\/var\/)/;
 function registerPathAliases(map: Map<string, Attachment>, file: Attachment, rawPath: string) {
   map.set(filenameKey(rawPath), file);
-  if (rawPath.startsWith('/private/var/')) map.set(filenameKey(rawPath.slice('/private'.length)), file);
+  if (PRIVATE_VAR_ALIAS_RE.test(rawPath)) map.set(filenameKey(rawPath.slice('/private'.length)), file);
   else if (rawPath.startsWith('/var/')) map.set(filenameKey(`/private${rawPath}`), file);
 }
 function mapAttachmentCitations(text: string, files: Attachment[], restore: boolean): string {
