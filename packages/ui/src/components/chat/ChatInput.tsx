@@ -7365,7 +7365,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
     const composerAttachmentContent = (
         <div className="yuri-mobile-composer-attachment-content relative z-10 flex flex-wrap items-center gap-1 px-3 pt-1">
-            <AttachedVSCodeFileChips attachments={attachedFiles} onShowPopup={handleShowAttachmentPopup} onRemoveAttachedFile={handleAttachedFileRemove} />
+            {resolvedDraftBusy ? null : (
+                <AttachedVSCodeFileChips attachments={attachedFiles} onShowPopup={handleShowAttachmentPopup} onRemoveAttachedFile={handleAttachedFileRemove} />
+            )}
             {surface.kind === 'primary' ? (
                 <ActiveEditorFileSuggestion
                     attachedFiles={attachedFiles}
@@ -7803,7 +7805,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 onHintChange={setDictationHint}
             />}
             <div className={cn('chat-input-column relative overflow-visible', isComposerExpanded && 'flex flex-1 min-h-0 flex-col')}>
-                {nativeIosComposerActive ? null : (
+                {nativeIosComposerActive || resolvedDraftBusy ? null : (
                     <AttachedFilesList attachments={attachedFiles} onShowPopup={handleShowAttachmentPopup} onRemoveAttachedFile={handleAttachedFileRemove} />
                 )}
                 {hasDrafts && (

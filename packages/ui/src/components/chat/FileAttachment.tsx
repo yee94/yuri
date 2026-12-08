@@ -611,6 +611,16 @@ export const filePartDedupeKey = (file: FilePart): string => {
 };
 
 // eslint-disable-next-line react-refresh/only-export-components -- Pure helper is tested directly.
+export const resolveMessageImageCardKey = (file: FilePart, occurrence = 0): string => {
+  const filename = typeof file.filename === 'string' ? file.filename.trim().toLowerCase() : '';
+  const mime = typeof file.mime === 'string' ? file.mime.trim().toLowerCase() : '';
+  if (mime.startsWith('image/') && filename) {
+    return occurrence > 0 ? `image:${filename}|${mime}#${occurrence}` : `image:${filename}|${mime}`;
+  }
+  return filePartDedupeKey(file);
+};
+
+// eslint-disable-next-line react-refresh/only-export-components -- Pure helper is tested directly.
 export const dedupeMessageFileParts = (files: FilePart[]): FilePart[] => {
   const indexes = new Map<string, number>();
   const next: FilePart[] = [];
@@ -752,7 +762,7 @@ const MessageImageCard = ({
           className="group/message-image absolute inset-0 cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--interactive-focus-ring)]"
           aria-label={filename}
         >
-          <LoadingImage fill resourceError={imageResource.error} src={displaySource || undefined} alt={filename} className="h-full w-full object-cover" loading="lazy" />
+          <LoadingImage fill resourceError={imageResource.error} src={displaySource || undefined} alt={filename} className="h-full w-full object-cover" loading={displaySource && isDirectImageUrl(displaySource) ? 'eager' : 'lazy'} />
           <div className="pointer-events-none absolute inset-x-2 bottom-2 flex translate-y-1 items-center gap-2 rounded-xl border border-border/40 bg-[color-mix(in_srgb,var(--surface-elevated)_85%,transparent)] px-3 py-2 text-foreground opacity-0 shadow-sm backdrop-blur-md transition-[opacity,transform] duration-150 ease-out group-hover/message-image:translate-y-0 group-hover/message-image:opacity-100 group-focus-visible/message-image:translate-y-0 group-focus-visible/message-image:opacity-100 motion-reduce:transform-none motion-reduce:transition-none">
             <p className="min-w-0 flex-1 truncate text-xs font-medium">{filename}</p>
             {sizeText && <p className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{sizeText}</p>}
@@ -1141,20 +1151,26 @@ export const MessageFilesDisplay = memo(({ files, messageID, sessionID, onShowPo
 
         {compactGridImageFiles.length > 0 ? (
           <div className={getMessageImageGridClassName(compactGridImageFiles.length)}>
-            {compactGridImageFiles.map((file) => {
-              const fileName = resolveDisplayName(file);
-              return (
-                <MessageImageCard
-                  key={filePartDedupeKey(file)}
-                  source={file.url}
-                  filename={fileName}
-                  sizeText={formatFileSize(filePartImageKnownBytes(file))}
-                  materializationStatus={file.url ? 'ready' : imageMaterializationStatus}
-                  onRetry={() => requestImageMaterialization(true)}
-                  onOpen={file.url ? (source) => handleImageClick(file, source) : undefined}
-                />
-              );
-            })}
+            {(() => {
+              const seen = new Map<string, number>();
+              return compactGridImageFiles.map((file) => {
+                const fileName = resolveDisplayName(file);
+                const baseKey = resolveMessageImageCardKey(file, 0);
+                const occurrence = seen.get(baseKey) ?? 0;
+                seen.set(baseKey, occurrence + 1);
+                return (
+                  <MessageImageCard
+                    key={resolveMessageImageCardKey(file, occurrence)}
+                    source={file.url}
+                    filename={fileName}
+                    sizeText={formatFileSize(filePartImageKnownBytes(file))}
+                    materializationStatus={file.url ? 'ready' : imageMaterializationStatus}
+                    onRetry={() => requestImageMaterialization(true)}
+                    onOpen={file.url ? (source) => handleImageClick(file, source) : undefined}
+                  />
+                );
+              });
+            })()}
           </div>
         ) : null}
       </div>
@@ -1169,39 +1185,44 @@ export const MessageFilesDisplay = memo(({ files, messageID, sessionID, onShowPo
       {manualImageLoadItems.length > 0 ? (
         <MessageManualImageLoadGroup images={manualImageLoadItems} onLoad={approveManualImageLoad} />
       ) : null}
-      {dedupedFileItems.map((file) => {
-        const fileName = resolveDisplayName(file);
-        const isImage = file.mime?.startsWith('image/');
-        const sizeText = formatFileSize(file.size);
-        const githubLinkKind = getGitHubLinkKind(file);
+      {(() => {
+        const seenImages = new Map<string, number>();
+        return dedupedFileItems.map((file) => {
+          const fileName = resolveDisplayName(file);
+          const isImage = file.mime?.startsWith('image/');
+          const sizeText = formatFileSize(file.size);
+          const githubLinkKind = getGitHubLinkKind(file);
 
-        if (manualImageKeys.has(filePartDedupeKey(file))) return null;
+          if (manualImageKeys.has(filePartDedupeKey(file))) return null;
 
-        if (isImage && file.url) {
-          return (
-            <MessageImageCard
-              key={filePartDedupeKey(file)}
-              source={file.url}
-              filename={fileName}
-              sizeText={sizeText}
-              onOpen={(source) => handleImageClick(file, source)}
-            />
-          );
-        }
+          if (isImage) {
+            const baseKey = resolveMessageImageCardKey(file, 0);
+            const occurrence = seenImages.get(baseKey) ?? 0;
+            seenImages.set(baseKey, occurrence + 1);
+            const imageKey = resolveMessageImageCardKey(file, occurrence);
+            if (file.url) {
+              return (
+                <MessageImageCard
+                  key={imageKey}
+                  source={file.url}
+                  filename={fileName}
+                  sizeText={sizeText}
+                  onOpen={(source) => handleImageClick(file, source)}
+                />
+              );
+            }
+            return (
+              <MessageImageCard
+                key={imageKey}
+                filename={fileName}
+                sizeText={sizeText}
+                materializationStatus={imageMaterializationStatus}
+                onRetry={() => requestImageMaterialization(true)}
+              />
+            );
+          }
 
-        if (isImage) {
-          return (
-            <MessageImageCard
-              key={filePartDedupeKey(file)}
-              filename={fileName}
-              sizeText={sizeText}
-              materializationStatus={imageMaterializationStatus}
-              onRetry={() => requestImageMaterialization(true)}
-            />
-          );
-        }
-
-        if (githubLinkKind && file.url) {
+          if (githubLinkKind && file.url) {
           return (
             <Tooltip key={filePartDedupeKey(file)}>
               <TooltipTrigger asChild>
@@ -1321,7 +1342,8 @@ export const MessageFilesDisplay = memo(({ files, messageID, sessionID, onShowPo
             </TooltipContent>
           </Tooltip>
         );
-      })}
+        });
+      })()}
     </div>
   );
 });

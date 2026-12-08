@@ -108,6 +108,7 @@ it('removes desktop draft welcome chrome as soon as submission starts', () => {
         expect(visible(...Object.values(scope))).toBe(true);
         expect(visible(...Object.values({ ...scope, draftBusy: true }))).toBe(false);
     }
+    expect(source).toContain('{nativeIosComposerActive || resolvedDraftBusy ? null : (');
 });
 
 // Execute the production admission boundary, stopping before resource/selection work.

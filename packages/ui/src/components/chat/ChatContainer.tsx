@@ -18,6 +18,7 @@ import {
     resolveChatHistoryLoadState,
     resolveChatHistoryPaginationLoading,
     hasChatTranscriptShell,
+    hasPendingFileDowngrade,
     isPendingPresentation,
     resolveChatSessionTranscriptGate,
     mergePendingUserMessagePresentations,
@@ -942,11 +943,17 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     ]);
     const materializedPendingMessageIDs = React.useMemo(() => {
         if (pendingUserMessages.length === 0) return [];
+        const pendingByID = new Map(pendingUserMessages.map((message) => [message.info.id, message]));
         // A row counts as materialized only once it can paint a user bubble —
-        // part-less or synthetic-only shells still render as null.
+        // part-less or synthetic-only shells still render as null, and slim file
+        // parts still need the pending URL until the full part lands.
         const authoritativeIDs = new Set(
             [...historyPrefix, ...currentSessionMessages]
-                .filter((message) => !isPendingPresentation(message) && hasUserDisplayableParts(message.parts))
+                .filter((message) => {
+                    if (isPendingPresentation(message) || !hasUserDisplayableParts(message.parts)) return false;
+                    const pending = pendingByID.get(message.info.id);
+                    return !pending || !hasPendingFileDowngrade(message.parts, pending.parts);
+                })
                 .map((message) => message.info.id),
         );
         return pendingUserMessages.map((message) => message.info.id).filter((id) => authoritativeIDs.has(id));

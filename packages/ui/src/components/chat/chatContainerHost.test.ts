@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
+    hasPendingFileDowngrade,
     mergePendingUserMessagePresentations,
     pendingUserMessagesImplyWorking,
     resolveChatContainerHostFeatures,
@@ -120,6 +121,32 @@ describe('chatContainerHost', () => {
     const reconciled = mergePendingUserMessagePresentations(hollow, [pending]);
     expect(reconciled).toHaveLength(1);
     expect(reconciled[0]).toBe(pending);
+  });
+
+  test('preserves pending image URL when an authoritative text+image row arrives with a slim file part', () => {
+    const pending = {
+      info: { id: 'msg_pending', role: 'user' },
+      parts: [
+        { id: 'prt_client_1', type: 'text', text: 'check this' },
+        { id: 'prt_client_2', type: 'file', mime: 'image/png', filename: 'shot.png', url: 'data:image/png;base64,pending' },
+      ],
+    } as PendingUserMessagePresentation;
+    const authoritativeSlim = [{
+      info: { ...pending.info, sessionID: 'ses_real' },
+      parts: [
+        { id: 'prt_srv_1', type: 'text', text: 'check this' } as Part,
+        { id: 'prt_srv_2', type: 'file', mime: 'image/png', filename: 'shot.png', slim: true } as unknown as Part,
+      ],
+    }] as PendingUserMessagePresentation[];
+
+    const reconciled = mergePendingUserMessagePresentations(authoritativeSlim, [pending]);
+    expect(reconciled).toHaveLength(1);
+    const filePart = reconciled[0]?.parts.find((part) => part.type === 'file') as { url?: string; slim?: boolean; id?: string } | undefined;
+    expect(filePart?.url).toBe('data:image/png;base64,pending');
+    expect(filePart?.slim).not.toBe(true);
+    expect(filePart?.id).toBe('prt_srv_2');
+    expect(hasPendingFileDowngrade(authoritativeSlim[0]!.parts, pending.parts)).toBe(true);
+    expect(hasPendingFileDowngrade(reconciled[0]!.parts, pending.parts)).toBe(false);
   });
 
   test('keeps primary-only features on when no host is provided', () => {

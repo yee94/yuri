@@ -27,6 +27,7 @@ const {
   isDirectImageUrl,
   messageSlimImageManualLoadRequired,
   resolveMessageDisplayFiles,
+  resolveMessageImageCardKey,
   resolveSlimImageMaterializationStatus,
 } = await import('./FileAttachment');
 const { RELAY_IMAGE_AUTO_LOAD_MAX_BYTES } = await import('./imageSource');
@@ -240,5 +241,14 @@ describe('relay image auto-load size gate', () => {
     expect(source).toContain('if (slimImageLoadGateActive) return;');
     expect(source).toContain("t('chat.fileAttachment.image.loadManually')");
     expect(source).toContain('const imageResource = useResolvedImageResource(source ?? \'\', effectiveDirectory);');
+  });
+
+  test('keeps MessageImageCard render keys stable across optimistic-to-server part IDs and uses eager decode for direct URLs', () => {
+    const pending = { id: 'prt_client_1', type: 'file', mime: 'image/png', filename: 'shot.png', url: 'data:image/png;base64,AA' };
+    const authoritative = { id: 'prt_server_9', type: 'file', mime: 'image/png', filename: 'shot.png', url: 'data:image/png;base64,AA' };
+    expect(resolveMessageImageCardKey(pending, 0)).toBe('image:shot.png|image/png');
+    expect(resolveMessageImageCardKey(authoritative, 0)).toBe('image:shot.png|image/png');
+    expect(resolveMessageImageCardKey(authoritative, 1)).toBe('image:shot.png|image/png#1');
+    expect(source).toContain("loading={displaySource && isDirectImageUrl(displaySource) ? 'eager' : 'lazy'}");
   });
 });

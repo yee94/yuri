@@ -12,13 +12,88 @@ export const isPendingPresentation = (message: SessionMessageRecord): boolean =>
   message.parts.some((part) => (part as { __yuriOptimistic?: boolean }).__yuriOptimistic === true)
 );
 
+type FilePartLike = Part & {
+  type: 'file';
+  mime?: string;
+  filename?: string;
+  url?: string;
+  slim?: boolean;
+};
+
+const isFullFilePart = (part: Part): part is FilePartLike => (
+  part.type === 'file'
+  && (part as FilePartLike).slim !== true
+  && typeof (part as FilePartLike).url === 'string'
+  && (part as FilePartLike).url!.trim().length > 0
+);
+
+const isSlimOrUrlLessFilePart = (part: Part): part is FilePartLike => (
+  part.type === 'file'
+  && (
+    (part as FilePartLike).slim === true
+    || !(typeof (part as FilePartLike).url === 'string' && (part as FilePartLike).url!.trim().length > 0)
+  )
+);
+
+const filePartMatchKey = (part: FilePartLike): string => {
+  const filename = typeof part.filename === 'string' ? part.filename.trim().toLowerCase() : '';
+  const mime = typeof part.mime === 'string' ? part.mime.trim().toLowerCase() : '';
+  return filename ? `${filename}|${mime}` : '';
+};
+
+const matchPendingFullFilePart = (
+  target: FilePartLike,
+  pendingFiles: readonly FilePartLike[],
+  used: Set<number>,
+): FilePartLike | undefined => {
+  const key = filePartMatchKey(target);
+  if (key) {
+    const exactIndex = pendingFiles.findIndex((candidate, idx) => !used.has(idx) && filePartMatchKey(candidate) === key);
+    if (exactIndex >= 0) {
+      used.add(exactIndex);
+      return pendingFiles[exactIndex];
+    }
+  }
+  const targetMime = typeof target.mime === 'string' ? target.mime.trim().toLowerCase() : '';
+  const fallbackIndex = pendingFiles.findIndex((candidate, idx) => {
+    if (used.has(idx)) return false;
+    if (!targetMime) return true;
+    const candidateMime = typeof candidate.mime === 'string' ? candidate.mime.trim().toLowerCase() : '';
+    return candidateMime === targetMime;
+  });
+  if (fallbackIndex >= 0) {
+    used.add(fallbackIndex);
+    return pendingFiles[fallbackIndex];
+  }
+  return undefined;
+};
+
+/**
+ * Whether an authoritative user row still carries a slim/url-less file part
+ * whose full inline URL is currently held by the pending presentation.
+ */
+export const hasPendingFileDowngrade = (
+  authoritativeParts: readonly Part[] | undefined,
+  pendingParts: readonly Part[] | undefined,
+): boolean => {
+  if (!authoritativeParts?.length || !pendingParts?.length) return false;
+  const pendingFiles = pendingParts.filter(isFullFilePart);
+  if (pendingFiles.length === 0) return false;
+  const used = new Set<number>();
+  return authoritativeParts.some(
+    (part) => isSlimOrUrlLessFilePart(part) && Boolean(matchPendingFullFilePart(part, pendingFiles, used)),
+  );
+};
+
 /**
  * Fold retained pending rows into an authoritative transcript.
  * Rows the transcript does not have yet are appended. A row it has but whose
  * parts never landed (or landed as non-displayable synthetics only) is
  * substituted by its pending counterpart in place, so a hollow record cannot
  * turn a sent message into an empty bubble; substituting rather than appending
- * keeps one row per message ID.
+ * keeps one row per message ID. When a projected authoritative row arrives with
+ * slim/url-less file parts while pending still holds their full URLs, upgrade
+ * those file parts in place so sent images never flash back to placeholders.
  */
 export const mergePendingUserMessagePresentations = (
   messages: readonly SessionMessageRecord[],
@@ -28,9 +103,24 @@ export const mergePendingUserMessagePresentations = (
   const pendingByID = new Map(pending.map((message) => [message.info.id, message]));
   let substituted = false;
   const reconciled = messages.map((message) => {
-    if (!isPendingPresentation(message) && hasUserDisplayableParts(message.parts)) return message;
     const standIn = pendingByID.get(message.info.id);
     if (!standIn) return message;
+    if (!isPendingPresentation(message) && hasUserDisplayableParts(message.parts)) {
+      const pendingFiles = standIn.parts.filter(isFullFilePart);
+      if (pendingFiles.length === 0) return message;
+      const used = new Set<number>();
+      let upgraded = false;
+      const nextParts = message.parts.map((part) => {
+        if (!isSlimOrUrlLessFilePart(part)) return part;
+        const full = matchPendingFullFilePart(part, pendingFiles, used);
+        if (!full) return part;
+        upgraded = true;
+        return { ...part, url: full.url, slim: false } as Part;
+      });
+      if (!upgraded) return message;
+      substituted = true;
+      return { ...message, parts: nextParts };
+    }
     substituted = true;
     return standIn;
   });

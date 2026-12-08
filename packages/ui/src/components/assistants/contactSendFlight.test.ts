@@ -215,3 +215,53 @@ test('composer chips travel as the labels painted in the highlight overlay', () 
   field.getBoundingClientRect = rect(56, 900, 280, 48)
   expect(captureContactSendFlightSource(field)!.text).toBe('Fix @App.tsx now')
 })
+
+test('media send flight reveals already-decoded images immediately and unlocks loading images on load without freezing the placeholder', () => {
+  const { field, bubble } = mount()
+  bubble.innerHTML = `
+    <div data-user-message-body="true">
+      <div data-message-files="msg_1">
+        <div data-message-image-slot="true">
+          <button type="button">
+            <span class="yuri-image-frame" data-image-state="loading" data-image-fill="true">
+              <img src="data:image/png;base64,AA" loading="lazy" style="opacity: 0;" />
+              <span class="yuri-image-loading" role="status"></span>
+            </span>
+            <div style="font-size: 12px"><p style="font-size: 12px">shot.png</p></div>
+          </button>
+        </div>
+      </div>
+    </div>`
+  const sourceImg = bubble.querySelector('img')!
+  Object.defineProperty(sourceImg, 'complete', { configurable: true, value: true })
+  Object.defineProperty(sourceImg, 'naturalWidth', { configurable: true, value: 96 })
+
+  const stop = startContactSendFlight({ ...captureContactSendFlightSource(field)!, media: true }, bubble)
+  const clone = overlay()!
+  const cloneFrame = clone.querySelector<HTMLElement>('.yuri-image-frame')!
+  const cloneImg = clone.querySelector<HTMLImageElement>('img')!
+
+  expect(cloneImg.getAttribute('loading')).not.toBe('lazy')
+  expect(cloneImg.style.opacity).toBe('')
+  expect(cloneFrame.getAttribute('data-image-state')).toBe('loaded')
+  expect(clone.querySelector('.yuri-image-loading')).toBeNull()
+  expect(clone.style.whiteSpace).not.toBe('pre-wrap')
+  expect(clone.style.fontSize).not.toBe('12px')
+  stop()
+
+  // Uncached image still decoding at clone time must reveal as soon as it loads instead of staying stuck on shimmer.
+  Object.defineProperty(sourceImg, 'complete', { configurable: true, value: false })
+  Object.defineProperty(sourceImg, 'naturalWidth', { configurable: true, value: 0 })
+  const stopAsync = startContactSendFlight({ ...captureContactSendFlightSource(field)!, media: true }, bubble)
+  const asyncClone = overlay()!
+  const asyncFrame = asyncClone.querySelector<HTMLElement>('.yuri-image-frame')!
+  const asyncImg = asyncClone.querySelector<HTMLImageElement>('img')!
+  expect(asyncImg.getAttribute('loading')).not.toBe('lazy')
+  expect(asyncFrame.getAttribute('data-image-state')).toBe('loading')
+
+  asyncImg.dispatchEvent(new Event('load'))
+  expect(asyncImg.style.opacity).toBe('')
+  expect(asyncFrame.getAttribute('data-image-state')).toBe('loaded')
+  expect(asyncClone.querySelector('.yuri-image-loading')).toBeNull()
+  stopAsync()
+})

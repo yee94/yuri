@@ -60,32 +60,87 @@ const BOX_STYLES = [
 ] as const
 const TEXT_STYLES = ['color', 'font-family', 'font-size', 'font-weight', 'font-feature-settings', 'letter-spacing', 'line-height'] as const
 
+const syncMediaCloneImages = (bubble: HTMLElement, clone: HTMLElement): (() => void) => {
+  const sourceImages = Array.from(bubble.querySelectorAll('img'))
+  const cloneImages = Array.from(clone.querySelectorAll('img'))
+  const cleanups: Array<() => void> = []
+
+  cloneImages.forEach((cloneImg, index) => {
+    cloneImg.removeAttribute('loading')
+    cloneImg.loading = 'eager'
+    const frame = cloneImg.closest<HTMLElement>('.yuri-image-frame')
+    const reveal = () => {
+      cloneImg.style.opacity = ''
+      if (!frame) return
+      frame.setAttribute('data-image-state', 'loaded')
+      frame.removeAttribute('aria-busy')
+      frame.querySelector('.yuri-image-loading')?.remove()
+    }
+    const fail = () => {
+      if (!frame) return
+      frame.setAttribute('data-image-state', 'error')
+      frame.removeAttribute('aria-busy')
+      frame.querySelector('.yuri-image-loading')?.remove()
+    }
+
+    const sourceImg = sourceImages[index]
+    if ((sourceImg?.complete && sourceImg.naturalWidth > 0) || (cloneImg.complete && cloneImg.naturalWidth > 0)) {
+      reveal()
+      return
+    }
+    if (!cloneImg.getAttribute('src')) return
+
+    const onLoad = () => reveal()
+    const onError = () => fail()
+    cloneImg.addEventListener('load', onLoad, { once: true })
+    cloneImg.addEventListener('error', onError, { once: true })
+    cleanups.push(() => {
+      cloneImg.removeEventListener('load', onLoad)
+      cloneImg.removeEventListener('error', onError)
+    })
+    if (sourceImg) {
+      sourceImg.addEventListener('load', onLoad, { once: true })
+      cleanups.push(() => {
+        sourceImg.removeEventListener('load', onLoad)
+      })
+    }
+  })
+
+  return () => {
+    for (const cleanup of cleanups) cleanup()
+    cleanups.length = 0
+  }
+}
+
 /**
  * Text sends use a single text node with the bubble's typography. Media sends
  * copy the rendered content once so the attachment can travel with its bubble.
  */
-const proxy = (bubble: HTMLElement, rect: DOMRect, source: ContactSendFlightSource): HTMLElement => {
+const proxy = (bubble: HTMLElement, rect: DOMRect, source: ContactSendFlightSource): { clone: HTMLElement; cleanupImages: () => void } => {
   const style = window.getComputedStyle(bubble)
   // Contact bubbles paint their fill through an SVG outline; session bubbles use background-color.
   const outline = bubble.querySelector('.yuri-contact-bubble-outline path')
   const fill = outline ? window.getComputedStyle(outline).fill : style.backgroundColor
-  // Rendered bodies can set their own type scale below the bubble.
-  const firstText = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) => node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
-  }).nextNode()
-  const typeStyle = window.getComputedStyle(firstText?.parentElement ?? bubble)
   const clone = source.media ? bubble.cloneNode(true) as HTMLElement : document.createElement('div')
+  let cleanupImages = () => {}
   if (source.media) {
     clone.removeAttribute('data-user-message-bubble')
     for (const node of clone.querySelectorAll('[id]')) node.removeAttribute('id')
+    cleanupImages = syncMediaCloneImages(bubble, clone)
   }
   for (const name of BOX_STYLES) clone.style.setProperty(name, style.getPropertyValue(name))
-  for (const name of TEXT_STYLES) clone.style.setProperty(name, typeStyle.getPropertyValue(name))
-  if (!source.media) clone.textContent = source.text
+  if (!source.media) {
+    // Rendered bodies can set their own type scale below the bubble.
+    const firstText = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    }).nextNode()
+    const typeStyle = window.getComputedStyle(firstText?.parentElement ?? bubble)
+    for (const name of TEXT_STYLES) clone.style.setProperty(name, typeStyle.getPropertyValue(name))
+    clone.textContent = source.text
+  }
   Object.assign(clone.style, {
     backgroundColor: fill,
-    whiteSpace: 'pre-wrap',
-    overflowWrap: 'anywhere',
+    ...(source.media ? {} : { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }),
     overflow: 'hidden',
     position: 'fixed',
     left: `${rect.left}px`,
@@ -104,7 +159,7 @@ const proxy = (bubble: HTMLElement, rect: DOMRect, source: ContactSendFlightSour
   clone.setAttribute('aria-hidden', 'true')
   clone.setAttribute('inert', '')
   clone.setAttribute('data-assistant-contact-send-flight', '')
-  return clone
+  return { clone, cleanupImages }
 }
 
 // Separate transform properties let the browser ease each axis on one shared clock.
@@ -136,6 +191,7 @@ export const startContactSendFlight = (
   let startFrame = 0
   let landingWait: ReturnType<typeof setTimeout> | undefined
   let clone: HTMLElement | null = null
+  let cleanupCloneImages: (() => void) | null = null
   let animation: Animation | null = null
   let origin: { left: number; top: number; dx: number; dy: number } | null = null
   let landingX = 0
@@ -146,6 +202,8 @@ export const startContactSendFlight = (
     cancelAnimationFrame(startFrame)
     clearTimeout(landingWait)
     window.removeEventListener('scroll', follow, true)
+    cleanupCloneImages?.()
+    cleanupCloneImages = null
     animation?.cancel()
     clone?.remove()
     hidden.style.opacity = ''
@@ -162,6 +220,8 @@ export const startContactSendFlight = (
     origin = { left: rect.left, top: rect.top, dx, dy }
     clone!.style.left = `${rect.left}px`
     clone!.style.top = `${rect.top}px`
+    clone!.style.width = `${rect.width}px`
+    clone!.style.height = `${rect.height}px`
     const keyframes = flightKeyframes(dx, dy)
     const effect = animation?.effect as KeyframeEffect | null | undefined
     if (effect?.setKeyframes) effect.setKeyframes(keyframes)
@@ -240,7 +300,9 @@ export const startContactSendFlight = (
   }
   // The clone replaces the cleared field text in the mount frame, fully opaque,
   // so the bubble is visibly leaving the composer rather than appearing mid-air.
-  clone = proxy(bubble, bubble.getBoundingClientRect(), source)
+  const built = proxy(bubble, bubble.getBoundingClientRect(), source)
+  clone = built.clone
+  cleanupCloneImages = built.cleanupImages
   document.body.appendChild(clone)
   if (!aim()) {
     stop()
