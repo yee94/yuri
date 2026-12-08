@@ -8,10 +8,13 @@ import * as model from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
+import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 
 type PaletteExports = Pick<
   typeof import('./desktop-command-palette'),
   | 'resolveDesktopCommandPaletteFocusDirectory'
+  | 'createDesktopSearchContextResolver'
+  | 'resolveDesktopCommandPaletteFocusContext'
   | 'resolveDesktopFileTabPath'
   | 'mergeDesktopSessionHits'
   | 'parseRecentRepositoriesResponse'
@@ -101,6 +104,7 @@ beforeAll(() => {
       loadConnections: async () => {},
       refresh: async () => {},
       switchConnection: async () => {},
+      sessionIndexCheckouts: signal(new Map()),
     },
     './model': model,
     './desktop-ssh-panel': { DesktopSshPanel: noop },
@@ -126,6 +130,7 @@ beforeAll(() => {
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults: (items: unknown[]) => items },
     '../ui/src/lib/search/fuzzySearch': { scoreByFuzzyQuery },
     '../ui/src/lib/workspacePaths': workspacePaths,
+    '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
     './desktop-state': {
       desktopOpenContextTab: noop,
       desktopOpenMainTab: noop,
@@ -450,5 +455,54 @@ describe('DesktopCommandPalette global search helpers', () => {
       'ComandPalete',
     );
     expect(fuzzy.map(s => s.id)).toEqual(['s5']);
+  });
+
+  it('resolves worktree focus context and project/branch ownership across linked worktrees and content hits', () => {
+    const wtDir = '/Library/Hermesh/worktrees/s_rpmi64k3';
+    const yuriProject = { id: 'proj-yuri', name: 'yuri', path: '/Code/github/yuri' };
+    const resolver = mod.createDesktopSearchContextResolver({
+      projects: [yuriProject],
+      localSessions: [
+        {
+          id: 'ses-active',
+          title: '终端实现方案',
+          directory: wtDir,
+          updated: 500,
+          projectID: 'oc-yuri-hash',
+        },
+      ],
+      checkouts: new Map([[wtDir, { path: wtDir, linked: true, branch: 'feat/nsh-desktop' }]]),
+      canonicalRoots: new Map([['oc-yuri-hash', '/Code/github/yuri']]),
+    });
+
+    const focus = mod.resolveDesktopCommandPaletteFocusContext({
+      focusDirectory: wtDir,
+      activeChat: { kind: 'session', id: 'ses-active', directory: wtDir },
+      activeProjectId: null,
+      resolver,
+    });
+    expect(focus).toEqual({
+      directory: wtDir,
+      projectId: 'proj-yuri',
+      projectPath: '/Code/github/yuri',
+      branch: 'feat/nsh-desktop',
+    });
+
+    // Content-search hit lacking projectID/metadata still inherits project & branch via directory hint + checkout
+    const contentResolved = resolver.resolve({ directory: wtDir, sessionId: 'ses-content-hit' });
+    expect(contentResolved).toMatchObject({
+      project: yuriProject,
+      projectId: 'proj-yuri',
+      branch: 'feat/nsh-desktop',
+      label: 'yuri',
+    });
+
+    // Sibling worktree sharing the same OpenCode projectID resolves to the same Yuri project
+    const siblingResolved = resolver.resolve({ directory: '/Code/github/yuri-nsh', projectID: 'oc-yuri-hash' });
+    expect(siblingResolved).toMatchObject({
+      project: yuriProject,
+      projectId: 'proj-yuri',
+      label: 'yuri',
+    });
   });
 });

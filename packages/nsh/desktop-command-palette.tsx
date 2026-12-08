@@ -6,10 +6,10 @@ import { createActive, createScopeLane, createStore } from './kit';
 import { native, bindRemoteRequest } from './runtime';
 import { SETTINGS_ENTRIES } from './settings-entries';
 import { settingsSearchItems } from './settings-search-core';
-import { app, loadConnections, refresh } from './state';
+import { app, loadConnections, refresh, sessionIndexCheckouts } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
 import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
-import { nameOf, record, text, unwrap, type Project, type Session } from './model';
+import { list, nameOf, record, text, unwrap, type Project, type Session } from './model';
 import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
 import { createRemoteProjectsList } from './projects-remote-list';
 import {
@@ -22,9 +22,17 @@ import {
   type SearchSession,
 } from './projects-search-core';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
-import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRank';
+import {
+  rankCommandPaletteResults,
+  type CommandPaletteFocusContext,
+  type CommandPaletteRankCandidate,
+} from '../ui/src/lib/search/commandPaletteRank';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { getWorkspacePaths, isWorkspaceId, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
+import {
+  readSessionWorktreeMetadata,
+  type SessionCheckout,
+} from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import type { RemoteHost } from '../ui/src/lib/remote-projects/types';
 import {
   desktopOpenContextTab,
@@ -199,6 +207,149 @@ function filterDesktopPaletteItems<T>(
   return [...scored, ...multiTerm].slice(0, options.limit);
 }
 
+function toSearchSession(ses: Session): SearchSession {
+  const worktree = readSessionWorktreeMetadata(ses);
+  return {
+    id: ses.id,
+    title: ses.title,
+    directory: ses.directory,
+    updated: ses.updated,
+    ...(ses.projectID ? { projectID: ses.projectID } : {}),
+    ...(worktree?.branch ? { branch: worktree.branch } : {}),
+    ...(worktree?.projectId ? { worktreeProjectId: worktree.projectId } : {}),
+    ...(worktree?.projectDirectory ? { worktreeProjectDirectory: worktree.projectDirectory } : {}),
+  };
+}
+
+type SearchSessionHint = {
+  projectID?: string;
+  branch?: string;
+  worktreeProjectId?: string;
+  worktreeProjectDirectory?: string;
+};
+
+/** Resolves project ownership, repository identity, and git branch for sessions & focus contexts. */
+export function createDesktopSearchContextResolver(input: {
+  projects: readonly Project[];
+  localSessions: readonly Session[];
+  serverSessions?: readonly SearchSession[];
+  checkouts?: ReadonlyMap<string, SessionCheckout>;
+  canonicalRoots?: ReadonlyMap<string, string>;
+}) {
+  const byId = new Map(input.projects.map(proj => [proj.id, proj]));
+  const byPath = input.projects
+    .flatMap(project =>
+      getWorkspacePaths(project)
+        .map(p => normalizePath(p))
+        .filter((p): p is string => Boolean(p))
+        .map(path => ({ project, path })),
+    )
+    .sort((a, b) => b.path.length - a.path.length);
+
+  const matchProjectByPath = (rawPath: string | null | undefined): Project | undefined => {
+    const norm = normalizePath(rawPath) || (typeof rawPath === 'string' ? rawPath.replace(/\\/g, '/').replace(/\/+$/, '') : '');
+    if (!norm) return undefined;
+    return byPath.find(
+      entry => norm === entry.path || norm.startsWith(entry.path.endsWith('/') ? entry.path : `${entry.path}/`),
+    )?.project;
+  };
+
+  const knownById = new Map<string, SearchSessionHint>();
+  const dirHints = new Map<string, Omit<SearchSessionHint, 'branch'>>();
+  const recordHint = (id: string, directory: string, hint: SearchSessionHint) => {
+    if (id && !knownById.has(id)) knownById.set(id, hint);
+    const normDir = normalizePath(directory);
+    if (!normDir) return;
+    const prev = dirHints.get(normDir);
+    const projectID = prev?.projectID || hint.projectID;
+    const worktreeProjectId = prev?.worktreeProjectId || hint.worktreeProjectId;
+    const worktreeProjectDirectory = prev?.worktreeProjectDirectory || hint.worktreeProjectDirectory;
+    if (projectID || worktreeProjectId || worktreeProjectDirectory) {
+      dirHints.set(normDir, { projectID, worktreeProjectId, worktreeProjectDirectory });
+    }
+  };
+
+  for (const ses of input.localSessions) {
+    const wt = readSessionWorktreeMetadata(ses);
+    recordHint(ses.id, ses.directory, {
+      projectID: ses.projectID,
+      branch: wt?.branch,
+      worktreeProjectId: wt?.projectId,
+      worktreeProjectDirectory: wt?.projectDirectory,
+    });
+  }
+  for (const ses of input.serverSessions ?? []) {
+    recordHint(ses.id, ses.directory, {
+      projectID: ses.projectID,
+      branch: ses.branch,
+      worktreeProjectId: ses.worktreeProjectId,
+      worktreeProjectDirectory: ses.worktreeProjectDirectory,
+    });
+  }
+
+  const resolve = (target: {
+    directory?: string | null;
+    sessionId?: string;
+    projectID?: string;
+    branch?: string;
+    worktreeProjectId?: string;
+    worktreeProjectDirectory?: string;
+  }) => {
+    const normDir = normalizePath(target.directory) || '';
+    const known = target.sessionId ? knownById.get(target.sessionId) : undefined;
+    const dirHint = normDir ? dirHints.get(normDir) : undefined;
+    const wtProjId = target.worktreeProjectId || known?.worktreeProjectId || dirHint?.worktreeProjectId;
+    const wtProjDir = target.worktreeProjectDirectory || known?.worktreeProjectDirectory || dirHint?.worktreeProjectDirectory;
+    const openCodeProjId = target.projectID || known?.projectID || dirHint?.projectID;
+    const checkout = normDir ? input.checkouts?.get(normDir) : undefined;
+    const branch = target.branch || known?.branch || checkout?.branch || undefined;
+
+    const canonicalRoot = openCodeProjId ? input.canonicalRoots?.get(openCodeProjId) : undefined;
+    const project =
+      (wtProjId ? byId.get(wtProjId) : undefined) ??
+      (openCodeProjId ? byId.get(openCodeProjId) : undefined) ??
+      (canonicalRoot ? matchProjectByPath(canonicalRoot) : undefined) ??
+      (wtProjDir ? matchProjectByPath(wtProjDir) : undefined) ??
+      matchProjectByPath(normDir);
+
+    const projectId = project?.id ?? (openCodeProjId ? `oc:${openCodeProjId}` : undefined);
+    const label = project?.name || (target.directory ? shortDirName(target.directory) : '');
+    return {
+      project,
+      projectId,
+      projectPath: project?.path,
+      branch,
+      label,
+      directory: normDir || undefined,
+    };
+  };
+
+  return { projects: input.projects, byId, resolve };
+}
+
+/** Resolves the focus context (worktree directory, project, branch) for context-aware search ranking. */
+export function resolveDesktopCommandPaletteFocusContext(input: {
+  focusDirectory: string | null;
+  activeChat: { kind: string; id?: string; directory?: string; remote?: unknown } | null;
+  activeProjectId: string | null;
+  resolver: ReturnType<typeof createDesktopSearchContextResolver>;
+}): CommandPaletteFocusContext | null {
+  const activeSessionId =
+    input.activeChat?.kind === 'session' && !input.activeChat.remote ? input.activeChat.id : undefined;
+  const resolved = input.resolver.resolve({
+    directory: input.focusDirectory,
+    sessionId: activeSessionId,
+  });
+  const fallbackProject =
+    !resolved.project && input.activeProjectId ? input.resolver.byId.get(input.activeProjectId) : undefined;
+  const projectId = resolved.projectId ?? fallbackProject?.id ?? null;
+  const projectPath = resolved.projectPath ?? fallbackProject?.path ?? null;
+  const directory = resolved.directory ?? input.focusDirectory ?? null;
+  const branch = resolved.branch ?? null;
+  if (!directory && !projectId && !projectPath && !branch) return null;
+  return { directory, projectId, projectPath, branch };
+}
+
 /** Merges authoritative server session title hits with locally cached sessions matching the query. */
 export function mergeDesktopSessionHits(
   serverSessions: readonly SearchSession[],
@@ -220,7 +371,7 @@ export function mergeDesktopSessionHits(
       if (seen.has(ses.id)) continue;
       if (matchesAllQueryTerms(ses.title ?? '', terms)) {
         seen.add(ses.id);
-        merged.push({ id: ses.id, title: ses.title, directory: ses.directory, updated: ses.updated });
+        merged.push(toSearchSession(ses));
       } else {
         remaining.push(ses);
       }
@@ -233,7 +384,7 @@ export function mergeDesktopSessionHits(
       for (const { item: ses } of fuzzyLocal) {
         if (seen.has(ses.id)) continue;
         seen.add(ses.id);
-        merged.push({ id: ses.id, title: ses.title, directory: ses.directory, updated: ses.updated });
+        merged.push(toSearchSession(ses));
       }
     }
   }
@@ -265,7 +416,7 @@ const desktopCommandPaletteConnectionKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
-export function DesktopCommandPalette() {
+export function DesktopCommandPalette(props?: { onOpenDraftMiniChat?: () => void }) {
   return (
     <DesktopModalOverlay
       testID="desktop-command-palette"
@@ -277,14 +428,14 @@ export function DesktopCommandPalette() {
     >
       {() => (
         <Each of={[desktopCommandPaletteConnectionKey()]} key={k => k}>
-          {() => <DesktopCommandPaletteBody />}
+          {() => <DesktopCommandPaletteBody onOpenDraftMiniChat={props?.onOpenDraftMiniChat} />}
         </Each>
       )}
     </DesktopModalOverlay>
   );
 }
 
-function DesktopCommandPaletteBody() {
+function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) {
   const p = () => desktopPalette();
   const lane = createScopeLane({
     active: () => desktopState.commandPaletteOpen(),
@@ -309,6 +460,9 @@ function DesktopCommandPaletteBody() {
   const remotePending = signal(false);
   const domainErrors = signal<Partial<Record<SearchDomain, string>>>({});
   const expandedGroups = signal<PaletteGroup[]>([]);
+  const canonicalRoots = signal<ReadonlyMap<string, string>>(new Map());
+  let canonicalFetched = false;
+  let canonicalInFlight = false;
   let listScrollRef: ScrollRef | null = null;
   let listScrollY = 0;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -450,6 +604,9 @@ function DesktopCommandPaletteBody() {
   }
 
   lane.onRetire(() => {
+    canonicalFetched = false;
+    canonicalInFlight = false;
+    canonicalRoots.set(new Map());
     resetRemoteSearchState();
   });
   cleanup(() => {
@@ -458,12 +615,39 @@ function DesktopCommandPaletteBody() {
 
   // If the scope lane or focus directory becomes ready while a query is already entered,
   // re-dispatch backend search so cold-start or host-switch queries never stall silently.
+  // Also lazily populate canonical OpenCode project roots once per connection so external
+  // worktrees resolve back to their owning project for context-aware ranking and labels.
   effect(() => {
     const open = desktopState.commandPaletteOpen();
     const ready = lane.current();
     focusDirectory();
     if (!open || !ready) return;
     untracked(() => {
+      if (!canonicalFetched && !canonicalInFlight) {
+        canonicalInFlight = true;
+        const op = lane.capture();
+        void op
+          .request('/api/project')
+          .then(raw => {
+            if (!op.current()) return;
+            const rows = unwrap(raw);
+            if (!Array.isArray(rows)) return;
+            const next = new Map<string, string>();
+            for (const item of list(rows)) {
+              const id = text(item.id).trim();
+              const canonical = normalizePath(text(item.canonical).trim());
+              if (id && canonical) next.set(id, canonical);
+            }
+            canonicalRoots.set(next);
+            canonicalFetched = true;
+          })
+          .catch(() => {
+            // Best-effort; allow retry on next open if the host temporarily failed.
+          })
+          .finally(() => {
+            canonicalInFlight = false;
+          });
+      }
       const q = palette.queryText().trim();
       if (q && settledTerm() !== q && searchTimer === undefined) {
         void runBackendSearch(q);
@@ -501,6 +685,22 @@ function DesktopCommandPaletteBody() {
         icon: 'chat-new',
         run: () => desktopOpenNewSession(),
       },
+      ...(props.onOpenDraftMiniChat
+        ? ([
+            {
+              id: 'cmd:new-mini-chat',
+              category: 'commands',
+              title: t('settings.yuri.keyboardShortcuts.action.new_mini_chat.label'),
+              subtitle: t('settings.page.commands.title'),
+              keywords: 'mini chat floating window popup 小窗 迷你聊天 浮窗',
+              shortcut: shortcutLabelFor('new_mini_chat'),
+              icon: 'window',
+              run: () => {
+                props.onOpenDraftMiniChat?.();
+              },
+            },
+          ] satisfies PaletteItem[])
+        : []),
       {
         id: 'cmd:new-window',
         category: 'commands',
@@ -720,46 +920,52 @@ function DesktopCommandPaletteBody() {
     return { commands, settings, subSettings };
   });
 
-  const projectLookup = computed(() => {
-    const projects = app.projects();
-    const byId = new Map(projects.map(proj => [proj.id, proj]));
-    const byPath = projects
-      .flatMap(project => getWorkspacePaths(project).map(path => ({ project, path })))
-      .sort((a, b) => b.path.length - a.path.length);
-    const resolveProject = (directory: string, projectID?: string): Project | undefined => {
-      if (projectID) {
-        const hit = byId.get(projectID);
-        if (hit) return hit;
-      }
-      const norm = normalizePath(directory) || directory.replace(/\\/g, '/').replace(/\/+$/, '');
-      return byPath.find(
-        entry => norm === entry.path || norm.startsWith(entry.path.endsWith('/') ? entry.path : `${entry.path}/`),
-      )?.project;
-    };
-    const resolveLabel = (directory: string, projectID?: string): string => {
-      const matched = resolveProject(directory, projectID);
-      return matched?.name || shortDirName(directory) || directory;
-    };
-    return { projects, resolveProject, resolveLabel };
-  });
+  const contextResolver = computed(() =>
+    createDesktopSearchContextResolver({
+      projects: app.projects(),
+      localSessions: app.sessions(),
+      serverSessions: serverSessions(),
+      checkouts: sessionIndexCheckouts(),
+      canonicalRoots: canonicalRoots(),
+    }),
+  );
+
+  const focusContext = computed<CommandPaletteFocusContext | null>(() =>
+    resolveDesktopCommandPaletteFocusContext({
+      focusDirectory: focusDirectory(),
+      activeChat: desktopState.activeChat(),
+      activeProjectId: desktopState.activeProjectId(),
+      resolver: contextResolver(),
+    }),
+  );
 
   const rankedAll = computed<PaletteItem[]>(() => {
     if (!desktopState.commandPaletteOpen()) return [];
     const rawQuery = palette.queryText().trim();
     const { commands, settings, subSettings } = staticCommandsAndSettings();
-    const { projects, resolveProject, resolveLabel } = projectLookup();
+    const resolver = contextResolver();
+    const projects = resolver.projects;
     const localSessions = app.sessions();
 
     if (!rawQuery) {
       const sortedSessions = [...localSessions].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
       const items: PaletteItem[] = [];
       for (const ses of sortedSessions) {
+        const wt = readSessionWorktreeMetadata(ses);
+        const resolved = resolver.resolve({
+          directory: ses.directory,
+          sessionId: ses.id,
+          projectID: ses.projectID,
+          branch: wt?.branch,
+          worktreeProjectId: wt?.projectId,
+          worktreeProjectDirectory: wt?.projectDirectory,
+        });
         items.push({
           id: `ses:${ses.id}`,
           category: 'sessions',
           title: ses.title || t('commandPalette.session.untitled'),
           updated: ses.updated,
-          subtitle: resolveLabel(ses.directory, ses.projectID),
+          subtitle: resolved.label,
           icon: 'chat-3',
           run: () => desktopOpenSession(ses),
         });
@@ -787,8 +993,11 @@ function DesktopCommandPaletteBody() {
     );
     const messageHits = queryMatchedBackend ? contentMessages() : [];
     const conversations = mergeSearchConversations(titleSessions, messageHits);
+    const activeFocus = focusContext();
 
-    const sessionItems: Array<PaletteItem & { time?: number }> = conversations.map(({ session, hit }) => {
+    type RankedPaletteCandidate = PaletteItem & CommandPaletteRankCandidate;
+
+    const sessionItems: RankedPaletteCandidate[] = conversations.map(({ session, hit }) => {
       const dir = hit?.directory || session.directory;
       const title = hit?.title || session.title || t('commandPalette.session.untitled');
       const timestamp = Math.max(hit?.createdAt ?? 0, session.updated ?? 0);
@@ -796,7 +1005,15 @@ function DesktopCommandPaletteBody() {
       const speaker = hit
         ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant')
         : undefined;
-      const projectLabel = resolveLabel(dir);
+      const resolved = resolver.resolve({
+        directory: dir,
+        sessionId: session.id,
+        projectID: session.projectID,
+        branch: session.branch,
+        worktreeProjectId: session.worktreeProjectId,
+        worktreeProjectDirectory: session.worktreeProjectDirectory,
+      });
+      const projectLabel = resolved.label || shortDirName(dir) || dir;
       return {
         id: hit ? `msg:${session.id}:${hit.messageID}` : `ses:${session.id}`,
         category: 'sessions',
@@ -806,6 +1023,9 @@ function DesktopCommandPaletteBody() {
         speaker,
         updated: timestamp > 0 ? timestamp : undefined,
         time: timestamp > 0 ? timestamp : undefined,
+        directory: resolved.directory ?? dir,
+        projectId: resolved.projectId,
+        branch: resolved.branch,
         subtitle: projectLabel,
         icon: 'chat-3',
         run: () =>
@@ -841,14 +1061,14 @@ function DesktopCommandPaletteBody() {
       }
     }
 
-    const matchedCommands = filterDesktopPaletteItems(
+    const matchedCommands: RankedPaletteCandidate[] = filterDesktopPaletteItems(
       commands,
       rawQuery,
       item => `${item.title} ${item.keywords ?? ''} ${item.subtitle ?? ''}`,
       { limit: 7, threshold: 0.45 },
     ).map(item => ({ ...item, detail: item.keywords || item.subtitle }));
 
-    const matchedSettings = filterDesktopPaletteItems(
+    const matchedSettings: RankedPaletteCandidate[] = filterDesktopPaletteItems(
       [...settings, ...subSettings],
       rawQuery,
       item => `${item.title} ${item.keywords ?? ''} ${item.subtitle ?? ''}`,
@@ -858,18 +1078,25 @@ function DesktopCommandPaletteBody() {
     const projectActivity = new Map<string, number>();
     for (const ses of localSessions) {
       if (!ses.updated || ses.updated <= 0) continue;
-      const proj = resolveProject(ses.directory, ses.projectID);
+      const wt = readSessionWorktreeMetadata(ses);
+      const proj = resolver.resolve({
+        directory: ses.directory,
+        sessionId: ses.id,
+        projectID: ses.projectID,
+        worktreeProjectId: wt?.projectId,
+        worktreeProjectDirectory: wt?.projectDirectory,
+      }).project;
       if (!proj) continue;
       const prev = projectActivity.get(proj.id) ?? 0;
       if (ses.updated > prev) projectActivity.set(proj.id, ses.updated);
     }
 
-    const matchedProjects = filterDesktopPaletteItems(
+    const matchedProjects: RankedPaletteCandidate[] = filterDesktopPaletteItems(
       projects,
       rawQuery,
       proj => [proj.name, proj.label ?? '', proj.path, ...(proj.paths ?? [])].join(' '),
       { limit: 7, threshold: 0.4 },
-    ).map((proj): PaletteItem & { time?: number } => {
+    ).map((proj): RankedPaletteCandidate => {
       const activity = projectActivity.get(proj.id);
       return {
         id: `proj:${proj.id}`,
@@ -879,6 +1106,8 @@ function DesktopCommandPaletteBody() {
         subtitle: proj.path,
         updated: activity,
         time: activity,
+        directory: proj.path,
+        projectId: proj.id,
         icon: 'folder',
         run: () => desktopOpenNewSession(proj, proj.path),
       };
@@ -889,12 +1118,12 @@ function DesktopCommandPaletteBody() {
       queryMatchedBackend && focusDir
         ? fileHits().filter(file => file.directory === focusDir)
         : [];
-    const matchedFiles = filterDesktopPaletteItems(
+    const matchedFiles: RankedPaletteCandidate[] = filterDesktopPaletteItems(
       scopedFiles,
       rawQuery,
       file => `${nameOf(file.path)} ${file.path}`,
       { limit: 15, threshold: 0.35 },
-    ).map((file): PaletteItem => {
+    ).map((file): RankedPaletteCandidate => {
       const fullPath = resolveDesktopFileTabPath(file.directory, file.path);
       const displayName = nameOf(file.path);
       return {
@@ -903,6 +1132,8 @@ function DesktopCommandPaletteBody() {
         title: displayName,
         detail: file.path,
         subtitle: file.path,
+        directory: file.directory,
+        projectId: activeFocus?.projectId,
         icon: 'file-text',
         run: () =>
           desktopOpenContextTab({
@@ -915,9 +1146,10 @@ function DesktopCommandPaletteBody() {
       };
     });
 
-    return rankCommandPaletteResults<PaletteItem & { time?: number }>(
+    return rankCommandPaletteResults<RankedPaletteCandidate>(
       [...sessionItems, ...matchedCommands, ...matchedSettings, ...matchedFiles, ...matchedProjects],
       rawQuery,
+      activeFocus,
     );
   });
 
@@ -2279,10 +2511,15 @@ export function DesktopAddProjectDialog() {
     return !!target && singleProjectPaths().has(target);
   });
 
+  const isSwitchingMachine = computed(() => {
+    const c = ctrl();
+    return Boolean(c?.pending() && c?.machineStep());
+  });
+
   const machineLabel = computed(() => {
     const c = ctrl();
     if (!c) return t('remoteProjects.local');
-    const hostId = c.remoteTarget()?.hostId;
+    const hostId = (c.pending() && c.machineStep() ? c.selectedMachine() : '') || c.remoteTarget()?.hostId;
     if (!hostId) return t('remoteProjects.local');
     return c.machines().find(m => m.id === hostId)?.name ?? t('remoteProjects.local');
   });
@@ -2343,9 +2580,20 @@ export function DesktopAddProjectDialog() {
     desktopState.addProjectDialogOpen.set(false);
   }
 
-  async function finalizeAddedProject(added: { id?: string; path: string }) {
+  function openAddSshInstance() {
+    if (isBusy()) return;
+    setState({
+      machineMenuOpen: false,
+      identityMenuOpen: false,
+    });
+    desktopState.addProjectDialogOpen.set(false);
+    desktopOpenSettings({ page: 'instances' });
+  }
+
+  async function finalizeAddedProject(added: { id?: string; path: string; remote?: boolean }) {
     await refresh();
     desktopState.addProjectDialogOpen.set(false);
+    if (added.remote) return;
     const normalizedAdded = normalizePath(added.path) ?? '';
     const matched = app.projects().find(proj => {
       if (added.id && proj.id === added.id) return true;
@@ -2368,7 +2616,7 @@ export function DesktopAddProjectDialog() {
     if (target) {
       const added = await c.addRemoteProject(effectiveTargetPath());
       if (added && c.current()) {
-        await finalizeAddedProject({ id: added.id, path: added.path });
+        await finalizeAddedProject({ id: added.id, path: added.path, remote: true });
       } else if (c.current() && c.error()) {
         setState('dialogError', mapAddProjectError(c.error(), 'workspace'));
       }
@@ -2404,7 +2652,7 @@ export function DesktopAddProjectDialog() {
         if (options.quick) {
           await refresh();
         } else {
-          await finalizeAddedProject({ id: added.id, path: added.path });
+          await finalizeAddedProject({ id: added.id, path: added.path, remote: true });
         }
       } else if (c.current() && c.error()) {
         setState('dialogError', mapAddProjectError(c.error(), 'add'));
@@ -2705,67 +2953,51 @@ export function DesktopAddProjectDialog() {
               </Text>
             </Button>
 
-            <If
-              when={(ctrl()?.machines().length ?? 0) > 0}
-              else={() => (
-                <View
-                  testID="desktop-add-project-local-badge"
-                  style={{
-                    height: 26,
-                    paddingHorizontal: 8,
-                    borderRadius: 8,
-                    backgroundColor: desktopGlassInsetFill(),
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 5,
-                  }}
-                >
-                  <Icon name="computer" size={13} color={p().mutedForeground} />
-                  <Text style={{ fontSize: 11, color: p().foreground }}>
-                    {t('remoteProjects.local')}
-                  </Text>
-                </View>
-              )}
+            <Button
+              testID="desktop-add-project-machine-trigger"
+              disabled={isBusy()}
+              accessibilityLabel={t('remoteProjects.machine')}
+              style={{
+                height: 26,
+                maxWidth: 168,
+                paddingHorizontal: 8,
+                borderRadius: 8,
+                backgroundColor: state.machineMenuOpen()
+                  ? desktopGlassActiveFill()
+                  : desktopGlassInsetFill(),
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                opacity: isBusy() ? 0.5 : 1,
+                ...desktopSpringTransition(),
+              }}
+              hoverStyle={desktopGlassPillHoverStyle()}
+              activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+              onPress={() => {
+                setState({
+                  identityMenuOpen: false,
+                  machineMenuOpen: !state.machineMenuOpen(),
+                });
+              }}
             >
-              <Button
-                testID="desktop-add-project-machine-trigger"
-                disabled={isBusy()}
-                accessibilityLabel={t('remoteProjects.machine')}
+              <If
+                when={isSwitchingMachine()}
+                else={() => <Icon name="computer" size={13} color={p().mutedForeground} />}
+              >
+                <DesktopSpinner size={12} color={p().mutedForeground} />
+              </If>
+              <Text
                 style={{
-                  height: 26,
-                  maxWidth: 168,
-                  paddingHorizontal: 8,
-                  borderRadius: 8,
-                  backgroundColor: desktopGlassInsetFill(),
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 5,
-                  opacity: isBusy() ? 0.5 : 1,
-                  ...desktopSpringTransition(),
-                }}
-                hoverStyle={desktopGlassPillHoverStyle()}
-                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                onPress={() => {
-                  setState({
-                    identityMenuOpen: false,
-                    machineMenuOpen: !state.machineMenuOpen(),
-                  });
+                  fontSize: 11,
+                  color: p().foreground,
+                  flexShrink: 1,
+                  numberOfLines: 1,
                 }}
               >
-                <Icon name="computer" size={13} color={p().mutedForeground} />
-                <Text
-                  style={{
-                    fontSize: 11,
-                    color: p().foreground,
-                    flexShrink: 1,
-                    numberOfLines: 1,
-                  }}
-                >
-                  {machineLabel()}
-                </Text>
-                <Icon name="arrow-down-s" size={12} color={p().mutedForeground} />
-              </Button>
-            </If>
+                {machineLabel()}
+              </Text>
+              <Icon name="arrow-down-s" size={12} color={p().mutedForeground} />
+            </Button>
 
             <Button
               testID="desktop-add-project-close"
@@ -2790,7 +3022,18 @@ export function DesktopAddProjectDialog() {
         </View>
 
         {/* Remote machine picker popover */}
-        <If when={state.machineMenuOpen() && (ctrl()?.machines().length ?? 0) > 0}>
+        <If when={state.machineMenuOpen()}>
+          <View
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 24,
+            }}
+            onPress={() => setState('machineMenuOpen', false)}
+          />
           <View
             testID="desktop-add-project-machine-menu"
             style={{
@@ -2798,8 +3041,8 @@ export function DesktopAddProjectDialog() {
               position: 'absolute',
               top: 44,
               right: 20,
-              width: 220,
-              maxHeight: 240,
+              width: 232,
+              maxHeight: 280,
               padding: 5,
               zIndex: 25,
               gap: 2,
@@ -2874,6 +3117,34 @@ export function DesktopAddProjectDialog() {
                 );
               }}
             </Each>
+            <View
+              style={{
+                height: 0.5,
+                marginVertical: 2,
+                marginHorizontal: 4,
+                backgroundColor: desktopGlassDividerColor(),
+              }}
+            />
+            <Button
+              testID="desktop-add-project-add-ssh"
+              disabled={isBusy()}
+              style={{
+                height: 30,
+                paddingHorizontal: 8,
+                borderRadius: 7,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={openAddSshInstance}
+            >
+              <Icon name="add" size={13} color={p().mutedForeground} />
+              <Text style={{ fontSize: 12, color: p().mutedForeground, numberOfLines: 1, flexShrink: 1 }}>
+                {t('directoryExplorerDialog.actions.addSshInstance')}
+              </Text>
+            </Button>
           </View>
         </If>
 
