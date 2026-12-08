@@ -408,10 +408,14 @@ export function createTsFallbackEngine(): NativeEngineService {
     fsFind: ({ root, query = '', limit = 100, type = 'all' }) =>
       Effect.try({
         try: () => {
-          const results: FsFindEntry[] = [];
-          const q = query.trim().toLowerCase();
+          const candidates: Array<{ score: number; entry: FsFindEntry }> = [];
+          const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+          const matchAll = terms.length === 0;
+          const maxScan = 50_000;
+          let scanned = 0;
           const stack = [root];
-          while (stack.length > 0 && results.length < limit) {
+          while (stack.length > 0) {
+            if (matchAll ? candidates.length >= limit : scanned >= maxScan) break;
             const current = stack.pop()!;
             let entries: fs.Dirent[];
             try {
@@ -422,11 +426,33 @@ export function createTsFallbackEngine(): NativeEngineService {
             for (const ent of entries) {
               if (SKIP_DIRS.has(ent.name)) continue;
               const full = path.join(current, ent.name);
-              const rel = path.relative(root, full);
+              const rel = path.relative(root, full).replace(/\\/g, '/');
               const kind = ent.isDirectory() ? 'directory' : 'file';
               if (ent.isDirectory()) stack.push(full);
               if (type !== 'all' && kind !== type) continue;
-              if (q && !rel.toLowerCase().includes(q)) continue;
+              if (matchAll) {
+                if (candidates.length >= limit) break;
+              } else {
+                scanned += 1;
+                if (scanned > maxScan) break;
+              }
+              const nameLower = ent.name.toLowerCase();
+              const relLower = rel.toLowerCase();
+              let score = 0;
+              if (!matchAll) {
+                let matched = true;
+                for (const term of terms) {
+                  if (nameLower === term) score += 260;
+                  else if (nameLower.startsWith(term)) score += 220;
+                  else if (nameLower.includes(term)) score += 180;
+                  else if (relLower.includes(term)) score += 80;
+                  else {
+                    matched = false;
+                    break;
+                  }
+                }
+                if (!matched) continue;
+              }
               let size = 0;
               if (kind === 'file') {
                 try {
@@ -435,11 +461,13 @@ export function createTsFallbackEngine(): NativeEngineService {
                   size = 0;
                 }
               }
-              results.push({ path: rel, name: ent.name, type: kind, size });
-              if (results.length >= limit) break;
+              candidates.push({ score, entry: { path: rel, name: ent.name, type: kind, size } });
             }
           }
-          return results;
+          if (!matchAll) {
+            candidates.sort((a, b) => b.score - a.score || a.entry.path.length - b.entry.path.length || a.entry.path.localeCompare(b.entry.path));
+          }
+          return candidates.slice(0, limit).map((item) => item.entry);
         },
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
       }),

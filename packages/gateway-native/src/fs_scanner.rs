@@ -34,6 +34,8 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const FINGERPRINT_CHUNK_BYTES: usize = 256 * 1024;
 pub const FINGERPRINT_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const DEFAULT_FIND_LIMIT: usize = 100;
+const MAX_FIND_SCAN_ENTRIES: usize = 50_000;
+const BASENAME_MATCH_BONUS: i64 = 120;
 const DEFAULT_MAX_MATCHES: usize = 500;
 const DEFAULT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LINE_CHARS: usize = 2000;
@@ -316,46 +318,141 @@ fn is_boundary(unit: u16) -> bool {
     matches!(u8::try_from(unit), Ok(b'/' | b'_' | b'-' | b'.' | b' '))
 }
 
-/// Port of `fuzzyMatchScoreNormalized`, in UTF-16 units like the JS original.
-fn fuzzy_score(query: &[u16], candidate: &str) -> Option<i64> {
+fn is_camel_boundary(prev: u16, curr: u16) -> bool {
+    matches!(u8::try_from(prev), Ok(b'a'..=b'z')) && matches!(u8::try_from(curr), Ok(b'A'..=b'Z'))
+}
+
+/// Port of `fuzzyMatchScoreNormalized`, extended with camelCase boundary detection and
+/// cohesion checks so cross-directory scatter cannot drown real filename/path matches.
+fn fuzzy_score_detailed(query: &[u16], candidate: &str) -> Option<(i64, bool)> {
     if query.is_empty() {
-        return Some(0);
+        return Some((0, true));
     }
+    let orig: Vec<u16> = candidate.encode_utf16().collect();
     let c: Vec<u16> = candidate.to_lowercase().encode_utf16().collect();
     let length = c.len() as i64;
+    let same_len = orig.len() == c.len();
+    let boundary_at = |index: usize| {
+        index == 0
+            || is_boundary(c[index - 1])
+            || (same_len && is_camel_boundary(orig[index - 1], orig[index]))
+    };
     if let Some(index) = c.windows(query.len()).position(|window| window == query) {
         let bonus = if index == 0 {
             20
-        } else if is_boundary(c[index - 1]) {
+        } else if boundary_at(index) {
             15
         } else {
             0
         };
-        return Some(100 + bonus - index.min(20) as i64 - length / 5);
+        return Some((100 + bonus - index.min(20) as i64 - length / 5, true));
     }
 
     let mut score = 0i64;
     let mut next = 0usize;
     let mut consecutive = 0u32;
+    let mut first_match: Option<usize> = None;
+    let mut last_match = 0usize;
+    let mut max_gap = 0usize;
+    let mut all_boundary_or_consecutive = true;
+    let mut matched = 0usize;
     for &unit in query {
         if unit == u16::from(b' ') {
             continue;
         }
         let index = next + c.get(next..)?.iter().position(|&other| other == unit)?;
-        let gap = (index - next) as i64;
-        consecutive = if gap == 0 { consecutive + 1 } else { 0 };
-        score += 10 + (18 - index as i64).max(0) - gap.min(10);
+        let gap = index - next;
+        if first_match.is_some() {
+            max_gap = max_gap.max(gap);
+        } else {
+            first_match = Some(index);
+        }
+        let is_consecutive = matched > 0 && gap == 0;
+        consecutive = if is_consecutive { consecutive + 1 } else { 0 };
+        let at_boundary = boundary_at(index);
+        if !at_boundary && !is_consecutive {
+            all_boundary_or_consecutive = false;
+        }
+        score += 10 + (18 - index as i64).max(0) - (gap as i64).min(10);
         if index == 0 {
             score += 12;
-        } else if is_boundary(c[index - 1]) {
+        } else if at_boundary {
             score += 10;
         }
         if consecutive > 0 {
             score += 12;
         }
+        last_match = index;
         next = index + 1;
+        matched += 1;
     }
-    Some(score + (24 - length / 3).max(0))
+    let span = first_match.map_or(0, |start| last_match - start + 1);
+    let compact = matched > 0 && max_gap <= 2 && span <= matched + 3;
+    let total = score + (24 - length / 3).max(0);
+    let final_score = if all_boundary_or_consecutive {
+        total
+    } else {
+        total.min(85)
+    };
+    Some((final_score, all_boundary_or_consecutive || compact))
+}
+
+fn score_find_term(term: &[u16], name: &str, relative: &str) -> Option<i64> {
+    let has_dot = term.contains(&u16::from(b'.'));
+    let name_lower: Vec<u16> = name.to_lowercase().encode_utf16().collect();
+    let is_name_substring = !term.is_empty() && name_lower.windows(term.len()).any(|w| w == term);
+    if is_name_substring {
+        if let Some((name_score, _)) = fuzzy_score_detailed(term, name) {
+            return Some(name_score + BASENAME_MATCH_BONUS);
+        }
+    } else {
+        let stem = if has_dot {
+            name
+        } else {
+            name.rsplit_once('.').map_or(name, |(prefix, _)| prefix)
+        };
+        if let Some((name_score, coherent)) = fuzzy_score_detailed(term, stem)
+            && coherent
+        {
+            return Some(name_score + BASENAME_MATCH_BONUS);
+        }
+    }
+    let rel_lower: Vec<u16> = relative.to_lowercase().encode_utf16().collect();
+    let is_rel_substring = !term.is_empty() && rel_lower.windows(term.len()).any(|w| w == term);
+    if is_rel_substring {
+        if let Some((rel_score, _)) = fuzzy_score_detailed(term, relative) {
+            return Some(rel_score);
+        }
+    } else {
+        let rel_stem = if has_dot {
+            relative
+        } else {
+            match relative.rsplit_once('/') {
+                Some((dir, file)) => match file.rsplit_once('.') {
+                    Some((stem, _)) => &relative[..dir.len() + 1 + stem.len()],
+                    None => relative,
+                },
+                None => relative.rsplit_once('.').map_or(relative, |(stem, _)| stem),
+            }
+        };
+        if let Some((rel_score, coherent)) = fuzzy_score_detailed(term, rel_stem)
+            && coherent
+        {
+            return Some(rel_score);
+        }
+    }
+    None
+}
+
+fn score_find_candidate(terms: &[Vec<u16>], name: &str, relative: &str) -> Option<i64> {
+    if terms.is_empty() {
+        return Some(0);
+    }
+    let mut total = 0i64;
+    for term in terms {
+        total += score_find_term(term, name, relative)?;
+    }
+    Some(total)
 }
 
 /// `localeCompare` order for ASCII (ICU root collation); other characters sort by code point.
@@ -382,24 +479,19 @@ fn locale_compare(a: &str, b: &str) -> Ordering {
 pub fn find_files(request: &FindRequest) -> Result<FindResult, String> {
     let root = absolute_root(&request.root)?;
     let limit = request.limit.unwrap_or(DEFAULT_FIND_LIMIT);
-    let query: Vec<u16> = request
+    let terms: Vec<Vec<u16>> = request
         .query
-        .trim()
-        .to_lowercase()
-        .encode_utf16()
+        .split_whitespace()
+        .map(|term| term.to_lowercase().encode_utf16().collect())
         .collect();
-    let match_all = query.is_empty();
-    let collect_limit = if match_all {
-        limit
-    } else {
-        limit.saturating_mul(3).max(200)
-    };
+    let match_all = terms.is_empty();
     let options = WalkOptions {
         include_hidden: request.include_hidden,
         respect_gitignore: request.respect_gitignore.unwrap_or(true),
     };
 
     let mut candidates: Vec<(i64, usize, FoundEntry)> = Vec::new();
+    let mut scanned = 0usize;
     let mut stopped_early = false;
     walk(&root, options, |entry| {
         let wanted = match request.kind {
@@ -410,12 +502,20 @@ pub fn find_files(request: &FindRequest) -> Result<FindResult, String> {
         if !wanted {
             return ControlFlow::Continue(());
         }
-        if candidates.len() >= collect_limit {
-            stopped_early = true;
-            return ControlFlow::Break(());
+        if match_all {
+            if candidates.len() >= limit {
+                stopped_early = true;
+                return ControlFlow::Break(());
+            }
+        } else {
+            scanned += 1;
+            if scanned > MAX_FIND_SCAN_ENTRIES {
+                stopped_early = true;
+                return ControlFlow::Break(());
+            }
         }
         let relative = relative_path(&root, &entry.path);
-        let Some(score) = fuzzy_score(&query, &relative) else {
+        let Some(score) = score_find_candidate(&terms, &entry.name, &relative) else {
             return ControlFlow::Continue(());
         };
         let extension = (!entry.is_dir)
@@ -871,6 +971,42 @@ mod tests {
         let mut directories = find(dir.path(), "alp");
         directories.kind = FindType::Directory;
         assert_eq!(paths(&find_files(&directories).unwrap()), ["alpha"]);
+    }
+
+    #[test]
+    fn find_scans_past_early_noise_and_prioritizes_coherent_basename_matches() {
+        let dir = TempDir::new();
+        for index in 0..240 {
+            dir.write(&format!("packages/docs/palette/note-{index:03}.md"), "");
+        }
+        dir.write("packages/electron/menu-i18n.test.mjs", "");
+        dir.write("packages/vscode/package.json", "");
+        dir.write("packages/ui/src/components/onboarding/TourCapabilitiesTheater.tsx", "");
+        dir.write("packages/mobile/ios/App/App/YuriVideoPlugin.swift", "");
+        dir.write("packages/nsh/App.tsx", "");
+        dir.write("packages/nsh/desktop-command-palette.tsx", "");
+        dir.write("packages/ui/src/components/ui/CommandPalette.tsx", "");
+
+        let mut palette_req = find(dir.path(), "palette");
+        palette_req.limit = Some(10);
+        let palette_res = find_files(&palette_req).unwrap();
+        let palette_paths = paths(&palette_res);
+        assert!(palette_paths.contains(&"packages/ui/src/components/ui/CommandPalette.tsx"));
+        assert!(palette_paths.contains(&"packages/nsh/desktop-command-palette.tsx"));
+        assert!(!palette_paths.contains(&"packages/electron/menu-i18n.test.mjs"));
+        assert!(!palette_paths.contains(&"packages/ui/src/components/onboarding/TourCapabilitiesTheater.tsx"));
+
+        let vps_res = find_files(&find(dir.path(), "vps")).unwrap();
+        assert!(paths(&vps_res).is_empty());
+
+        let nsh_res = find_files(&find(dir.path(), "nsh")).unwrap();
+        assert!(paths(&nsh_res).contains(&"packages/nsh/App.tsx"));
+
+        let multi_res = find_files(&find(dir.path(), "nsh palette")).unwrap();
+        assert_eq!(paths(&multi_res), ["packages/nsh/desktop-command-palette.tsx"]);
+
+        let acronym_res = find_files(&find(dir.path(), "CP")).unwrap();
+        assert!(paths(&acronym_res).contains(&"packages/ui/src/components/ui/CommandPalette.tsx"));
     }
 
     #[test]
