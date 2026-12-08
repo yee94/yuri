@@ -123,7 +123,8 @@ describe('Yuri Gateway full-stack composition integration', () => {
     // 4b. Plugin inventory & Pairing transports (consumed by NSH Desktop GUI plugins & Setup Tour)
     const pluginListRes = await fetch(`${base}/api/plugin`, { headers: authHeaders });
     expect(pluginListRes.status).toBe(200);
-    expect(Array.isArray(await pluginListRes.json())).toBe(true);
+    const pluginListBody = (await pluginListRes.json()) as { location?: Record<string, unknown>; data?: unknown };
+    expect(Array.isArray(pluginListBody.data)).toBe(true);
 
     const transportsRes = await fetch(`${base}/api/client-auth/pairing/transports`, { headers: authHeaders });
     expect(transportsRes.status).toBe(200);
@@ -893,6 +894,23 @@ describe('Yuri Gateway full-stack composition integration', () => {
         req.on('close', () => sseClients.delete(res));
         return;
       }
+      if (url.pathname === '/api/plugin') {
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify({
+            location: { directory: url.searchParams.get('location[directory]') ?? dataDir },
+            data: [
+              {
+                id: 'demo',
+                source: { type: 'package', target: 'demo', version: '1.0.0' },
+                features: { server: true, gui: true },
+                state: { status: 'active' },
+              },
+            ],
+          }),
+        );
+        return;
+      }
       if (url.pathname === '/api/plugin/gui') {
         res.setHeader('content-type', 'application/json');
         res.end(
@@ -980,7 +998,18 @@ describe('Yuri Gateway full-stack composition integration', () => {
       expect(health1.isOpenCodeReady).toBe(true);
       expect(health1.openCodePort).toBe(ocPort);
 
-      // Local shared-service is trusted for native GUI plugin bundles
+      // Local shared-service is trusted for native GUI plugin inventory and bundles
+      const pluginRes = await fetch(`${base1}/api/plugin`, { headers: headers1 });
+      expect(pluginRes.status).toBe(200);
+      expect(pluginRes.headers.get('cache-control')).toBe('private, no-store');
+      const pluginPayload = (await pluginRes.json()) as {
+        location: { directory: string };
+        data: Array<{ id: string; features: { gui?: boolean }; state: { status: string } }>;
+      };
+      expect(pluginPayload.data).toEqual([
+        expect.objectContaining({ id: 'demo', features: { server: true, gui: true }, state: { status: 'active' } }),
+      ]);
+
       const guiRes = await fetch(`${base1}/api/plugin/gui?id=demo`, { headers: headers1 });
       expect(guiRes.status).toBe(200);
       expect(guiRes.headers.get('x-yuri-gui-revision')).toBeTruthy();

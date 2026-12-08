@@ -723,6 +723,77 @@ describe('YuriPluginHost', () => {
     tools: [{ name: 'demo', description: 'demo', execute: () => Effect.succeed(null) }],
   });
 
+  it('forwards upstream /api/plugin inventory, merges native plugins, and preserves errors', async () => {
+    const upstreamPlugins = [
+      {
+        id: 'eficy',
+        source: { type: 'package', target: '@eficy/opencode2-plugin', version: '0.5.10' },
+        features: { server: true, gui: true },
+        state: { status: 'active' },
+      },
+      {
+        id: 'taptable',
+        source: { type: 'package', target: 'opencode-plugin-taptable', version: '0.1.1' },
+        features: { server: true, gui: true },
+        state: { status: 'active' },
+      },
+    ];
+    let seenUrl = '';
+    const gateway = await setup({
+      bootstrap: () =>
+        Effect.succeed({
+          fetch: async (request: Request) => {
+            seenUrl = request.url;
+            const url = new URL(request.url);
+            if (url.pathname === '/api/plugin') {
+              return Response.json({
+                location: { directory: url.searchParams.get('location[directory]') ?? '/work' },
+                data: upstreamPlugins,
+              });
+            }
+            return new Response('not found', { status: 404 });
+          },
+        }),
+    });
+
+    const first = await gateway.call('GET', '/api/plugin?location%5Bdirectory%5D=%2Fproj');
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toBe('private, no-store');
+    expect(seenUrl).toContain('/api/plugin?location%5Bdirectory%5D=%2Fproj');
+    expect(await first.json()).toEqual({ location: { directory: '/proj' }, data: upstreamPlugins });
+
+    // Registering a Yuri-native plugin merges it into the upstream envelope without hiding OpenCode plugins.
+    await gateway.runtime.runPromise(gateway.host.register(native(gateway)));
+    const merged = (await gateway.json('GET', '/api/plugin')) as {
+      location: { directory: string };
+      data: Array<{ id: string; features?: { gui?: boolean }; source?: { type: string }; state?: { status: string } }>;
+    };
+    expect(merged.location).toEqual({ directory: '/work' });
+    expect(merged.data.map((item) => item.id)).toEqual(['eficy', 'taptable', 'yuri.demo']);
+    expect(merged.data[2]).toMatchObject({
+      id: 'yuri.demo',
+      source: { type: 'builtin' },
+      features: { server: true, gui: true },
+      state: { status: 'active' },
+    });
+
+    // Upstream 404/501 (e.g. runtime without /api/plugin) falls back to native-only envelope.
+    const noPluginRuntime = await setup({
+      bootstrap: () => Effect.succeed({ fetch: async () => new Response('missing', { status: 404 }) }),
+    });
+    await noPluginRuntime.runtime.runPromise(noPluginRuntime.host.register(native(noPluginRuntime)));
+    const fallback = (await noPluginRuntime.json('GET', '/api/plugin')) as { data: Array<{ id: string }> };
+    expect(fallback.data.map((item) => item.id)).toEqual(['yuri.demo']);
+
+    // Upstream 500 must NOT masquerade as an empty inventory.
+    const failing = await setup({
+      bootstrap: () => Effect.succeed({ fetch: async () => new Response('boom', { status: 500 }) }),
+    });
+    const failedRes = await failing.call('GET', '/api/plugin');
+    expect(failedRes.status).toBe(500);
+    expect(failedRes.headers.get('cache-control')).toBe('private, no-store');
+  });
+
   it('mounts native plugins ahead of the runtime fallback but behind core Yuri routes', async () => {
     const gateway = await setup();
     await gateway.runtime.runPromise(gateway.host.register(native(gateway)));

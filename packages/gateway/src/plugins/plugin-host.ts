@@ -203,6 +203,73 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           for (const router of routers) mount(router, plugin);
         });
 
+      const nativeInventoryEntry = (plugin: YuriPlugin) => ({
+        id: plugin.manifest.id,
+        version: plugin.manifest.version,
+        source: { type: 'builtin' as const },
+        features: { server: true, gui: Boolean(plugin.gui) },
+        state: { status: 'active' as const },
+      });
+
+      const list = (ctx: RouteContext): Effect.Effect<Response, GatewayError> =>
+        Effect.gen(function* () {
+          const instance: RuntimeInstance = yield* supervisor.getInstance(
+            ctx.headers.get(RUNTIME_INSTANCE_HEADER) || supervisor.defaultInstanceId(),
+          );
+          const prepared = preparePluginGuiRequest(ctx.headers);
+          const upstream = yield* supervisor.handleRuntimeRequest(
+            instance.id,
+            new Request(ctx.url, { headers: prepared.headers, signal: ctx.request.signal }),
+            ctx.url.pathname,
+          );
+          const nativeEntries = [...plugins.values()].map(nativeInventoryEntry);
+          if (upstream.status === 404 || upstream.status === 501) {
+            yield* Effect.promise(async () => upstream.body?.cancel());
+            return Response.json({
+              location: { directory: ctx.query.get('location[directory]') ?? '' },
+              data: nativeEntries,
+            });
+          }
+          if (upstream.status !== 200 || nativeEntries.length === 0) {
+            return upstream;
+          }
+          const headers = new Headers(upstream.headers);
+          for (const name of ['etag', 'last-modified', 'content-length', 'content-encoding', 'transfer-encoding']) {
+            headers.delete(name);
+          }
+          const rawBytes = yield* Effect.promise(async () => new Uint8Array(await upstream.arrayBuffer()));
+          if (!/^application\/(?:json|[^;]+\+json)(?:\s*;|$)/i.test(headers.get('content-type') || '')) {
+            return new Response(rawBytes, { status: upstream.status, statusText: upstream.statusText, headers });
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(new TextDecoder().decode(rawBytes));
+          } catch {
+            return new Response(rawBytes, { status: upstream.status, statusText: upstream.statusText, headers });
+          }
+          const mergeEntries = (rows: ReadonlyArray<unknown>) => {
+            const seen = new Set<string>();
+            for (const row of rows) {
+              if (row && typeof row === 'object' && !Array.isArray(row)) {
+                const id = (row as { id?: unknown }).id;
+                if (typeof id === 'string' && id) seen.add(id);
+              }
+            }
+            return [...rows, ...nativeEntries.filter((entry) => !seen.has(entry.id))];
+          };
+          if (Array.isArray(parsed)) {
+            return Response.json(mergeEntries(parsed), { status: upstream.status, headers });
+          }
+          if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { data?: unknown }).data)) {
+            const envelope = parsed as Record<string, unknown> & { data: unknown[] };
+            return Response.json(
+              { ...envelope, data: mergeEntries(envelope.data) },
+              { status: upstream.status, headers },
+            );
+          }
+          return new Response(rawBytes, { status: upstream.status, statusText: upstream.statusText, headers });
+        });
+
       const gui = (ctx: RouteContext): Effect.Effect<Response, GatewayError> =>
         Effect.gen(function* () {
           const ids = ctx.query.getAll('id');
@@ -338,22 +405,7 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
 
       const attach = (router: GatewayRouter) => {
         const tier = RouteTier.YURI_PLUGINS;
-        router.get(
-          '/api/plugin',
-          uncacheable(() =>
-            Effect.sync(() =>
-              Response.json(
-                [...plugins.values()].map((plugin) => ({
-                  id: plugin.manifest.id,
-                  version: plugin.manifest.version,
-                  features: { gui: Boolean(plugin.gui) },
-                  state: { status: 'active' },
-                })),
-              ),
-            ),
-          ),
-          tier,
-        );
+        router.get('/api/plugin', uncacheable(list), tier);
         router.get('/api/plugin/gui', uncacheable(gui), tier);
 
         const scoped = (

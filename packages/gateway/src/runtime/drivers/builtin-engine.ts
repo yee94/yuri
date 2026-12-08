@@ -64,6 +64,7 @@ export interface BuiltinCatalog {
   /** Flat model list keyed by `providerID`; derived from `providers[].models` when omitted. */
   readonly models?: ReadonlyArray<Record<string, unknown>>;
   readonly config?: Record<string, unknown>;
+  readonly plugins?: ReadonlyArray<Record<string, unknown>>;
   readonly guiBundle?: (pluginId: string) => GuiPluginBundle | null;
 }
 
@@ -1094,6 +1095,8 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
         return located(activeCatalog.providers ?? []);
       case 'config':
         return Response.json(activeCatalog.config ?? {});
+      case 'plugin':
+        return located(activeCatalog.plugins ?? []);
       case 'plugin/gui': {
         const pluginId = url.searchParams.get('id');
         const bundle = pluginId ? activeCatalog.guiBundle?.(pluginId) : null;
