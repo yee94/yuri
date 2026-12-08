@@ -478,6 +478,48 @@ describe('notifications', () => {
     expect((await mark(snapshot.sessions.root.revision)).sessions.root.unreadCount).toBe(0);
   });
 
+  it('publishes yuri:session-unread-changed with revision and occurredAt over /api/yuri/events', async () => {
+    const h = await harness({ notifications: { loadSession } });
+    const next = sseReader(await h.call('/api/yuri/events'));
+    expect((await next()).type).toBe('ready');
+
+    const nextUnreadChanged = async () => {
+      for (let i = 0; i < 8; i += 1) {
+        const frame = await next();
+        if (frame.type === 'yuri:session-unread-changed') return frame;
+      }
+      throw new Error('Expected yuri:session-unread-changed frame');
+    };
+
+    await h.publish({ type: 'session.execution.succeeded', properties: { sessionID: 'root' } });
+    const onComplete = await nextUnreadChanged();
+    expect(onComplete.type).toBe('yuri:session-unread-changed');
+    expect(onComplete.properties).toEqual({
+      revision: expect.any(Number),
+      occurredAt: expect.any(Number),
+    });
+    const rev1 = onComplete.properties.revision as number;
+
+    const readRes = await h.call('/api/yuri/session-unread/root', {
+      method: 'PUT',
+      body: { unread: false, expectedRevision: rev1 },
+    });
+    expect(readRes.status).toBe(200);
+    const onRead = await nextUnreadChanged();
+    expect(onRead.type).toBe('yuri:session-unread-changed');
+    expect(onRead.properties.revision).toBeGreaterThan(rev1);
+    expect(typeof onRead.properties.occurredAt).toBe('number');
+
+    const unreadRes = await h.call('/api/yuri/session-unread/root', {
+      method: 'PUT',
+      body: { unread: true },
+    });
+    expect(unreadRes.status).toBe(200);
+    const onUnread = await nextUnreadChanged();
+    expect(onUnread.type).toBe('yuri:session-unread-changed');
+    expect(onUnread.properties.revision).toBeGreaterThan(onRead.properties.revision);
+  });
+
   it('suppresses child completion and holds the root until its family is idle', async () => {
     const dataDir = tempDir();
     settings(dataDir);

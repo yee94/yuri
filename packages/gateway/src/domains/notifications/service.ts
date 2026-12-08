@@ -99,7 +99,9 @@ const makeNotifications = (
     const { auth } = options;
     const publish = (type: string, properties: Body) =>
       void Effect.runFork(bus.publish({ type, properties, persist: false }));
-    const unread = createUnreadStore(db, (revision) => publish('yuri:session-unread', { revision }));
+    const unread = createUnreadStore(db, (revision) =>
+      publish('yuri:session-unread-changed', { revision, occurredAt: Date.now() }),
+    );
     const push = createPushStore(config.dataDir, auth.settings);
     const native = createNativeNotificationStream();
 
