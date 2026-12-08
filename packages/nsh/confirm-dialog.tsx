@@ -49,10 +49,10 @@ export function NativeConfirmDialogHost() {
       ? undefined
       : reduceMotion()
         ? { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' }
-        : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: 'spring(420, 26)' };
+        : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: 'spring(560, 44)' };
   const desktopBtnHover = (): ViewStyle | undefined =>
-    !desktop() ? undefined : { opacity: 0.92, ...(reduceMotion() ? {} : { transform: [{ scale: 1.03 }] }) };
-  const desktopBtnActive: ViewStyle | undefined = platform.desktop === true ? { transform: [{ scale: 0.94 }] } : undefined;
+    !desktop() ? undefined : { opacity: 0.92 };
+  const desktopBtnActive: ViewStyle | undefined = platform.desktop === true ? { transform: [{ scale: 0.97 }] } : undefined;
 
   effect(() => {
     const entry = active(); if (!entry) return;

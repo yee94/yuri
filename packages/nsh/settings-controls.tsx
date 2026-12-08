@@ -2,7 +2,7 @@ import { cleanup, colorScheme, context, effect, lifecycle, platform, reduceMotio
 import { AlertDialog, Button, Input, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
 export { createInterval, createStore, createTimeout };
-import { NativeSelect as Select } from './native-select';
+import { NativeSelect as Select, type NativeSelectProps } from './native-select';
 import { t } from './i18n';
 import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { createSettingsTransaction } from './settings-protocol';
@@ -11,7 +11,20 @@ import { Icon } from './Icon';
 import { NativeToast } from './error-notice';
 import { navigationIconActionClass } from './navigation-actions';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
-import { desktopGlassDividerColor, desktopGlassHoverFill } from './desktop-theme';
+import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
+  desktopColorWithAlpha,
+  desktopGlassDividerColor,
+  desktopGlassSegmentThumbStyle,
+  desktopGlassSegmentTrackStyle,
+  desktopIconButtonHoverStyle,
+  desktopIconButtonStyle,
+  desktopPalette,
+  type DesktopButtonSize,
+  type DesktopButtonVariant,
+} from './desktop-theme';
 import type { Theme } from '../ui/src/types/theme';
 
 const isDesktop = () => platform?.desktop === true;
@@ -26,10 +39,10 @@ export function SettingsCompactPaneProvider(props: { value: boolean; children?: 
 // Fixed iOS gray fill shared with the segmented track; the themed card color can equal `secondary`.
 const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';
 export const settingsAction = isDesktop()
-  ? 'h-8 px-3 rounded-md bg-secondary hover:bg-accent text-xs font-medium disabled:opacity-40 items-center justify-center'
+  ? 'self-start h-7 px-3 rounded-lg bg-secondary hover:bg-accent text-xs font-medium disabled:opacity-40 items-center justify-center'
   : `min-h-10 px-4 py-2 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
 export const settingsActionCompact = isDesktop()
-  ? 'h-7 px-2.5 rounded-md bg-secondary hover:bg-accent text-xs font-medium disabled:opacity-40 items-center justify-center'
+  ? 'self-start h-7 px-2.5 rounded-lg bg-secondary hover:bg-accent text-xs font-medium disabled:opacity-40 items-center justify-center'
   : `min-h-9 px-3.5 py-1.5 rounded-full ${settingsActionFill} disabled:opacity-40 items-center justify-center`;
 
 type IconName = Parameters<typeof Icon>[0]['name'];
@@ -43,18 +56,44 @@ export function SettingsSpinner(props: { active?: boolean; size?: number; color?
 }
 
 export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
+  if (isDesktop()) {
+    const p = () => desktopPalette();
+    const variant = (): DesktopButtonVariant => (props.destructive ? 'destructive' : 'secondary');
+    const size = (): DesktopButtonSize => (props.compact ? 'sm' : 'md');
+    const fg = () => (props.destructive ? p().error : p().foreground);
+    return (
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        style={{
+          ...desktopButtonStyle(variant(), size()),
+          opacity: props.disabled ? 0.4 : 1,
+        }}
+        hoverStyle={props.disabled ? undefined : desktopButtonHoverStyle(variant())}
+        activeStyle={props.disabled ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+      >
+        <If when={props.spinning}><SettingsSpinner active={props.active} size={13} color={fg()} /></If>
+        <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={13} color={fg()} /></If>
+        <Text style={{ fontSize: 12, fontWeight: '500', color: fg() }}>{props.label}</Text>
+      </Button>
+    );
+  }
   return <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress}
     class={`${props.compact ? settingsActionCompact : settingsAction}${props.icon || props.spinning ? ' flex-row gap-1.5' : ''}`}>
     <If when={props.spinning}><SettingsSpinner active={props.active} size={14} /></If>
-    <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={isDesktop() ? 14 : 16} /></If>
-    <Text class={`${isDesktop() ? 'text-xs' : 'text-sm'} font-medium ${props.destructive ? 'text-destructive' : 'text-foreground'}`}>{props.label}</Text>
+    <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={16} /></If>
+    <Text class={`text-sm font-medium ${props.destructive ? 'text-destructive' : 'text-foreground'}`}>{props.label}</Text>
   </Button>;
 }
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean; status?: 'saving' | 'saved'; active?: boolean }) {
   if (isDesktop()) {
+    const p = () => desktopPalette();
     const labelText = () => props.status === 'saving' ? t('filesView.editor.saving') : props.status === 'saved' ? t('filesView.editor.saved') : props.label;
     const isDisabled = () => props.disabled || props.status === 'saving';
+    const isSaved = () => props.status === 'saved';
     const button = () => (
       <Button
         testID={props.testID}
@@ -62,22 +101,23 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
         disabled={isDisabled()}
         onPress={props.onPress}
         style={{
-          height: 28,
-          paddingHorizontal: 10,
-          borderRadius: 6,
-          backgroundColor: token('secondary'),
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 4,
-          opacity: props.status ? 1 : isDisabled() ? 0.4 : 1,
+          ...desktopButtonStyle('solid', 'sm'),
+          paddingHorizontal: 11,
+          ...(isSaved()
+            ? {
+                backgroundColor: desktopColorWithAlpha(p().success, p().dark ? 0.18 : 0.13),
+                borderColor: desktopColorWithAlpha(p().success, p().dark ? 0.36 : 0.28),
+              }
+            : {}),
+          opacity: props.status ? 1 : isDisabled() ? 0.42 : 1,
         }}
-        hoverStyle={isDisabled() ? undefined : { backgroundColor: token('accent') }}
+        hoverStyle={isDisabled() || isSaved() ? undefined : desktopButtonHoverStyle('solid')}
+        activeStyle={isDisabled() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
       >
-        <If when={props.status === 'saving'} else={<Icon name={props.status === 'saved' ? 'check' : props.icon ?? 'check'} size={14} color={props.status === 'saved' ? token('success') : undefined} />}>
-          <SettingsSpinner active={props.active} size={14} />
+        <If when={props.status === 'saving'} else={<Icon name={isSaved() ? 'check' : props.icon ?? 'check'} size={13} color={isSaved() ? p().success : p().foreground} />}>
+          <SettingsSpinner active={props.active} size={13} color={p().foreground} />
         </If>
-        <Text style={{ fontSize: 12, fontWeight: '500', color: token('foreground') }}>
+        <Text style={{ fontSize: 12, fontWeight: '500', color: isSaved() ? p().success : p().foreground }}>
           {labelText()}
         </Text>
       </Button>
@@ -97,18 +137,20 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
 
 export function SettingsEditorSheetHeader(props: { title: string; onClose: () => void; closeDisabled?: boolean; closeTestID?: string; actions?: JSX.Element }) {
   if (isDesktop()) {
+    const p = () => desktopPalette();
     return (
       <View
         class="flex-row items-center justify-between"
         style={{
-          paddingHorizontal: 18,
-          paddingVertical: 12,
+          height: 44,
+          paddingLeft: 18,
+          paddingRight: 12,
           gap: 10,
           borderBottomWidth: 0.5,
           borderBottomColor: desktopGlassDividerColor(),
         }}
       >
-        <Text class="flex-1 min-w-0 text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+        <Text class="flex-1 min-w-0 font-semibold" style={{ fontSize: 14, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
           {props.title}
         </Text>
         <View class="flex-row items-center gap-2">
@@ -118,16 +160,11 @@ export function SettingsEditorSheetHeader(props: { title: string; onClose: () =>
             accessibilityLabel={t('mobile.surface.closeAria')}
             disabled={props.closeDisabled}
             onPress={props.onClose}
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            style={desktopIconButtonStyle('ghost', 'md')}
+            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
           >
-            <Icon name="close" size={16} color={token('muted-foreground')} />
+            <Icon name="close" size={16} color={p().mutedForeground} />
           </Button>
         </View>
       </View>
@@ -229,14 +266,31 @@ export function settingsPalette(dark = readDark()): SettingsPalette {
   return resolveSettingsPalette({ dark, theme: webTheme, tokens });
 }
 
-export const settingsCanvasStyle = (dark = readDark()): ViewStyle => ({ backgroundColor: settingsPalette(dark).canvas });
+export const settingsCanvasStyle = (dark = readDark()): ViewStyle =>
+  isDesktop() ? { backgroundColor: 'transparent' } : { backgroundColor: settingsPalette(dark).canvas };
 
 export function settingsCardStyle(radius?: number): ViewStyle {
   const dark = readDark(), palette = settingsPalette(dark), { groupMaterial } = nativeDensity().settings;
+  if (isDesktop()) {
+    return {
+      borderRadius: radius ?? groupMaterial.borderRadius,
+      borderWidth: 0.5,
+      backgroundColor: dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.72)',
+      borderColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.075)',
+      ...(platform.os === 'android'
+        ? {}
+        : {
+            ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
+            boxShadow: dark
+              ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.06)'
+              : '0 1px 2px rgba(15, 23, 42, 0.03)',
+          }),
+    };
+  }
   return {
     borderRadius: radius ?? groupMaterial.borderRadius, borderWidth: groupMaterial.borderWidth, backgroundColor: palette.card,
     borderColor: platform.os === 'android' ? palette.androidCardBorder : palette.cardBorder,
-    ...(platform.os === 'android' || isDesktop() ? {} : { borderCurve: 'continuous' as const, boxShadow: dark ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.07)' : '0 1px 2px rgba(0, 0, 0, 0.028)' }),
+    ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, boxShadow: dark ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.07)' : '0 1px 2px rgba(0, 0, 0, 0.028)' }),
   };
 }
 
@@ -379,6 +433,15 @@ export function SettingsField(props: SettingsRowProps & { descriptionPlacement?:
 /** Full-width iOS inset-grouped action row for page-level actions inside a SettingsGroup card. */
 export function SettingsActionRow(props: { label: string; onPress: () => void; disabled?: boolean; tone?: 'default' | 'accent' | 'destructive'; separated?: boolean; testID?: string; accessibilityLabel?: string }) {
   const color = () => { const p = settingsPalette(); return props.tone === 'destructive' ? p.badgeDot : props.tone === 'accent' ? p.accent : p.label; };
+  if (isDesktop()) {
+    return <SettingsRow layout="flush" separated={props.separated} dividerInset={0}>
+      <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label} disabled={props.disabled} onPress={props.onPress}
+        class="flex-row items-center justify-start disabled:opacity-40" style={nativeDensity().settings.row}
+        hoverStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}>
+        <Text style={{ ...settingsType('label'), fontWeight: '500', color: color() }}>{props.label}</Text>
+      </Button>
+    </SettingsRow>;
+  }
   return <SettingsRow layout="flush" separated={props.separated} dividerInset={0}>
     <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label} disabled={props.disabled} onPress={props.onPress}
       class="flex-row items-center justify-center active:bg-accent disabled:opacity-40" style={nativeDensity().settings.row}
@@ -461,10 +524,10 @@ export function SettingsInputRow(props: { label?: string; description?: string; 
   </SettingsRow>;
 }
 
-export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; testID?: string }) {
+export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; testID?: string }) {
   const open = signal(false);
   const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: nativeDensity().settings.control.borderRadius };
-  return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
+  return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
     class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...nativeDensity().settings.control, borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
       <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1 }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
@@ -472,9 +535,9 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
     </View>} />;
 }
 
-export function SettingsSelectRow(props: { label: string; description?: string; separated?: boolean; testID?: string; selectLabel?: string; value: string; items: SelectItem[]; disabled?: boolean; searchable?: boolean; onChange: (value: string) => void; children?: JSX.Element; footer?: JSX.Element }) {
+export function SettingsSelectRow(props: { label: string; description?: string; separated?: boolean; testID?: string; selectLabel?: string; value: string; items: SelectItem[]; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; onChange: (value: string) => void; children?: JSX.Element; footer?: JSX.Element }) {
   return <SettingsRow label={props.label} description={props.description} separated={props.separated} footer={props.footer}>
-    <SettingsSelect testID={props.testID} label={props.selectLabel ?? props.label} value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} onChange={props.onChange} />
+    <SettingsSelect testID={props.testID} label={props.selectLabel ?? props.label} value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} onChange={props.onChange} />
     {props.children}
   </SettingsRow>;
 }
@@ -482,11 +545,28 @@ export function SettingsSelectRow(props: { label: string; description?: string; 
 /** One segmented material for every Settings choice: recessed track plus a raised thumb on the selected option.
  * `fill` stretches the track across its row and shares the width equally between options. */
 export function settingsSegmentedTrack(options: { fill?: boolean; disabled?: boolean } = {}): ViewStyle {
+  if (isDesktop()) {
+    return {
+      ...desktopGlassSegmentTrackStyle(8),
+      padding: 2,
+      opacity: options.disabled ? 0.5 : 1,
+      ...(options.fill ? { alignSelf: 'stretch' as const } : {}),
+    };
+  }
   const dark = readDark();
   return { ...nativeDensity().settings.switchTrack, backgroundColor: settingsPalette(dark).switchTrack, borderWidth: 0.5, borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)', opacity: options.disabled ? .5 : 1, ...(options.fill ? { alignSelf: 'stretch' as const } : {}) };
 }
 
 export function settingsSegmentedOption(selected: boolean, options: { fill?: boolean } = {}): ViewStyle {
+  if (isDesktop()) {
+    return {
+      ...nativeDensity().settings.switchOption,
+      ...(options.fill ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
+      ...(selected
+        ? desktopGlassSegmentThumbStyle(6)
+        : { borderWidth: 0.5, borderColor: 'transparent', backgroundColor: 'transparent' }),
+    };
+  }
   const dark = readDark(), os = platform?.os;
   return {
     ...nativeDensity().settings.switchOption, borderWidth: 0.5, borderColor: selected ? (dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.06)') : 'transparent',
@@ -497,6 +577,10 @@ export function settingsSegmentedOption(selected: boolean, options: { fill?: boo
 }
 
 export const settingsSegmentedText = (selected: boolean): TextStyle => {
+  if (isDesktop()) {
+    const p = desktopPalette();
+    return { ...settingsType('label'), fontWeight: selected ? '600' : '400', color: selected ? p.foreground : p.mutedForeground, textAlign: 'center' };
+  }
   const dark = readDark();
   return { ...settingsType('label'), fontWeight: selected ? '600' : '400', color: selected ? (dark ? '#F5F5F7' : '#1C1C1E') : (dark ? '#98989D' : '#6E6E73'), textAlign: 'center' };
 };

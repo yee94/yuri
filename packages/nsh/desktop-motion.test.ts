@@ -285,23 +285,57 @@ describe('createDesktopPanelMotion', () => {
     expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
   });
 
-  it('emits physics spring transitions normally and disables transform lift under reduced motion', () => {
+  it('emits critically-damped spring transitions and snap-free hover/active presets without cliff shrink', () => {
     const reduced = { value: false };
     const { exports } = loadDesktopMotion(() => reduced.value);
     const springTransition = exports.desktopSpringTransition as (stiffness?: number, damping?: number) => Record<string, unknown>;
     const pillHover = exports.desktopGlassPillHoverStyle as (opts?: { prominent?: boolean }) => Record<string, unknown>;
+    const iconHover = exports.desktopIconSpringHoverStyle as (bg?: string, lift?: number) => Record<string, unknown>;
     const closeHover = exports.desktopCloseButtonHoverStyle as (glass?: boolean) => Record<string, unknown>;
     const sendHover = exports.desktopSendButtonHoverStyle as () => Record<string, unknown>;
+    const floatingHover = exports.desktopFloatingPillHoverStyle as () => Record<string, unknown>;
+    const starterHover = exports.desktopStarterHoverStyle as () => Record<string, unknown>;
 
-    expect(springTransition()).toMatchObject({ transitionTimingFunction: 'spring(420, 26)' });
-    expect(pillHover({ prominent: true })).toMatchObject({ transform: [{ scale: 1.03 }] });
-    expect(closeHover(true)).toMatchObject({ transform: [{ scale: 1.07 }] });
-    expect(sendHover()).toMatchObject({ transform: [{ scale: 1.07 }] });
+    const springStyle = springTransition();
+    expect(springStyle).toMatchObject({ transitionTimingFunction: 'spring(560, 44)' });
+    // Near-critically damped (zeta >= 0.9) so button press never wobbles or overshoots.
+    const [, kStr, cStr] = /^spring\((\d+),\s*(\d+)\)$/.exec(String(springStyle.transitionTimingFunction)) ?? [];
+    const zeta = Number(cStr) / (2 * Math.sqrt(Number(kStr)));
+    expect(zeta).toBeGreaterThanOrEqual(0.9);
+
+    // None of the default hover presets inject transform zoom or multi-op [translateY, scale]
+    // lists that would break NSH lerp_transform against single-op [scale] active styles,
+    // nor inset shadows that fail lerp_box_shadows against outer pill shadows.
+    for (const hover of [
+      pillHover({ prominent: false }),
+      pillHover({ prominent: true }),
+      iconHover(),
+      closeHover(true),
+      sendHover(),
+      floatingHover(),
+      starterHover(),
+    ]) {
+      expect(hover.transform).toBeUndefined();
+      if (typeof hover.boxShadow === 'string') {
+        expect(hover.boxShadow).not.toContain('inset');
+      }
+    }
+
+    // Active press scales stay subtle (0.95..0.98) rather than cliff-shrinking.
+    const activeScales = [
+      exports.DESKTOP_SOLID_ACTIVE_STYLE,
+      exports.DESKTOP_GLASS_PILL_ACTIVE_STYLE,
+      exports.DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+      exports.DESKTOP_CLOSE_ACTIVE_STYLE,
+      exports.DESKTOP_SEND_ACTIVE_STYLE,
+    ].map(s => ((s as { transform: Array<{ scale: number }> }).transform[0]).scale);
+    for (const scale of activeScales) {
+      expect(scale).toBeGreaterThanOrEqual(0.95);
+      expect(scale).toBeLessThanOrEqual(0.98);
+    }
 
     reduced.value = true;
     expect(springTransition()).toMatchObject({ transitionTimingFunction: 'ease-out', transitionDuration: '100ms' });
-    expect(pillHover({ prominent: true }).transform).toBeUndefined();
-    expect(closeHover(true).transform).toBeUndefined();
-    expect(sendHover().transform).toBeUndefined();
+    expect(iconHover(undefined, 1.02).transform).toBeUndefined();
   });
 });

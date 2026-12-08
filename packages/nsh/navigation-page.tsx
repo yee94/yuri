@@ -9,10 +9,20 @@ import { t } from './i18n';
 import { AndroidNavigationHeaderInsetProvider, androidNavigationInSheet } from './navigation-inset';
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
-import { desktopGlassDividerColor, desktopGlassHoverFill } from './desktop-theme';
+import { DESKTOP_BUTTON_ACTIVE_STYLE, desktopGlassDividerColor, desktopGlassHoverFill, desktopPalette } from './desktop-theme';
 
 type DesktopNavPageContextValue = {
   suppressBack?: boolean;
+  /** Hide NavPage's own desktop header bar completely when a host drawer owns the header. */
+  suppressHeader?: boolean;
+  /** Render the page title in the desktop header bar even when back is suppressed. */
+  showTitle?: boolean;
+  /** Explicit desktop header height (defaults to 44 on real desktop hosts). */
+  headerHeight?: number;
+  /** Optional dynamic title override supplied by the host container. */
+  titleOverride?: () => string | undefined;
+  /** Real flex trailing window/drawer action (e.g. modal close button), cleanly separated from headerRight. */
+  trailingAction?: () => JSX.Element | null;
   onPop?: () => void;
   backTestID?: string;
 };
@@ -27,6 +37,11 @@ export function DesktopNavPageProvider(props: DesktopNavPageContextValue & { chi
     <Provider
       value={{
         suppressBack: props.suppressBack,
+        suppressHeader: props.suppressHeader,
+        showTitle: props.showTitle,
+        headerHeight: props.headerHeight,
+        titleOverride: props.titleOverride,
+        trailingAction: props.trailingAction,
         onPop: props.onPop,
         backTestID: props.backTestID,
       }}
@@ -81,16 +96,22 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
     platform.os === 'windows' ||
     platform.os === 'linux';
   if (isDesktopHost) {
+    const isRealDesktop = host.params.desktop === true || platform.desktop === true;
     const navCtx = desktopNavPageContext?.() ?? null;
+    const resolvedTitle = () => navCtx?.titleOverride?.() ?? props.title;
     const showDesktopBack = () =>
       !navCtx?.suppressBack &&
       props.headerBackVisible !== false &&
       !props.headerLeft &&
       Boolean(props.onBackPress);
+    const showDesktopTitle = () =>
+      Boolean(navCtx?.showTitle && resolvedTitle()) && !props.headerLeft && !showDesktopBack();
     const showDesktopBar = () =>
+      !navCtx?.suppressHeader &&
       props.headerVisible !== false &&
       !props.header &&
-      Boolean(props.headerRight || props.headerLeft || showDesktopBack());
+      Boolean(props.headerRight || props.headerLeft || showDesktopBack() || showDesktopTitle() || navCtx?.trailingAction);
+    const headerHeight = () => navCtx?.headerHeight ?? (isRealDesktop ? 44 : 36);
     const handleDesktopBack = () => {
       if (props.popOnBack === false) {
         props.onBackPress?.();
@@ -99,6 +120,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       props.onBackPress?.();
       navCtx?.onPop?.();
     };
+    const p = () => desktopPalette();
     return (
       <View
         testID={props.testID}
@@ -111,10 +133,10 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
             testID="desktop-nav-page-header"
             class="shrink-0 flex-row items-center justify-between"
             style={{
-              height: 36,
-              paddingLeft: 20,
-              paddingRight: 44,
-              borderBottomWidth: showDesktopBack() ? 0.5 : 0,
+              height: headerHeight(),
+              paddingLeft: 18,
+              paddingRight: navCtx?.trailingAction ? 10 : 18,
+              borderBottomWidth: showDesktopBack() || showDesktopTitle() || isRealDesktop ? 0.5 : 0,
               borderBottomColor: desktopGlassDividerColor(),
               gap: 12,
             }}
@@ -126,41 +148,77 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
                   testID={navCtx?.backTestID ?? 'desktop-nav-back'}
                   accessibilityLabel={t('header.actions.backAria')}
                   style={{
-                    height: 26,
+                    height: 28,
                     paddingHorizontal: 8,
-                    borderRadius: 6,
+                    borderRadius: 8,
                     flexDirection: 'row',
                     alignItems: 'center',
                     gap: 4,
+                    transitionProperty: 'background-color, opacity, transform',
+                    transitionDuration: '150ms',
+                    transitionTimingFunction: 'ease-out',
                   }}
                   hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                   onPress={handleDesktopBack}
                 >
-                  <Icon name="arrow-left-s" size={15} color={token('foreground')} />
-                  <Text style={{ fontSize: 12, fontWeight: '500', color: token('foreground') }}>
+                  <Icon name="arrow-left-s" size={15} color={isRealDesktop ? p().foreground : token('foreground')} />
+                  <Text style={{ fontSize: 12.5, fontWeight: '500', color: isRealDesktop ? p().foreground : token('foreground') }}>
                     {t('header.actions.backAria')}
                   </Text>
                 </Button>
-                <If when={!!props.title}>
-                  <Text style={{ fontSize: 12, color: token('muted-foreground') }}>/</Text>
+                <If when={!!resolvedTitle()}>
+                  <Text style={{ fontSize: 12, color: isRealDesktop ? p().mutedForeground : token('muted-foreground') }}>/</Text>
                   <Text
+                    testID="desktop-nav-page-title"
                     style={{
-                      fontSize: 12,
-                      fontWeight: '500',
-                      color: token('muted-foreground'),
+                      fontSize: 13,
+                      fontWeight: '600',
+                      color: isRealDesktop ? p().foreground : token('foreground'),
                       flex: 1,
                       numberOfLines: 1,
                       textOverflow: 'ellipsis',
                     }}
                   >
-                    {props.title}
+                    {resolvedTitle()}
                   </Text>
                 </If>
               </If>
+              <If when={showDesktopTitle()}>
+                <Text
+                  testID="desktop-nav-page-title"
+                  style={{
+                    fontSize: 14,
+                    fontWeight: '600',
+                    color: isRealDesktop ? p().foreground : token('foreground'),
+                    flex: 1,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {resolvedTitle()}
+                </Text>
+              </If>
             </View>
-            <If when={!!props.headerRight}>
-              <View class="flex-row items-center shrink-0" style={{ gap: 6 }}>
-                {props.headerRight}
+            <If when={!!props.headerRight || !!navCtx?.trailingAction}>
+              <View class="flex-row items-center shrink-0" style={{ gap: 8 }}>
+                <If when={!!props.headerRight}>
+                  <View class="flex-row items-center shrink-0" style={{ gap: 6 }}>
+                    {props.headerRight}
+                  </View>
+                </If>
+                <If when={!!props.headerRight && !!navCtx?.trailingAction}>
+                  <View
+                    accessible={false}
+                    style={{
+                      width: 0.5,
+                      height: 16,
+                      backgroundColor: desktopGlassDividerColor(),
+                      marginHorizontal: 2,
+                    }}
+                  />
+                </If>
+                <If when={!!navCtx?.trailingAction}>{navCtx?.trailingAction?.()}</If>
               </View>
             </If>
           </View>

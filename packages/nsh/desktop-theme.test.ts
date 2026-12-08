@@ -153,4 +153,55 @@ describe('desktop-theme Electron theme projection', () => {
     expect(api.desktopColorWithAlpha('#ffffff1d', 0.6)).toBe('rgba(255, 255, 255, 0.6)');
     expect(api.desktopColorWithAlpha('rgba(10, 20, 30, 0.9)', 0.5)).toBe('rgba(10, 20, 30, 0.5)');
   });
+
+  test('provides unified desktop button, icon button, header bar, and Liquid Glass inspector primitives', () => {
+    const macDark = loadDesktopTheme({ scheme: 'dark', os: 'macos' }).api;
+    const winLight = loadDesktopTheme({ scheme: 'light', os: 'windows' }).api;
+
+    expect(macDark.desktopButtonStyle('solid', 'md')).toMatchObject({
+      height: 30,
+      borderRadius: 8,
+      borderCurve: 'continuous',
+      borderWidth: 0.5,
+    });
+    expect(macDark.desktopButtonStyle('secondary', 'sm')).toMatchObject({
+      height: 28,
+      borderRadius: 8,
+      borderWidth: 0.5,
+    });
+    expect(macDark.desktopButtonStyle('ghost', 'sm')).toMatchObject({
+      height: 28,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+    });
+    expect(macDark.desktopButtonStyle('destructive', 'md')).toMatchObject({
+      height: 30,
+      borderWidth: 0.5,
+    });
+    expect(macDark.desktopIconButtonStyle('solid', 'sm')).toMatchObject({
+      width: 26,
+      height: 26,
+      borderRadius: 8,
+    });
+    expect(macDark.desktopIconButtonStyle('ghost', 'md')).toMatchObject({
+      width: 28,
+      height: 28,
+      backgroundColor: 'transparent',
+    });
+    expect(macDark.desktopHeaderBarStyle(44)).toMatchObject({
+      height: 44,
+      borderBottomWidth: 0.5,
+    });
+    expect(macDark.desktopInspectorPanelStyle(20)).toMatchObject({
+      borderRadius: 20,
+      borderCurve: 'continuous',
+      glassEffect: 'regular',
+      borderWidth: 0,
+    });
+    expect(winLight.desktopInspectorPanelStyle(20)).toMatchObject({
+      borderRadius: 20,
+      borderWidth: 0.5,
+    });
+    expect(macDark.DESKTOP_GEOMETRY.scheduleInspectorWidth).toBe(460);
+  });
 });

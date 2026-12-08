@@ -1,5 +1,5 @@
 import { cleanup, colorScheme, computed, effect, Text, token, View, type ViewRef } from 'nsh';
-import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef } from 'nsh/base';
+import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
@@ -60,7 +60,7 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
 export function NativeMessageText(props: TextViewProps & {
   referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void;
   current?: () => boolean; speech?: NativeSpeech; speechMessageID?: string; speechFollow?: ReturnType<typeof createNativeSpeechFollow>;
-  onQuoteSelection?: (source: TextViewRef, text: string) => void;
+  onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void;
 }) {
   let selectionView: TextViewRef | undefined;
   cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
@@ -111,7 +111,7 @@ export function NativeMessageText(props: TextViewProps & {
   const marked = computed(() => { const value = passage(); return value ? indexed()?.(value) : undefined; });
   return <TextView {...props} options={options()} styles={styles()} extensions={extensions()}
     ref={props.onQuoteSelection ? view => { selectionView = view; } : props.ref}
-    onSelectionChange={props.onQuoteSelection ? event => { if (selectionView) props.onQuoteSelection?.(selectionView, event.text); } : props.onSelectionChange}
+    onSelectionChange={props.onQuoteSelection ? event => { if (selectionView) props.onQuoteSelection?.(selectionView, event.text, event); } : props.onSelectionChange}
     classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
     markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => node.name === speechAnchor ? <SpeechAnchor passage={passage()} follow={props.speechFollow} />

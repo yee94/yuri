@@ -3,7 +3,7 @@ import { Button, TextView, type TextViewStyles } from 'nsh/base';
 import { DualLimitLru } from '../ui/src/lib/dualLimitLru';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { nativeAppearance } from './appearance';
-import { NativeContentImage } from './native-image-preview';
+import { NativeContentImage, type NativeMessageImageGallery } from './native-image-preview';
 import { Icon } from './Icon';
 import { t } from './i18n';
 
@@ -53,7 +53,7 @@ function nativeDiagram(source: string, colors: Record<string, string>, layout: M
   return result;
 }
 
-export function NativeMessageMermaid(props: { source: string; meta?: string; current?: () => boolean; styles?: TextViewStyles }) {
+export function NativeMessageMermaid(props: { source: string; meta?: string; current?: () => boolean; styles?: TextViewStyles; messageGallery?: NativeMessageImageGallery; galleryKey?: string; galleryOrder?: number }) {
   const diagram = computed(() => {
     void mermaidReady();
     const mod = mermaidMod;
@@ -68,6 +68,7 @@ export function NativeMessageMermaid(props: { source: string; meta?: string; cur
     selectable styles={props.styles} codeBlockActions={[{ id: 'copy' }]} />}>
     <View class="rounded-xl border border-border bg-card p-2">
       <NativeContentImage testID="message-mermaid" label="Mermaid" src={diagram()?.src ?? ''} current={props.current} active={props.current?.()}
+        messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder}
         width={diagram()?.width} height={diagram()?.height} frameWidth={windowSize().width}
         frameHeight={Math.min(384, Math.max(192, windowSize().height * .7))} radius={8} frameClass="bg-card" />
       <Button class="absolute right-2 top-2 h-8 w-8 min-h-0 items-center justify-center rounded-lg bg-card" accessibilityLabel={t('markdownRenderer.mermaid.actions.copySourceTitle')}

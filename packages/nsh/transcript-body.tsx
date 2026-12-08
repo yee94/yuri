@@ -1,5 +1,5 @@
 import { cleanup, colorScheme, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
-import { Button, type TextViewImage, type TextViewRef, type TextViewStyles } from 'nsh/base';
+import { Button, type TextViewImage, type TextViewRef, type TextViewSelectionEvent, type TextViewStyles } from 'nsh/base';
 import { createKeySet, createTimeout } from './kit';
 import { chatPressFeedback } from './chat-haptics';
 import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
@@ -26,6 +26,7 @@ import { nativeMessageReferenceContext } from './message-references';
 import { NativeAttachmentCard } from './attachment-card';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import type { NativeMessageImageGallery } from './native-image-preview';
+import { extractMarkdownMediaFromText, sessionAttachmentMediaKey, sessionGalleryOrder, sessionMarkdownMediaKey } from './native-media-gallery-core';
 import { nativeAttachmentImage } from './attachment-presentation';
 import { isCodeSelectionFilePart } from '../ui/src/components/chat/attachmentCitations';
 import { NativeVirtualRows } from './virtual-rows';
@@ -42,7 +43,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   activityChoice?: boolean; activityMaterialization?: ActivityMaterialization; onToggleActivity?: (turnID: string, expanded: boolean) => void; compactionDisclosure?: ReturnType<typeof createNativeCompactionDisclosure>;
   renderCard: (card: Row) => JSX.Element; contactBot?: Row; sendFlight?: Pick<ReturnType<typeof createNativeSendFlight>, 'hidesBubble' | 'destination' | 'textTranslation'>; onOpenAttachment?: (file: Row) => void;
   stagedAttachmentPreview?: boolean; /** Delivery mark beside the row's own user bubble. */ userSendState?: 'sending' | 'failed'; onRetrySend?: () => void; onOpenSkill?: (name: string) => void; onOpenLink?: (href: string) => void;
-  onQuoteSelection?: (source: TextViewRef, text: string) => void; imageGallery?: (messageID: string) => NativeMessageImageGallery; retained?: NativeRetainedState; containerWidth?: () => number | undefined;
+  onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void; imageGallery?: (messageID: string) => NativeMessageImageGallery; sessionGallery?: NativeMessageImageGallery; rowOrder?: number; retained?: NativeRetainedState; containerWidth?: () => number | undefined;
 };
 
 const rowToggleBtn = 'min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6', metaStyle = (extra?: Record<string, unknown>) => ({ ...nativeChatTextStyle('meta'), ...extra }), labelStyle = (extra?: Record<string, unknown>) => ({ ...nativeToolLabelStyle(), ...extra });
@@ -148,7 +149,15 @@ function stableMarkdownTextStyle(role: 'markdown' | 'assistant' | 'user') {
 
 const useRetained = <T,>(body: BodyProps, key: () => string, initial: () => T) => computed(() => { const create = () => signal(initial()); return body.retained?.(key(), create) ?? create(); });
 const useKeyedSignal = <T,>(key: () => string, fallback: () => T) => { const s = signal<{ key: string; value: T } | null>(null); return { get: () => { const c = s(); return c?.key === key() ? c.value : fallback(); }, has: () => s()?.key === key(), set: (v: T) => s.set({ key: key(), value: v }), clear: () => s.set(null) }; };
-const imageGalleryOrder = (body: BodyProps, part: NativeBodyPart) => { const m = body.row.messages.find(m => m.id === part.messageID); return m ? nativeMessageEntry(m).parts.findIndex(e => e.id === part.projection.id) : 0; };
+const imageGalleryOrder = (body: BodyProps, part: NativeBodyPart, subIndex = 0) => {
+  const msgIdx = body.row.messages.findIndex(m => m.id === part.messageID);
+  const m = msgIdx >= 0 ? body.row.messages[msgIdx] : undefined;
+  const partIdx = m ? nativeMessageEntry(m).parts.findIndex(e => e.id === part.projection.id) : 0;
+  if (typeof body.rowOrder === 'number') {
+    return sessionGalleryOrder(body.rowOrder, Math.max(0, msgIdx), Math.max(0, partIdx), subIndex);
+  }
+  return Math.max(0, partIdx) * 100 + subIndex;
+};
 const markdownLinks = (body: BodyProps) => body.target.remote || body.onOpenLink ? 'report' : 'open';
 const markdownOptions = (body: BodyProps, streaming = true) => {
   if (body.target.remote) {
@@ -218,7 +227,15 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
     <If when={expanded()}><DisclosureReveal class="ml-2 pl-3 border-l pt-0.5 pb-1" style={nativeToolRailStyle()}><If when={streaming()} else={<Scroll style={{ maxHeight: 320 }}>{body()}</Scroll>}>{body()}</If></DisclosureReveal></If>
   </View></If>;
 }
-const MarkdownImage = (props: { image: TextViewImage; body: BodyProps; part?: NativeBodyPart; messageID?: string }) => <NativeAttachmentCard file={{ type: 'file', url: props.image.src, filename: props.image.alt, mime: 'image/*' }} target={props.body.target} current={props.body.current} messageGallery={props.body.imageGallery?.(props.part?.messageID ?? props.messageID ?? '')} galleryOrder={props.part ? imageGalleryOrder(props.body, props.part) : 0} />;
+const MarkdownImage = (props: { image: TextViewImage; body: BodyProps; part?: NativeBodyPart; messageID?: string }) => {
+  const subIndex = () => {
+    if (!props.part) return 0;
+    const found = extractMarkdownMediaFromText(text(props.part.source.text));
+    const idx = found.findIndex(item => item.kind === 'image' && item.url === props.image.src);
+    return idx >= 0 ? idx : 0;
+  };
+  return <NativeAttachmentCard file={{ type: 'file', url: props.image.src, filename: props.image.alt, mime: 'image/*' }} target={props.body.target} current={props.body.current} messageGallery={props.body.imageGallery?.(props.part?.messageID ?? props.messageID ?? '')} galleryKey={props.part ? sessionMarkdownMediaKey(props.part.key, props.image.src, subIndex()) : undefined} galleryOrder={props.part ? imageGalleryOrder(props.body, props.part, subIndex()) : 0} />;
+};
 
 function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boolean; current: () => boolean; onClamp: UserClamp; onFlightReady?: (key: string) => void }) {
   const choice = useKeyedSignal(() => props.part.key, () => false), measured = signal<{ key: string; height: number } | null>(null);
@@ -238,7 +255,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
 function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageThumbnail?: boolean }) {
   const slim = () => props.part.source.slim === true, image = () => nativeAttachmentImage(props.part.source), ids = () => [props.part.messageID], fill = () => props.body.activityMaterialization?.state(ids());
   effect(() => { if (slim() && props.body.current() && props.body.activityMaterialization) untracked(() => { void props.body.activityMaterialization?.request(ids(), { automatic: true }); }); });
-  return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.body.stagedAttachmentPreview} messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryOrder={imageGalleryOrder(props.body, props.part)} onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
+  return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.body.stagedAttachmentPreview} messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryKey={sessionAttachmentMediaKey(props.part.key)} galleryOrder={imageGalleryOrder(props.body, props.part)} onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
     <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/10' : 'w-full overflow-hidden rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
       <If when={image() && props.body.current() && !!props.body.activityMaterialization && !fill()?.failed && !fill()?.empty}><NativeImageLoadingPlaceholder active={props.body.current()} /></If>
       <If when={!image() || fill()?.failed || fill()?.empty}><Text class="text-xs text-muted-foreground">{fill()?.loading ? '' : t('mobile.files.error.readUnavailable')}</Text><If when={!fill()?.loading && !!props.body.activityMaterialization}><Button class="min-h-8 px-2" onPress={() => { if (props.body.current()) void props.body.activityMaterialization?.request(ids()); }}><Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If></If>
@@ -329,7 +346,7 @@ export function NativeTranscriptBody(props: BodyProps) {
   let galleryRowKey = untracked(() => props.row.key);
   const syncGalleryRow = (rowKey: string) => { if (galleryRowKey !== rowKey) { galleries.clear(); galleryRowKey = rowKey; } };
   effect(() => { syncGalleryRow(props.row.key); });
-  return <TranscriptBodyWithGallery {...props} imageGallery={id => { syncGalleryRow(untracked(() => props.row.key)); return galleries.get(id) ?? galleries.set(id, new Set()).get(id)!; }} retained={untracked(() => props.retained) ?? createNativeRetainedState()} />;
+  return <TranscriptBodyWithGallery {...props} imageGallery={id => { if (props.sessionGallery) return props.sessionGallery; syncGalleryRow(untracked(() => props.row.key)); return galleries.get(id) ?? galleries.set(id, new Set()).get(id)!; }} retained={untracked(() => props.retained) ?? createNativeRetainedState()} />;
 }
 
 const TranscriptBodyWithGallery = (props: BodyProps) => props.target.kind === 'assistant' ? <ContactBody body={props} /> : <SessionBody {...props} />;

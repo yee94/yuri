@@ -221,6 +221,10 @@ export function contactParts(message: Message): NativeBodyPart[] {
   const parts = sourceParts(message).flatMap((s, i) => (s.type === 'card' && ['session', 'assistant', 'schedule'].includes(text(s.cardType)) || s.type === 'file' || s.type === 'text' && !!text(s.text).trim() && !/^(?:yuri|oc)\.settle\./.test(text(s.text).trim())) ? [projectPart(message, s, i)] : []);
   contactEntries.set(message, parts); return parts;
 }
+/** Returns all projected parts for a message in authoritative source order with stable `part.key` identities. */
+export function nativeMessageBodyParts(message: Message): NativeBodyPart[] {
+  return sourceParts(message).map((s, i) => projectPart(message, s, i));
+}
 function projectPart(message: Message, source: Row, index: number): NativeBodyPart {
   const key = `${message.id}:${text(source.id) || `${text(source.type)}:${typeof source.ordinal === 'number' ? source.ordinal : index}`}`, base = { id: key, messageID: message.id, sessionID: '' };
   let projection: Part;

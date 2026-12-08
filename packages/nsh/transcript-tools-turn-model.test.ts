@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applySessionContent, messageFrom, messagesFrom, type Message } from './model';
 import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnPresentation } from './transcript-tools-turn-model';
-import { createNativePendingHeaders, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
+import { createNativePendingHeaders, nativeTurnError, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { createHost } from './tests/transcript-host.js';
 const message = (raw: Record<string, unknown>) => messageFrom(raw)!;
@@ -213,5 +213,15 @@ describe('authoritative native turn identity and settle metadata', () => {
     const compaction = message({ id: 'c1', role: 'compaction', content: [{ type: 'compaction', status: 'completed', reason: 'auto' }] });
     const splitByCompaction = nativeBodyRows([u1, a1, compaction, a2, u2]);
     expect(splitByCompaction.map((_, index) => nativeSessionRowGap(splitByCompaction, index))).toEqual([28, 0, 0, 32, 28]);
+  });
+  it('surfaces fatal assistant errors inline while keeping user interruptions muted', () => {
+    const fatal = message({ id: 'a-err', type: 'assistant', error: { type: 'provider.auth', message: 'Invalid API key' }, time: { completed: 20 } });
+    const stopped = message({ id: 'a-stop', type: 'assistant', error: { type: 'aborted', message: 'Session interrupted by user' }, time: { completed: 20 } });
+    expect(nativeTurnError(nativeBodyRows([fatal])[0]!, key => key)).toMatchObject({
+      text: 'chat.response.auth',
+      rawMessage: 'Invalid API key',
+      variant: 'error',
+    });
+    expect(nativeTurnError(nativeBodyRows([stopped])[0]!, key => key)).toBeUndefined();
   });
 });

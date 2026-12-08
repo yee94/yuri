@@ -11,7 +11,8 @@ export function attachmentCitationRanges(text: string, files: readonly Attachmen
   const icons = new Map(files.filter(f => f.kind !== 'contact').map(f => [filenameKey(f.name), nativeAttachmentImage(f) ? 'file-image' as const : 'attachment-2' as const]));
   return findAttachmentCitationRanges(text, [...icons.keys()]).map(r => ({ ...r, kind: 'attachment' as const, icon: icons.get(filenameKey(stripComposerTriggerIconSlot(text.slice(r.start + 1, r.end - 1))))! }));
 }
-export function insertAttachmentCitations(document: ReferenceDocument, existing: Attachment[], picked: Attachment[], selection?: { start: number; end: number }) {
+export function insertAttachmentCitations(document: ReferenceDocument, existing: Attachment[], picked: Attachment[], selection?: { start: number; end: number }, options?: { includeIconSlot?: boolean }) {
+  const includeIconSlot = options?.includeIconSlot !== false;
   const names = new Set(existing.map(f => filenameKey(f.name)));
   const renamed = picked.map(file => {
     if (file.kind === 'contact') return file;
@@ -24,7 +25,8 @@ export function insertAttachmentCitations(document: ReferenceDocument, existing:
   const { text } = document;
   let { start, end } = selection && Number.isInteger(selection.start) && Number.isInteger(selection.end) && selection.start >= 0 && selection.end >= selection.start && selection.end <= text.length ? selection : { start: text.length, end: text.length };
   for (const r of [...document.references, ...attachmentCitationRanges(text, existing)]) if (start < r.end && end > r.start || start === end && start > r.start && start < r.end) { start = Math.min(start, r.start); end = Math.max(end, r.end); }
-  const inserted = insertTokenWithReferenceBoundaries(text, start, end, buildAttachmentCitationText(renamed.map(f => f.name))), detached = new Set(collectDetachedAttachmentFilenames(existing.map(f => f.name), text, inserted.text).map(filenameKey));
+  const citationText = includeIconSlot ? buildAttachmentCitationText(renamed.map(f => f.name)) : renamed.map(f => `[${f.name}]`).join(' ');
+  const inserted = insertTokenWithReferenceBoundaries(text, start, end, citationText), detached = new Set(collectDetachedAttachmentFilenames(existing.map(f => f.name), text, inserted.text).map(filenameKey));
   return { document: replaceNativeReferenceText(document, start, end, inserted.text.slice(start, inserted.caret)), caret: inserted.caret, files: [...existing.filter(f => !detached.has(filenameKey(f.name))), ...renamed] };
 }
 export function removeAttachmentCitation(document: ReferenceDocument, name: string): ReferenceDocument {
@@ -49,7 +51,7 @@ function attachmentFilePath(uri: string): string | undefined {
   catch { /* The file part still carries the original URI. */ }
 }
 function mapAttachmentCitations(text: string, files: Attachment[], restore: boolean): string {
-  if (!files.length || !(restore ? text.includes('[') : text.includes('[\u2003'))) return text;
+  if (!files.length || !text.includes('[')) return text;
   const byName = new Map(files.flatMap(f => f.kind === 'contact' ? [] : [[filenameKey(f.name), f] as const]));
   if (restore) for (const file of [...byName.values()]) { const p = attachmentFilePath(file.uri); if (p) byName.set(filenameKey(p), file); }
   // Messages projected via data: URLs carry sent temp paths like `[/tmp/yuri-prompt-.../shot.jpg]`;

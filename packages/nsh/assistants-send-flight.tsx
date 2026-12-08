@@ -10,7 +10,7 @@ type ReplyFootprint = { netDelta: number; scrollDelta: number };
 type FlightPose = { snapshot: boolean; translation?: ViewStyle['transform'] };
 /** Row motion that owns layout changes after the send commits its footprint. */
 export type NativeSendFlightFollow = { observe: (id: string, listener: (delta: number, change?: ReplyFootprint) => void) => () => void };
-const flightLineHeight = (contact: boolean) => { const b = nativeChatTextStyle('user'); return contact ? b.fontSize * 1.65 : b.lineHeight ?? b.fontSize * 1.4; };
+const flightLineHeight = (contact: boolean) => { const b = nativeChatTextStyle('user'); return contact ? (platform?.desktop ? Math.round(b.fontSize * 1.5) : b.fontSize * 1.65) : b.lineHeight ?? b.fontSize * 1.4; };
 
 /** Metrics describe the List's measured footprint, including the reserved row and the current composer inset. */
 export function createNativeSendFlight(contact: boolean, composerHeight = () => 0, follow?: NativeSendFlightFollow, metrics?: () => TranscriptViewport | null, headerBottom = () => 0) {
@@ -100,7 +100,8 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       const { sourceInset = 0, reserveRow = false, media = false, requireUpward = !media && !reserveRow, followToEnd = false } = options;
       const previousRows = new Set(reserveRow ? mountedRows.values() : []); previousRows.delete(id);
       const initialComposerHeight = composerHeight();
-      const plan = createSendFlightPlan({ composerHeight: initialComposerHeight, reserveRow, sourceInset, media, capture: media && (platform.os === 'ios' || platform.os === 'android'), requireUpward, tailOutset: contact ? 8 : undefined, textPadding: media ? { x: 0, y: 0 } : contact ? { x: 10, y: 5 } : { x: 12, y: 6 }, lineHeight: media ? undefined : flightLineHeight(contact) });
+      const desktop = platform?.desktop === true;
+      const plan = createSendFlightPlan({ composerHeight: initialComposerHeight, reserveRow, sourceInset, media, capture: media && (platform.os === 'ios' || platform.os === 'android'), requireUpward, alignStartX: desktop, tailOutset: contact ? 8 : undefined, textPadding: media ? { x: 0, y: 0 } : contact ? (desktop ? { x: 12, y: 6 } : { x: 10, y: 5 }) : { x: 12, y: 6 }, lineHeight: media ? undefined : flightLineHeight(contact) });
       const flight: Flight = { id, source, reserveRow, followToEnd, previousRows, media, initialComposerHeight, viewport: windowSize(), plan };
       setSt({ pending: flight, retainedDraft: true });
       timer.schedule(() => revealNaturally(flight), sendFlightLayoutDeadline);
@@ -211,8 +212,8 @@ export function NativeSendFlightRow(props: { flight: ReturnType<typeof createNat
   </View>;
 }
 
-export function NativeSubmittedComposerText(props: { text?: string; multiline?: boolean; textStyle?: TextStyle }) {
-  return <If when={!!props.text}><View class="absolute inset-0 overflow-hidden" accessible={false} accessibilityElementsHidden style={{ pointerEvents: 'none', justifyContent: props.multiline ? 'flex-end' : 'center', paddingVertical: props.multiline ? 10 : 0 }}><Text class="text-foreground" style={{ ...(props.textStyle ?? nativeChatTextStyle('composer')), flexShrink: 0, numberOfLines: props.multiline ? undefined : 1 }}>{props.text}</Text></View></If>;
+export function NativeSubmittedComposerText(props: { text?: string; multiline?: boolean; textStyle?: TextStyle; paddingVertical?: number; paddingHorizontal?: number; justifyContent?: ViewStyle['justifyContent'] }) {
+  return <If when={!!props.text}><View class="absolute inset-0 overflow-hidden" accessible={false} accessibilityElementsHidden style={{ pointerEvents: 'none', justifyContent: props.justifyContent ?? (props.multiline ? 'flex-end' : 'center'), paddingVertical: props.paddingVertical ?? (props.multiline ? 10 : 0), ...(props.paddingHorizontal !== undefined ? { paddingHorizontal: props.paddingHorizontal } : {}) }}><Text class="text-foreground" style={{ ...(props.textStyle ?? nativeChatTextStyle('composer')), flexShrink: 0, numberOfLines: props.multiline ? undefined : 1 }}>{props.text}</Text></View></If>;
 }
 
 export const nativeSessionUserBubbleClass = 'bg-chat-user rounded-xl px-3 py-1.5';

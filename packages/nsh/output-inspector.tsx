@@ -109,7 +109,7 @@ export function InspectorSheet(props: {
         <Button
           testID={`${props.prefix}-close`}
           class={desktopActionClass}
-          style={desktop ? desktopSpringTransition(460, 26) : undefined}
+          style={desktop ? desktopSpringTransition() : undefined}
           hoverStyle={desktop ? desktopCloseButtonHoverStyle(true) : undefined}
           activeStyle={desktop ? DESKTOP_CLOSE_ACTIVE_STYLE : undefined}
           accessibilityLabel={t('mobile.surface.closeAria')}

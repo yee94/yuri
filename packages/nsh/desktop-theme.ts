@@ -597,6 +597,229 @@ export function desktopGlassTaskCardHoverBg(active: boolean): string {
   return desktopColorWithAlpha(p.sidebarInk, 0.04);
 }
 
+export type DesktopButtonVariant = 'solid' | 'secondary' | 'ghost' | 'destructive';
+export type DesktopButtonSize = 'sm' | 'md';
+
+const DESKTOP_CONTROL_TRANSITION: ViewStyle = Object.freeze({
+  transitionProperty: 'background-color, border-color, color, opacity, transform',
+  transitionDuration: '150ms',
+  transitionTimingFunction: 'ease-out',
+});
+
+/**
+ * Unified native macOS 26 / NSH desktop button style grammar.
+ * Primary actions follow Yuri's neutral solid standard with crisp hairline rim and specular top highlight.
+ */
+export function desktopButtonStyle(
+  variant: DesktopButtonVariant = 'secondary',
+  size: DesktopButtonSize = 'sm',
+): ViewStyle {
+  const p = desktopPalette();
+  const dark = p.dark;
+  const height = size === 'md' ? 30 : 28;
+  const paddingHorizontal = size === 'md' ? 12 : 10;
+  const curve =
+    platform.os === 'android'
+      ? {}
+      : isMacDesktop()
+        ? { borderCurve: 'continuous' as const }
+        : {};
+  const base: ViewStyle = {
+    alignSelf: 'flex-start',
+    height,
+    paddingHorizontal,
+    borderRadius: 8,
+    ...curve,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    ...DESKTOP_CONTROL_TRANSITION,
+  };
+  if (variant === 'solid') {
+    return {
+      ...base,
+      borderWidth: 0.5,
+      borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.11)',
+      backgroundColor: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+      ...(platform.os === 'android'
+        ? {}
+        : {
+            boxShadow: dark
+              ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.22)'
+              : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(15, 23, 42, 0.05)',
+          }),
+    };
+  }
+  if (variant === 'destructive') {
+    return {
+      ...base,
+      borderWidth: 0.5,
+      borderColor: desktopColorWithAlpha(p.error, dark ? 0.30 : 0.24),
+      backgroundColor: desktopColorWithAlpha(p.error, dark ? 0.14 : 0.09),
+    };
+  }
+  if (variant === 'ghost') {
+    return {
+      ...base,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+    };
+  }
+  return {
+    ...base,
+    borderWidth: 0.5,
+    borderColor: desktopGlassDividerColor(),
+    backgroundColor: desktopGlassInsetFill(),
+  };
+}
+
+/** Matching hover surface for `desktopButtonStyle`. */
+export function desktopButtonHoverStyle(variant: DesktopButtonVariant = 'secondary'): ViewStyle {
+  const p = desktopPalette();
+  const dark = p.dark;
+  if (variant === 'solid') {
+    return {
+      backgroundColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.13)',
+      borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.15)',
+    };
+  }
+  if (variant === 'destructive') {
+    return {
+      backgroundColor: desktopColorWithAlpha(p.error, dark ? 0.22 : 0.15),
+      borderColor: desktopColorWithAlpha(p.error, dark ? 0.42 : 0.32),
+    };
+  }
+  if (variant === 'ghost') {
+    return {
+      backgroundColor: desktopGlassHoverFill(),
+    };
+  }
+  return {
+    backgroundColor: desktopGlassHoverFill(),
+    borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.10)',
+  };
+}
+
+/** Unified press compression for desktop controls. */
+export const DESKTOP_BUTTON_ACTIVE_STYLE: ViewStyle = Object.freeze({
+  transform: [{ scale: 0.98 }],
+});
+
+/** Unified desktop square icon button (28x28 md / 26x26 sm, 8px continuous radius). */
+export function desktopIconButtonStyle(
+  variant: 'ghost' | 'secondary' | 'solid' = 'ghost',
+  size: DesktopButtonSize = 'md',
+): ViewStyle {
+  const p = desktopPalette();
+  const dark = p.dark;
+  const dim = size === 'sm' ? 26 : 28;
+  const curve =
+    platform.os === 'android'
+      ? {}
+      : isMacDesktop()
+        ? { borderCurve: 'continuous' as const }
+        : {};
+  const base: ViewStyle = {
+    width: dim,
+    height: dim,
+    borderRadius: 8,
+    ...curve,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...DESKTOP_CONTROL_TRANSITION,
+  };
+  if (variant === 'solid') {
+    return {
+      ...base,
+      borderWidth: 0.5,
+      borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.11)',
+      backgroundColor: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+    };
+  }
+  if (variant === 'secondary') {
+    return {
+      ...base,
+      borderWidth: 0.5,
+      borderColor: desktopGlassDividerColor(),
+      backgroundColor: desktopGlassInsetFill(),
+    };
+  }
+  return {
+    ...base,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
+  };
+}
+
+/** Matching hover surface for `desktopIconButtonStyle`. */
+export function desktopIconButtonHoverStyle(
+  variant: 'ghost' | 'secondary' | 'solid' = 'ghost',
+): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  if (variant === 'solid') {
+    return {
+      backgroundColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.13)',
+    };
+  }
+  return {
+    backgroundColor: desktopGlassHoverFill(),
+  };
+}
+
+/**
+ * Floating macOS 26 Liquid Glass inspector/drawer panel (e.g. Schedules detail & editor),
+ * matching `DesktopSettingsWindow` and `DesktopAssistantsView` floating panels.
+ */
+export function desktopInspectorPanelStyle(radius = 20): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  return platform.os === 'android'
+    ? {
+        borderRadius: radius,
+        borderWidth: 0.5,
+        borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.07)',
+        backgroundColor: dark ? '#202024' : '#FFFFFF',
+      }
+    : isMacDesktop()
+      ? {
+          borderRadius: radius,
+          borderCurve: 'continuous' as const,
+          borderWidth: 0,
+          backgroundColor: 'transparent',
+          glassEffect: 'regular',
+          backdropFilter: 'blur(32px) saturate(1.5)',
+          boxShadow: dark
+            ? '0 20px 52px rgba(0, 0, 0, 0.40), 0 2px 10px rgba(0, 0, 0, 0.20)'
+            : '0 16px 42px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05)',
+        }
+      : {
+          borderRadius: radius,
+          borderWidth: 0.5,
+          borderColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)',
+          backgroundColor: dark ? 'rgba(26, 26, 30, 0.94)' : 'rgba(252, 252, 254, 0.95)',
+          backdropFilter: 'blur(28px) saturate(1.4)',
+          boxShadow: dark
+            ? '0 18px 44px rgba(0, 0, 0, 0.42)'
+            : '0 14px 36px rgba(15, 23, 42, 0.12)',
+        };
+}
+
+/** Unified 44px desktop pane header bar with hairline bottom separator. */
+export function desktopHeaderBarStyle(height = 44): ViewStyle {
+  return {
+    height,
+    paddingLeft: 18,
+    paddingRight: 14,
+    borderBottomWidth: 0.5,
+    borderBottomColor: desktopGlassDividerColor(),
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    flexShrink: 0,
+  };
+}
+
 let desktopThemePreference: 'light' | 'dark' | 'system' | null = null;
 
 export function cycleDesktopTheme() {
@@ -629,4 +852,5 @@ export const DESKTOP_GEOMETRY = Object.freeze({
   workspaceCardRadius: 12,
   settingsCardRadius: 16,
   assistantPanelRadius: 28,
+  scheduleInspectorWidth: 460,
 });

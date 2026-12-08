@@ -8,7 +8,7 @@ import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-id
 import { formatEffortLabel } from '../ui/src/components/chat/mobileControlsUtils';
 import { Icon } from './Icon';
 import { nativeChatTextStyle } from './appearance';
-import { nativeTurnInterruption, nativeTurnModelName, type NativeReplyStatus } from './transcript-tools-turn-model';
+import { nativeTurnError, nativeTurnInterruption, nativeTurnModelName, type NativeReplyStatus } from './transcript-tools-turn-model';
 import type { NativeBodyRow } from './transcript-body-model';
 import { language, t } from './i18n';
 import { androidMotionInFlight } from './glass-surface';
@@ -160,4 +160,18 @@ export const NativeSessionReplyFooter = (props: { followsChanges?: boolean; chil
 export function NativeTurnInterruption(props: { row: NativeBodyRow; executionError?: string }) {
   const p = computed(() => nativeTurnInterruption(props.row, key => t(key), props.executionError));
   return <If when={!!p()}><View class={`min-h-5 flex-row items-center gap-1.5${props.row.head.role === 'assistant' ? ' my-1.5' : ''}`}><Icon name={p()!.icon} size={14} /><Text class="shrink min-w-0 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1 }}>{p()!.text}</Text></View></If>;
+}
+export function NativeTurnError(props: { row: NativeBodyRow; executionError?: string }) {
+  const p = computed(() => nativeTurnError(props.row, key => t(key), props.executionError));
+  return <If when={p()}>{err => (
+    <View testID={`turn-error-${props.row.key}`} class={`rounded-lg border px-3 py-2 gap-1${props.row.head.role === 'assistant' ? ' my-1.5' : ''}`} style={{ borderColor: err().variant === 'error' ? 'rgba(239, 68, 68, 0.32)' : 'rgba(148, 163, 184, 0.28)', backgroundColor: err().variant === 'error' ? 'rgba(239, 68, 68, 0.08)' : 'rgba(148, 163, 184, 0.08)' }}>
+      <View class="flex-row items-center gap-1.5">
+        <Icon name={err().icon} size={14} color={err().variant === 'error' ? token('destructive') : token('muted-foreground')} />
+        <Text class={err().variant === 'error' ? 'shrink min-w-0 text-destructive font-medium' : 'shrink min-w-0 text-muted-foreground font-medium'} style={nativeChatTextStyle('meta')}>{err().text}</Text>
+      </View>
+      <If when={!!err().rawMessage && err().rawMessage !== err().text}>
+        <Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), opacity: 0.85 }}>{err().rawMessage}</Text>
+      </If>
+    </View>
+  )}</If>;
 }

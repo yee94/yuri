@@ -296,9 +296,9 @@ describe('Liquid Glass confirm dialog', () => {
       { to: 0, stiffness: 380, damping: 28 },
     ]);
     const actionButtons = tree.filter(n => n.type === 'Button');
-    expect(actionButtons[0].props.style).toMatchObject({ transitionTimingFunction: 'spring(420, 26)' });
-    expect(actionButtons[0].props.hoverStyle).toMatchObject({ transform: [{ scale: 1.03 }] });
-    expect(actionButtons[0].props.activeStyle).toMatchObject({ transform: [{ scale: 0.94 }] });
+    expect(actionButtons[0].props.style).toMatchObject({ transitionTimingFunction: 'spring(560, 44)' });
+    expect(actionButtons[0].props.hoverStyle).toEqual({ opacity: 0.92 });
+    expect(actionButtons[0].props.activeStyle).toMatchObject({ transform: [{ scale: 0.97 }] });
     (actionButtons[0].props.onPress as () => void)();
     expect(await pending).toEqual({ action: 'cancel' });
   });

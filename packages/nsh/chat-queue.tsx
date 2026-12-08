@@ -35,32 +35,26 @@ const desktopBtnTransition = {
 const desktopSpringBtnTransition = (): ViewStyle =>
   reduceMotion()
     ? { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' }
-    : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: 'spring(420, 26)' };
+    : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: 'spring(560, 44)' };
 const desktopPillHover = (prominent: boolean): ViewStyle => {
   const dark = colorScheme() === 'dark';
   return {
     backgroundColor: prominent ? desktopGlassActiveFill() : desktopGlassHoverFill(),
     ...(prominent
       ? {
-          borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.12)',
+          borderColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.12)',
           boxShadow: dark
-            ? '0 2px 10px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.26)'
-            : '0 2px 8px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.90)',
+            ? '0 2px 10px rgba(0, 0, 0, 0.22)'
+            : '0 2px 8px rgba(15, 23, 42, 0.07)',
         }
-      : {
-          boxShadow: dark
-            ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.16)'
-            : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.80)',
-        }),
-    ...(reduceMotion() ? {} : { transform: [{ scale: 1.03 }] }),
+      : {}),
   };
 };
 const desktopIconHover = (): ViewStyle => ({
   backgroundColor: desktopGlassHoverFill(),
-  ...(reduceMotion() ? {} : { transform: [{ scale: 1.07 }] }),
 });
-const desktopPressActive: ViewStyle = { transform: [{ scale: 0.94 }] };
-const desktopIconPressActive: ViewStyle = { transform: [{ scale: 0.90 }] };
+const desktopPressActive: ViewStyle = { transform: [{ scale: 0.97 }] };
+const desktopIconPressActive: ViewStyle = { transform: [{ scale: 0.96 }] };
 const statusText = { queuing: ['chat.queuedMessage.queuing', 'chat.queuedMessage.queuingAria'], compacting: ['chat.queuedMessage.waitingForCompaction', 'chat.queuedMessage.waitingForCompactionAria'], steering: ['chat.queuedMessage.sending', 'chat.queuedMessage.sendingAria'] } as const;
 
 function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; onSource: (view: ViewRef | null) => void }) {

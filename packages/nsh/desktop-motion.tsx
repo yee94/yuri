@@ -42,8 +42,8 @@ export const DESKTOP_SOLID_ACTIVE_STYLE: ViewStyle = Object.freeze({
   transform: [{ scale: 0.98 }],
 });
 
-/** Native physics spring transition for tactile desktop pills, icon buttons, and close controls. */
-export function desktopSpringTransition(stiffness = 420, damping = 26): ViewStyle {
+/** Native critically-damped spring transition for tactile desktop pills, icon buttons, and close controls. */
+export function desktopSpringTransition(stiffness = 560, damping = 44): ViewStyle {
   if (reduceMotion()) {
     return { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' };
   }
@@ -53,7 +53,7 @@ export function desktopSpringTransition(stiffness = 420, damping = 26): ViewStyl
   };
 }
 
-/** Tactile Liquid Glass pill hover: subtle spring lift, luminous rim, and top specular highlight. */
+/** Tactile Liquid Glass pill hover: luminous surface & rim without hover zoom or inset-shadow snap. */
 export function desktopGlassPillHoverStyle(options?: { backgroundColor?: string; prominent?: boolean }): ViewStyle {
   const dark = desktopPalette().dark;
   const bg = options?.backgroundColor ?? (options?.prominent
@@ -63,92 +63,76 @@ export function desktopGlassPillHoverStyle(options?: { backgroundColor?: string;
     backgroundColor: bg,
     ...(options?.prominent
       ? {
-          borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.12)',
+          borderColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.12)',
           boxShadow: dark
-            ? '0 2px 10px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.26)'
-            : '0 2px 8px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.90)',
+            ? '0 2px 10px rgba(0, 0, 0, 0.22)'
+            : '0 2px 8px rgba(15, 23, 42, 0.07)',
         }
-      : {
-          boxShadow: dark
-            ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.16)'
-            : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.80)',
-        }),
-    ...(reduceMotion() ? {} : { transform: [{ scale: 1.03 }] }),
+      : {}),
   };
 }
 
-/** Crisp spring compression for Liquid Glass capsule buttons. */
-export const DESKTOP_GLASS_PILL_ACTIVE_STYLE: ViewStyle = {
-  transform: [{ scale: 0.94 }],
-};
+/** Restrained press compression for Liquid Glass capsule buttons. */
+export const DESKTOP_GLASS_PILL_ACTIVE_STYLE: ViewStyle = Object.freeze({
+  transform: [{ scale: 0.97 }],
+});
 
-/** Tactile spring lift for desktop icon buttons (titlebar, workbench, terminal, composer). */
-export function desktopIconSpringHoverStyle(backgroundColor?: string, lift = 1.06): ViewStyle {
+/** Clean hover surface for desktop icon buttons (titlebar, workbench, terminal, composer). */
+export function desktopIconSpringHoverStyle(backgroundColor?: string, lift = 1): ViewStyle {
   const p = desktopPalette();
   return {
     backgroundColor: backgroundColor ?? p.hover,
     opacity: 1,
-    ...(reduceMotion() ? {} : { transform: [{ scale: lift }] }),
+    ...(lift !== 1 && !reduceMotion() ? { transform: [{ scale: lift }] } : {}),
   };
 }
 
-/** Crisp spring press for desktop icon buttons. */
-export const DESKTOP_ICON_SPRING_ACTIVE_STYLE: ViewStyle = {
-  transform: [{ scale: 0.91 }],
-};
+/** Restrained tactile press for desktop icon buttons. */
+export const DESKTOP_ICON_SPRING_ACTIVE_STYLE: ViewStyle = Object.freeze({
+  transform: [{ scale: 0.96 }],
+});
 
-/** Luminous spring pop for modal / panel / sheet close buttons. */
+/** Clean hover surface for modal / panel / sheet close buttons. */
 export function desktopCloseButtonHoverStyle(glass = true): ViewStyle {
   const p = desktopPalette();
   return {
     backgroundColor: glass ? desktopGlassHoverFill() : p.hover,
-    ...(glass
-      ? {
-          boxShadow: p.dark
-            ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.18)'
-            : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.85)',
-        }
-      : {}),
-    ...(reduceMotion() ? {} : { transform: [{ scale: 1.07 }] }),
   };
 }
 
-/** Crisp press compression for close buttons. */
-export const DESKTOP_CLOSE_ACTIVE_STYLE: ViewStyle = {
-  transform: [{ scale: 0.89 }],
-};
+/** Restrained tactile press compression for close buttons. */
+export const DESKTOP_CLOSE_ACTIVE_STYLE: ViewStyle = Object.freeze({
+  transform: [{ scale: 0.95 }],
+});
 
-/** Tactile spring lift and crisp shadow for primary composer send / stop circular buttons. */
+/** Soft elevation shadow and tonal shift for primary composer send / stop circular buttons. */
 export function desktopSendButtonHoverStyle(): ViewStyle {
   const dark = desktopPalette().dark;
   return {
-    opacity: 0.94,
+    opacity: 0.92,
     boxShadow: dark
-      ? '0 3px 12px rgba(0, 0, 0, 0.36)'
-      : '0 3px 12px rgba(15, 23, 42, 0.16)',
-    ...(reduceMotion() ? {} : { transform: [{ scale: 1.07 }] }),
+      ? '0 2px 10px rgba(0, 0, 0, 0.30)'
+      : '0 2px 10px rgba(15, 23, 42, 0.14)',
   };
 }
 
-/** Tactile press compression for primary composer send / stop circular buttons. */
-export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = {
-  transform: [{ scale: 0.90 }],
-};
+/** Restrained tactile press compression for primary composer send / stop circular buttons. */
+export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = Object.freeze({
+  transform: [{ scale: 0.96 }],
+});
 
-/** Buoyant hover lift for floating Liquid Glass circular pills (e.g. jump-to-bottom). */
+/** Subtle glass highlight for floating Liquid Glass pills (e.g. jump-to-bottom); avoids transform op-list snap on press. */
 export function desktopFloatingPillHoverStyle(): ViewStyle {
   return {
     backgroundColor: desktopGlassHoverFill(),
-    ...(reduceMotion() ? {} : { transform: [{ translateY: -1.5 }, { scale: 1.08 }] }),
   };
 }
 
-/** Gentle buoyant lift for new-session starter prompt pills. */
+/** Subtle hover fill for new-session starter prompt pills; avoids transform op-list snap on press. */
 export function desktopStarterHoverStyle(): ViewStyle {
   const p = desktopPalette();
   return {
     backgroundColor: p.hover,
-    ...(reduceMotion() ? {} : { transform: [{ translateY: -1.5 }, { scale: 1.02 }] }),
   };
 }
 
@@ -756,14 +740,25 @@ export function DesktopSpringRefreshIcon(props: {
   );
 }
 
+export type DesktopToastAction = {
+  label: string;
+  onPress: () => void;
+};
+
+export type DesktopToastMessage = {
+  title: string;
+  kind?: 'error' | 'info' | 'success';
+  action?: DesktopToastAction;
+};
+
 /** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit. */
 export function DesktopToastHost(props: {
   testID?: string;
-  message: { title: string; kind?: 'error' | 'info' | 'success' } | null;
+  message: DesktopToastMessage | null;
   onDismiss?: () => void;
 }) {
   const p = () => desktopPalette();
-  const shown = signal<{ title: string; kind?: 'error' | 'info' | 'success' } | null>(null);
+  const shown = signal<DesktopToastMessage | null>(null);
   const motion = createMotion({ initial: { opacity: 0, translateY: 10 } });
   const isOpen = () => Boolean(props.message && props.message.title.trim());
 
@@ -799,7 +794,7 @@ export function DesktopToastHost(props: {
           right: 16,
           bottom: 16,
           zIndex: 120,
-          maxWidth: 380,
+          maxWidth: shown()?.action ? 460 : 380,
           paddingHorizontal: 14,
           paddingVertical: 10,
           flexDirection: 'row',
@@ -835,6 +830,32 @@ export function DesktopToastHost(props: {
         >
           {shown()?.title ?? ''}
         </Text>
+        <If when={!!shown()?.action}>
+          <Button
+            testID={props.testID ? `${props.testID}-action` : undefined}
+            accessibilityLabel={shown()?.action?.label}
+            style={{
+              height: 26,
+              paddingHorizontal: 10,
+              borderRadius: 7,
+              backgroundColor: p().primary,
+              alignItems: 'center',
+              justifyContent: 'center',
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ opacity: 0.9 }}
+            activeStyle={{ opacity: 0.8 }}
+            onPress={() => {
+              const act = shown()?.action;
+              props.onDismiss?.();
+              act?.onPress();
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '600', color: p().primaryForeground }}>
+              {shown()?.action?.label ?? ''}
+            </Text>
+          </Button>
+        </If>
         <If when={!!props.onDismiss}>
           <Button
             accessibilityLabel={t('mobile.surface.closeAria')}

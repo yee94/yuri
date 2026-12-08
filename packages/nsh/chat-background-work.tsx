@@ -7,6 +7,7 @@ import { t } from './i18n';
 import { createQuery, createTimeout } from './kit';
 import { record, text, unwrap, type ChatTarget, type Message } from './model';
 import { NativeSheet } from './native-sheet';
+import { desktopOpenShellLogTab } from './desktop-state';
 import { sessionWork } from './state';
 import { NativeShimmerText } from './text-motion';
 import { nativeMessageEntry } from './transcript-body-model';
@@ -74,7 +75,26 @@ export function NativeChatBackgroundWork(props: { sessionID: string; directory: 
         </If>
         <If when={shells().length > 0}>
           <Text class={desktop ? 'px-3 pb-1 pt-2 text-xs text-muted-foreground' : 'px-4 pb-1 pt-3 text-xs text-muted-foreground'}>{t('chat.workStatus.section.shells')}</Text>
-          <Each of={shells()} key={s => s.id}>{shell => <View testID={`background-shell-${shell().id}`} class={desktop ? 'min-h-8 flex-row items-center gap-2.5 px-3 rounded-md hover:bg-accent' : 'min-h-12 flex-row items-center gap-3 px-4'}>{shellFace(desktop ? 22 : 28)}<ShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} /></View>}</Each>
+          <Each of={shells()} key={s => s.id}>{shell => (
+            <If
+              when={desktop}
+              else={<View testID={`background-shell-${shell().id}`} class="min-h-12 flex-row items-center gap-3 px-4">{shellFace(28)}<ShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} /></View>}
+            >
+              <Button
+                testID={`background-shell-${shell().id}`}
+                class="min-h-8 flex-row items-center gap-2.5 px-3 rounded-md hover:bg-accent active:bg-accent"
+                onPress={() => {
+                  const cur = shell();
+                  open.set(false);
+                  desktopOpenShellLogTab({ id: cur.id, directory: cur.directory, command: cur.command });
+                }}
+              >
+                {shellFace(22)}
+                <ShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} />
+                <Icon name="eye" size={13} color={token('muted-foreground')} />
+              </Button>
+            </If>
+          )}</Each>
         </If>
       </Scroll>
     </NativeSheet>

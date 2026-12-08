@@ -108,25 +108,59 @@ export function createReferenceSearch(send: (path: string) => Promise<unknown>, 
 }
 
 /** Web's exact joint title/description tiers, ten non-chat slots and flat path order. No React/DOM imports. */
-export function mixedReferenceRows(candidates: readonly ReferenceCandidate[], query: string): MixedReferenceRow[] {
+export function mixedReferenceRows(
+  candidates: readonly ReferenceCandidate[],
+  query: string,
+  options?: { recentFiles?: readonly ReferenceCandidate[] },
+): MixedReferenceRow[] {
   const byRow = new Map<string, ReferenceCandidate>(), skills: Array<{ name: string; scope: string; description?: string }> = [], agents: Array<{ name: string; description?: string }> = [], sessions: Array<{ id: string; title: string; directory?: string }> = [], paths: Array<{ path: string; name: string; relativePath: string; extension?: string; isDirectory: boolean }> = [];
+  const rawRecent: Array<{ path: string; name: string; relativePath: string; extension?: string; isDirectory: boolean; candidate: ReferenceCandidate }> = [];
+  const seenRecent = new Set<string>();
+  for (const c of options?.recentFiles ?? []) {
+    if (!isPathKind(c.kind) || !c.value) continue;
+    const path = normSlash(c.value);
+    if (seenRecent.has(path)) continue;
+    seenRecent.add(path);
+    const root = c.scope ? normSlash(c.scope.directory).replace(/\/$/, '') : undefined;
+    const relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+    const name = path.replace(/\/$/, '').split('/').pop() || path;
+    rawRecent.push({ path, name, relativePath, extension: name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined, isDirectory: c.kind === 'directory', candidate: c });
+  }
+  const rankedRecent = rankFileMentionSearch(rawRecent, query, { limit: 6 });
+  const recentPaths = new Set<string>();
+  for (const item of rankedRecent) {
+    recentPaths.add(item.path);
+    recentPaths.add(item.relativePath);
+    byRow.set(`recent:${item.path}`, item.candidate);
+  }
   for (const c of candidates) {
     if (c.kind === 'skill') { byRow.set(`skill:${c.value}-native`, c); skills.push({ name: c.value, scope: 'native', description: c.description }); }
     else if (c.kind === 'agent') { byRow.set(`agent:${c.value}`, c); agents.push({ name: c.value, description: c.description }); }
     else if (c.kind === 'session') { byRow.set(`session:${c.value}`, c); sessions.push({ id: c.value, title: c.label, directory: c.directory }); }
     else {
       const path = normSlash(c.value), root = c.scope ? normSlash(c.scope.directory).replace(/\/$/, '') : undefined, relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path, name = path.replace(/\/$/, '').split('/').pop() || path, rowID = `file:${path}`, existing = byRow.get(rowID);
+      if (recentPaths.has(path) || recentPaths.has(relativePath)) continue;
       // One physical path is one row; a directory result wins a duplicate file result, as on Web.
       if (existing && (existing.kind === 'directory' || c.kind !== 'directory')) continue;
       if (existing) paths.splice(paths.findIndex(item => item.path === path), 1);
       byRow.set(rowID, c); paths.push({ path, name, relativePath, extension: name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined, isDirectory: c.kind === 'directory' });
     }
   }
-  return buildMentionRows({ skills, agents, sessions, recentFiles: [], pathHits: rankFileMentionSearch(paths, query, { limit: 20 }), searchQuery: query, untitledSession: '', skillBadge: '', sessionBadge: '' }).flatMap(presentation => { const candidate = byRow.get(presentation.id); return candidate ? [{ candidate, presentation }] : []; });
+  return buildMentionRows({ skills, agents, sessions, recentFiles: rankedRecent, pathHits: rankFileMentionSearch(paths, query, { limit: 20 }), searchQuery: query, untitledSession: '', skillBadge: '', sessionBadge: '' }).flatMap(presentation => { const candidate = byRow.get(presentation.id); return candidate ? [{ candidate, presentation }] : []; });
 }
 
+export type MixedReferenceSearchExtras = {
+  recentFiles?: (scope: ReferenceScope) => readonly ReferenceCandidate[];
+  localSessions?: (scope: ReferenceScope, currentSessionID?: string) => readonly ReferenceCandidate[];
+};
+
 /** A single mounted mixed surface. Catalogs are metadata-only, one scope, at most two bounded entries. */
-export function createMixedReferenceSearch(send: (path: string) => Promise<unknown>, publish: (state: MixedReferenceSearchState) => void, delay = 180) {
+export function createMixedReferenceSearch(
+  send: (path: string) => Promise<unknown>,
+  publish: (state: MixedReferenceSearchState) => void,
+  delay = 180,
+  extras?: MixedReferenceSearchExtras,
+) {
   const gate = createSearchDebounce(delay), catalogs: Partial<Record<'agent' | 'skill', { entries?: ReferenceCandidate[]; flight?: Promise<unknown> }>> = {};
   let scope: ReferenceScope | undefined, scopeVersion = 0, opened = false, disposed = false;
   const valid = (v: number) => !disposed && opened && gate.current(v);
@@ -162,7 +196,35 @@ export function createMixedReferenceSearch(send: (path: string) => Promise<unkno
         ...(pathQuery ? (['file', 'directory'] as const).map(kind => ({ kind, run: async () => { const max = kind === 'file' ? 80 : 40, res = await send(referenceRoute(kind, captured.directory, pathQuery, max)); return valid(version) ? referenceCandidates(kind, res, '', captured.directory, max) : null; } })) : []),
       ];
       let pending = jobs.length;
-      const emit = () => { if (!valid(version)) return; /* Match Web source order before shared ranking; async response order never becomes a rank signal. */ publish({ rows: mixedReferenceRows((['skill', 'agent', 'session', 'directory', 'file'] as const).flatMap(k => buckets[k] ?? []), needle), busy: pending > 0, failed }); };
+      const emit = () => {
+        if (!valid(version)) return;
+        const recentFiles = stampScope([...(extras?.recentFiles?.(captured) ?? [])], captured);
+        const extraSessions = stampScope([...(extras?.localSessions?.(captured, currentSessionID) ?? [])], captured).filter(r => r.kind === 'session' && r.value && r.value !== currentSessionID);
+        const mergedSessions: ReferenceCandidate[] = [];
+        const seenSession = new Set<string>();
+        for (const row of [...(buckets.session ?? []), ...extraSessions]) {
+          if (seenSession.has(row.value)) continue;
+          seenSession.add(row.value);
+          mergedSessions.push(row);
+        }
+        const sessionList = needle ? mergedSessions : mergedSessions.slice(0, 5);
+        /* Match Web source order before shared ranking; async response order never becomes a rank signal. */
+        publish({
+          rows: mixedReferenceRows(
+            [
+              ...(buckets.skill ?? []),
+              ...(buckets.agent ?? []),
+              ...sessionList,
+              ...(buckets.directory ?? []),
+              ...(buckets.file ?? []),
+            ],
+            needle,
+            recentFiles.length ? { recentFiles } : undefined,
+          ),
+          busy: pending > 0,
+          failed,
+        });
+      };
       for (const job of jobs) void job.run().then(rows => { if (valid(version) && rows) buckets[job.kind] = stampScope(rows, captured); }).catch(() => { if (valid(version)) { failed = true; if (job.kind === 'agent' || job.kind === 'skill') delete catalogs[job.kind]; } }).finally(() => { if (valid(version)) { pending--; emit(); } });
     });
   }

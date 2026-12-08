@@ -12,6 +12,8 @@ export const yuriBrandSizes = {
 
 export interface YuriBrandProps {
   size?: keyof typeof yuriBrandSizes.mark; pixelSize?: number; pixelWidth?: number; opacity?: number; style?: ViewStyle;
+  /** Optional explicit dark-mode override (e.g. when a custom desktop theme differs from system colorScheme). */
+  dark?: boolean;
   /** Hide a repeated decorative mark when the nearby wordmark already names Yuri. */
   decorative?: boolean; testID?: string;
 }
@@ -24,11 +26,13 @@ function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack; width
 /** The approved Yuri B silhouette; the native image follows system appearance. */
 export function YuriMark(props: YuriBrandProps) {
   const dimension = () => props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
-  return <BrandImage {...props} src={() => colorScheme() === 'dark' ? markWhite : markBlack} width={dimension} height={dimension} />;
+  const isDark = () => props.dark ?? (colorScheme() === 'dark');
+  return <BrandImage {...props} src={() => isDark() ? markWhite : markBlack} width={dimension} height={dimension} />;
 }
 
 /** The approved outlined wordmark, preserving its original aspect ratio. */
 export function YuriWordmark(props: YuriBrandProps) {
   const width = () => props.pixelWidth ?? yuriBrandSizes.wordmark[props.size ?? 'standard'];
-  return <BrandImage {...props} src={() => colorScheme() === 'dark' ? wordmarkWhite : wordmarkBlack} width={width} height={() => width() * wordmarkBlack.size.height / wordmarkBlack.size.width} />;
+  const isDark = () => props.dark ?? (colorScheme() === 'dark');
+  return <BrandImage {...props} src={() => isDark() ? wordmarkWhite : wordmarkBlack} width={width} height={() => width() * wordmarkBlack.size.height / wordmarkBlack.size.width} />;
 }

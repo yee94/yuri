@@ -4,7 +4,12 @@ import { assistantAvatarPigment, assistantAvatarSvg } from '../ui/src/lib/assist
 import { AVATAR_COLORS, AVATAR_PICKER_SHAPES, createRandomAssistantAvatarSeed, encodeAssistantAvatar, resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { DESKTOP_BTN_TRANSITION, DESKTOP_SOLID_ACTIVE_STYLE } from './desktop-motion';
-import { desktopPalette } from './desktop-theme';
+import {
+  DESKTOP_BUTTON_ACTIVE_STYLE,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { t } from './i18n';
 import { id, type Row } from './model';
 import { Icon } from './Icon';
@@ -40,38 +45,37 @@ function DesktopAssistantAvatarPicker(props: { seed: string; disabled: boolean; 
   };
 
   return (
-    <SettingsGroup label={t('assistants.avatar.title')}>
+    <SettingsGroup
+      label={t('assistants.avatar.title')}
+      actions={
+        <Button
+          disabled={props.disabled}
+          accessibilityLabel={t('assistants.settings.randomAvatar')}
+          style={{
+            ...desktopButtonStyle('ghost', 'sm'),
+            height: 24,
+            paddingHorizontal: 8,
+            opacity: props.disabled ? 0.4 : 1,
+          }}
+          hoverStyle={props.disabled ? undefined : desktopButtonHoverStyle('ghost')}
+          activeStyle={props.disabled ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+          onPress={() => emit(createRandomAssistantAvatarSeed(id().replace(/_/g, '-')))}
+        >
+          <Icon name="refresh" size={12} color={p().mutedForeground} />
+          <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('assistants.settings.randomAvatar')}</Text>
+        </Button>
+      }
+    >
       <SettingsRow layout="stacked">
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <AssistantAvatar bot={previewBot()} size={52} active interactive blinkOnMount />
-          <Button
-            disabled={props.disabled}
-            accessibilityLabel={t('assistants.settings.randomAvatar')}
-            style={{
-              height: 28,
-              paddingHorizontal: 10,
-              borderRadius: 6,
-              backgroundColor: 'transparent',
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 6,
-              cursor: props.disabled ? 'default' : 'pointer',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => emit(createRandomAssistantAvatarSeed(id().replace(/_/g, '-')))}
-          >
-            <Icon name="refresh" size={13} color={p().mutedForeground} />
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('assistants.settings.randomAvatar')}</Text>
-          </Button>
+        <View style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingVertical: 6 }}>
+          <AssistantAvatar bot={previewBot()} size={56} active interactive blinkOnMount />
         </View>
       </SettingsRow>
       <SettingsRow layout="stacked" separated>
-        <View style={{ gap: 12, paddingVertical: 4, alignItems: 'center' }}>
+        <View style={{ width: '100%', gap: 12, paddingVertical: 6, alignItems: 'center' }}>
           <View
             accessibilityLabel={t('assistants.avatar.shape')}
-            style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}
+            style={{ width: '100%', maxWidth: 340, flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}
           >
             <Each of={AVATAR_PICKER_SHAPES}>
               {shape => {
@@ -105,7 +109,7 @@ function DesktopAssistantAvatarPicker(props: { seed: string; disabled: boolean; 
           </View>
           <View
             accessibilityLabel={t('assistants.avatar.color')}
-            style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}
+            style={{ width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}
           >
             <Each of={AVATAR_COLORS}>
               {color => {

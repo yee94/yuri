@@ -151,3 +151,37 @@ test('description recall searches the mounted catalog beyond the first twelve en
   expect(state?.rows.some(row => row.candidate.value === 'desktop-shell' && row.presentation.subtitle === 'Native platform integration')).toBe(true);
   search.dispose();
 });
+
+test('recentFiles rank through Web fileMentionSearch, appear on bare @, and deduplicate against server path hits', async () => {
+  const recent = [
+    candidate('file', 'tests/native.test.ts'),
+    candidate('file', 'src/native.ts'),
+  ];
+  const bare = mixedReferenceRows([candidate('agent', 'reviewer')], '', { recentFiles: recent });
+  expect(bare.map(r => r.presentation.id)).toEqual(['agent:reviewer', 'recent:tests/native.test.ts', 'recent:src/native.ts']);
+
+  const ranked = mixedReferenceRows(
+    [candidate('file', '/workspace/src/native.ts'), candidate('file', 'src/other-native.ts')],
+    'native.ts',
+    { recentFiles: recent },
+  );
+  expect(ranked.map(r => r.presentation.id)).toEqual(['recent:src/native.ts', 'recent:tests/native.test.ts', 'file:src/other-native.ts']);
+
+  vi.useFakeTimers(); let state: MixedReferenceSearchState | undefined;
+  const search = createMixedReferenceSearch(
+    async path => path.startsWith('/api/session?') ? { data: [] } : response(path),
+    next => { state = next; },
+    180,
+    {
+      recentFiles: () => [{ kind: 'file', value: 'src/native.ts', label: 'src/native.ts' }],
+      localSessions: () => [
+        { kind: 'session', value: 'cur', label: 'Current session' },
+        { kind: 'session', value: 'fuzzy-hit', label: 'Alpha Native Fix', directory: '/workspace' },
+      ],
+    },
+  );
+  search.update(scope, 'anf', true, 'cur'); await vi.advanceTimersByTimeAsync(180);
+  expect(state?.rows.some(r => r.candidate.kind === 'session' && r.candidate.value === 'fuzzy-hit')).toBe(true);
+  expect(state?.rows.some(r => r.candidate.value === 'cur')).toBe(false);
+  search.dispose();
+});

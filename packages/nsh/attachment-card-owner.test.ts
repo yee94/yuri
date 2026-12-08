@@ -11,7 +11,7 @@ import type { ChatTarget } from './model';
 
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-function fixture(remote?: NonNullable<ChatTarget['remote']>) {
+function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop?: boolean; compact?: boolean }) {
   const scope = { hostID: 'fixture-host', lease: 'fixture-authority' };
   const target: ChatTarget = { kind: 'session', id: 's', title: '', directory: '/work', remote };
   let active = true, file = { name: 'a.png', mime: 'image/png', uri: 'file:///work/a.png' };
@@ -30,7 +30,7 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>) {
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const modules: Record<string, unknown> = {
-    nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: false }, computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
+    nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: options?.desktop === true }, computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); },
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
     './kit': {
@@ -67,14 +67,17 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>) {
   },
     require: (name: string) => { if (!(name in modules)) throw Error('Unexpected import: ' + name); return modules[name]; } });
   const open = vi.fn(), remove = vi.fn();
-  const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target, current: () => active, onOpen: open, onRemove: remove, removeTestID: 'remove' });
+  const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target, compact: options?.compact, current: () => active, onOpen: open, onRemove: remove, removeTestID: 'remove' });
   const nodes = (value: unknown): Node[] => {
     if (!value || typeof value !== 'object') return [];
     const node = value as Node;
-    if (node.type === 'If') return nodes(node.props.when ? node.children[0] : node.props.else);
+    if (node.type === 'If') {
+      const branch = node.props.when ? node.children[0] : (typeof node.props.else === 'function' ? (node.props.else as () => unknown)() : node.props.else);
+      return nodes(branch);
+    }
     return [node, ...node.children.flatMap(child => Array.isArray(child) ? child.flatMap(entry => nodes(entry)) : nodes(child))];
   };
-  return { native, reads, open, sync: () => effects.forEach(fn => fn()), image: () => nodes(tree).find(node => node.type === 'ContentImage')!,
+  return { native, reads, open, sync: () => effects.forEach(fn => fn()), nodes: () => nodes(tree), image: () => nodes(tree).find(node => node.type === 'ContentImage')!,
     button: (id: string) => nodes(tree).find(node => node.type === 'Button' && node.props.testID === id),
     switchToRemote() { target.remote = { hubId: 'hub', hostId: 'remote', instanceId: 'instance' }; },
     replace(uri = 'file:///work/b.png') { file = { ...file, name: 'b.png', uri }; }, hide() { active = false; }, dispose: () => cleanup.forEach(fn => fn()) };
@@ -136,4 +139,42 @@ it('a local read cannot deliver a thumbnail after the same path becomes remote',
   f.sync(); await flush();
   expect(f.reads).toHaveLength(1);
   f.dispose(); await flush();
+});
+
+it('on desktop, renders raster and svg images directly from thumbnail without mobile-only native components and uses quiet image error copy', async () => {
+  const f = fixture(undefined, { desktop: true }); f.sync(); await flush();
+  f.reads[0]({ kind: 'image', lease: 'desk-png', thumbnail: 'data:image/png;base64,abc', width: 120, height: 80 }); await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,abc');
+  expect(f.image().props.renderImage).toBeUndefined();
+  expect(f.image().props.renderImageInThumbnail).toBe(false);
+
+  f.replace('file:///work/logo.svg'); f.sync(); await flush();
+  f.reads[1]({ kind: 'svg', lease: 'desk-svg', thumbnail: 'data:image/svg+xml;base64,svg' }); await flush();
+  expect(f.image().props.src).toBe('data:image/svg+xml;base64,svg');
+  expect(f.image().props.renderImage).toBeUndefined();
+  expect(f.image().props.renderImageInThumbnail).toBe(false);
+
+  f.replace('file:///work/broken.png'); f.sync(); await flush();
+  f.reads[2]({ kind: 'binary', lease: 'desk-bad' }); await flush();
+  const rendered = JSON.stringify(f.nodes());
+  expect(rendered).toContain('chat.fileAttachment.image.loadFailed');
+  expect(rendered).not.toContain('mobile.files.error.readUnavailable');
+  f.dispose(); await flush();
+});
+
+it('still previews local staged draft images when the target session is remote', async () => {
+  const f = fixture({ hubId: 'hub', hostId: 'remote', instanceId: 'instance' }, { desktop: true, compact: true });
+  f.native.mockImplementation(async (name: string) =>
+    name === 'runtime.previewStagedAttachment' ? 'data:image/png;base64,staged' : true,
+  );
+  f.replace('local-attachment:11111111-1111-4111-8111-111111111111');
+  f.sync();
+  await flush();
+  expect(f.native).toHaveBeenCalledWith('runtime.previewStagedAttachment', {
+    uri: 'local-attachment:11111111-1111-4111-8111-111111111111',
+    expectedHost: { hostID: 'fixture-host', lease: 'fixture-authority' },
+  });
+  expect(f.image().props.src).toBe('data:image/png;base64,staged');
+  f.dispose();
+  await flush();
 });

@@ -11,11 +11,12 @@ const source = ts.transpileModule(readFileSync(new URL('./navigation-page.tsx', 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
 }).outputText;
 
-function load(os = 'ios', installed = true, options?: { safeTop?: number; inSheet?: boolean; hostCall?: ReturnType<typeof vi.fn> }) {
+function load(os = 'ios', installed = true, options?: { safeTop?: number; inSheet?: boolean; hostCall?: ReturnType<typeof vi.fn>; desktop?: boolean }) {
   const hostCall = options?.hostCall ?? vi.fn(async () => true);
   const haptic = vi.fn();
   const safeTop = options?.safeTop ?? 24;
   const inSheet = options?.inSheet ?? false;
+  const isDesktop = options?.desktop ?? false;
   function createContext<T>(initial: T) {
     let current = initial;
     const read = Object.assign(() => current, {
@@ -33,9 +34,10 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
         Object.fromEntries(Object.entries(props).filter(([key]) => keys.includes(key))),
         Object.fromEntries(Object.entries(props).filter(([key]) => !keys.includes(key))),
       ],
-      platform: { os, version: os === 'ios' ? '26.5' : '35' },
-      host: { params: { fixedNavigationBack: installed }, call: hostCall },
+      platform: { os, desktop: isDesktop, version: os === 'ios' ? '26.5' : '35' },
+      host: { params: { fixedNavigationBack: installed, desktop: isDesktop }, call: hostCall },
       safeArea: () => ({ top: safeTop, bottom: 0, left: 0, right: 0 }),
+      token: (name: string) => `token(${name})`,
       Text: 'Text',
       View: 'View',
     },
@@ -44,6 +46,12 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
     './chat-chrome-native': { NativeChatBackButton: 'FixedBack' },
     './chat-haptics': { chatPressFeedback: haptic },
     './glass-surface': { androidFloatingSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }), androidFlatSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }) },
+    './desktop-theme': {
+      DESKTOP_BUTTON_ACTIVE_STYLE: { transform: [{ scale: 0.98 }] },
+      desktopGlassDividerColor: () => 'rgba(255, 255, 255, 0.06)',
+      desktopGlassHoverFill: () => 'rgba(255, 255, 255, 0.07)',
+      desktopPalette: () => ({ foreground: '#DEDEDE', mutedForeground: '#848484' }),
+    },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },
     './navigation-inset': {
@@ -181,4 +189,49 @@ test('Android respects popOnBack=false, hidden headers, non-overlay padding, and
     height: androidChatHeaderLayout.contentHeight + HEADER_FADE_LENGTH,
     backgroundImage: `fade(${androidChatHeaderLayout.contentHeight + HEADER_FADE_LENGTH},0)`,
   });
+});
+
+test('Desktop NavPage renders symmetric 44px header with titleOverride, trailingAction flex slot, and honors suppressHeader', () => {
+  const { exports } = load('macos', false, { desktop: true });
+  const applyCtx = (value: Parameters<typeof exports.DesktopNavPageProvider>[0]) => {
+    const providerNode = exports.DesktopNavPageProvider(value) as unknown as Node;
+    (providerNode.type as (p: Record<string, unknown>) => unknown)(providerNode.props);
+  };
+  const closeAction = { type: 'CloseAction' } as never;
+  applyCtx({
+    suppressBack: true,
+    showTitle: true,
+    headerHeight: 44,
+    titleOverride: () => 'Idea',
+    trailingAction: () => closeAction,
+  });
+  const saveAction = { type: 'SaveAction' } as never;
+  const view = exports.NavPage({ title: 'Assistants', headerRight: saveAction }) as unknown as Node;
+  const headerCond = view.children[1] as Node;
+  expect(headerCond.props.when).toBe(true);
+  const headerBar = headerCond.children[0] as Node;
+  expect(headerBar.props.testID).toBe('desktop-nav-page-header');
+  expect(headerBar.props.style).toMatchObject({
+    height: 44,
+    paddingLeft: 18,
+    paddingRight: 10,
+    borderBottomWidth: 0.5,
+  });
+  const leftSlot = headerBar.children[0] as Node;
+  const titleCond = leftSlot.children[2] as Node;
+  expect(titleCond.props.when).toBe(true);
+  const titleNode = titleCond.children[0] as Node;
+  expect(titleNode.props.testID).toBe('desktop-nav-page-title');
+  expect(titleNode.children).toEqual(['Idea']);
+
+  const rightCond = headerBar.children[1] as Node;
+  expect(rightCond.props.when).toBe(true);
+  const rightGroup = rightCond.children[0] as Node;
+  expect((rightGroup.children[0] as Node).props.when).toBe(true);
+  expect((rightGroup.children[1] as Node).props.when).toBe(true); // hairline divider between headerRight and trailingAction
+  expect((rightGroup.children[2] as Node).children[0]).toBe(closeAction);
+
+  applyCtx({ suppressHeader: true });
+  const suppressed = exports.NavPage({ title: 'Hidden', headerRight: saveAction }) as unknown as Node;
+  expect((suppressed.children[1] as Node).props.when).toBe(false);
 });

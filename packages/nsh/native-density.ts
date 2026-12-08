@@ -87,7 +87,7 @@ export function nativeLayoutDensity(padding = 100, os?: string) {
       page: { ...settingsPage, paddingTop: desktop ? 14 : 12 },
       group: { gap: desktop ? 6 : 7 * c },
       groupCaption: { paddingHorizontal: desktop ? 4 : 16 },
-      groupMaterial: { borderRadius: desktop ? 10 : 26, borderWidth: desktop ? 1 : 0.5 },
+      groupMaterial: { borderRadius: desktop ? 12 : 26, borderWidth: 0.5 },
       actionHeader: { gap: desktop ? 8 : 12, paddingVertical: desktop ? 8 : 12 },
       actionCluster: { gap: desktop ? 6 : 8, maxWidth: '70%' as const },
       row: desktop
@@ -97,7 +97,7 @@ export function nativeLayoutDensity(padding = 100, os?: string) {
       rowCopy: { gap: 2, maxWidth: desktop ? 360 : 320 },
       rowValue: { gap: desktop ? 6 : 8 },
       rowValueLimit: 320,
-      dividerWidth: desktop ? 1 : 0.5,
+      dividerWidth: 0.5,
       dividerInset: 16,
       navigationDividerInset: 58,
       inputWidth: 160,

@@ -67,6 +67,12 @@ export function nativeTurnInterruption(row: NativeBodyRow, translate: Parameters
   const outcome = (nativeMessageRole(row.tail) === 'assistant' && atLast ? resolveAssistantErrorPresentation(nativeMessageEntry(row.tail).info.error, translate) : undefined) ?? (executionError && row.isLastTurn && atLast ? resolveAssistantErrorPresentation({ message: executionError }, translate) : undefined);
   return outcome?.variant === 'muted' ? { text: outcome.text, icon: outcome.icon } : undefined;
 }
+export function nativeTurnError(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
+  const last = row.turn?.assistantMessageIds.at(-1), atLast = !last || row.tail.id === last;
+  const outcome = (nativeMessageRole(row.tail) === 'assistant' && atLast ? resolveAssistantErrorPresentation(nativeMessageEntry(row.tail).info.error, translate) : undefined) ?? (executionError && row.isLastTurn && atLast ? resolveAssistantErrorPresentation({ message: executionError }, translate) : undefined);
+  if (!outcome || outcome.variant === 'muted') return undefined;
+  return { text: outcome.text, rawMessage: outcome.rawMessage, detail: outcome.detail, icon: outcome.icon, variant: outcome.variant };
+}
 export const nativePendingHeader = (row: NativeBodyRow, live: boolean, hasStreaming: boolean) => !!row.turn?.userMessage && row.head.id === row.turn.userMessageId && !isUserShellMessage(row.turn.userMessage) && shouldShowPendingAssistantHeader({ isLastTurn: row.isLastTurn, sessionIsWorking: live, hasAssistantMessages: row.turn.assistantMessages.length > 0, activityPresentationKind: row.turn.activityPresentationKind, hasActiveStreamingMessage: hasStreaming });
 /** A blank label allows a brief idle gap. Null is an authoritative dismissal. */
 export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: NativeReplyStatusInput): NativeReplyStatus | null {

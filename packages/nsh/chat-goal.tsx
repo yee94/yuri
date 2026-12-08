@@ -25,7 +25,7 @@ const desktopBtnTransition = {
   transitionTimingFunction: 'ease-out',
 } as const;
 const isReduced = () => typeof reduceMotion === 'function' && reduceMotion();
-const desktopSpringBtnTransition = (stiffness = 420, damping = 26): ViewStyle =>
+const desktopSpringBtnTransition = (stiffness = 560, damping = 44): ViewStyle =>
   isReduced()
     ? { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' }
     : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: `spring(${stiffness}, ${damping})` };
@@ -33,25 +33,17 @@ const desktopPillHover = (bg?: string, border?: string): ViewStyle => {
   const dark = colorScheme() === 'dark';
   return {
     backgroundColor: bg ?? desktopGlassActiveFill(),
-    borderColor: border ?? (dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.12)'),
+    borderColor: border ?? (dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.12)'),
     boxShadow: dark
-      ? '0 2px 10px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.26)'
-      : '0 2px 8px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.90)',
-    ...(isReduced() ? {} : { transform: [{ scale: 1.03 }] }),
+      ? '0 2px 10px rgba(0, 0, 0, 0.22)'
+      : '0 2px 8px rgba(15, 23, 42, 0.07)',
   };
 };
-const desktopCloseHover = (): ViewStyle => {
-  const dark = colorScheme() === 'dark';
-  return {
-    backgroundColor: desktopGlassHoverFill(),
-    boxShadow: dark
-      ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.18)'
-      : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.85)',
-    ...(isReduced() ? {} : { transform: [{ scale: 1.07 }] }),
-  };
-};
-const desktopPressActive: ViewStyle = { transform: [{ scale: 0.94 }] };
-const desktopCloseActive: ViewStyle = { transform: [{ scale: 0.89 }] };
+const desktopCloseHover = (): ViewStyle => ({
+  backgroundColor: desktopGlassHoverFill(),
+});
+const desktopPressActive: ViewStyle = { transform: [{ scale: 0.97 }] };
+const desktopCloseActive: ViewStyle = { transform: [{ scale: 0.95 }] };
 const desktopActionLabel = { fontSize: 12, lineHeight: 14, fontWeight: '500' } as const;
 const statusLabel = (status: 'active' | 'paused' | 'complete') => t(sessionGoalStatusLabelKey[status] as I18nKey);
 
@@ -104,7 +96,7 @@ export function NativeGoalChip(props: { owner: NativeGoalOwner; enabled: boolean
             borderRadius: 999,
             alignItems: 'center',
             justifyContent: 'center',
-            ...desktopSpringBtnTransition(460, 26),
+            ...desktopSpringBtnTransition(),
           }}
           hoverStyle={desktopCloseHover()}
           activeStyle={desktopCloseActive}
@@ -209,7 +201,7 @@ export function DesktopGoalPanelCard(props: { owner: NativeGoalOwner; onClose: (
             borderRadius: 8,
             alignItems: 'center',
             justifyContent: 'center',
-            ...desktopSpringBtnTransition(460, 26),
+            ...desktopSpringBtnTransition(),
           }}
           hoverStyle={desktopCloseHover()}
           activeStyle={desktopCloseActive}

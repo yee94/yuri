@@ -19,6 +19,7 @@ import { contextLabel, modelCapabilities, modelKey, modelLabel, modelPickerVaria
 import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { desktopOpenSettings } from './desktop-state';
 import { desktopGlassActiveFill, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill } from './desktop-theme';
 import { DesktopKbd } from './desktop-shortcuts';
@@ -175,7 +176,13 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     if (railPin) { railPin.offset ??= offset.y; if (Math.abs(offset.y - railPin.offset) < 2) return; railPin = undefined; }
     followTopRow();
   };
-  const filteredAgents = computed(() => tab === 'agent' ? agents().filter(a => `${text(a.name)} ${text(a.displayName)} ${text(a.description)}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())) : []);
+  const filteredAgents = computed(() => {
+    if (tab !== 'agent') return [];
+    const term = search().trim();
+    const list = agents();
+    if (!term) return list;
+    return scoreByFuzzyQuery(list, term, a => [text(a.name), draftAgentLabel(a), text(a.description)]).map(entry => entry.item);
+  });
   const favorite = (e: ModelRef) => modelRefs(preferences().favoriteModels).some(r => sameModel(r, e));
   const resolveVariant = (e: PickerModel, clickRemembered = false) => resolvedVariant(e, selectedModel(), preferences(), clickRemembered, draft ? text(preferences().defaultVariant) : rememberedModelVariant(memory(), text(selection().agent), e));
   const displayVariant = (e: PickerModel, showProvider = false) => resolveVariant(e, showProvider && !sameModel(e, selectedModel()));
@@ -275,6 +282,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   });
 
   let desktopSelectHighlighted: (() => void) | undefined;
+  const agentRowRefs = new Map<string, ViewRef>();
   if (desktop) {
     effect(() => { search(); untracked(() => highlightedIndex.set(0)); });
     effect(() => {
@@ -295,6 +303,13 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         if (targetRow) {
           const rowIndex = rowIndexByKey().get(targetRow.key);
           if (rowIndex !== undefined) modelList?.scrollToIndex({ index: rowIndex, animated: false });
+        }
+      } else {
+        const agent = filteredAgents()[next];
+        if (agent) {
+          const name = text(agent.name);
+          const id = draft ? name : text(agent.id) || name;
+          agentRowRefs.get(id)?.reveal({ vertical: 'nearest', animated: false });
         }
       }
     };
@@ -345,11 +360,17 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       cleanup(keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) }, { when: 'always', repeat: true, overFocused: true }));
       cleanup(keymap.bind({ enter: selectHighlighted }, { when: 'always', overFocused: true }));
       if (props.embedded) {
-        cleanup(keymap.bind({ tab: () => cycleAgent(1), 'shift+tab': () => cycleAgent(-1) }, { when: 'always', overFocused: true }));
+        cleanup(keymap.bind({ tab: () => cycleAgent(1), 'shift+tab': () => cycleAgent(-1), escape: () => props.onDone() }, { when: 'always', overFocused: true }));
       }
-      if (tab === 'model' && highlightedHasVariants()) {
-        cleanup(keymap.bind({ left: () => cycleHighlightedVariant(-1), right: () => cycleHighlightedVariant(1) }, { when: 'always', repeat: true, overFocused: true }));
-      }
+    });
+    // Separate effect for variant left/right so up/down never unbind/rebind on highlight changes.
+    effect(() => {
+      if (!current() || !isActive() || variantTarget() || tab !== 'model' || !highlightedHasVariants()) return;
+      cleanup(keymap.bind({ left: () => cycleHighlightedVariant(-1), right: () => cycleHighlightedVariant(1) }, { when: 'always', repeat: true, overFocused: true }));
+    });
+    effect(() => {
+      if (!current() || !isActive() || !variantTarget() || !props.embedded) return;
+      cleanup(keymap.bind('escape', () => variantTarget.set(null), { when: 'always', overFocused: true }));
     });
   }
 
@@ -379,10 +400,10 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     const sel = () => !hasQuery() && activeProvider() === id;
     return <Button testID={id === null ? 'model-rail-all' : `model-provider-${id}`} ref={n => { if (n) railRefs.set(id, n); else railRefs.delete(id); }}
       class={desktop ? undefined : `h-11 w-11 items-center justify-center rounded-xl ${sel() ? 'bg-secondary' : 'active:bg-accent'}`}
-      style={desktop ? { width: 28, height: 28, borderRadius: 9, borderWidth: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: sel() ? desktopGlassActiveFill() : 'transparent', ...desktopRowInstantStyle } : undefined}
+      style={desktop ? { width: 30, height: 30, borderRadius: 9, borderWidth: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: sel() ? desktopGlassActiveFill() : 'transparent', ...desktopRowInstantStyle } : undefined}
       hoverStyle={desktop ? { backgroundColor: sel() ? desktopGlassActiveFill() : desktopGlassHoverFill() } : undefined}
       accessibilityLabel={label} selected={sel()} disabled={hasQuery()} onPress={() => jumpToProvider(id)}>
-      {id === null ? <Icon name="list-unordered" size={desktop ? 14 : 16} /> : <NativeProviderLogo providerID={id} size={desktop ? 14 : 16} />}
+      {id === null ? <Icon name="list-unordered" size={16} /> : <NativeProviderLogo providerID={id} size={16} />}
     </Button>;
   };
   const renderModel = (row: () => PickerRow) => {
@@ -417,12 +438,12 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...fb} class="flex-1 flex-row items-center disabled:opacity-40" style={desktopModelButtonStyle} disabled={busyOrLocked()} onPress={() => selectModel(entry(), effectiveResolveVariant(entry(), showProvider()))}>
             <View class="flex-1 min-w-0" style={{ gap: 1 }}>
               <View class="flex-row items-center gap-1.5">
-                <NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={13} />
+                <NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={14} />
                 <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 17, fontWeight: '500', flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{modelLabel(entry())}</Text>
                 <If when={isSelected()}><Icon name="check" size={13} color={token('primary')} /></If>
               </View>
               <If when={!!subtitle()}>
-                <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, paddingLeft: 19, numberOfLines: 1, textOverflow: 'ellipsis', opacity: 0.78 }}>{subtitle()}</Text>
+                <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, paddingLeft: 20, numberOfLines: 1, textOverflow: 'ellipsis', opacity: 0.78 }}>{subtitle()}</Text>
               </If>
             </View>
           </Button>
@@ -471,7 +492,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     </If>
     <View class={`${autoHeight ? 'w-full' : 'flex-1'} flex-row ${desktop ? '' : 'gap-1'} ${inset}`}>
       <If when={showingModels() && groups().length > 0 && !searchEmpty()}>
-        <Scroll class={desktop ? 'w-10 shrink-0' : 'w-11 shrink-0'} contentClass={desktop ? 'items-center gap-1' : 'gap-1'} contentStyle={desktop ? { paddingVertical: 6, paddingHorizontal: 6, paddingBottom: bottomPad() } : { paddingBottom: bottomPad() }} scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={desktop ? { opacity: hasQuery() ? 0.4 : 1, borderRightWidth: 0.5, borderRightColor: desktopGlassDividerColor() } : { opacity: hasQuery() ? 0.4 : 1 }}>
+        <Scroll class={desktop ? 'w-10 shrink-0' : 'w-11 shrink-0'} contentClass={desktop ? 'items-center gap-1' : 'gap-1'} contentStyle={desktop ? { paddingVertical: 6, paddingHorizontal: 5, paddingBottom: bottomPad() } : { paddingBottom: bottomPad() }} scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={desktop ? { opacity: hasQuery() ? 0.4 : 1, borderRightWidth: 0.5, borderRightColor: desktopGlassDividerColor() } : { opacity: hasQuery() ? 0.4 : 1 }}>
           {railButton(null, t('chat.modelControls.modeValue.all'))}
           <Each of={groups()}>{g => railButton(g().providerID, text(g().provider.name) || g().providerID)}</Each>
         </Scroll>
@@ -486,14 +507,14 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         <If when={tab === 'agent' && !blockingEmpty() && !searchEmpty()}><Each of={filteredAgents()}>{(a, index) => {
           const name = text(a().name), id = draft ? name : text(a().id) || name, sel = () => (desktop ? (text(selection().agent) || 'build') : selection().agent) === id;
           const highlighted = () => desktop && highlightedIndex() === index();
-          return <Button testID={`model-agent-${id}`}
+          return <Button ref={node => { if (node) agentRowRefs.set(id, node); else agentRowRefs.delete(id); }} testID={`model-agent-${id}`}
             class={desktop ? 'disabled:opacity-40' : `p-3 flex-row items-start gap-2 rounded-xl border ${sel() ? 'bg-card border-primary' : 'border-border/40'}`}
             style={desktop ? { marginHorizontal: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: highlighted() ? desktopGlassActiveFill() : sel() ? desktopGlassHoverFill() : 'transparent', ...desktopRowInstantStyle } : undefined}
             hoverStyle={desktop ? { backgroundColor: highlighted() ? desktopGlassActiveFill() : desktopGlassHoverFill() } : undefined}
             selected={sel()} disabled={busyOrLocked()}
             onMouseEnter={desktop ? () => { const i = index(); if (untracked(highlightedIndex) !== i) highlightedIndex.set(i); } : undefined}
             onPress={() => { void save({ agent: id }); }}>
-            <NativeAgentAvatar name={name} size={desktop ? 16 : 18} />
+            <NativeAgentAvatar name={name} size={desktop ? 20 : 18} />
             <View class="flex-1" style={{ gap: desktop ? 2 : 6 }}>
               <Text style={{ color: desktop ? token('foreground') : nativeAgentAccent(name), fontSize: desktop ? 12.5 : 14, lineHeight: desktop ? 16 : 18, fontWeight: '600' }}>{draftAgentLabel(a())}</Text>
               <Text class="text-muted-foreground" style={{ fontSize: desktop ? 11.5 : 13, lineHeight: desktop ? 15 : 19, numberOfLines: desktop ? 2 : undefined }}>{text(a().description)}</Text>

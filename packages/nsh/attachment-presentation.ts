@@ -68,6 +68,12 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
 }
 export const nativeAttachmentName = (file: Row): string => text(file.name) || text(file.filename) || text(record(file.source).path).split('/').pop() || '';
 export const nativeAttachmentImage = (file: Row): boolean => text(file.mime).startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i.test(nativeAttachmentName(file));
+export const nativeAttachmentVideo = (file: Row): boolean => {
+  const mime = text(file.mime).toLowerCase();
+  if (mime.startsWith('video/')) return true;
+  const nameOrUrl = nativeAttachmentName(file) || text(file.url) || text(file.uri) || text(record(file.source).uri);
+  return resourceKind(stripQuery(nameOrUrl), mime) === 'video';
+};
 export function nativeMarkdownLink(value: string, target: ChatTarget, hostID: string, origin?: string): { kind: 'file'; path: string; line?: number } | { kind: 'image'; src: string } | { kind: 'external'; href: string } | NativeMediaSource | null {
   const href = value.trim(); if (!href || /^[#?]/.test(href)) return null;
   if (/^mailto:/i.test(href)) return target.remote ? null : { kind: 'external', href };
