@@ -1,0 +1,1252 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { GatewayConfigData } from './config.ts';
+import { openSqliteDb, type SqliteDb } from './sqlite.ts';
+
+export const LEGACY_MIGRATION_VERSION = 3;
+const MARKER_FILENAME = '.yuri-legacy-migration-v1.json';
+const GATEWAY_LOCAL_RUNTIME_KEY = crypto.createHash('sha256').update('local-managed-opencode').digest('hex');
+const CONTENT_SEARCH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_SESSIONS_PER_PROJECT = 30;
+const MAX_TOTAL_SESSIONS = 5000;
+
+/** Settings keys that carry live production identity/secrets and must stay isolated in dev mode. */
+const DEV_REDACTED_SETTINGS_KEYS = new Set([
+  'privateRelay',
+  'relayHostId',
+  'relayHostToken',
+  'relayUrl',
+  'relayClientTokens',
+  'remoteClients',
+  'pairedClients',
+  'uiPasswordHash',
+  'desktopLanAccessEnabled',
+  'publicOrigin',
+]);
+
+export interface LegacyMigrationSources {
+  readonly yuriConfigDir?: string;
+  readonly electronAppDataDir?: string;
+  readonly opencodeDataDir?: string;
+}
+
+export interface LegacyMigrationSummary {
+  readonly ran: boolean;
+  readonly skippedReason?: string;
+  readonly settingsMigrated: boolean;
+  readonly projectsMigrated: number;
+  readonly assistantsMigrated: number;
+  readonly scheduledTasksMigrated: number;
+  readonly sessionIndexMigrated: boolean;
+  readonly sessionsMigrated: number;
+  readonly contentSearchMigrated: boolean;
+  readonly contentSearchSessionsMigrated: number;
+  readonly contentSearchMessagesMigrated: number;
+  readonly auxFilesCopied: string[];
+}
+
+interface RawSessionV2Row {
+  id: string;
+  project_id: string | null;
+  parent_id: string | null;
+  directory: string | null;
+  title: string | null;
+  metadata: string | null;
+  cost: number | null;
+  tokens_input: number | null;
+  tokens_output: number | null;
+  tokens_reasoning: number | null;
+  tokens_cache_read: number | null;
+  tokens_cache_write: number | null;
+  agent: string | null;
+  model: string | null;
+  time_created: number | null;
+  time_updated: number | null;
+  time_archived: number | null;
+  time_idle: number | null;
+  idle_outcome: string | null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const normalizeDir = (value: unknown): string | null => {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+};
+
+const safeJsonParse = <T = unknown>(raw: string | null | undefined): T | undefined => {
+  if (!raw || typeof raw !== 'string') return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+};
+
+const isEphemeralTestPath = (targetPath: string): boolean => {
+  const normalized = targetPath.replace(/\\/g, '/');
+  if (
+    normalized.startsWith('/tmp/') ||
+    normalized.startsWith('/private/tmp/') ||
+    normalized.startsWith('/var/folders/') ||
+    normalized.startsWith('/private/var/folders/')
+  ) {
+    return true;
+  }
+  const sysTmp = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '');
+  return Boolean(sysTmp && (normalized === sysTmp || normalized.startsWith(`${sysTmp}/`)));
+};
+
+function resolveDefaultLegacySources(): Required<LegacyMigrationSources> {
+  const home = os.homedir();
+  const yuriConfigDir = path.join(home, '.config', 'yuri');
+  const electronAppDataDir =
+    process.platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'Yuri')
+      : process.platform === 'win32'
+        ? path.join(process.env.APPDATA || home, 'Yuri')
+        : path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'yuri');
+  const opencodeDataDir =
+    process.env.OPENCODE_DATA_DIR?.trim() ||
+    path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'opencode');
+  return { yuriConfigDir, electronAppDataDir, opencodeDataDir };
+}
+
+function sameResolvedPath(a: string, b: string): boolean {
+  try {
+    return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  } catch {
+    return a === b;
+  }
+}
+
+function writeJsonAtomicSync(targetPath: string, payload: unknown, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode });
+    fs.renameSync(tmp, targetPath);
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+function copyDirIfMissing(srcDir: string, dstDir: string): boolean {
+  if (!fs.existsSync(srcDir) || fs.existsSync(dstDir)) return false;
+  try {
+    fs.cpSync(srcDir, dstDir, { recursive: true, errorOnExist: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function copyFileIfMissing(srcFile: string, dstFile: string, mode?: number): boolean {
+  if (!fs.existsSync(srcFile) || fs.existsSync(dstFile)) return false;
+  try {
+    fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+    fs.copyFileSync(srcFile, dstFile);
+    if (mode !== undefined) fs.chmodSync(dstFile, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function migrateSpeechConfig(srcSpeechDir: string, dstSpeechDir: string): boolean {
+  if (!fs.existsSync(srcSpeechDir)) return false;
+  // Never overwrite voice settings that the user has already saved in the target profile.
+  if (fs.existsSync(path.join(dstSpeechDir, 'settings.json'))) return false;
+  const candidates = ['settings.json', 'volcengine.json'];
+  const toCopy = candidates.filter(
+    (name) => fs.existsSync(path.join(srcSpeechDir, name)) && !fs.existsSync(path.join(dstSpeechDir, name)),
+  );
+  if (toCopy.length === 0) return false;
+  try {
+    fs.mkdirSync(dstSpeechDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dstSpeechDir, 0o700);
+    let copied = false;
+    for (const name of toCopy) {
+      if (copyFileIfMissing(path.join(srcSpeechDir, name), path.join(dstSpeechDir, name), 0o600)) {
+        copied = true;
+      }
+    }
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
+function tableExists(db: SqliteDb, tableName: string): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get<{ name: string }>(tableName);
+  return Boolean(row?.name);
+}
+
+function tableColumns(db: SqliteDb, tableName: string): string[] {
+  return db
+    .prepare(`PRAGMA table_info(${tableName})`)
+    .all<{ name: string }>()
+    .map((col) => col.name);
+}
+
+function copyCommonRows(srcDb: SqliteDb, dstDb: SqliteDb, tableName: string): number {
+  if (!tableExists(srcDb, tableName) || !tableExists(dstDb, tableName)) return 0;
+  const srcCols = new Set(tableColumns(srcDb, tableName));
+  const dstCols = tableColumns(dstDb, tableName);
+  const shared = dstCols.filter((col) => srcCols.has(col));
+  if (shared.length === 0) return 0;
+
+  const selectSql = `SELECT ${shared.join(', ')} FROM ${tableName}`;
+  const insertSql = `INSERT OR IGNORE INTO ${tableName} (${shared.join(', ')}) VALUES (${shared.map(() => '?').join(', ')})`;
+  const rows = srcDb.prepare(selectSql).all<Record<string, unknown>>();
+  if (rows.length === 0) return 0;
+
+  const insert = dstDb.prepare(insertSql);
+  let inserted = 0;
+  dstDb.transaction(() => {
+    for (const row of rows) {
+      const res = insert.run(...shared.map((col) => row[col] ?? null));
+      inserted += res.changes;
+    }
+  });
+  return inserted;
+}
+
+function migrateSettings(
+  srcSettingsPath: string,
+  dstSettingsPath: string,
+  devMode: boolean,
+): { migrated: boolean; projects: Array<Record<string, unknown>> } {
+  if (!fs.existsSync(srcSettingsPath)) return { migrated: false, projects: [] };
+  const srcRaw = safeJsonParse<Record<string, unknown>>(fs.readFileSync(srcSettingsPath, 'utf8'));
+  if (!isRecord(srcRaw)) return { migrated: false, projects: [] };
+
+  const existing = fs.existsSync(dstSettingsPath)
+    ? safeJsonParse<Record<string, unknown>>(fs.readFileSync(dstSettingsPath, 'utf8'))
+    : undefined;
+  const existingObj = isRecord(existing) ? existing : {};
+  const existingProjects = Array.isArray(existingObj.projects) ? existingObj.projects : [];
+  if (existingProjects.length > 0) {
+    return {
+      migrated: false,
+      projects: existingProjects.filter(isRecord),
+    };
+  }
+
+  const rawProjects = Array.isArray(srcRaw.projects) ? srcRaw.projects : [];
+  const cleanProjects: Array<Record<string, unknown>> = [];
+  const seenIds = new Set<string>();
+  const seenPaths = new Set<string>();
+
+  for (const entry of rawProjects) {
+    if (!isRecord(entry)) continue;
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const rawPath = typeof entry.path === 'string' ? entry.path.trim() : '';
+    if (!id || !rawPath || seenIds.has(id)) continue;
+    const isRemote = typeof entry.hostId === 'string' && entry.hostId.trim().length > 0;
+    if (!isRemote && isEphemeralTestPath(rawPath) && !fs.existsSync(rawPath)) {
+      continue;
+    }
+    const normPath = normalizeDir(rawPath) ?? rawPath;
+    if (!isRemote && seenPaths.has(normPath)) continue;
+    seenIds.add(id);
+    if (!isRemote) seenPaths.add(normPath);
+    cleanProjects.push({ ...entry, id, path: rawPath });
+  }
+
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(srcRaw)) {
+    if (devMode && DEV_REDACTED_SETTINGS_KEYS.has(key)) continue;
+    merged[key] = value;
+  }
+  // Keep any settings already present in destination (e.g., bootstrap tokens/overrides).
+  for (const [key, value] of Object.entries(existingObj)) {
+    if (key !== 'projects' && value !== undefined) {
+      merged[key] = value;
+    }
+  }
+  merged.projects = cleanProjects;
+
+  const activeId = typeof merged.activeProjectId === 'string' ? merged.activeProjectId : '';
+  if (!cleanProjects.some((p) => p.id === activeId)) {
+    const first = cleanProjects[0];
+    if (first && typeof first.id === 'string') {
+      merged.activeProjectId = first.id;
+      if (typeof first.path === 'string') merged.lastDirectory = first.path;
+    }
+  }
+
+  writeJsonAtomicSync(dstSettingsPath, merged, 0o600);
+  return { migrated: true, projects: cleanProjects };
+}
+
+async function migrateAssistants(
+  srcAssistantsDbPath: string,
+  dstAssistantsDbPath: string,
+): Promise<number> {
+  if (!fs.existsSync(srcAssistantsDbPath)) return 0;
+
+  let srcDb: SqliteDb | null = null;
+  let dstDb: SqliteDb | null = null;
+  try {
+    srcDb = await openSqliteDb(srcAssistantsDbPath, { readonly: true, foreignKeys: false });
+    if (!tableExists(srcDb, 'assistant_v2')) return 0;
+
+    dstDb = await openSqliteDb(dstAssistantsDbPath, { foreignKeys: false });
+    if (tableExists(dstDb, 'assistant_v2')) {
+      const existingCount =
+        dstDb.prepare('SELECT COUNT(*) AS count FROM assistant_v2 WHERE tombstone_at IS NULL').get<{ count: number }>()
+          ?.count ?? 0;
+      if (existingCount > 0) return 0;
+    }
+
+    // Replicate schema from source for tables missing in destination (gateway schema is identical).
+    const tablesToCopy = [
+      'assistant_meta',
+      'assistant_v2',
+      'assistant_topic',
+      'assistant_turn',
+      'assistant_session_history',
+      'assistant_contact_message',
+      'assistant_contact_part',
+      'assistant_contact_watch',
+      'assistant_scheduled_task',
+    ];
+    for (const table of tablesToCopy) {
+      if (!tableExists(srcDb, table)) continue;
+      if (!tableExists(dstDb, table)) {
+        const ddl = srcDb
+          .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+          .get<{ sql: string | null }>(table)?.sql;
+        if (ddl) dstDb.exec(ddl);
+      }
+    }
+
+    let assistantsCopied = 0;
+    for (const table of tablesToCopy) {
+      const copied = copyCommonRows(srcDb, dstDb, table);
+      if (table === 'assistant_v2') assistantsCopied = copied;
+    }
+    return assistantsCopied;
+  } catch {
+    return 0;
+  } finally {
+    srcDb?.close();
+    dstDb?.close();
+  }
+}
+
+async function migrateScheduledTasks(
+  srcProjectsDir: string,
+  dstScheduledTasksDbPath: string,
+  projects: Array<Record<string, unknown>>,
+): Promise<number> {
+  if (!fs.existsSync(srcProjectsDir)) return 0;
+
+  const projectIdByPath = new Map<string, string>();
+  const projectIdById = new Set<string>();
+  for (const project of projects) {
+    const id = typeof project.id === 'string' ? project.id : '';
+    const p = normalizeDir(project.path);
+    if (id) projectIdById.add(id);
+    if (id && p) projectIdByPath.set(p, id);
+  }
+
+  let dstDb: SqliteDb | null = null;
+  try {
+    dstDb = await openSqliteDb(dstScheduledTasksDbPath, { foreignKeys: false });
+    dstDb.exec(`
+      CREATE TABLE IF NOT EXISTS scheduled_task (
+        project_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        schedule TEXT NOT NULL,
+        execution TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        last_status TEXT,
+        last_error TEXT,
+        last_session_id TEXT,
+        PRIMARY KEY (project_id, task_id)
+      );
+    `);
+
+    const existingCount =
+      dstDb.prepare('SELECT COUNT(*) AS count FROM scheduled_task').get<{ count: number }>()?.count ?? 0;
+    if (existingCount > 0) return 0;
+
+    const entries = fs.readdirSync(srcProjectsDir).filter((name) => name.endsWith('.json') && !name.includes('.tmp-'));
+    const insert = dstDb.prepare(`
+      INSERT OR IGNORE INTO scheduled_task (
+        project_id, task_id, name, enabled, schedule, execution,
+        created_at, updated_at, next_run_at, last_run_at, last_status, last_error, last_session_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    let migrated = 0;
+    const now = Date.now();
+    dstDb.transaction(() => {
+      for (const fileName of entries) {
+        const parsed = safeJsonParse<{ scheduledTasks?: unknown[] }>(
+          fs.readFileSync(path.join(srcProjectsDir, fileName), 'utf8'),
+        );
+        const tasks = Array.isArray(parsed?.scheduledTasks) ? parsed.scheduledTasks : [];
+        if (tasks.length === 0) continue;
+
+        const baseId = fileName.slice(0, -'.json'.length);
+        let projectId = projectIdById.has(baseId) ? baseId : '';
+        if (!projectId && baseId.startsWith('path_')) {
+          try {
+            const decodedPath = normalizeDir(Buffer.from(baseId.slice('path_'.length), 'base64url').toString('utf8'));
+            if (decodedPath && projectIdByPath.has(decodedPath)) {
+              projectId = projectIdByPath.get(decodedPath)!;
+            }
+          } catch {
+            // ignore invalid base64url filename
+          }
+        }
+        if (!projectId) continue;
+
+        for (const item of tasks) {
+          if (!isRecord(item)) continue;
+          const taskId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
+          const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '';
+          if (!taskId || !name || !isRecord(item.schedule) || !isRecord(item.execution)) continue;
+          const state = isRecord(item.state) ? item.state : {};
+          const res = insert.run(
+            projectId,
+            taskId,
+            name,
+            item.enabled === false ? 0 : 1,
+            JSON.stringify(item.schedule),
+            JSON.stringify(item.execution),
+            typeof state.createdAt === 'number' ? Math.trunc(state.createdAt) : now,
+            typeof state.updatedAt === 'number' ? Math.trunc(state.updatedAt) : now,
+            typeof state.nextRunAt === 'number' ? Math.trunc(state.nextRunAt) : null,
+            typeof state.lastRunAt === 'number' ? Math.trunc(state.lastRunAt) : null,
+            typeof state.lastStatus === 'string' ? state.lastStatus : null,
+            typeof state.lastError === 'string' ? state.lastError : null,
+            typeof state.lastSessionId === 'string' ? state.lastSessionId : null,
+          );
+          migrated += res.changes;
+        }
+      }
+    });
+    return migrated;
+  } catch {
+    return 0;
+  } finally {
+    dstDb?.close();
+  }
+}
+
+async function migrateSessionIndexState(
+  srcSessionIndexDbPath: string,
+  dstSessionIndexDbPath: string,
+): Promise<{ migrated: boolean; indexedSessionIds: string[] }> {
+  if (!fs.existsSync(srcSessionIndexDbPath)) return { migrated: false, indexedSessionIds: [] };
+
+  let srcDb: SqliteDb | null = null;
+  let dstDb: SqliteDb | null = null;
+  try {
+    srcDb = await openSqliteDb(srcSessionIndexDbPath, { readonly: true, foreignKeys: false });
+    if (!tableExists(srcDb, 'session_summary')) return { migrated: false, indexedSessionIds: [] };
+
+    const activeRuntime = srcDb
+      .prepare(
+        `SELECT runtime_key
+         FROM session_summary
+         GROUP BY runtime_key
+         ORDER BY MAX(activity_updated_at) DESC, COUNT(*) DESC
+         LIMIT 1`,
+      )
+      .get<{ runtime_key: string }>();
+    if (!activeRuntime?.runtime_key) return { migrated: false, indexedSessionIds: [] };
+    const sourceKey = activeRuntime.runtime_key;
+
+    const indexedSessionIds = srcDb
+      .prepare(
+        `SELECT DISTINCT session_id
+         FROM session_summary
+         WHERE runtime_key = ?
+         ORDER BY activity_updated_at DESC
+         LIMIT ?`,
+      )
+      .all<{ session_id: string }>(sourceKey, MAX_TOTAL_SESSIONS)
+      .map((row) => row.session_id);
+
+    const baselineRow = tableExists(srcDb, 'session_settle_baseline')
+      ? srcDb
+          .prepare('SELECT baseline_at FROM session_settle_baseline WHERE runtime_key = ?')
+          .get<{ baseline_at: number }>(sourceKey)
+      : undefined;
+    const pinRows = tableExists(srcDb, 'session_pin')
+      ? srcDb
+          .prepare('SELECT session_id, pinned_at FROM session_pin WHERE runtime_key = ?')
+          .all<{ session_id: string; pinned_at: number }>(sourceKey)
+      : [];
+    const settleRows = tableExists(srcDb, 'session_settle')
+      ? srcDb
+          .prepare('SELECT session_id, override, settled_at FROM session_settle WHERE runtime_key = ?')
+          .all<{ session_id: string; override: string; settled_at: number }>(sourceKey)
+      : [];
+
+    dstDb = await openSqliteDb(dstSessionIndexDbPath, { foreignKeys: false });
+    dstDb.exec(`
+      CREATE TABLE IF NOT EXISTS session_pin (
+        runtime_key TEXT NOT NULL, session_id TEXT NOT NULL, pinned_at INTEGER NOT NULL,
+        PRIMARY KEY (runtime_key, session_id)
+      );
+      CREATE TABLE IF NOT EXISTS session_settle (
+        runtime_key TEXT NOT NULL, session_id TEXT NOT NULL,
+        override TEXT NOT NULL CHECK (override IN ('settled', 'active')),
+        settled_at INTEGER NOT NULL, PRIMARY KEY (runtime_key, session_id)
+      );
+      CREATE TABLE IF NOT EXISTS session_settle_baseline (
+        runtime_key TEXT PRIMARY KEY, baseline_at INTEGER NOT NULL
+      );
+    `);
+
+    const insertPin = dstDb.prepare(
+      'INSERT OR IGNORE INTO session_pin (runtime_key, session_id, pinned_at) VALUES (?, ?, ?)',
+    );
+    const insertSettle = dstDb.prepare(
+      'INSERT OR IGNORE INTO session_settle (runtime_key, session_id, override, settled_at) VALUES (?, ?, ?, ?)',
+    );
+
+    const targetDb = dstDb;
+    targetDb.transaction(() => {
+      if (baselineRow && typeof baselineRow.baseline_at === 'number') {
+        targetDb
+          .prepare(
+            `INSERT INTO session_settle_baseline (runtime_key, baseline_at) VALUES (?, ?)
+             ON CONFLICT(runtime_key) DO UPDATE SET baseline_at = MIN(baseline_at, excluded.baseline_at)`,
+          )
+          .run(GATEWAY_LOCAL_RUNTIME_KEY, baselineRow.baseline_at);
+      }
+      for (const pin of pinRows) {
+        insertPin.run(GATEWAY_LOCAL_RUNTIME_KEY, pin.session_id, pin.pinned_at);
+      }
+      for (const row of settleRows) {
+        if (row.override === 'settled' || row.override === 'active') {
+          insertSettle.run(GATEWAY_LOCAL_RUNTIME_KEY, row.session_id, row.override, row.settled_at);
+        }
+      }
+    });
+
+    return { migrated: true, indexedSessionIds };
+  } catch {
+    return { migrated: false, indexedSessionIds: [] };
+  } finally {
+    srcDb?.close();
+    dstDb?.close();
+  }
+}
+
+export function rawSessionV2ToBuiltinInfo(row: RawSessionV2Row): Record<string, unknown> {
+  const directory = row.directory || os.homedir();
+  const model = safeJsonParse<Record<string, unknown>>(row.model);
+  const metadata = safeJsonParse<Record<string, unknown>>(row.metadata);
+  const created = typeof row.time_created === 'number' ? row.time_created : Date.now();
+  const updated = typeof row.time_updated === 'number' ? row.time_updated : created;
+  return {
+    id: row.id,
+    ...(row.parent_id ? { parentID: row.parent_id } : {}),
+    projectID:
+      row.project_id || `prj_${crypto.createHash('sha256').update(directory).digest('hex').slice(0, 16)}`,
+    ...(row.agent ? { agent: row.agent } : {}),
+    ...(isRecord(model) && typeof model.providerID === 'string'
+      ? {
+          model: {
+            providerID: model.providerID,
+            id: typeof model.id === 'string' ? model.id : String(model.modelID ?? ''),
+            ...(typeof model.variant === 'string' ? { variant: model.variant } : {}),
+          },
+        }
+      : {}),
+    cost: typeof row.cost === 'number' ? row.cost : 0,
+    tokens: {
+      input: row.tokens_input ?? 0,
+      output: row.tokens_output ?? 0,
+      reasoning: row.tokens_reasoning ?? 0,
+      cache: {
+        read: row.tokens_cache_read ?? 0,
+        write: row.tokens_cache_write ?? 0,
+      },
+    },
+    ...(row.idle_outcome === 'succeeded' || row.idle_outcome === 'failed' || row.idle_outcome === 'interrupted'
+      ? { outcome: row.idle_outcome }
+      : {}),
+    time: {
+      created,
+      updated,
+      ...(typeof row.time_idle === 'number' ? { idle: row.time_idle } : {}),
+      ...(typeof row.time_archived === 'number' && row.time_archived > 0 ? { archived: row.time_archived } : {}),
+    },
+    ...(row.title ? { title: row.title } : {}),
+    ...(isRecord(metadata) ? { metadata } : {}),
+    location: { directory },
+  };
+}
+
+async function migrateOpenCodeSessions(
+  opencodeDbPath: string,
+  builtinDbPath: string,
+  projectDirectories: string[],
+  prioritySessionIds: string[],
+  options?: { mergeExisting?: boolean },
+): Promise<number> {
+  if (!fs.existsSync(opencodeDbPath)) return 0;
+
+  let srcDb: SqliteDb | null = null;
+  let dstDb: SqliteDb | null = null;
+  try {
+    srcDb = await openSqliteDb(opencodeDbPath, { readonly: true, foreignKeys: false });
+    if (!tableExists(srcDb, 'session_v2')) return 0;
+
+    dstDb = await openSqliteDb(builtinDbPath, { foreignKeys: false });
+    dstDb.exec(`
+      CREATE TABLE IF NOT EXISTS builtin_sessions (
+        id TEXT PRIMARY KEY, updated INTEGER NOT NULL, data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS builtin_messages (
+        position INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+        UNIQUE(session_id, id)
+      );
+    `);
+
+    if (!options?.mergeExisting) {
+      const existingCount =
+        dstDb.prepare('SELECT COUNT(*) AS count FROM builtin_sessions').get<{ count: number }>()?.count ?? 0;
+      if (existingCount > 0) return 0;
+    }
+
+    const selectCols = `
+      id, project_id, parent_id, directory, title, metadata,
+      cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
+      agent, model, time_created, time_updated, time_archived, time_idle, idle_outcome
+    `;
+    const byId = new Map<string, RawSessionV2Row>();
+    const since30d = Date.now() - CONTENT_SEARCH_RETENTION_MS;
+
+    // 1. All sessions tracked in Electron's active session-index (chunked IN queries).
+    for (let i = 0; i < prioritySessionIds.length && byId.size < MAX_TOTAL_SESSIONS; i += 200) {
+      const chunk = prioritySessionIds.slice(i, i + 200);
+      if (chunk.length === 0) continue;
+      const rows = srcDb
+        .prepare(`SELECT ${selectCols} FROM session_v2 WHERE id IN (${chunk.map(() => '?').join(',')})`)
+        .all<RawSessionV2Row>(...chunk);
+      for (const row of rows) byId.set(row.id, row);
+    }
+
+    // 2. All non-archived root sessions updated within the 30-day retention window so global
+    // title search (/api/session?search=) and content-search catalog stay in full parity with Electron.
+    if (byId.size < MAX_TOTAL_SESSIONS) {
+      const recent30d = srcDb
+        .prepare(
+          `SELECT ${selectCols} FROM session_v2
+           WHERE parent_id IS NULL AND (time_archived IS NULL OR time_archived = 0) AND time_updated >= ?
+           ORDER BY time_updated DESC
+           LIMIT ?`,
+        )
+        .all<RawSessionV2Row>(since30d, MAX_TOTAL_SESSIONS - byId.size);
+      for (const row of recent30d) {
+        if (!byId.has(row.id)) byId.set(row.id, row);
+      }
+    }
+
+    // 3. Top recent root sessions per migrated project directory (covers older projects > 30 days).
+    const perDirStmt = srcDb.prepare(
+      `SELECT ${selectCols} FROM session_v2
+       WHERE directory = ? AND parent_id IS NULL AND (time_archived IS NULL OR time_archived = 0)
+       ORDER BY time_updated DESC
+       LIMIT ?`,
+    );
+    for (const dir of projectDirectories) {
+      if (byId.size >= MAX_TOTAL_SESSIONS) break;
+      const rows = perDirStmt.all<RawSessionV2Row>(dir, MAX_SESSIONS_PER_PROJECT);
+      for (const row of rows) {
+        if (!byId.has(row.id)) byId.set(row.id, row);
+      }
+    }
+
+    // 4. Fallback if no projects/index matched: most recent 100 root sessions overall.
+    if (byId.size === 0) {
+      const recent = srcDb
+        .prepare(
+          `SELECT ${selectCols} FROM session_v2
+           WHERE parent_id IS NULL AND (time_archived IS NULL OR time_archived = 0)
+           ORDER BY time_updated DESC
+           LIMIT 100`,
+        )
+        .all<RawSessionV2Row>();
+      for (const row of recent) byId.set(row.id, row);
+    }
+
+    if (byId.size === 0) return 0;
+
+    const insert = dstDb.prepare(
+      'INSERT OR IGNORE INTO builtin_sessions (id, updated, data) VALUES (?, ?, ?)',
+    );
+    let inserted = 0;
+    dstDb.transaction(() => {
+      for (const row of byId.values()) {
+        const info = rawSessionV2ToBuiltinInfo(row);
+        const updated = (info.time as { updated: number }).updated;
+        const res = insert.run(row.id, updated, JSON.stringify(info));
+        inserted += res.changes;
+      }
+    });
+    return inserted;
+  } catch {
+    return 0;
+  } finally {
+    srcDb?.close();
+    dstDb?.close();
+  }
+}
+
+async function pickActiveContentSearchSource(
+  candidatePaths: string[],
+): Promise<{ dbPath: string; runtime: string; maxUpdated: number } | null> {
+  let best: { dbPath: string; runtime: string; maxUpdated: number } | null = null;
+  for (const candidate of candidatePaths) {
+    if (!fs.existsSync(candidate)) continue;
+    let db: SqliteDb | null = null;
+    try {
+      db = await openSqliteDb(candidate, { readonly: true, foreignKeys: false });
+      if (!tableExists(db, 'search_session') || !tableExists(db, 'search_message')) continue;
+      const row = db
+        .prepare(
+          `SELECT runtime, MAX(updated) AS max_updated
+           FROM search_session
+           GROUP BY runtime
+           ORDER BY MAX(updated) DESC, COUNT(*) DESC
+           LIMIT 1`,
+        )
+        .get<{ runtime: string; max_updated: number | null }>();
+      if (!row?.runtime) continue;
+      const maxUpdated = Number(row.max_updated ?? 0);
+      if (!best || maxUpdated > best.maxUpdated) {
+        best = { dbPath: candidate, runtime: row.runtime, maxUpdated };
+      }
+    } catch {
+      // ignore unreadable source candidate
+    } finally {
+      db?.close();
+    }
+  }
+  return best;
+}
+
+async function migrateContentSearch(
+  candidateSourcePaths: string[],
+  dstContentSearchDbPath: string,
+  builtinDbPath: string,
+): Promise<{ migrated: boolean; sessions: number; messages: number }> {
+  const chosen = await pickActiveContentSearchSource(candidateSourcePaths);
+  if (!chosen) return { migrated: false, sessions: 0, messages: 0 };
+
+  let srcDb: SqliteDb | null = null;
+  let dstDb: SqliteDb | null = null;
+  let builtinDb: SqliteDb | null = null;
+  try {
+    srcDb = await openSqliteDb(chosen.dbPath, { readonly: true, foreignKeys: false });
+    dstDb = await openSqliteDb(dstContentSearchDbPath, { foreignKeys: false });
+    dstDb.exec(`
+      CREATE TABLE IF NOT EXISTS search_session(runtime TEXT, id TEXT, directory TEXT, title TEXT, updated REAL, since REAL, indexed_at REAL, PRIMARY KEY(runtime,id));
+      CREATE TABLE IF NOT EXISTS search_message(id INTEGER PRIMARY KEY, runtime TEXT, session TEXT, message TEXT, role TEXT, created REAL, body TEXT, UNIQUE(runtime,session,message));
+      CREATE INDEX IF NOT EXISTS search_message_scope ON search_message(runtime,session);
+      CREATE TABLE IF NOT EXISTS search_coverage(runtime TEXT PRIMARY KEY, started_at REAL NOT NULL, completed_at REAL, since REAL, verified_at REAL);
+      CREATE TABLE IF NOT EXISTS search_dirty(runtime TEXT, id TEXT, revision INTEGER NOT NULL, PRIMARY KEY(runtime,id));
+      CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(body, content='search_message', content_rowid='id', tokenize='trigram');
+    `);
+
+    const since = Date.now() - CONTENT_SEARCH_RETENTION_MS;
+    const sourceSessions = srcDb
+      .prepare(
+        `SELECT id, directory, title, updated, since, indexed_at
+         FROM search_session
+         WHERE runtime = ? AND updated >= ?`,
+      )
+      .all<{
+        id: string;
+        directory: string;
+        title: string;
+        updated: number;
+        since: number;
+        indexed_at: number;
+      }>(chosen.runtime, since);
+
+    const sourceCoverage = tableExists(srcDb, 'search_coverage')
+      ? srcDb
+          .prepare(
+            `SELECT started_at, completed_at, since, verified_at
+             FROM search_coverage
+             WHERE runtime = ?`,
+          )
+          .get<{
+            started_at: number;
+            completed_at: number | null;
+            since: number | null;
+            verified_at: number | null;
+          }>(chosen.runtime)
+      : undefined;
+
+    const readMsgs = srcDb.prepare(
+      `SELECT session, message, role, created, body
+       FROM search_message
+       WHERE runtime = ? AND session = ? AND created >= ?`,
+    );
+
+    const targetDb = dstDb;
+    let sessionsInserted = 0;
+    let messagesInserted = 0;
+
+    targetDb.transaction(() => {
+      // Drop FTS row triggers during bulk import, then rebuild FTS and restore triggers atomically.
+      targetDb.exec('DROP TRIGGER IF EXISTS search_insert; DROP TRIGGER IF EXISTS search_delete;');
+      const insertSession = targetDb.prepare(
+        `INSERT OR IGNORE INTO search_session(runtime, id, directory, title, updated, since, indexed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertMessage = targetDb.prepare(
+        `INSERT OR IGNORE INTO search_message(runtime, session, message, role, created, body)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+
+      for (const s of sourceSessions) {
+        const sr = insertSession.run(
+          GATEWAY_LOCAL_RUNTIME_KEY,
+          s.id,
+          s.directory ?? '',
+          s.title ?? '',
+          s.updated ?? 0,
+          s.since ?? since,
+          s.indexed_at ?? Date.now(),
+        );
+        if (sr.changes > 0) {
+          sessionsInserted += sr.changes;
+          const msgs = readMsgs.all<{
+            session: string;
+            message: string;
+            role: string;
+            created: number;
+            body: string;
+          }>(chosen.runtime, s.id, since);
+          for (const m of msgs) {
+            const mr = insertMessage.run(
+              GATEWAY_LOCAL_RUNTIME_KEY,
+              m.session,
+              m.message,
+              m.role,
+              m.created,
+              m.body,
+            );
+            messagesInserted += mr.changes;
+          }
+        }
+      }
+
+      if (sourceCoverage && typeof sourceCoverage.started_at === 'number') {
+        targetDb
+          .prepare(
+            `INSERT OR IGNORE INTO search_coverage(runtime, started_at, completed_at, since, verified_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(
+            GATEWAY_LOCAL_RUNTIME_KEY,
+            sourceCoverage.started_at,
+            sourceCoverage.completed_at,
+            sourceCoverage.since,
+            sourceCoverage.verified_at,
+          );
+      }
+
+      if (messagesInserted > 0) {
+        targetDb.exec("INSERT INTO search_fts(search_fts) VALUES('rebuild')");
+      }
+
+      targetDb.exec(`
+        CREATE TRIGGER IF NOT EXISTS search_insert AFTER INSERT ON search_message BEGIN
+          INSERT INTO search_fts(rowid,body) VALUES(new.id,new.body); END;
+        CREATE TRIGGER IF NOT EXISTS search_delete AFTER DELETE ON search_message BEGIN
+          INSERT INTO search_fts(search_fts,rowid,body) VALUES('delete',old.id,old.body); END;
+      `);
+    });
+
+    // Mark any 30-day builtin sessions that are missing or newer than the migrated index as dirty so
+    // incremental sync catches up deltas cleanly without rebuilding everything from scratch.
+    if (fs.existsSync(builtinDbPath)) {
+      try {
+        builtinDb = await openSqliteDb(builtinDbPath, { readonly: true, foreignKeys: false });
+        if (tableExists(builtinDb, 'builtin_sessions')) {
+          const indexedMap = new Map<string, number>();
+          for (const row of targetDb
+            .prepare('SELECT id, updated FROM search_session WHERE runtime = ?')
+            .all<{ id: string; updated: number }>(GATEWAY_LOCAL_RUNTIME_KEY)) {
+            indexedMap.set(row.id, Number(row.updated ?? 0));
+          }
+          const builtinRows = builtinDb
+            .prepare('SELECT id, updated, data FROM builtin_sessions WHERE updated >= ?')
+            .all<{ id: string; updated: number; data: string }>(since);
+          const markDirty = targetDb.prepare(
+            'INSERT OR IGNORE INTO search_dirty(runtime, id, revision) VALUES (?, ?, 1)',
+          );
+          targetDb.transaction(() => {
+            for (const row of builtinRows) {
+              const parsed = safeJsonParse<{ parentID?: unknown; hidden?: unknown }>(row.data);
+              if (parsed?.parentID || parsed?.hidden) continue;
+              const indexedUpdated = indexedMap.get(row.id);
+              if (indexedUpdated === undefined || row.updated > indexedUpdated) {
+                markDirty.run(GATEWAY_LOCAL_RUNTIME_KEY, row.id);
+              }
+            }
+          });
+        }
+      } catch {
+        // best-effort delta enqueue
+      }
+    }
+
+    return {
+      migrated: sessionsInserted > 0 || messagesInserted > 0,
+      sessions: sessionsInserted,
+      messages: messagesInserted,
+    };
+  } catch {
+    return { migrated: false, sessions: 0, messages: 0 };
+  } finally {
+    builtinDb?.close();
+    srcDb?.close();
+    dstDb?.close();
+  }
+}
+
+async function migrateSessionUnread(srcUnreadDbPath: string, dstUnreadDbPath: string): Promise<boolean> {
+  if (!fs.existsSync(srcUnreadDbPath)) return false;
+  let srcDb: SqliteDb | null = null;
+  let dstDb: SqliteDb | null = null;
+  try {
+    srcDb = await openSqliteDb(srcUnreadDbPath, { readonly: true, foreignKeys: false });
+    if (!tableExists(srcDb, 'session_unread')) return false;
+    dstDb = await openSqliteDb(dstUnreadDbPath, { foreignKeys: false });
+    if (tableExists(dstDb, 'session_unread')) {
+      const count = dstDb.prepare('SELECT COUNT(*) AS count FROM session_unread').get<{ count: number }>()?.count ?? 0;
+      if (count > 0) return false;
+    } else {
+      const ddl = srcDb
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_unread'")
+        .get<{ sql: string | null }>()?.sql;
+      if (ddl) dstDb.exec(ddl);
+    }
+    return copyCommonRows(srcDb, dstDb, 'session_unread') > 0;
+  } catch {
+    return false;
+  } finally {
+    srcDb?.close();
+    dstDb?.close();
+  }
+}
+
+/**
+ * Automatically and idempotently migrates legacy Electron Yuri + OpenCode data into the gateway's
+ * data directory on first startup. All legacy sources are strictly read-only.
+ *
+ * Dev mode (`config.devMode`) is strictly isolated from production Relay identity, live IM channel
+ * credentials, passkeys, and remote-client auth state.
+ */
+export async function runLegacyMigration(
+  config: GatewayConfigData,
+  explicitSources?: LegacyMigrationSources,
+): Promise<LegacyMigrationSummary> {
+  const empty = (skippedReason: string): LegacyMigrationSummary => ({
+    ran: false,
+    skippedReason,
+    settingsMigrated: false,
+    projectsMigrated: 0,
+    assistantsMigrated: 0,
+    scheduledTasksMigrated: 0,
+    sessionIndexMigrated: false,
+    sessionsMigrated: 0,
+    contentSearchMigrated: false,
+    contentSearchSessionsMigrated: 0,
+    contentSearchMessagesMigrated: 0,
+    auxFilesCopied: [],
+  });
+
+  if (!explicitSources) {
+    if (
+      config.runtime === 'test' ||
+      process.env.VITEST ||
+      process.env.NODE_ENV === 'test' ||
+      isEphemeralTestPath(config.dataDir)
+    ) {
+      return empty('test-runtime');
+    }
+    if (process.env.YURI_DISABLE_LEGACY_MIGRATION === '1') return empty('disabled-by-env');
+  }
+
+  const markerPath = path.join(config.dataDir, MARKER_FILENAME);
+  let priorMarker: { version?: number; summary?: Partial<LegacyMigrationSummary> } | undefined;
+  let priorVersion = 0;
+  if (fs.existsSync(markerPath)) {
+    priorMarker = safeJsonParse<{ version?: number; summary?: Partial<LegacyMigrationSummary> }>(
+      fs.readFileSync(markerPath, 'utf8'),
+    );
+    priorVersion = typeof priorMarker?.version === 'number' ? priorMarker.version : 1;
+    if (priorVersion >= LEGACY_MIGRATION_VERSION) {
+      return empty('already-migrated');
+    }
+  }
+
+  const defaults = resolveDefaultLegacySources();
+  const sources: Required<LegacyMigrationSources> = {
+    yuriConfigDir: explicitSources?.yuriConfigDir ?? defaults.yuriConfigDir,
+    electronAppDataDir: explicitSources?.electronAppDataDir ?? defaults.electronAppDataDir,
+    opencodeDataDir: explicitSources?.opencodeDataDir ?? defaults.opencodeDataDir,
+  };
+
+  if (
+    sameResolvedPath(config.dataDir, sources.yuriConfigDir) ||
+    sameResolvedPath(config.dataDir, sources.electronAppDataDir)
+  ) {
+    return empty('same-directory');
+  }
+
+  const hasYuriConfig = fs.existsSync(sources.yuriConfigDir);
+  const hasElectronAppData = fs.existsSync(sources.electronAppDataDir);
+  const opencodeDbPath = path.join(sources.opencodeDataDir, 'opencode.db');
+  const hasOpenCodeDb = fs.existsSync(opencodeDbPath);
+
+  if (!hasYuriConfig && !hasElectronAppData && !hasOpenCodeDb) {
+    return empty('no-legacy-sources');
+  }
+
+  fs.mkdirSync(config.dataDir, { recursive: true });
+  const builtinDbPath = path.join(config.dataDir, 'opencode-builtin.sqlite');
+  const contentSearchSources = [
+    path.join(sources.electronAppDataDir, 'content-search.sqlite'),
+    path.join(sources.yuriConfigDir, 'content-search.sqlite'),
+  ];
+
+  // Upgrade path for installations that completed v1/v2 migration before newer assets existed:
+  // v1 -> v2: backfill missing 30-day sessions and migrate Electron content-search.sqlite via INSERT OR IGNORE.
+  // v2 -> v3: backfill legacy speech/ (TTS + ASR settings and Volcengine config) without overwriting existing files.
+  if (priorMarker) {
+    let sessionsMigrated = 0;
+    let contentSearchResult = {
+      migrated: Boolean(priorMarker.summary?.contentSearchMigrated),
+      sessions: typeof priorMarker.summary?.contentSearchSessionsMigrated === 'number'
+        ? priorMarker.summary.contentSearchSessionsMigrated
+        : 0,
+      messages: typeof priorMarker.summary?.contentSearchMessagesMigrated === 'number'
+        ? priorMarker.summary.contentSearchMessagesMigrated
+        : 0,
+    };
+
+    if (priorVersion < 2) {
+      const existingSettings = fs.existsSync(config.settingsPath)
+        ? safeJsonParse<{ projects?: unknown[] }>(fs.readFileSync(config.settingsPath, 'utf8'))
+        : undefined;
+      const localProjectDirs = (Array.isArray(existingSettings?.projects) ? existingSettings.projects : [])
+        .filter((p): p is Record<string, unknown> => isRecord(p) && !(typeof p.hostId === 'string' && p.hostId.trim()))
+        .flatMap((p) => {
+          const dirs: string[] = [];
+          if (typeof p.path === 'string' && p.path.trim()) dirs.push(p.path.trim());
+          if (Array.isArray(p.paths)) {
+            for (const extra of p.paths) {
+              if (typeof extra === 'string' && extra.trim()) dirs.push(extra.trim());
+            }
+          }
+          return dirs;
+        });
+
+      sessionsMigrated = config.opencodeBuiltinEnabled
+        ? await migrateOpenCodeSessions(opencodeDbPath, builtinDbPath, [...new Set(localProjectDirs)], [], {
+            mergeExisting: true,
+          })
+        : 0;
+      contentSearchResult = await migrateContentSearch(
+        contentSearchSources,
+        config.contentSearchDbPath,
+        builtinDbPath,
+      );
+    }
+
+    const prev = priorMarker.summary ?? {};
+    const auxFilesCopied = Array.isArray(prev.auxFilesCopied) ? [...prev.auxFilesCopied] : [];
+    if (migrateSpeechConfig(path.join(sources.yuriConfigDir, 'speech'), path.join(config.dataDir, 'speech'))) {
+      if (!auxFilesCopied.includes('speech/')) auxFilesCopied.push('speech/');
+    }
+
+    const summary: LegacyMigrationSummary = {
+      ran: true,
+      settingsMigrated: Boolean(prev.settingsMigrated),
+      projectsMigrated: typeof prev.projectsMigrated === 'number' ? prev.projectsMigrated : 0,
+      assistantsMigrated: typeof prev.assistantsMigrated === 'number' ? prev.assistantsMigrated : 0,
+      scheduledTasksMigrated: typeof prev.scheduledTasksMigrated === 'number' ? prev.scheduledTasksMigrated : 0,
+      sessionIndexMigrated: Boolean(prev.sessionIndexMigrated),
+      sessionsMigrated: (typeof prev.sessionsMigrated === 'number' ? prev.sessionsMigrated : 0) + sessionsMigrated,
+      contentSearchMigrated: contentSearchResult.migrated,
+      contentSearchSessionsMigrated: contentSearchResult.sessions,
+      contentSearchMessagesMigrated: contentSearchResult.messages,
+      auxFilesCopied,
+    };
+
+    writeJsonAtomicSync(
+      markerPath,
+      {
+        version: LEGACY_MIGRATION_VERSION,
+        migratedAt: Date.now(),
+        devMode: config.devMode,
+        sources,
+        summary,
+      },
+      0o600,
+    );
+
+    return summary;
+  }
+
+  // 1. Settings & projects
+  const settingsResult = migrateSettings(
+    path.join(sources.yuriConfigDir, 'settings.json'),
+    config.settingsPath,
+    config.devMode,
+  );
+
+  // 2. Auxiliary Yuri state & voice/speech configuration files
+  const auxFilesCopied: string[] = [];
+  const auxFiles: Array<[string, number | undefined]> = [
+    ['sessions-metadata.json', 0o600],
+    ['session-order.json', 0o600],
+    ['magic-prompts.json', 0o600],
+  ];
+  for (const [name, mode] of auxFiles) {
+    if (copyFileIfMissing(path.join(sources.yuriConfigDir, name), path.join(config.dataDir, name), mode)) {
+      auxFilesCopied.push(name);
+    }
+  }
+  if (migrateSpeechConfig(path.join(sources.yuriConfigDir, 'speech'), path.join(config.dataDir, 'speech'))) {
+    auxFilesCopied.push('speech/');
+  }
+  if (copyDirIfMissing(path.join(sources.yuriConfigDir, 'project-icons'), path.join(config.dataDir, 'project-icons'))) {
+    auxFilesCopied.push('project-icons/');
+  }
+  if (
+    copyDirIfMissing(
+      path.join(sources.yuriConfigDir, 'assistant-workspaces'),
+      path.join(config.dataDir, 'assistant-workspaces'),
+    )
+  ) {
+    auxFilesCopied.push('assistant-workspaces/');
+  }
+  // Live IM channel credentials & auth artifacts are ONLY migrated in production mode, never dev.
+  if (!config.devMode) {
+    for (const dirName of ['channels', 'weixin']) {
+      if (copyDirIfMissing(path.join(sources.yuriConfigDir, dirName), path.join(config.dataDir, dirName))) {
+        auxFilesCopied.push(`${dirName}/`);
+      }
+    }
+    for (const fileName of ['ui-passkeys.json', 'apns-tokens.json', 'remote-clients.json']) {
+      if (copyFileIfMissing(path.join(sources.yuriConfigDir, fileName), path.join(config.dataDir, fileName), 0o600)) {
+        auxFilesCopied.push(fileName);
+      }
+    }
+  }
+
+  // 3. Unread state
+  if (await migrateSessionUnread(path.join(sources.yuriConfigDir, 'session-unread.sqlite'), config.notificationsDbPath)) {
+    auxFilesCopied.push('session-unread.sqlite');
+  }
+
+  // 4. Assistants DB
+  const assistantsMigrated = await migrateAssistants(
+    path.join(sources.yuriConfigDir, 'assistants.sqlite'),
+    config.assistantsDbPath,
+  );
+
+  // 5. Scheduled tasks
+  const scheduledTasksMigrated = await migrateScheduledTasks(
+    path.join(sources.yuriConfigDir, 'projects'),
+    config.scheduledTasksDbPath,
+    settingsResult.projects,
+  );
+
+  // 6. Session-index settle baseline, pins, and explicit settle/active overrides
+  const sessionIndexResult = await migrateSessionIndexState(
+    path.join(sources.electronAppDataDir, 'session-index.sqlite'),
+    config.sessionIndexDbPath,
+  );
+
+  // 7. OpenCode session metadata (messages/parts hydrate lazily on demand from opencode.db)
+  const localProjectDirs = settingsResult.projects
+    .filter((p) => !(typeof p.hostId === 'string' && p.hostId.trim()))
+    .flatMap((p) => {
+      const dirs: string[] = [];
+      if (typeof p.path === 'string' && p.path.trim()) dirs.push(p.path.trim());
+      if (Array.isArray(p.paths)) {
+        for (const extra of p.paths) {
+          if (typeof extra === 'string' && extra.trim()) dirs.push(extra.trim());
+        }
+      }
+      return dirs;
+    });
+
+  const sessionsMigrated = config.opencodeBuiltinEnabled
+    ? await migrateOpenCodeSessions(
+        opencodeDbPath,
+        builtinDbPath,
+        [...new Set(localProjectDirs)],
+        sessionIndexResult.indexedSessionIds,
+      )
+    : 0;
+
+  // 8. Global content search FTS5 index (30-day sessions & messages from Electron / legacy Yuri)
+  const contentSearchResult = await migrateContentSearch(
+    contentSearchSources,
+    config.contentSearchDbPath,
+    builtinDbPath,
+  );
+
+  const summary: LegacyMigrationSummary = {
+    ran: true,
+    settingsMigrated: settingsResult.migrated,
+    projectsMigrated: settingsResult.projects.length,
+    assistantsMigrated,
+    scheduledTasksMigrated,
+    sessionIndexMigrated: sessionIndexResult.migrated,
+    sessionsMigrated,
+    contentSearchMigrated: contentSearchResult.migrated,
+    contentSearchSessionsMigrated: contentSearchResult.sessions,
+    contentSearchMessagesMigrated: contentSearchResult.messages,
+    auxFilesCopied,
+  };
+
+  writeJsonAtomicSync(
+    markerPath,
+    {
+      version: LEGACY_MIGRATION_VERSION,
+      migratedAt: Date.now(),
+      devMode: config.devMode,
+      sources,
+      summary,
+    },
+    0o600,
+  );
+
+  return summary;
+}

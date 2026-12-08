@@ -11,6 +11,7 @@ import {
   type GatewayConfigData,
 } from './core/config.ts';
 import { CanonicalEventBus, CanonicalEventBusLive, type CanonicalEventBusService } from './core/event-bus.ts';
+import { runLegacyMigration, type LegacyMigrationSources } from './core/legacy-migration.ts';
 import { NativeEngine, NativeEngineLive, type NativeEngineService } from './core/native-engine.ts';
 import {
   GatewayRouter,
@@ -75,7 +76,6 @@ import {
   type YuriPluginHostOptions,
   type YuriPluginHostService,
 } from './plugins/plugin-host.ts';
-import { BUILTIN_INSTANCE_ID } from './runtime/drivers/opencode-builtin.ts';
 import {
   makeRuntimeSupervisorLive,
   registerRuntimeRoutes,
@@ -110,6 +110,8 @@ export interface StartGatewayServerOptions extends Partial<GatewayConfigData> {
   readonly workspaceOptions?: WorkspaceConfigOpsOptions;
   /** Interval in ms for background MessageQueue dispatch loop; defaults to 1500ms (0 disables). */
   readonly messageQueueDispatchIntervalMs?: number;
+  /** Optional explicit legacy source directories for automatic first-launch migration (tests). */
+  readonly legacyMigrationSources?: LegacyMigrationSources;
 }
 
 export interface GatewayServerController {
@@ -856,8 +858,17 @@ export async function startGatewayServer(
 ): Promise<GatewayServerController> {
   // Unified exclusive settings lock shared across auth/relay AND config/projects/ops (prevents lost updates)
   const sharedSettingsLock = options.settingsPersistLock ?? createSerializedLock();
+  const impliedBuiltin =
+    options.opencodeMode === undefined &&
+    options.opencodeBuiltinEnabled === undefined &&
+    Boolean(
+      options.runtimeOptions?.bootstrap ||
+        options.runtimeOptions?.bundleModule ||
+        options.runtimeOptions?.turnExecutor,
+    );
   const config = buildGatewayConfig({
     ...options,
+    ...(impliedBuiltin ? { opencodeMode: 'builtin' as const } : {}),
     settingsPersistLock: sharedSettingsLock,
   });
 
@@ -868,12 +879,19 @@ export async function startGatewayServer(
     allowUnauthenticatedLan: config.allowUnauthenticatedLan,
   });
 
+  // Automatically migrate existing Electron Yuri + OpenCode state on first launch (idempotent, read-only on sources).
+  await runLegacyMigration(config, options.legacyMigrationSources).catch((err) => {
+    console.warn('[gateway] legacy migration skipped due to error:', err instanceof Error ? err.message : String(err));
+  });
+
   // Hoisted mutable refs to avoid any TDZ or startup ordering hazards
   let activeListener: ActiveListener | null = null;
   let runtimeSupervisorRef: RuntimeSupervisorService | null = null;
   let eventBusRef: CanonicalEventBusService | null = null;
   let pluginHostRef: YuriPluginHostService | null = null;
   let workspaceRegRef: WorkspaceConfigOpsRegistration | null = null;
+  let nativeEngineRef: NativeEngineService | null = null;
+  let defaultOpenCodeReady = false;
   // Ephemeral in-memory proxy secret: never persisted to remote-clients.json and never survives restart
   const internalProxySecret = crypto.randomBytes(32).toString('base64url');
   const peerIps = new WeakMap<Request, string>();
@@ -891,7 +909,7 @@ export async function startGatewayServer(
       return Response.json({ error: 'Runtime supervisor not initialized' }, { status: 503 });
     }
     return Effect.runPromise(
-      runtimeSupervisorRef.handleRuntimeRequest(BUILTIN_INSTANCE_ID, req, url.pathname),
+      runtimeSupervisorRef.handleRuntimeRequest(runtimeSupervisorRef.defaultInstanceId(), req, url.pathname),
     );
   }) as typeof globalThis.fetch;
 
@@ -922,6 +940,20 @@ export async function startGatewayServer(
     trustProxy: options.trustProxy ?? false,
     // Return null when socket peer IP is unknown so noIpLimiter applies instead of polluting 127.0.0.1
     getClientIp: (req) => peerIps.get(req) ?? null,
+    getHealthSnapshot: () => {
+      const ready =
+        config.opencodeMode === 'shared-service'
+          ? (runtimeSupervisorRef?.isDefaultConnected() ?? defaultOpenCodeReady)
+          : defaultOpenCodeReady;
+      return {
+        openCodeRunning: ready,
+        isOpenCodeReady: ready,
+        openCodeStarting: false,
+        openCodeMode: config.opencodeMode,
+        openCodePort: runtimeSupervisorRef?.getDefaultEndpoint()?.port ?? null,
+        nativeEngineMode: nativeEngineRef?.mode ?? 'ts-fallback',
+      };
+    },
   }).pipe(Layer.provide(coreLayer));
 
   const realtimeLayer = RealtimeServiceLive.pipe(Layer.provide(coreLayer));
@@ -1024,12 +1056,15 @@ export async function startGatewayServer(
                   event.sessionId ??
                   (typeof event.properties?.sessionID === 'string' ? event.properties.sessionID : undefined);
                 if (eventSessionId !== sessionId) return;
-                if (event.type === 'turn.completed') {
+                if (event.type === 'turn.completed' || event.type === 'session.execution.succeeded') {
                   resolveTurn('completed');
-                } else if (event.type === 'turn.failed') {
+                } else if (event.type === 'turn.failed' || event.type === 'session.execution.failed') {
                   const err = event.properties?.error as { message?: string } | undefined;
-                  resolveTurn('failed', err?.message ?? 'Built-in contact turn failed');
-                } else if (event.type === 'turn.interrupted') {
+                  resolveTurn('failed', err?.message ?? 'Contact turn failed');
+                } else if (
+                  event.type === 'turn.interrupted' ||
+                  (event.type === 'session.execution.interrupted' && event.properties?.reason !== 'shutdown')
+                ) {
                   resolveTurn('interrupted', 'Contact turn interrupted');
                 }
               }),
@@ -1388,6 +1423,13 @@ export async function startGatewayServer(
   runtimeSupervisorRef = services.supervisor;
   eventBusRef = services.eventBus;
   pluginHostRef = services.pluginHost;
+  nativeEngineRef = services.nativeEngine;
+  {
+    const probe = await Effect.runPromise(
+      services.supervisor.probeInstance(services.supervisor.defaultInstanceId()),
+    ).catch(() => null);
+    defaultOpenCodeReady = probe?.available === true && probe?.ready === true;
+  }
 
   // Wire auth middleware: allow preview proxy self-authenticated requests AND preserve caller auth scope on internal realtime-proxy hops
   router.use(
@@ -1427,11 +1469,25 @@ export async function startGatewayServer(
 
   const workspaceReg = services.workspace.register(router, {
     ...options.workspaceOptions,
+    config: {
+      ...options.workspaceOptions?.config,
+      onRetryOpenCode: async () => {
+        const probe = await Effect.runPromise(
+          services.supervisor.restartInstance(services.supervisor.defaultInstanceId()),
+        );
+        defaultOpenCodeReady = probe.available && probe.ready;
+        return defaultOpenCodeReady;
+      },
+    },
     runtimeRequest: async (runtimePath, init) => {
       const normalized = normalizeUpstreamApiPath(runtimePath);
       const req = new Request(`http://opencode.internal${normalized}`, init);
       return Effect.runPromise(
-        services.supervisor.handleRuntimeRequest(BUILTIN_INSTANCE_ID, req, normalized.split('?')[0]!),
+        services.supervisor.handleRuntimeRequest(
+          services.supervisor.defaultInstanceId(),
+          req,
+          normalized.split('?')[0]!,
+        ),
       );
     },
     // Contract: return non-empty owner ID when authenticated (non url-token/none), null to reject (401)
@@ -1550,6 +1606,49 @@ export async function startGatewayServer(
     );
   }
 
+  // Prime the session index from local project roots + built-in runtime directories before listening
+  // so the desktop client receives populated Tasks & Projects on its very first render.
+  if (config.runtime !== 'test' || options.legacyMigrationSources) {
+    try {
+      const startupDirs = new Set<string>();
+      if (fs.existsSync(config.settingsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8')) as {
+          projects?: Array<{ path?: string; paths?: string[]; hostId?: string }>;
+        };
+        for (const project of Array.isArray(parsed.projects) ? parsed.projects : []) {
+          if (project?.hostId) continue;
+          if (typeof project?.path === 'string' && project.path.trim()) startupDirs.add(project.path.trim());
+          if (Array.isArray(project?.paths)) {
+            for (const p of project.paths) {
+              if (typeof p === 'string' && p.trim()) startupDirs.add(p.trim());
+            }
+          }
+        }
+      }
+      const projRes = await builtinFetch('http://opencode.internal/api/project').catch(() => null);
+      if (projRes?.ok) {
+        const rows = (await projRes.json().catch(() => [])) as Array<{ canonical?: string }>;
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            if (typeof row?.canonical === 'string' && row.canonical.trim()) startupDirs.add(row.canonical.trim());
+          }
+        }
+      }
+      if (startupDirs.size > 0) {
+        services.sessions.index.enqueue([...startupDirs], { startup: true });
+        await Promise.race([
+          services.sessions.index.whenIdle(),
+          new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 1_500);
+            t.unref?.();
+          }),
+        ]);
+      }
+    } catch {
+      // Non-fatal: clients can still trigger /api/yuri/session-index/sync later.
+    }
+  }
+
   // Start HTTP/WS listener FIRST so activeListener.port is live before Relay connects
   if (options.listen !== false) {
     const isBun = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined';
@@ -1566,6 +1665,7 @@ export async function startGatewayServer(
   const stop = async (stopOpts?: { exitProcess?: boolean; forceCloseConnections?: boolean }) => {
     if (stopped) return;
     stopped = true;
+    defaultOpenCodeReady = false;
     if (queueWorker) {
       await queueWorker.stop().catch(() => {});
       queueWorker = null;
@@ -1608,9 +1708,9 @@ export async function startGatewayServer(
     sessions: services.sessions,
     assistants: services.assistants,
     getPort: () => activeListener?.port ?? null,
-    getOpenCodePort: () => null, // Built-in in-process: zero external OpenCode port!
+    getOpenCodePort: () => services.supervisor.getDefaultEndpoint()?.port ?? null,
     isReady: () => !stopped,
-    isBuiltinOpenCode: () => services.config.opencodeBuiltinEnabled,
+    isBuiltinOpenCode: () => services.config.opencodeMode === 'builtin',
     nativeEngineMode: () => services.nativeEngine.mode,
     fetch: (request: Request) => Effect.runPromise(router.handle(request)),
     mintOutsideFileGrant: workspaceReg.fs.mintOutsideFileGrant,
@@ -1628,7 +1728,10 @@ export async function startGatewayServer(
       return created.token;
     },
     restartOpenCode: async () => {
-      await Effect.runPromise(services.supervisor.restartInstance(BUILTIN_INSTANCE_ID));
+      const probe = await Effect.runPromise(
+        services.supervisor.restartInstance(services.supervisor.defaultInstanceId()),
+      );
+      defaultOpenCodeReady = probe.available && probe.ready;
     },
     hostUpdates: workspaceReg.ops.hostUpdate,
     stop,

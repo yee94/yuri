@@ -604,7 +604,8 @@ export const createSessionIndex = ({
       .run(title, at, runtimeKey(), sessionID, title).changes > 0;
   };
 
-  const updateStatus = (sessionID: string, status: string, at: number): boolean => {
+  const updateStatus = (sessionID: string, rawStatus: unknown, at: number): boolean => {
+    const status = rawStatus === 'running' ? 'busy' : typeof rawStatus === 'string' ? rawStatus : '';
     if (!['busy', 'retry', 'idle'].includes(status)) return false;
     return db.prepare(`UPDATE session_summary SET status = ?, status_changed_at = ?
       WHERE runtime_key = ? AND session_id = ? AND status_changed_at <= ? AND COALESCE(status, '') != ?`)
@@ -613,17 +614,33 @@ export const createSessionIndex = ({
 
   /** Applies canonical runtime events; unknown sessions are never fabricated from partial payloads. */
   const ingestEvent = async (event: CanonicalEvent): Promise<void> => {
+    const type = event.type.replace(/\.\d+$/, '');
     const properties = event.properties as Json;
-    const info = properties.info as Json | undefined;
+    const info = (isPlainObject(properties.info) ? properties.info : undefined)
+      ?? (isPlainObject(properties.session) ? properties.session : undefined)
+      ?? (typeof properties.id === 'string' && isPlainObject(properties.location) ? properties : undefined);
     const sessionID = event.sessionId ?? properties.sessionID ?? info?.sessionID ?? info?.id;
     if (typeof sessionID !== 'string' || !sessionID) return;
     let changed = false;
-    if (event.type === 'session.deleted') changed = remove(sessionID);
-    else if ((event.type === 'session.created' || event.type === 'session.updated') && info?.id) changed = upsert(await projectSession(info));
-    else if (event.type === 'session.renamed') changed = rename(sessionID, String(properties.title ?? ''), event.timestamp);
-    else if (event.type === 'session.status') changed = updateStatus(sessionID, properties.status?.type, event.timestamp);
-    else if (event.type === 'turn.completed') changed = touchUserActivity(sessionID, event.timestamp);
-    else if (event.type === 'message.updated' && info?.role === 'user') {
+    if (type === 'session.deleted') changed = remove(sessionID);
+    else if ((type === 'session.created' || type === 'session.updated') && info?.id) changed = upsert(await projectSession(info));
+    else if (type === 'session.renamed') changed = rename(sessionID, String(properties.title ?? ''), event.timestamp);
+    else if (type === 'session.status') changed = updateStatus(sessionID, properties.status?.type ?? properties.status, event.timestamp);
+    else if (type === 'session.execution.started') {
+      const statusChanged = updateStatus(sessionID, 'busy', event.timestamp);
+      const activityChanged = findRow(sessionID) ? touchUserActivity(sessionID, event.timestamp) : await adopt(sessionID, event.timestamp).catch(() => false);
+      changed = statusChanged || activityChanged;
+    } else if (type === 'session.retry.scheduled') changed = updateStatus(sessionID, 'retry', event.timestamp);
+    else if (type === 'session.execution.succeeded') {
+      const idleChanged = updateStatus(sessionID, 'idle', event.timestamp);
+      const activityChanged = touchUserActivity(sessionID, event.timestamp);
+      changed = idleChanged || activityChanged;
+    } else if (type === 'session.execution.failed' || type === 'session.idle' || type === 'session.error') {
+      changed = updateStatus(sessionID, 'idle', event.timestamp);
+    } else if (type === 'session.execution.interrupted') {
+      changed = updateStatus(sessionID, properties.reason === 'shutdown' ? 'busy' : 'idle', event.timestamp);
+    } else if (type === 'turn.completed') changed = touchUserActivity(sessionID, event.timestamp);
+    else if (type === 'message.updated' && info?.role === 'user') {
       const at = timestamp(info.time?.created) || event.timestamp;
       if (findRow(sessionID)) changed = touchUserActivity(sessionID, at);
       else changed = await adopt(sessionID, at).catch(() => false);
@@ -815,6 +832,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
       ? index.enqueue([], { startup: true })
       : index.enqueue(Array.isArray(body.directories) ? body.directories.slice(0, 1024) : []),
     202,
+    { available: true },
   )));
   router.post(`${base}/adopt`, bodyRoute(async (_ctx, body) => {
     const sessionID = bounded(body.sessionID ?? body.sessionId);

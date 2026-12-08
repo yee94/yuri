@@ -22,7 +22,6 @@ import type {
   RuntimeInstance,
   YuriPluginManifest,
 } from '../core/types.ts';
-import { BUILTIN_INSTANCE_ID } from '../runtime/drivers/opencode-builtin.ts';
 import { RuntimeSupervisor, type TrackedRuntimeDriver } from '../runtime/supervisor.ts';
 import { defaultConfigLocations, type ConfigLocations } from './config-files.ts';
 import {
@@ -231,7 +230,7 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           if (!clientCapable) return degraded('L1_SILENT_DEGRADED', pluginId, 'client-not-gui-capable');
 
           const instance: RuntimeInstance = yield* supervisor.getInstance(
-            ctx.headers.get(RUNTIME_INSTANCE_HEADER) || BUILTIN_INSTANCE_ID,
+            ctx.headers.get(RUNTIME_INSTANCE_HEADER) || supervisor.defaultInstanceId(),
           );
           const untrusted = new GatewayHttpError({
             status: 403,
@@ -242,7 +241,9 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           if (!instance.capabilities.guiPlugins) {
             return degraded('L1_SILENT_DEGRADED', pluginId, 'runtime-without-gui-plugins');
           }
-          if (instance.driverKind !== 'opencode-builtin') return yield* Effect.fail(untrusted);
+          if (instance.driverKind !== 'opencode-builtin' && instance.driverKind !== 'opencode-shared-service') {
+            return yield* Effect.fail(untrusted);
+          }
           const probe = yield* supervisor.probeInstance(instance.id);
           if (!probe.ready) {
             return yield* Effect.fail(
@@ -337,6 +338,22 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
 
       const attach = (router: GatewayRouter) => {
         const tier = RouteTier.YURI_PLUGINS;
+        router.get(
+          '/api/plugin',
+          uncacheable(() =>
+            Effect.sync(() =>
+              Response.json(
+                [...plugins.values()].map((plugin) => ({
+                  id: plugin.manifest.id,
+                  version: plugin.manifest.version,
+                  features: { gui: Boolean(plugin.gui) },
+                  state: { status: 'active' },
+                })),
+              ),
+            ),
+          ),
+          tier,
+        );
         router.get('/api/plugin/gui', uncacheable(gui), tier);
 
         const scoped = (

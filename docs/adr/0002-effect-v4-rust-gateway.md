@@ -28,9 +28,9 @@ status: accepted
   - 通用对话/审批/事件流走规范契约（`CanonicalEvent` 单调 `seq` + SQLite WAL + 100ms 合并 + `BASIC/FULL` View + 持久 `RuntimeRequest`）；
   - 通过 `/api/instances/:instanceId/ext/*`（及默认实例透传路由）为 OpenCode 等引擎保留受控扩展直通槽。
 
-### 3. OpenCode 2 Built-in 进程内内置化
-- **用什么版本就 Built-in 什么版本**：默认 OpenCode 实例不再启动外部 `opencode serve` 进程，而是通过 `OpenCodeBuiltinDriver` 在网关进程与 Effect `Scope` 内直接构建内置 OpenCode 2 处理器（对齐 OpenCode 2 原生 `ServerFetch.make(options, { overrides })` 无端口嵌入模式）。
-- **LayerNode 覆盖与冲突消除**：内置加载时通过 `LayerNode.Replacements` 显式关闭 OpenCode 原生 `Automation` 调度器（由 Yuri `scheduled-tasks` 统一管理），共享宿主 `effect` 单例与进程内 LLM 桥接，消除外部端口与额外 loopback 跳转。
+### 3. OpenCode 2 独立后台服务（默认）与内置模式并存
+- **默认采用官方独立后台服务（`opencodeMode: 'shared-service'`，`opencode:shared`）**：Gateway 启动时通过 `@opencode/client/service` 的 `Service.ensure()` 自动发现或拉起 detached `opencode serve --service`（注册文件默认 `~/.local/state/opencode/service.json`，0600 权限，本机 loopback 校验，可信提供 `guiPlugins: true`），并将上游 `/api/event` SSE 实时桥接到 Gateway 的 `CanonicalEventBus`。**Yuri 客户端（NSH Desktop / Web / Gateway）退出或重启时只断开连接和事件订阅，绝不停止或杀死独立 OpenCode 进程**，确保进行中的 Agent Turn、子 Agent 与终端会话不受 Yuri 启停影响，并与本机 CLI/TUI 共享同一份 `opencode.db`、配置与授权。
+- **保留 Built-in 进程内模式（`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / `YURI_OPENCODE_SHARED_SERVICE=0`）**：测试运行时及显式指定 `bootstrap` / `bundleModule` / `turnExecutor` 的嵌入场景继续通过 `OpenCodeBuiltinDriver` 运行在 Gateway 进程内；通过 `LayerNode.Replacements` 显式关闭 OpenCode 原生 `Automation` 调度器。
 - 远端 Host（SSH/Relay）与第三方 ACP Agent 复用同一 `AgentRuntimeDriver` 契约，各自隔离。
 
 ### 4. OpenCode 插件兼容、GUI 插件降级与 Yuri 原生插件扩展

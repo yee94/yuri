@@ -258,6 +258,8 @@ export function createOpsService(deps: OpsServiceDeps) {
     }));
   }
 
+  let usageBackfillRunning = false;
+
   function registerMisc(router: GatewayRouter) {
     router.get('/api/usage/analytics', route(async (ctx) => {
       const query = (name: string) => ctx.query.get(name)?.trim() || undefined;
@@ -272,8 +274,16 @@ export function createOpsService(deps: OpsServiceDeps) {
         refresh: ['1', 'true'].includes(ctx.query.get('refresh') ?? ''),
         tzOffsetMinutes: tz === undefined ? undefined : Number(tz),
       });
-      // Backfill advances one chunk per request instead of owning a timer.
-      if (data.meta.backfilling) await store.runBackfillChunk();
+      // Defer backfill slightly so immediate follow-up UI requests are not stalled behind a synchronous SQLite scan.
+      if (data.meta.backfilling && !usageBackfillRunning) {
+        usageBackfillRunning = true;
+        const timer = setTimeout(() => {
+          void store.runBackfillChunk().catch(() => {}).finally(() => {
+            usageBackfillRunning = false;
+          });
+        }, 250);
+        timer.unref?.();
+      }
       return json(data, 200, { 'Cache-Control': 'no-store' });
     }));
 

@@ -10,6 +10,7 @@ import { createRemoteHostsService, type RemoteHostsDeps } from '../remote-hosts/
 import { createFsService } from './fs-service.ts';
 import { createGitService, type GitServiceDeps } from './git-service.ts';
 import { createProjectsPreviewTerminal, type ProjectsDeps } from './projects-preview-terminal.ts';
+import { createTerminalService, type TerminalServiceDeps } from './terminal-service.ts';
 
 /** Integrations owned by other domains. Each one is optional and fails closed when absent. */
 export interface WorkspaceConfigOpsOptions {
@@ -20,6 +21,7 @@ export interface WorkspaceConfigOpsOptions {
   readonly onTopologyChanged?: GitServiceDeps['onTopologyChanged'];
   readonly onProjectsChanged?: ProjectsDeps['onProjectsChanged'];
   readonly terminalDelegate?: ProjectsDeps['terminalDelegate'];
+  readonly terminal?: Omit<TerminalServiceDeps, 'config'>;
   readonly githubFactory?: ProjectsDeps['githubFactory'];
   readonly authorizeRemoteHosts?: RemoteHostsDeps['authorize'];
   readonly ops?: Omit<OpsServiceDeps, 'config' | 'settings' | 'fetchImpl'>;
@@ -47,6 +49,9 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     githubFactory: options.githubFactory,
     assertPreviewFileAllowed: fs.assertPreviewFileAllowed,
   });
+  const terminal = options.terminalDelegate
+    ? null
+    : createTerminalService({ ...options.terminal, config });
   const configService = createConfigService({
     ...options.config,
     config,
@@ -66,10 +71,15 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
   fs.register(router, { resolveIdentity: git.resolveIdentity });
   git.register(router);
   projects.register(router);
+  terminal?.register(router);
   configService.register(router);
   ops.register(router);
 
-  return { settings, fs, git, projects, configService, remoteHosts, ops, close: ops.close };
+  const close = async () => {
+    await Promise.all([ops.close(), terminal ? terminal.close() : Promise.resolve()]);
+  };
+
+  return { settings, fs, git, projects, terminal, configService, remoteHosts, ops, close };
 }
 
 export type WorkspaceConfigOpsRegistration = ReturnType<typeof registerWorkspaceConfigOpsRoutes>;

@@ -311,6 +311,7 @@ export function registerRelayRoutes(router: GatewayRouter, service: RelayHost, a
   auth.setRelayHooks({
     getPairingCandidate: service.getPairingCandidate,
     getPairingCandidates: service.getPairingCandidates,
+    getStatus: service.getStatus,
     reconcile: service.reconcile,
     getServerId: service.getServerId,
   });

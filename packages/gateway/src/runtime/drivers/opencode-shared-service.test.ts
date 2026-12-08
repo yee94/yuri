@@ -1,0 +1,255 @@
+import http from 'node:http';
+import { Effect, Layer, ManagedRuntime } from 'effect';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GatewayConfigLive } from '../../core/config.ts';
+import { CanonicalEventBus, CanonicalEventBusLive } from '../../core/event-bus.ts';
+import { SqliteManagerLive } from '../../core/sqlite.ts';
+import {
+  buildSharedServiceEnv,
+  normalizeServiceEndpoint,
+  normalizeUpstreamOpenCodeEvent,
+  OpenCodeSharedServiceDriver,
+  SHARED_SERVICE_INSTANCE_ID,
+  sharedServiceRequestHeaders,
+} from './opencode-shared-service.ts';
+
+describe('OpenCodeSharedServiceDriver helpers', () => {
+  it('normalizes 0.0.0.0 and rejects non-loopback or credentialed registration URLs', () => {
+    const local = normalizeServiceEndpoint({
+      url: 'http://0.0.0.0:4096',
+      auth: { type: 'basic', username: 'opencode', password: 'secret' },
+    });
+    expect(local).toEqual({
+      origin: 'http://127.0.0.1:4096',
+      port: 4096,
+      endpoint: {
+        url: 'http://127.0.0.1:4096',
+        auth: { type: 'basic', username: 'opencode', password: 'secret' },
+      },
+      loopback: true,
+    });
+
+    expect(normalizeServiceEndpoint({ url: 'http://10.0.0.5:4096' })).toBeNull();
+    expect(normalizeServiceEndpoint({ url: 'http://user:pass@127.0.0.1:4096' })).toBeNull();
+    expect(normalizeServiceEndpoint({ url: 'http://10.0.0.5:4096' }, { allowNonLoopback: true })?.loopback).toBe(false);
+  });
+
+  it('strips Yuri and private OpenCode secrets from shared-service spawn env', () => {
+    const env = buildSharedServiceEnv({
+      PATH: '/usr/bin',
+      YURI_UI_PASSWORD: 'secret',
+      YURI_DEV: '1',
+      OPENCODE_SERVER_PASSWORD: 'managed-password',
+      OPENCODE_PASSWORD: 'legacy-password',
+      HOME: '/Users/tester',
+    });
+    expect(env.YURI_UI_PASSWORD).toBeUndefined();
+    expect(env.YURI_DEV).toBeUndefined();
+    expect(env.OPENCODE_SERVER_PASSWORD).toBeUndefined();
+    expect(env.OPENCODE_PASSWORD).toBeUndefined();
+    expect(env.PATH).toContain('/usr/bin');
+    expect(env.PATH).toContain('.opencode');
+  });
+
+  it('strips client auth and fetch metadata while preserving x-opencode-* headers and injecting Basic auth', () => {
+    const headers = sharedServiceRequestHeaders(
+      new Headers({
+        authorization: 'Bearer yuri-client-token',
+        cookie: 'yuri_session=abc',
+        'x-yuri-gui-revision': 'rev1',
+        'x-forwarded-for': '1.2.3.4',
+        'sec-fetch-site': 'cross-site',
+        'x-opencode-directory': '/repo/demo',
+        'content-type': 'application/json',
+      }),
+      {
+        url: 'http://127.0.0.1:4096',
+        auth: { type: 'basic', username: 'opencode', password: 'pw' },
+      },
+    );
+    expect(headers.get('authorization')).toBe(`Basic ${Buffer.from('opencode:pw').toString('base64')}`);
+    expect(headers.get('cookie')).toBeNull();
+    expect(headers.get('x-yuri-gui-revision')).toBeNull();
+    expect(headers.get('x-forwarded-for')).toBeNull();
+    expect(headers.get('sec-fetch-site')).toBeNull();
+    expect(headers.get('x-opencode-directory')).toBe('/repo/demo');
+    expect(headers.get('content-type')).toBe('application/json');
+  });
+
+  it('preserves native OpenCode event types and marks high-frequency deltas as non-persistent', () => {
+    expect(normalizeUpstreamOpenCodeEvent({ type: 'server.connected', data: {} })).toBeNull();
+
+    const cache = new Map<string, string>();
+    const started = normalizeUpstreamOpenCodeEvent({
+      id: 'evt_1',
+      type: 'session.execution.started.1',
+      created: 1700000000000,
+      location: { directory: '/repo/a' },
+      durable: { aggregateID: 'ses_1', seq: 3, version: 1 },
+      data: { sessionID: 'ses_1' },
+    }, cache);
+    expect(started).toMatchObject({
+      type: 'session.execution.started',
+      instanceId: SHARED_SERVICE_INSTANCE_ID,
+      directory: '/repo/a',
+      sessionId: 'ses_1',
+      persist: true,
+      properties: {
+        sessionID: 'ses_1',
+        location: { directory: '/repo/a' },
+        durable: { aggregateID: 'ses_1', seq: 3, version: 1 },
+        created: 1700000000000,
+      },
+    });
+
+    const delta = normalizeUpstreamOpenCodeEvent({
+      type: 'session.text.delta.1',
+      data: { sessionID: 'ses_1', messageID: 'msg_1', partID: 'p_1', delta: 'hi' },
+    }, cache);
+    expect(delta?.persist).toBe(false);
+    expect(delta?.type).toBe('session.text.delta');
+    expect(delta?.directory).toBe('/repo/a');
+  });
+});
+
+describe('OpenCodeSharedServiceDriver lifecycle', () => {
+  const servers: http.Server[] = [];
+  const runtimes: Array<{ dispose: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    while (runtimes.length > 0) await runtimes.pop()!.dispose();
+    while (servers.length > 0) {
+      await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+    }
+    vi.restoreAllMocks();
+  });
+
+  async function startMockOpenCode(password: string) {
+    const sseClients = new Set<http.ServerResponse>();
+    const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
+    const server = http.createServer((req, res) => {
+      if (req.headers.authorization !== expectedAuth) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/info') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ version: '2.4.5', pid: process.pid }));
+        return;
+      }
+      if (url.pathname === '/api/event') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.write(`data: ${JSON.stringify({ type: 'server.connected', data: { stream: 's1' } })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname === '/api/session') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'ses_shared_1' }] }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(server);
+    const port = (server.address() as { port: number }).port;
+    return {
+      url: `http://127.0.0.1:${port}`,
+      port,
+      server,
+      emitEvent: (payload: Record<string, unknown>) => {
+        const frame = `data: ${JSON.stringify(payload)}\n\n`;
+        for (const client of sseClients) client.write(frame);
+      },
+      sseCount: () => sseClients.size,
+      close: () => {
+        for (const client of sseClients) client.end();
+        sseClients.clear();
+        return new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+    };
+  }
+
+  it('bridges upstream SSE events, re-attaches when credentials rotate, and never stops the daemon on dispose', async () => {
+    const first = await startMockOpenCode('pw-1');
+    const second = await startMockOpenCode('pw-2');
+    let active = { url: first.url, auth: { type: 'basic' as const, username: 'opencode', password: 'pw-1' } };
+
+    const core = CanonicalEventBusLive.pipe(
+      Layer.provideMerge(Layer.mergeAll(GatewayConfigLive({ runtime: 'test', eventLogDbPath: ':memory:' }), SqliteManagerLive)),
+    );
+    const runtime = ManagedRuntime.make(core);
+    runtimes.push(runtime);
+    const bus = await runtime.runPromise(Effect.service(CanonicalEventBus));
+
+    const driver = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const d = yield* OpenCodeSharedServiceDriver.make({
+            bus,
+            discoverService: async () => active,
+            ensureService: async () => active,
+            reconnectBackoffMs: [20, 50],
+          });
+
+          const instance = {
+            id: SHARED_SERVICE_INSTANCE_ID,
+            label: 'OpenCode',
+            driverKind: 'opencode-shared-service' as const,
+            scope: { kind: 'local' as const },
+            capabilities: d.capabilities(),
+            idleTtlMs: 0,
+            createdAt: Date.now(),
+          };
+
+          const probe = yield* d.probe(instance);
+          expect(probe).toEqual({ available: true, ready: true, version: '2.4.5', mode: 'shared-service' });
+          expect(d.currentEndpoint()).toEqual({ url: first.url, port: first.port });
+
+          // Wait for SSE bridge subscription on `first`
+          yield* Effect.promise(() => vi.waitFor(() => expect(first.sseCount()).toBe(1)));
+          first.emitEvent({
+            type: 'session.execution.started',
+            location: { directory: '/repo/demo' },
+            data: { sessionID: 'ses_shared_1' },
+          });
+          yield* Effect.promise(() =>
+            vi.waitFor(async () => {
+              const events = await runtime.runPromise(bus.replaySince(0, { limit: 100 }));
+              expect(events.some((e) => e.type === 'session.execution.started' && e.sessionId === 'ses_shared_1')).toBe(true);
+            }),
+          );
+
+          // Simulate external `opencode service restart` rotating port & password:
+          active = { url: second.url, auth: { type: 'basic', username: 'opencode', password: 'pw-2' } };
+          yield* Effect.promise(() => first.close());
+
+          // Idempotent GET transparently re-ensures and succeeds against `second`.
+          const res = yield* d.handleRequest(
+            instance,
+            new Request('http://gateway.test/api/session'),
+            '/api/session',
+          );
+          expect(res.status).toBe(200);
+          expect(d.currentEndpoint()).toEqual({ url: second.url, port: second.port });
+          return d;
+        }),
+      ),
+    );
+
+    // Scope closed (simulating Yuri Gateway shutdown): driver detached, but `second` daemon is still alive!
+    expect(driver.currentEndpoint()).toBeNull();
+    const stillAlive = await fetch(`${second.url}/api/info`, {
+      headers: { authorization: `Basic ${Buffer.from('opencode:pw-2').toString('base64')}` },
+    });
+    expect(stillAlive.status).toBe(200);
+  });
+});

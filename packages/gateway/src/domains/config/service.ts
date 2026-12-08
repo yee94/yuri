@@ -25,11 +25,12 @@ export interface ConfigServiceDeps {
   readonly homeDir?: string;
   readonly version?: string;
   readonly onShutdown?: () => void | Promise<void>;
+  readonly onRetryOpenCode?: () => Promise<boolean>;
 }
 
 /**
  * Settings a client may write through `/api/config/settings`, mirroring the legacy server's sanitizer.
- * Everything else (relay and auth secrets, `publicOrigin`, `projects`, remote hosts, unknown keys) is host-owned.
+ * Everything else (relay and auth secrets, `publicOrigin`, remote hosts, unknown keys) is host-owned.
  */
 const WRITABLE_SETTINGS: ReadonlySet<string> = new Set(`
   activeProjectId activityRenderMode autoCreateWorktree autoDeleteAfterDays autoDeleteEnabled chatRenderMode
@@ -68,7 +69,32 @@ const PROJECT_FIELDS = [
 const pick = (source: Settings, keys: Iterable<string>): Settings =>
   Object.fromEntries([...keys].filter((key) => Object.hasOwn(source, key)).map((key) => [key, source[key]]));
 
-/** Response projection: an explicit allowlist, plus read-only `projects` and secret presence flags. */
+function sanitizeProjectsUpdate(value: unknown): Settings[] | null {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<string>();
+  const sanitized: Settings[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const projectPath = typeof entry.path === 'string' ? entry.path.trim() : '';
+    if (!id || !projectPath || seen.has(id)) continue;
+    seen.add(id);
+    const cleaned = pick(entry, PROJECT_FIELDS);
+    cleaned.id = id;
+    cleaned.path = projectPath;
+    if (Array.isArray(entry.paths)) {
+      const paths = entry.paths
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim());
+      if (paths.length > 0) cleaned.paths = paths;
+      else delete cleaned.paths;
+    }
+    sanitized.push(cleaned);
+  }
+  return sanitized;
+}
+
+/** Response projection: an explicit allowlist, plus sanitized `projects` and secret presence flags. */
 export function formatSettingsResponse(settings: Settings): Settings {
   const result = pick(settings, WRITABLE_SETTINGS);
   for (const key of SECRET_SETTINGS) {
@@ -82,12 +108,18 @@ export function formatSettingsResponse(settings: Settings): Settings {
 }
 
 export function sanitizeSettingsUpdate(changes: Body): Settings {
-  return pick(changes, WRITABLE_SETTINGS);
+  const result = pick(changes, WRITABLE_SETTINGS);
+  if (Object.hasOwn(changes, 'projects')) {
+    const projects = sanitizeProjectsUpdate(changes.projects);
+    if (projects !== null) result.projects = projects;
+  }
+  return result;
 }
 
 const BOOTSTRAP_KEYS = [
   'themeId', 'themeVariant', 'useSystemTheme', 'lightThemeId', 'darkThemeId', 'uiLanguage', 'projects', 'activeProjectId',
   'lastDirectory', 'homeDirectory', 'pinnedDirectories', 'hubProjectLayout', 'typographySizes', 'defaultModel', 'defaultAgent',
+  'defaultVariant',
 ];
 
 const GLOBAL_TARGETS: Record<string, string[]> = {
@@ -176,10 +208,10 @@ export function createConfigService(deps: ConfigServiceDeps) {
   const contract = (info: { reachable: boolean; version: string | null }) => ({
     reachable: info.reachable,
     serveVersion: info.version,
-    pinnedVersion: config.opencodePinnedVersion,
+    pinnedVersion: config.opencodeMode === 'shared-service' ? null : config.opencodePinnedVersion,
     protocolCompatible: info.reachable && Boolean(info.version?.startsWith('2.')),
     executionAllowed: info.reachable && Boolean(info.version?.startsWith('2.')),
-    ownership: config.opencodeBuiltinEnabled ? 'bundled' : 'external-serve',
+    ownership: config.opencodeMode === 'shared-service' ? 'shared-service' : 'bundled',
   });
 
   const configPaths = async (ctx: RouteContext) => {
@@ -250,7 +282,10 @@ export function createConfigService(deps: ConfigServiceDeps) {
     const readSettings = async () => formatSettingsResponse(await settings.read());
     const bootstrap = async () => {
       const all = await readSettings();
-      return Object.fromEntries(BOOTSTRAP_KEYS.filter((key) => key in all).map((key) => [key, all[key]]));
+      return {
+        schemaVersion: 1,
+        ...Object.fromEntries(BOOTSTRAP_KEYS.filter((key) => key in all).map((key) => [key, all[key]])),
+      };
     };
     router.get('/api/config/settings', route(async (ctx) => json(ctx.query.get('bootstrap') === 'true' ? await bootstrap() : await readSettings())));
     router.get('/api/config/settings/bootstrap', route(async () => json(await bootstrap())));
@@ -303,6 +338,7 @@ export function createConfigService(deps: ConfigServiceDeps) {
       if (!Array.isArray(providers?.data) || !Array.isArray(models?.data)) throw fail(502, 'catalog_unavailable', 'Provider catalog is unavailable');
       const modelList = models.data.filter(isRecord);
       return json({
+        schemaVersion: 1,
         providers: providers.data.filter(isRecord).map(({ request: _request, settings: _settings, headers: _headers, ...provider }) => ({
           ...provider,
           models: Object.fromEntries(modelList.filter((model) => model.providerID === provider.id)
@@ -515,17 +551,24 @@ export function createConfigService(deps: ConfigServiceDeps) {
       return json({ currentVersion: info.version, latestVersion: null, updateAvailable: false, canUpgradeInApp: false, ownership: contract(info).ownership });
     }));
     router.post('/api/opencode/retry', route(async () => {
+      if (deps.onRetryOpenCode) {
+        const ready = await deps.onRetryOpenCode().catch(() => false);
+        if (ready) return json({ success: true, scope: 'process-ready' });
+      }
       if (!(await runtimeInfo()).reachable) return json({ success: false, code: 'opencode_not_ready', scope: 'process-ready', error: 'OpenCode is not ready' }, 503);
       return json({ success: true, scope: 'process-ready' });
     }));
-    const bundled = () => json({
+    const upgradeNotManaged = () => json({
       success: false,
-      error: 'OpenCode is built into the gateway; upgrade Yuri to change its version.',
+      error:
+        config.opencodeMode === 'shared-service'
+          ? 'OpenCode runs as an independent background service; run `opencode upgrade` to change its version.'
+          : 'OpenCode is built into the gateway; upgrade Yuri to change its version.',
       errorCode: 'UPGRADE_NOT_MANAGED',
-      ownership: 'bundled',
+      ownership: config.opencodeMode === 'shared-service' ? 'shared-service' : 'bundled',
     }, 409);
-    router.post('/api/opencode/upgrade', route(bundled));
-    router.post('/api/opencode/install-required', route(bundled));
+    router.post('/api/opencode/upgrade', route(upgradeNotManaged));
+    router.post('/api/opencode/install-required', route(upgradeNotManaged));
 
     router.get('/api/system/info', route(() => json({ yuriVersion: version, runtime: config.runtime, pid: process.pid, startedAt })));
     router.get('/api/system/free-port', route(async () => {

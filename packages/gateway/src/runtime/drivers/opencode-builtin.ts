@@ -5,7 +5,7 @@ import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
-import { createBuiltinEngine, type BuiltinCatalog, type TurnExecutor } from './builtin-engine.ts';
+import { createBuiltinEngine, type BuiltinCatalog, type BuiltinHistoryReader, type TurnExecutor } from './builtin-engine.ts';
 import { openCodeSessionHandle, runtimeError } from './shared.ts';
 
 export const BUILTIN_INSTANCE_ID = 'opencode:builtin';
@@ -26,9 +26,10 @@ export const OPENCODE_BUILTIN_CAPABILITIES: RuntimeCapabilities = Object.freeze(
   extensionPassThrough: true,
 });
 
-/** Portless web handler of an in-process OpenCode server. */
+/** Portless web handler of an in-process or locally managed OpenCode server. */
 export interface BuiltinServerHandler {
   readonly fetch: (request: Request) => Promise<Response>;
+  readonly version?: string;
   readonly activeTurns?: () => number;
   /** Settles running turns before a restart releases the server. */
   readonly drain?: () => Promise<void>;
@@ -57,6 +58,8 @@ export interface OpenCodeBuiltinDriverOptions extends BuiltinBootstrapOptions {
   readonly bundleModule?: string;
   readonly turnExecutor?: TurnExecutor;
   readonly catalog?: BuiltinCatalog;
+  readonly loadCatalog?: () => Promise<BuiltinCatalog> | BuiltinCatalog;
+  readonly historyReader?: BuiltinHistoryReader;
 }
 
 /** What an OpenCode server entry may export. */
@@ -177,7 +180,7 @@ export class OpenCodeBuiltinDriver implements AgentRuntimeDriver {
   readonly probe: AgentRuntimeDriver['probe'] = () =>
     Effect.succeed(
       this.handler
-        ? { available: true, ready: true, version: this.options.version, mode: 'builtin' as const }
+        ? { available: true, ready: true, version: this.handler.version ?? this.options.version, mode: 'builtin' as const }
         : {
             available: false,
             ready: false,

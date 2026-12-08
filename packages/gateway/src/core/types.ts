@@ -21,10 +21,10 @@ export interface RuntimeCapabilities {
   readonly extensionPassThrough: boolean;
 }
 
-export type RuntimeDriverKind = 'opencode-builtin' | 'opencode-remote' | 'acp' | `plugin:${string}`;
+export type RuntimeDriverKind = 'opencode-builtin' | 'opencode-shared-service' | 'opencode-remote' | 'acp' | `plugin:${string}`;
 
 export interface RuntimeInstanceScope {
-  readonly kind: 'builtin' | 'remote' | 'subprocess';
+  readonly kind: 'builtin' | 'local' | 'remote' | 'subprocess';
   readonly endpointUrl?: string;
   readonly directory?: string;
   readonly hostId?: string;
@@ -46,7 +46,7 @@ export interface RuntimeProbeResult {
   readonly available: boolean;
   readonly ready: boolean;
   readonly version: string | null;
-  readonly mode: 'builtin' | 'remote' | 'acp' | 'unavailable';
+  readonly mode: 'builtin' | 'shared-service' | 'remote' | 'acp' | 'unavailable';
   readonly error?: string;
 }
 

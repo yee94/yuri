@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,6 +44,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
       host: '127.0.0.1',
       dataDir,
       runtime: 'desktop',
+      opencodeMode: 'builtin',
       devMode: false,
       opencodeWorkspaceDir: repoDir,
       listen: true,
@@ -61,6 +63,20 @@ describe('Yuri Gateway full-stack composition integration', () => {
     // 1. Health & Auth
     const healthRes = await fetch(`${base}/health`);
     expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as {
+      status: string;
+      openCodeRunning?: boolean;
+      isOpenCodeReady?: boolean;
+      openCodeStarting?: boolean;
+      openCodeMode?: string;
+      nativeEngineMode?: string;
+    };
+    expect(healthBody.status).toBe('ok');
+    expect(healthBody.openCodeRunning).toBe(true);
+    expect(healthBody.isOpenCodeReady).toBe(true);
+    expect(healthBody.openCodeStarting).toBe(false);
+    expect(healthBody.openCodeMode).toBe('builtin');
+    expect(['rust-ffi', 'ts-fallback']).toContain(healthBody.nativeEngineMode);
 
     const token = await gw.ensureDesktopLocalClientToken();
     expect(token.length).toBeGreaterThan(16);
@@ -103,6 +119,22 @@ describe('Yuri Gateway full-stack composition integration', () => {
     expect(degradedGui.level).toBe('L1_SILENT_DEGRADED');
     expect(degradedGui.skillToolsAvailable).toBe(true);
     expect(degradedGui.silent).toBe(true);
+
+    // 4b. Plugin inventory & Pairing transports (consumed by NSH Desktop GUI plugins & Setup Tour)
+    const pluginListRes = await fetch(`${base}/api/plugin`, { headers: authHeaders });
+    expect(pluginListRes.status).toBe(200);
+    expect(Array.isArray(await pluginListRes.json())).toBe(true);
+
+    const transportsRes = await fetch(`${base}/api/client-auth/pairing/transports`, { headers: authHeaders });
+    expect(transportsRes.status).toBe(200);
+    const transportsBody = (await transportsRes.json()) as {
+      local?: string;
+      relayAvailable?: boolean;
+      serverName?: string;
+    };
+    expect(typeof transportsBody.local).toBe('string');
+    expect(typeof transportsBody.relayAvailable).toBe('boolean');
+    expect(typeof transportsBody.serverName).toBe('string');
 
     // 5. Session Data Plane (Session Index & Message Queue)
     const idxRes = await fetch(`${base}/api/yuri/session-index`, { headers: authHeaders });
@@ -652,6 +684,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
       host: '127.0.0.1',
       dataDir,
       runtime: 'desktop',
+      opencodeMode: 'builtin',
       uiPassword: null,
       messageQueueDispatchIntervalMs: 0,
     });
@@ -825,5 +858,210 @@ describe('Yuri Gateway full-stack composition integration', () => {
       sock.on('error', reject);
     });
     expect(oversizedCloseCode).toBe(1009);
+  });
+
+  it('defaults desktop gateway to independent opencode shared-service via service.json and keeps it alive across gateway restarts', async () => {
+    const dataDir = makeTempDir('yuri-gw-shared-data-');
+    const stateDir = makeTempDir('yuri-gw-shared-state-');
+    tempDirs.push(dataDir, stateDir);
+
+    const password = 'independent-service-secret';
+    const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
+    const sessions: Array<{ id: string; title: string; location: { directory: string }; time: { created: number; updated: number } }> = [];
+    const sseClients = new Set<http.ServerResponse>();
+
+    const opencodeServer = http.createServer(async (req, res) => {
+      if (req.headers.authorization !== expectedAuth) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/info') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ version: '2.4.5', pid: process.pid }));
+        return;
+      }
+      if (url.pathname === '/api/event') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.write(`data: ${JSON.stringify({ type: 'server.connected', data: { stream: 's-live' } })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname === '/api/plugin/gui') {
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify({
+            location: { directory: dataDir },
+            data: { code: 'export default 1;', revision: 'rev-shared-1', options: { enabled: true } },
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/api/project') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify([]));
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { title?: string };
+        const now = Date.now();
+        const created = {
+          id: `ses_indep_${sessions.length + 1}`,
+          title: body.title ?? 'Independent',
+          location: { directory: dataDir },
+          time: { created: now, updated: now },
+        };
+        sessions.push(created);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: created }));
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'GET') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: sessions, cursor: { next: null } }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'Not Found' }));
+    });
+
+    await new Promise<void>((resolve) => opencodeServer.listen(0, '127.0.0.1', () => resolve()));
+    const ocPort = (opencodeServer.address() as { port: number }).port;
+    const serviceFile = path.join(stateDir, 'service.json');
+    fs.writeFileSync(
+      serviceFile,
+      JSON.stringify({
+        id: 'svc_test_1',
+        version: '2.4.5',
+        url: `http://127.0.0.1:${ocPort}`,
+        pid: process.pid,
+        password,
+      }),
+      { mode: 0o600 },
+    );
+
+    try {
+      // 1. Desktop gateway defaults to `shared-service` without specifying opencodeMode
+      const gw1 = await startGatewayServer({
+        port: 0,
+        host: '127.0.0.1',
+        dataDir,
+        runtime: 'desktop',
+        devMode: true,
+        opencodeServiceFile: serviceFile,
+        messageQueueDispatchIntervalMs: 0,
+        listen: true,
+      });
+      controllers.push(gw1);
+
+      expect(gw1.isBuiltinOpenCode()).toBe(false);
+      expect(gw1.getOpenCodePort()).toBe(ocPort);
+
+      const base1 = `http://127.0.0.1:${gw1.getPort()}`;
+      const token1 = await gw1.ensureDesktopLocalClientToken();
+      const headers1 = { Authorization: `Bearer ${token1}` };
+
+      const health1 = (await (await fetch(`${base1}/health`)).json()) as {
+        openCodeMode?: string;
+        openCodeRunning?: boolean;
+        isOpenCodeReady?: boolean;
+        openCodePort?: number | null;
+      };
+      expect(health1.openCodeMode).toBe('shared-service');
+      expect(health1.openCodeRunning).toBe(true);
+      expect(health1.isOpenCodeReady).toBe(true);
+      expect(health1.openCodePort).toBe(ocPort);
+
+      // Local shared-service is trusted for native GUI plugin bundles
+      const guiRes = await fetch(`${base1}/api/plugin/gui?id=demo`, { headers: headers1 });
+      expect(guiRes.status).toBe(200);
+      expect(guiRes.headers.get('x-yuri-gui-revision')).toBeTruthy();
+
+      // Create a session through the gateway -> stored on the independent OpenCode server
+      const createRes = await fetch(`${base1}/api/session`, {
+        method: 'POST',
+        headers: { ...headers1, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'Survives Yuri Restart' }),
+      });
+      expect(createRes.status).toBe(200);
+
+      // Upstream OpenCode SSE events propagate into Gateway's CanonicalEventBus
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const wait = () => {
+          if (sseClients.size > 0) return resolve();
+          if (Date.now() > deadline) return reject(new Error('Expected upstream /api/event bridge subscriber'));
+          setTimeout(wait, 20);
+        };
+        wait();
+      });
+      for (const client of sseClients) {
+        client.write(
+          `data: ${JSON.stringify({
+            type: 'session.execution.started',
+            location: { directory: dataDir },
+            data: { sessionID: 'ses_indep_1' },
+          })}\n\n`,
+        );
+      }
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const poll = async () => {
+          const events = await Effect.runPromise(gw1.eventBus.replaySince(0, { limit: 100 }));
+          if (events.some((e) => e.type === 'session.execution.started' && e.sessionId === 'ses_indep_1')) {
+            return resolve();
+          }
+          if (Date.now() > deadline) return reject(new Error('Upstream SSE event did not reach CanonicalEventBus'));
+          setTimeout(() => void poll(), 25);
+        };
+        void poll();
+      });
+
+      // 2. Calling restartOpenCode() and stop() on Gateway MUST NOT terminate the independent OpenCode server
+      await gw1.restartOpenCode();
+      expect(gw1.getOpenCodePort()).toBe(ocPort);
+
+      await gw1.stop();
+      controllers.pop();
+
+      // Independent OpenCode server is still alive and serving requests directly
+      const directHealth = await fetch(`http://127.0.0.1:${ocPort}/api/info`, {
+        headers: { authorization: expectedAuth },
+      });
+      expect(directHealth.status).toBe(200);
+
+      // 3. A newly launched Gateway immediately re-attaches and sees the existing session
+      const gw2 = await startGatewayServer({
+        port: 0,
+        host: '127.0.0.1',
+        dataDir,
+        runtime: 'desktop',
+        devMode: true,
+        opencodeServiceFile: serviceFile,
+        messageQueueDispatchIntervalMs: 0,
+        listen: true,
+      });
+      controllers.push(gw2);
+      const base2 = `http://127.0.0.1:${gw2.getPort()}`;
+      const token2 = await gw2.ensureDesktopLocalClientToken();
+      const listRes = await fetch(`${base2}/api/session`, {
+        headers: { Authorization: `Bearer ${token2}` },
+      });
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { data: Array<{ id: string; title: string }> };
+      expect(listBody.data.some((s) => s.id === 'ses_indep_1' && s.title === 'Survives Yuri Restart')).toBe(true);
+    } finally {
+      for (const client of sseClients) client.end();
+      sseClients.clear();
+      await new Promise<void>((resolve) => opencodeServer.close(() => resolve()));
+    }
   });
 });

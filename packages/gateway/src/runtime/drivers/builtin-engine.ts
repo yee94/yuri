@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Effect } from 'effect';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
@@ -65,6 +67,12 @@ export interface BuiltinCatalog {
   readonly guiBundle?: (pluginId: string) => GuiPluginBundle | null;
 }
 
+export interface BuiltinHistoryReader {
+  readonly readSession: (sessionId: string) => Promise<BuiltinSessionInfo | null>;
+  readonly readMessages: (sessionId: string) => Promise<BuiltinMessage[]>;
+  readonly close: () => void;
+}
+
 export interface BuiltinEngineOptions {
   readonly db: SqliteDb;
   readonly bus: CanonicalEventBusService;
@@ -73,13 +81,25 @@ export interface BuiltinEngineOptions {
   readonly directory: string;
   readonly turnExecutor?: TurnExecutor;
   readonly catalog?: BuiltinCatalog;
+  readonly loadCatalog?: () => Promise<BuiltinCatalog> | BuiltinCatalog;
+  readonly historyReader?: BuiltinHistoryReader;
+}
+
+interface PendingRequest {
+  readonly id: string;
+  readonly sessionID: string;
+  readonly directory: string;
+  readonly kind: RuntimeRequestKind;
+  readonly payload: Record<string, unknown>;
+  readonly createdAt: number;
+  readonly resolve: (response: Record<string, unknown>) => void;
 }
 
 interface ActiveTurn {
   readonly controller: AbortController;
   readonly steering: BuiltinMessage[];
   readonly compaction: boolean;
-  readonly requests: Map<string, (response: Record<string, unknown>) => void>;
+  readonly requests: Map<string, PendingRequest>;
   done: Promise<void>;
 }
 
@@ -115,6 +135,122 @@ function catalogModels(catalog: BuiltinCatalog): ReadonlyArray<Record<string, un
         : [];
     return models.map((model) => ({ ...model, providerID: provider.id }));
   });
+}
+
+const canonicalDirCache = new Map<string, string>();
+const canonicalizeDir = (dir: string): string => {
+  const trimmed = dir.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const cached = canonicalDirCache.get(trimmed);
+  if (cached !== undefined) return cached;
+  let resolved = trimmed;
+  try {
+    resolved = fs.realpathSync.native(trimmed).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  } catch {
+    // keep lexical path when directory does not exist on disk
+  }
+  if (canonicalDirCache.size >= 1024) canonicalDirCache.clear();
+  canonicalDirCache.set(trimmed, resolved);
+  return resolved;
+};
+
+const normalizeDirPath = (value: string) => {
+  const normalized = path.resolve(value).replace(/\\/g, '/').replace(/\/+$/, '');
+  return normalized || '/';
+};
+
+export function resolveCanonicalGitRoot(directory: string): string {
+  const resolved = path.resolve(directory);
+  let current = resolved;
+  while (true) {
+    const dotGit = path.join(current, '.git');
+    try {
+      const stat = fs.lstatSync(dotGit);
+      if (stat.isDirectory()) return normalizeDirPath(current);
+      if (stat.isFile()) {
+        const content = fs.readFileSync(dotGit, 'utf8');
+        const match = /^gitdir:\s*(.+)$/im.exec(content);
+        if (match?.[1]) {
+          const gitDir = path.resolve(current, match[1].trim());
+          try {
+            const commonRel = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+            if (commonRel) {
+              return normalizeDirPath(path.dirname(path.resolve(gitDir, commonRel)));
+            }
+          } catch {
+            // Standalone gitdir pointer (for example a submodule) without commondir.
+          }
+          return normalizeDirPath(current);
+        }
+      }
+    } catch {
+      // No .git entry at this level; walk up.
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return normalizeDirPath(resolved);
+}
+
+type PageCursorOrder = 'asc' | 'desc';
+
+interface DecodedPageCursor {
+  readonly order: PageCursorOrder;
+  readonly anchorId?: string;
+  readonly offset: number;
+}
+
+const PAGE_CURSOR_PREFIX = 'bc1.';
+
+function encodePageCursor(order: PageCursorOrder, anchorId: string | undefined, offset: number): string {
+  const payload = JSON.stringify({
+    o: order,
+    ...(anchorId ? { id: anchorId } : {}),
+    n: offset,
+  });
+  return `${PAGE_CURSOR_PREFIX}${Buffer.from(payload, 'utf8').toString('base64url')}`;
+}
+
+function decodePageCursor(raw: string | null, fallbackOrder: PageCursorOrder): DecodedPageCursor {
+  if (!raw) return { order: fallbackOrder, offset: 0 };
+  if (raw.startsWith(PAGE_CURSOR_PREFIX)) {
+    try {
+      const parsed = JSON.parse(Buffer.from(raw.slice(PAGE_CURSOR_PREFIX.length), 'base64url').toString('utf8')) as {
+        o?: unknown;
+        id?: unknown;
+        n?: unknown;
+      };
+      const order: PageCursorOrder = parsed.o === 'asc' || parsed.o === 'desc' ? parsed.o : fallbackOrder;
+      const offset = typeof parsed.n === 'number' && Number.isFinite(parsed.n) && parsed.n >= 0 ? Math.floor(parsed.n) : 0;
+      const anchorId = typeof parsed.id === 'string' && parsed.id.length > 0 ? parsed.id : undefined;
+      return { order, anchorId, offset };
+    } catch {
+      return { order: fallbackOrder, offset: 0 };
+    }
+  }
+  const numeric = Number(raw);
+  return {
+    order: fallbackOrder,
+    offset: Number.isFinite(numeric) && numeric >= 0 ? Math.floor(numeric) : 0,
+  };
+}
+
+function paginateOrdered<T extends { id: string }>(
+  items: T[],
+  limit: number,
+  cursor: DecodedPageCursor,
+): { data: T[]; nextCursor: string | null } {
+  let start = cursor.offset;
+  if (cursor.anchorId) {
+    const anchorIndex = items.findIndex((item) => item.id === cursor.anchorId);
+    if (anchorIndex >= 0) start = anchorIndex + 1;
+  }
+  const data = items.slice(start, start + limit);
+  const nextOffset = start + data.length;
+  const nextCursor = nextOffset < items.length && data.length > 0
+    ? encodePageCursor(cursor.order, data.at(-1)?.id, nextOffset)
+    : null;
+  return { data, nextCursor };
 }
 
 const projectIdFor = (directory: string) =>
@@ -176,6 +312,53 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
       .all<{ data: string }>(sessionId)
       .map((row) => JSON.parse(row.data) as BuiltinMessage);
 
+  const hydrateSession = async (
+    sessionId: string,
+    existing: BuiltinSessionInfo | null = null,
+  ): Promise<BuiltinSessionInfo | null> => {
+    if (!options.historyReader) return existing;
+    const found = await options.historyReader.readSession(sessionId);
+    if (!found) return existing;
+    if (!existing) {
+      db.prepare(
+        'INSERT OR IGNORE INTO builtin_sessions (id, updated, data) VALUES (?, ?, ?)',
+      ).run(found.id, found.time.updated, JSON.stringify(found));
+      return getSession(sessionId) ?? found;
+    }
+    if ((found.time?.updated ?? 0) > (existing.time?.updated ?? 0)) {
+      const merged: BuiltinSessionInfo = {
+        ...existing,
+        ...found,
+        title: found.title || existing.title,
+        time: { ...existing.time, ...found.time },
+      };
+      db.prepare('UPDATE builtin_sessions SET updated = ?, data = ? WHERE id = ?').run(
+        merged.time.updated,
+        JSON.stringify(merged),
+        merged.id,
+      );
+      return merged;
+    }
+    return existing;
+  };
+
+  /**
+   * Pure read-through for historical OpenCode 2 messages: never duplicates gigabytes of
+   * read-only transcripts into `opencode-builtin.sqlite` when background indexers or users
+   * browse historical sessions. New turns still persist into `builtin_messages`.
+   */
+  const listMessagesWithHistory = async (sessionId: string): Promise<BuiltinMessage[]> => {
+    const local = listMessages(sessionId);
+    if (!options.historyReader) return local;
+    const historical = await options.historyReader.readMessages(sessionId);
+    if (historical.length === 0) return local;
+    if (local.length === 0) return historical;
+    const byId = new Map<string, BuiltinMessage>();
+    for (const msg of historical) byId.set(msg.id, msg);
+    for (const msg of local) byId.set(msg.id, msg);
+    return [...byId.values()].sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0));
+  };
+
   const saveMessage = async (session: BuiltinSessionInfo, message: BuiltinMessage) => {
     // A session deleted mid-turn must not be resurrected by late writes.
     if (!getSession(session.id)) return;
@@ -197,10 +380,15 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
       (typeof input.directory === 'string' && input.directory) ||
       defaultDirectory;
     const now = Date.now();
+    const canonicalRoot = resolveCanonicalGitRoot(directory);
+    const projectID =
+      typeof input.projectID === 'string' && input.projectID.trim()
+        ? input.projectID.trim()
+        : projectIdFor(canonicalRoot);
     const session: BuiltinSessionInfo = {
       id: typeof input.id === 'string' && input.id ? input.id : newId('ses'),
       ...(typeof input.parentID === 'string' ? { parentID: input.parentID } : {}),
-      projectID: projectIdFor(directory),
+      projectID,
       ...(typeof input.agent === 'string' ? { agent: input.agent } : {}),
       ...(isRecord(input.model) ? { model: input.model as BuiltinSessionInfo['model'] } : {}),
       cost: 0,
@@ -229,7 +417,7 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
     };
     const scope = { sessionId, directory: session.location.directory };
     // Context starts at the latest successful compaction summary; the transcript itself is kept.
-    const transcript = listMessages(sessionId);
+    const transcript = await listMessagesWithHistory(sessionId);
     const summary = transcript.findLastIndex((item) => item.type === 'assistant' && item.metadata?.compaction === true);
     const history = transcript.slice(Math.max(0, summary));
     if (!history.some((item) => item.id === prompt.id)) history.push(prompt);
@@ -268,7 +456,17 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
           },
           ask: async (kind, payload) => {
             const requestId = newId(kind === 'question' ? 'frm' : 'per');
-            const reply = new Promise<Record<string, unknown>>((resolve) => turn.requests.set(requestId, resolve));
+            const reply = new Promise<Record<string, unknown>>((resolve) =>
+              turn.requests.set(requestId, {
+                id: requestId,
+                sessionID: sessionId,
+                directory: session.location.directory,
+                kind,
+                payload,
+                createdAt: Date.now(),
+                resolve,
+              }),
+            );
             await publish({
               ...scope,
               type: 'runtime.request.created',
@@ -477,7 +675,7 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
   };
 
   const fork = async (source: BuiltinSessionInfo, before: string | undefined): Promise<Response> => {
-    const messages = listMessages(source.id);
+    const messages = await listMessagesWithHistory(source.id);
     const boundary = before ? messages.findIndex((message) => message.id === before) : messages.length;
     if (boundary < 0) return notFound(`Message not found: ${before}`);
     const created = await createSession({
@@ -521,20 +719,25 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
     if (!sessionId) {
       if (method === 'GET') {
         const directory = url.searchParams.get('directory');
+        const canonicalRequested = directory ? canonicalizeDir(directory) : null;
         const parentID = url.searchParams.get('parentID');
         const search = url.searchParams.get('search')?.toLowerCase();
         const limit = Math.max(1, Number(url.searchParams.get('limit')) || 50);
-        const offset = Math.max(0, Number(url.searchParams.get('cursor')) || 0);
+        const fallbackOrder: PageCursorOrder = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
+        const decodedCursor = decodePageCursor(url.searchParams.get('cursor'), fallbackOrder);
         const matched = listSessions().filter(
           (session) =>
-            (!directory || session.location.directory === directory) &&
+            (!directory ||
+              session.location.directory === directory ||
+              canonicalizeDir(session.location.directory) === canonicalRequested) &&
             (!parentID || (parentID === 'null' ? !session.parentID : session.parentID === parentID)) &&
             (!search || (session.title ?? '').toLowerCase().includes(search)),
         );
-        if (url.searchParams.get('order') === 'asc') matched.reverse();
+        if (decodedCursor.order === 'asc') matched.reverse();
+        const page = paginateOrdered(matched, limit, decodedCursor);
         return Response.json({
-          data: matched.slice(offset, offset + limit),
-          cursor: { next: offset + limit < matched.length ? String(offset + limit) : null },
+          data: page.data,
+          cursor: { next: page.nextCursor },
         });
       }
       if (method !== 'POST') return null;
@@ -548,7 +751,11 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
       return Response.json({ data: Object.fromEntries([...active.keys()].map((id) => [id, { type: 'running' }])) });
     }
 
-    const session = getSession(sessionId);
+    const existingSession = getSession(sessionId);
+    const session =
+      !action && method === 'GET'
+        ? await hydrateSession(sessionId, existingSession)
+        : existingSession ?? (await hydrateSession(sessionId));
     if (!session) return notFound(`Session not found: ${sessionId}`);
 
     if (!action) {
@@ -569,22 +776,127 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
       return new Response(null, { status: 204 });
     }
 
+    const serializePendingRequest = (pending: PendingRequest) => ({
+      ...pending.payload,
+      id: pending.id,
+      sessionID: pending.sessionID,
+      time: { created: pending.createdAt },
+    });
+
+    const listPendingForSession = (kind: RuntimeRequestKind) => {
+      const turn = active.get(sessionId);
+      if (!turn) return [];
+      const items: Record<string, unknown>[] = [];
+      for (const pending of turn.requests.values()) {
+        if (pending.kind === kind) items.push(serializePendingRequest(pending));
+      }
+      return items;
+    };
+
+    const listInbox = () => {
+      const steering = (active.get(sessionId)?.steering ?? []).map((item) => ({
+        id: item.id,
+        sessionID: sessionId,
+        text: item.text ?? '',
+        delivery: 'steer' as const,
+        time: item.time,
+        ...(item.files ? { files: item.files } : {}),
+      }));
+      const waiting = (queued.get(sessionId) ?? []).map((item) => ({
+        id: item.id,
+        sessionID: sessionId,
+        text: item.text ?? '',
+        delivery: 'queue' as const,
+        time: item.time,
+        ...(item.files ? { files: item.files } : {}),
+      }));
+      return [...steering, ...waiting];
+    };
+
     if (method === 'GET') {
       if (action === 'message') {
-        const messages = listMessages(sessionId);
+        const messages = await listMessagesWithHistory(sessionId);
         if (rest[0]) {
           const message = messages.find((item) => item.id === rest[0]);
           return message ? Response.json({ data: message }) : notFound(`Message not found: ${rest[0]}`);
         }
-        if (url.searchParams.get('order') === 'desc') messages.reverse();
         const limit = Math.max(1, Number(url.searchParams.get('limit')) || 200);
-        const offset = Math.max(0, Number(url.searchParams.get('cursor')) || 0);
+        const fallbackOrder: PageCursorOrder = url.searchParams.get('order') === 'desc' ? 'desc' : 'asc';
+        const decodedCursor = decodePageCursor(url.searchParams.get('cursor'), fallbackOrder);
+        const ordered = decodedCursor.order === 'desc' ? messages.slice().reverse() : messages;
+        const page = paginateOrdered(ordered, limit, decodedCursor);
         return Response.json({
-          data: messages.slice(offset, offset + limit),
-          cursor: { next: offset + limit < messages.length ? String(offset + limit) : null },
+          data: page.data,
+          cursor: { next: page.nextCursor },
         });
       }
       if (action === 'diff') return Response.json({ data: diffs.get(sessionId) ?? [] });
+      if (action === 'inbox') return Response.json({ data: listInbox() });
+      if (action === 'form') {
+        if (rest[0]) {
+          const pending = active.get(sessionId)?.requests.get(rest[0]);
+          return pending && pending.kind === 'question'
+            ? Response.json({ data: serializePendingRequest(pending) })
+            : notFound('Pending request not found');
+        }
+        return Response.json({ data: listPendingForSession('question') });
+      }
+      if (action === 'permission') return Response.json({ data: listPendingForSession('permission') });
+      return null;
+    }
+
+    if (method === 'DELETE') {
+      if (action === 'inbox' && rest[0]) {
+        const inboxId = rest[0];
+        const turn = active.get(sessionId);
+        const steerIdx = turn ? turn.steering.findIndex((item) => item.id === inboxId) : -1;
+        if (steerIdx >= 0 && turn) {
+          turn.steering.splice(steerIdx, 1);
+          return new Response(null, { status: 204 });
+        }
+        const waiting = queued.get(sessionId) ?? [];
+        const queueIdx = waiting.findIndex((item) => item.id === inboxId);
+        if (queueIdx >= 0) {
+          waiting.splice(queueIdx, 1);
+          queued.set(sessionId, waiting);
+          return new Response(null, { status: 204 });
+        }
+        return notFound('Inbox item not found');
+      }
+      if (action === 'revert' && !rest[0]) {
+        if (active.has(sessionId)) {
+          return Response.json({ _tag: 'SessionBusyError', message: 'Session is running' }, { status: 409 });
+        }
+        delete session.revert;
+        saveSession(session);
+        await publishSession('session.updated', session);
+        return new Response(null, { status: 204 });
+      }
+      return null;
+    }
+
+    if (method === 'PATCH') {
+      if (action === 'inbox' && rest[0]) {
+        const inboxId = rest[0];
+        const body = await readBody(request);
+        if (!body || (body.delivery !== 'steer' && body.delivery !== 'queue')) {
+          return invalid('delivery must be steer or queue');
+        }
+        const turn = active.get(sessionId);
+        const waiting = queued.get(sessionId) ?? [];
+        const steerIdx = turn ? turn.steering.findIndex((item) => item.id === inboxId) : -1;
+        const queueIdx = waiting.findIndex((item) => item.id === inboxId);
+        if (steerIdx < 0 && queueIdx < 0) return notFound('Inbox item not found');
+        if (body.delivery === 'steer' && queueIdx >= 0 && turn && !turn.compaction) {
+          const [moved] = waiting.splice(queueIdx, 1);
+          queued.set(sessionId, waiting);
+          if (moved) turn.steering.push(moved);
+        } else if (body.delivery === 'queue' && steerIdx >= 0 && turn) {
+          const [moved] = turn.steering.splice(steerIdx, 1);
+          if (moved) queued.set(sessionId, [moved, ...waiting]);
+        }
+        return new Response(null, { status: 204 });
+      }
       return null;
     }
 
@@ -612,10 +924,12 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
         break;
       case 'permission':
       case 'form': {
-        const resolve = rest[1] === 'reply' ? active.get(sessionId)?.requests.get(rest[0] ?? '') : undefined;
-        if (!resolve) return notFound('Pending request not found');
+        const isCancel = action === 'form' && rest[1] === 'cancel';
+        const isReply = rest[1] === 'reply';
+        const pending = isReply || isCancel ? active.get(sessionId)?.requests.get(rest[0] ?? '') : undefined;
+        if (!pending) return notFound('Pending request not found');
         active.get(sessionId)?.requests.delete(rest[0]!);
-        resolve(body);
+        pending.resolve(isCancel ? { cancelled: true } : body);
         await publish({
           sessionId,
           directory: session.location.directory,
@@ -630,7 +944,8 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
         }
         if (rest[0] === 'stage') {
           const messageID = body.messageID;
-          if (typeof messageID !== 'string' || !listMessages(sessionId).some((item) => item.id === messageID)) {
+          const allMessages = await listMessagesWithHistory(sessionId);
+          if (typeof messageID !== 'string' || !allMessages.some((item) => item.id === messageID)) {
             return notFound('Message not found');
           }
           session.revert = { messageID };
@@ -676,33 +991,112 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
     if (request.method === 'POST' && segments.slice(1).join('/') === 'location/reload') {
       return Response.json({ reloaded: true, directory: requested });
     }
+    if (
+      request.method === 'POST' &&
+      segments[1] === 'experimental' &&
+      segments[2] === 'session' &&
+      segments[3] &&
+      segments[4] === 'wait' &&
+      segments.length === 5
+    ) {
+      const turn = active.get(segments[3]);
+      if (turn) await turn.done.catch(() => {});
+      return new Response(null, { status: 204 });
+    }
     if (request.method !== 'GET') return notFound('Not found');
 
+    const directoryFilter = url.searchParams.get('location[directory]') || url.searchParams.get('directory');
+    const canonicalFilter = directoryFilter ? canonicalizeDir(directoryFilter) : null;
+    const listAllPending = (kind: RuntimeRequestKind) => {
+      const items: Record<string, unknown>[] = [];
+      for (const turn of active.values()) {
+        for (const pending of turn.requests.values()) {
+          if (pending.kind !== kind) continue;
+          if (canonicalFilter && canonicalizeDir(pending.directory) !== canonicalFilter) continue;
+          items.push({
+            ...pending.payload,
+            id: pending.id,
+            sessionID: pending.sessionID,
+            time: { created: pending.createdAt },
+          });
+        }
+      }
+      return items;
+    };
+
+    if (segments[1] === 'sessions' && segments[2] && segments[3] === 'delivery' && segments.length === 4) {
+      return Response.json({
+        compactionRunning: active.get(segments[2])?.compaction === true,
+        data: [],
+      });
+    }
+
+    const activeCatalog = options.loadCatalog ? await options.loadCatalog() : catalog;
     switch (segments.slice(1).join('/')) {
       case 'info':
         // This engine has no scheduler of its own.
         return Response.json({ version, mode: 'builtin', automationsDisabled: true, ready: true });
+      case 'permission/request':
+      case 'permission':
+        return Response.json({ data: listAllPending('permission') });
+      case 'form':
+        return Response.json({ data: listAllPending('question') });
       case 'model':
-        return located(catalogModels(catalog));
+        return located(catalogModels(activeCatalog));
       case 'project': {
-        const directories = new Set([defaultDirectory, ...listSessions().map((session) => session.location.directory)]);
+        const canonicalCache = new Map<string, string>();
+        const existsCache = new Map<string, boolean>();
+        const canonicalFor = (dir: string) => {
+          const hit = canonicalCache.get(dir);
+          if (hit !== undefined) return hit;
+          const next = resolveCanonicalGitRoot(dir);
+          canonicalCache.set(dir, next);
+          return next;
+        };
+        const exists = (dir: string) => {
+          const hit = existsCache.get(dir);
+          if (hit !== undefined) return hit;
+          const ok = fs.existsSync(dir);
+          existsCache.set(dir, ok);
+          return ok;
+        };
+        const projects = new Map<string, { canonical: string; score: number }>();
+        const recordProject = (id: string, dir: string) => {
+          const canonical = canonicalFor(dir);
+          const score = (exists(dir) ? 2 : 0) + (canonical !== normalizeDirPath(dir) ? 1 : 0);
+          const prev = projects.get(id);
+          if (!prev || score > prev.score) {
+            projects.set(id, { canonical, score });
+          }
+        };
+        for (const session of listSessions()) {
+          const dir = session.location.directory;
+          if (!dir) continue;
+          const id = session.projectID || projectIdFor(canonicalFor(dir));
+          recordProject(id, dir);
+        }
+        const defaultCanonical = canonicalFor(defaultDirectory);
+        const defaultId = projectIdFor(defaultCanonical);
+        if (!projects.has(defaultId)) {
+          projects.set(defaultId, { canonical: defaultCanonical, score: 1 });
+        }
         return Response.json(
-          [...directories].map((directory) => ({ id: projectIdFor(directory), canonical: directory })),
+          [...projects.entries()].map(([id, entry]) => ({ id, canonical: entry.canonical })),
         );
       }
       case 'agent':
-        return located(catalog.agents ?? []);
+        return located(activeCatalog.agents ?? []);
       case 'command':
-        return located(catalog.commands ?? []);
+        return located(activeCatalog.commands ?? []);
       case 'mcp':
-        return located(catalog.mcp ?? []);
+        return located(activeCatalog.mcp ?? []);
       case 'provider':
-        return located(catalog.providers ?? []);
+        return located(activeCatalog.providers ?? []);
       case 'config':
-        return Response.json(catalog.config ?? {});
+        return Response.json(activeCatalog.config ?? {});
       case 'plugin/gui': {
         const pluginId = url.searchParams.get('id');
-        const bundle = pluginId ? catalog.guiBundle?.(pluginId) : null;
+        const bundle = pluginId ? activeCatalog.guiBundle?.(pluginId) : null;
         return bundle ? located(bundle) : notFound('GUI plugin not found');
       }
       default:
@@ -723,6 +1117,7 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
       const turns = [...active.values()];
       for (const turn of turns) turn.controller.abort();
       await Promise.all(turns.map((turn) => turn.done));
+      options.historyReader?.close();
     },
   };
 }

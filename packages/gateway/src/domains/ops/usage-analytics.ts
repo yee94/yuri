@@ -7,7 +7,7 @@ const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const INITIAL_SYNC_DAYS = 14;
 const BACKFILL_MAX_DAYS = 365;
-const BACKFILL_CHUNK_DAYS = 14;
+const BACKFILL_CHUNK_DAYS = 3;
 const OVERLAP_MS = 15 * 60 * 1000;
 const IN_FLIGHT_SETTLE_MS = 120 * 1000;
 const TAIL_RETENTION_MS = 2 * HOUR_MS;
@@ -317,13 +317,19 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     }
   }
 
-  const earliest = (src: SqliteDb, kinds: SchemaKind[]) =>
-    Math.min(
+  const earliestBySource = new Map<string, number>();
+  const earliest = (source: string, src: SqliteDb, kinds: SchemaKind[]) => {
+    const cached = earliestBySource.get(source);
+    if (cached !== undefined) return cached;
+    const computed = Math.min(
       ...kinds.map((kind) => {
         const table = kind === 'v2' ? 'session_message' : 'message';
         return timestampMs(src.prepare(`SELECT MIN(time_created) AS ts FROM ${table}`).get<{ ts: number }>()?.ts) ?? Infinity;
       }),
     );
+    earliestBySource.set(source, computed);
+    return computed;
+  };
 
   async function syncNow(force = false) {
     if (closed || (!force && lastSyncAt && now() - lastSyncAt < SYNC_COOLDOWN_MS)) return;
@@ -341,7 +347,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
           const scanStart = existing ? Math.max(windowStart, previousLast - OVERLAP_MS) : windowStart;
           const maxCreated = ingest(source, src, kinds, scanStart, current + 60_000, true);
           const last = Math.max(previousLast, maxCreated) || current;
-          const done = existing ? num(existing.backfill_done) : earliest(src, kinds) >= windowStart ? 1 : 0;
+          const done = existing ? num(existing.backfill_done) : earliest(source, src, kinds) >= windowStart ? 1 : 0;
           saveState(source, kinds.join('+'), last, windowStart, done);
           db.prepare('DELETE FROM ingested_tail WHERE source_path = ? AND time_created < ?').run(source, last - TAIL_RETENTION_MS);
         });
@@ -370,7 +376,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
         await withSource(source, (src, kinds) => {
           // Backfill windows strictly precede earliest_synced_ts, so they never overlap ingested ranges.
           ingest(source, src, kinds, start, end, false);
-          const done = start <= floor || start <= earliest(src, kinds) || !kinds.length ? 1 : 0;
+          const done = start <= floor || start <= earliest(source, src, kinds) || !kinds.length ? 1 : 0;
           finish(start, done);
           if (!done) more = true;
         });

@@ -70,9 +70,14 @@ export async function runGatewayCli(
   }
 
   const runtimeEngine = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined' ? 'bun' : 'node';
+  const ocPort = controller.getOpenCodePort();
+  const ocLabel =
+    controller.config.opencodeMode === 'shared-service'
+      ? `shared-service${ocPort ? `:${ocPort}` : ''}`
+      : 'builtin-in-process';
   console.log(
     `[yuri-gateway] listening on http://${controller.config.host}:${resolvedPort} ` +
-      `(runtime=${runtimeEngine}+effect-v4, opencode=builtin-in-process, native=${controller.nativeEngineMode()})`,
+      `(runtime=${runtimeEngine}+effect-v4, opencode=${ocLabel}, native=${controller.nativeEngineMode()})`,
   );
   return controller;
 }

@@ -2,6 +2,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Context, Layer } from 'effect';
 
+export type OpenCodeRuntimeMode = 'shared-service' | 'builtin';
+
 export interface GatewayConfigData {
   readonly port: number;
   readonly host: string;
@@ -24,7 +26,12 @@ export interface GatewayConfigData {
   readonly devMode: boolean;
   readonly uiPassword: string | null;
   readonly allowUnauthenticatedLan: boolean;
+  readonly opencodeMode: OpenCodeRuntimeMode;
   readonly opencodeBuiltinEnabled: boolean;
+  readonly opencodeServiceFile?: string;
+  readonly opencodeBinary?: string;
+  readonly opencodeUrl?: string;
+  readonly opencodePassword?: string;
   readonly opencodePinnedVersion: string;
   readonly opencodeWorkspaceDir: string;
   readonly disableOpenCodeNativeAutomations: boolean;
@@ -69,6 +76,27 @@ export function resolveDefaultDataDir(): string {
   return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'yuri');
 }
 
+function resolveOpenCodeMode(
+  overrides: Partial<GatewayConfigData>,
+  runtime: GatewayConfigData['runtime'],
+): OpenCodeRuntimeMode {
+  if (overrides.opencodeMode === 'shared-service' || overrides.opencodeMode === 'builtin') {
+    return overrides.opencodeMode;
+  }
+  if (typeof overrides.opencodeBuiltinEnabled === 'boolean') {
+    return overrides.opencodeBuiltinEnabled ? 'builtin' : 'shared-service';
+  }
+  if (runtime === 'test') {
+    return 'builtin';
+  }
+  const explicitMode = (process.env.YURI_OPENCODE_MODE || '').trim().toLowerCase();
+  if (explicitMode === 'builtin') return 'builtin';
+  if (explicitMode === 'shared-service' || explicitMode === 'shared') return 'shared-service';
+  const sharedEnv = (process.env.YURI_OPENCODE_SHARED_SERVICE || '').trim().toLowerCase();
+  if (sharedEnv === '0' || sharedEnv === 'false' || sharedEnv === 'off') return 'builtin';
+  return 'shared-service';
+}
+
 export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): GatewayConfigData {
   const dataDir = overrides.dataDir ?? resolveDefaultDataDir();
   const runtime =
@@ -79,6 +107,7 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
     (process.env.NODE_ENV === 'development' ||
       process.env.YURI_DEV === '1' ||
       process.env.YURI_DEV === 'true');
+  const opencodeMode = resolveOpenCodeMode(overrides, runtime);
 
   return {
     port: overrides.port ?? Number(process.env.YURI_PORT || 3456),
@@ -110,7 +139,19 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
         : (process.env.YURI_UI_PASSWORD?.trim() || null),
     allowUnauthenticatedLan:
       overrides.allowUnauthenticatedLan ?? process.env.YURI_ALLOW_UNAUTHENTICATED_LAN === 'true',
-    opencodeBuiltinEnabled: overrides.opencodeBuiltinEnabled ?? true,
+    opencodeMode,
+    opencodeBuiltinEnabled: opencodeMode === 'builtin',
+    opencodeServiceFile:
+      overrides.opencodeServiceFile ?? (process.env.YURI_OPENCODE_SERVICE_FILE?.trim() || undefined),
+    opencodeBinary:
+      overrides.opencodeBinary ??
+      (process.env.OPENCODE_BINARY?.trim() || process.env.YURI_OPENCODE_BINARY?.trim() || undefined),
+    opencodeUrl:
+      overrides.opencodeUrl ??
+      (process.env.YURI_OPENCODE_URL?.trim() || process.env.OPENCODE_SERVER_URL?.trim() || undefined),
+    opencodePassword:
+      overrides.opencodePassword ??
+      (process.env.YURI_OPENCODE_PASSWORD?.trim() || process.env.OPENCODE_SERVER_PASSWORD?.trim() || undefined),
     opencodePinnedVersion: overrides.opencodePinnedVersion ?? '2.2.1',
     opencodeWorkspaceDir:
       overrides.opencodeWorkspaceDir ?? (process.env.YURI_OPENCODE_CWD || os.homedir()),

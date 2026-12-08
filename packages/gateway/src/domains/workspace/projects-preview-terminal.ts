@@ -606,11 +606,13 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
     router.all('/api/preview/proxy/:id', proxyRoute);
     router.all('/api/preview/proxy/:id/*', proxyRoute);
 
-    const terminal = route(async (ctx) => {
-      if (deps.terminalDelegate) return deps.terminalDelegate(ctx.request, ctx.url.pathname);
-      throw fail(501, 'TERMINAL_DELEGATED_TO_NATIVE_HOST', 'Terminal sessions are owned by the native host');
-    });
-    router.all('/api/terminal/*', terminal);
+    if (deps.terminalDelegate) {
+      const delegate = deps.terminalDelegate;
+      router.all(
+        '/api/terminal/*',
+        route(async (ctx) => delegate(ctx.request, ctx.url.pathname)),
+      );
+    }
   };
 
   return { register: registerRoutes, registerProject: register };

@@ -115,6 +115,48 @@ describe('built-in OpenCode runtime', () => {
     expect(listen).not.toHaveBeenCalled();
   });
 
+  it('preserves desc order across cursor pages even when cursor requests omit order=desc and new messages arrive', async () => {
+    const gateway = await setup({ turnExecutor: echo });
+    const { data: session } = await gateway.json('POST', '/api/session', { title: 'paged' });
+    const completed = (count: number) =>
+      vi.waitFor(async () => {
+        expect((await gateway.events()).filter((event) => event.type === 'turn.completed' && event.sessionId === session.id)).toHaveLength(count);
+      });
+
+    for (let i = 1; i <= 3; i += 1) {
+      await gateway.json('POST', `/api/session/${session.id}/prompt`, { id: `u_${i}`, text: `turn ${i}` });
+      await completed(i);
+    }
+
+    const full = await gateway.json('GET', `/api/session/${session.id}/message`);
+    const chronologicalIds = full.data.map((m: any) => m.id);
+    expect(chronologicalIds).toHaveLength(6);
+
+    // Page 1: newest 2 in desc order.
+    const p1 = await gateway.json('GET', `/api/session/${session.id}/message?limit=2&order=desc`);
+    expect(p1.data.map((m: any) => m.id)).toEqual(chronologicalIds.slice(4, 6).reverse());
+    expect(typeof p1.cursor?.next).toBe('string');
+
+    // Append another turn while the client holds page 1's cursor.
+    await gateway.json('POST', `/api/session/${session.id}/prompt`, { id: 'u_4', text: 'turn 4' });
+    await completed(4);
+
+    // Page 2 & 3: omit order=desc (matching OpenCode v2 / NSH client contract).
+    const p2 = await gateway.json(
+      'GET',
+      `/api/session/${session.id}/message?limit=2&cursor=${encodeURIComponent(p1.cursor.next)}`,
+    );
+    expect(p2.data.map((m: any) => m.id)).toEqual(chronologicalIds.slice(2, 4).reverse());
+    expect(typeof p2.cursor?.next).toBe('string');
+
+    const p3 = await gateway.json(
+      'GET',
+      `/api/session/${session.id}/message?limit=2&cursor=${encodeURIComponent(p2.cursor.next)}`,
+    );
+    expect(p3.data.map((m: any) => m.id)).toEqual(chronologicalIds.slice(0, 2).reverse());
+    expect(p3.cursor?.next).toBeNull();
+  });
+
   it('interrupts a running turn and reports it as active until then', async () => {
     const gateway = await setup({ turnExecutor: hang });
     const { data: session } = await gateway.json('POST', '/api/session', {});
@@ -235,6 +277,100 @@ describe('built-in OpenCode contract', () => {
     await completed(3);
     expect(histories.at(-1)).toEqual(['assistant', 'user']);
     expect((await gateway.json('GET', `${base}/message`)).data).toHaveLength(6);
+  });
+
+  it('resolves linked Git worktree sessions to canonical main repo roots in /api/project', async () => {
+    const gateway = await setup();
+    const repoRoot = path.join(gateway.dir, 'main-repo');
+    const gitCommonDir = path.join(repoRoot, '.git');
+    const wtGitDir = path.join(gitCommonDir, 'worktrees', 'wt-feature');
+    const worktreeDir = path.join(gateway.dir, 'worktrees', 'wt-feature');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.mkdirSync(worktreeDir, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n', 'utf8');
+    fs.writeFileSync(path.join(worktreeDir, '.git'), `gitdir: ${wtGitDir}\n`, 'utf8');
+
+    const { data: created } = await gateway.json('POST', '/api/session', {
+      title: 'worktree session',
+      directory: worktreeDir,
+    });
+    const { data: imported } = await gateway.json('POST', '/api/session', {
+      title: 'imported worktree session',
+      directory: worktreeDir,
+      projectID: 'oc_real_project_id',
+    });
+
+    const projects = (await gateway.json('GET', '/api/project')) as Array<{ id: string; canonical: string }>;
+    const normalizedRoot = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    expect(projects.find((p) => p.id === created.projectID)?.canonical).toBe(normalizedRoot);
+    expect(projects.find((p) => p.id === imported.projectID)?.canonical).toBe(normalizedRoot);
+  });
+
+  it('serves session inbox, pending permission/form requests, delivery, wait, and revert cancel without 404', async () => {
+    let releaseTurn: (() => void) | null = null;
+    const answers: Array<Record<string, unknown>> = [];
+    const gateway = await setup({
+      turnExecutor: async (turn) => {
+        const perm = await turn.ask('permission', { permission: 'bash', patterns: ['ls'] });
+        answers.push(perm);
+        const form = await turn.ask('question', { fields: [{ id: 'f1', label: 'Confirm' }] });
+        answers.push(form);
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve;
+          turn.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+      },
+    });
+    const { data: session } = await gateway.json('POST', '/api/session', {});
+    const base = `/api/session/${session.id}`;
+    const dir = encodeURIComponent(session.location.directory);
+
+    expect((await gateway.json('GET', `${base}/inbox?directory=${dir}`)).data).toEqual([]);
+    expect((await gateway.json('GET', `/api/permission/request?directory=${dir}`)).data).toEqual([]);
+    expect((await gateway.json('GET', `${base}/form?directory=${dir}`)).data).toEqual([]);
+    expect((await gateway.json('GET', `/api/sessions/${session.id}/delivery?directory=${dir}`))).toEqual({
+      compactionRunning: false,
+      data: [],
+    });
+
+    await gateway.json('POST', `${base}/prompt`, { id: 'msg_1', text: 'first' });
+    await gateway.json('POST', `${base}/prompt`, { id: 'msg_2', text: 'queued-later', delivery: 'queue' });
+    expect((await gateway.json('GET', `${base}/inbox?directory=${dir}`)).data).toMatchObject([
+      { id: 'msg_2', sessionID: session.id, text: 'queued-later', delivery: 'queue' },
+    ]);
+    expect((await gateway.call('PATCH', `${base}/inbox/msg_2`, { delivery: 'steer' })).status).toBe(204);
+    expect((await gateway.json('GET', `${base}/inbox?directory=${dir}`)).data).toMatchObject([
+      { id: 'msg_2', delivery: 'steer' },
+    ]);
+    expect((await gateway.call('DELETE', `${base}/inbox/msg_2`)).status).toBe(204);
+    expect((await gateway.json('GET', `${base}/inbox?directory=${dir}`)).data).toEqual([]);
+
+    let permId = '';
+    await vi.waitFor(async () => {
+      const perms = (await gateway.json('GET', `/api/permission/request?directory=${dir}`)).data;
+      expect(perms).toHaveLength(1);
+      permId = perms[0].id;
+    });
+    expect((await gateway.call('POST', `${base}/permission/${permId}/reply`, { decision: 'once' })).status).toBe(204);
+
+    let formId = '';
+    await vi.waitFor(async () => {
+      const forms = (await gateway.json('GET', `${base}/form?directory=${dir}`)).data;
+      expect(forms).toHaveLength(1);
+      formId = forms[0].id;
+    });
+    expect((await gateway.json('GET', `${base}/form/${formId}?directory=${dir}`)).data.id).toBe(formId);
+    expect((await gateway.call('POST', `${base}/form/${formId}/cancel`)).status).toBe(204);
+
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull());
+    const waitPromise = gateway.call('POST', `/api/experimental/session/${session.id}/wait?directory=${dir}`);
+    releaseTurn!();
+    expect((await waitPromise).status).toBe(204);
+    expect(answers).toEqual([{ decision: 'once' }, { cancelled: true }]);
+
+    expect((await gateway.call('POST', `${base}/revert/stage`, { messageID: 'msg_1' })).status).toBe(204);
+    expect((await gateway.call('DELETE', `${base}/revert`)).status).toBe(204);
+    expect((await gateway.json('GET', base)).data.revert).toBeUndefined();
   });
 
   it('restarts the built-in instance, settling running turns and keeping sessions', async () => {

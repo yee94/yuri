@@ -168,9 +168,14 @@ export function createFsService({ config, native, settings, now = () => Date.now
     throw outsideWorkspace();
   };
 
-  const isReadable = async (canonical: string): Promise<boolean> =>
-    !(await isHostPrivate(canonical))
-    && ((await withinRuntimeDirectory(canonical)) || (await withinWorkspace(canonical, READABLE_DATA_DIRS)));
+  const isReadable = async (canonical: string): Promise<boolean> => {
+    if (await isHostPrivate(canonical)) return false;
+    if ((await withinRuntimeDirectory(canonical)) || (await withinWorkspace(canonical, READABLE_DATA_DIRS))) {
+      return true;
+    }
+    const tempAttachmentsRoot = await canonicalize(path.join(os.tmpdir(), 'yuri-prompt-attachments'));
+    return isWithin(tempAttachmentsRoot, canonical);
+  };
 
   /** Resolves before checking, and checks before touching the file, so outside paths do not reveal existence. */
   const authorizeRead = async (ctx: RouteContext, targetPath: string, scope?: GrantScope): Promise<string> => {
@@ -538,7 +543,11 @@ export function createFsService({ config, native, settings, now = () => Date.now
     }));
 
     router.get('/api/fs/find', route(async (ctx) => {
-      const requested = text(ctx.query.get('directory')) || text(ctx.query.get('path')) || os.homedir();
+      const requested =
+        text(ctx.query.get('location[directory]')) ||
+        text(ctx.query.get('directory')) ||
+        text(ctx.query.get('path')) ||
+        os.homedir();
       const root = await fsp.realpath(await authorizeRead(ctx, requested));
       const limit = Math.min(1000, Math.max(1, Number(ctx.query.get('limit')) || 100));
       const query = text(ctx.query.get('query'));
@@ -562,7 +571,12 @@ export function createFsService({ config, native, settings, now = () => Date.now
       }));
       const hidden = await Promise.all(found.map((entry) => isHostPrivate(path.join(root, entry.path))));
       const entries = found.filter((_entry, index) => !hidden[index]);
-      return json({ root, count: entries.length, files: entries.map((entry) => ({ ...entry, path: path.join(root, entry.path), relativePath: entry.path })) });
+      return json({
+        root,
+        count: entries.length,
+        files: entries.map((entry) => ({ ...entry, path: path.join(root, entry.path), relativePath: entry.path })),
+        data: entries.map((entry) => ({ path: entry.path, type: entry.type })),
+      });
     }));
 
     router.post('/api/fs/clone', route(async (ctx) => {

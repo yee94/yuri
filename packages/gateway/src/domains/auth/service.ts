@@ -31,6 +31,7 @@ export type AuthInfo = NonNullable<RouteContext['auth']> & { readonly sessionTok
 export interface AuthRelayHooks {
   readonly getPairingCandidate?: (input: { ensureEnabled: boolean; relayUrl?: string }) => Promise<Record<string, unknown> | null>;
   readonly getPairingCandidates?: () => Promise<Array<Record<string, unknown>>>;
+  readonly getStatus?: () => Promise<Record<string, unknown>>;
   readonly reconcile?: () => Promise<void>;
   readonly getServerId?: () => Promise<string | null>;
 }
@@ -624,6 +625,23 @@ export function registerAuthRoutes(router: GatewayRouter, service: AuthSecurity)
     return Response.json(result);
   }, { operatorOnly: true }), tier);
 
+  router.get('/api/client-auth/pairing/transports', managed(async ({ request }) => {
+    const directUrls = options.getDirectCandidateUrls?.(request) ?? [];
+    const relayStatus = await service.relayHooks().getStatus?.().catch(() => null);
+    const relayAvailable = relayStatus?.hostAllowed === true;
+    const payload: Record<string, unknown> = {
+      local: requestOrigin(request),
+      lan: directUrls[0] ?? null,
+      relayAvailable,
+      serverName: os.hostname(),
+    };
+    if (relayAvailable && relayStatus) {
+      if (typeof relayStatus.relayUrl === 'string') payload.relayUrl = relayStatus.relayUrl;
+      if (Array.isArray(relayStatus.relayUrls)) payload.relayUrls = relayStatus.relayUrls;
+      if (typeof relayStatus.relayUrlLocked === 'boolean') payload.relayUrlLocked = relayStatus.relayUrlLocked;
+    }
+    return Response.json(payload, { headers: NO_STORE });
+  }, { operatorOnly: true }), tier);
   router.post('/api/client-auth/pairing/sessions', managed(async ({ request }, actor) => {
     const body = await readBody(request);
     let relayUrl: string | undefined;

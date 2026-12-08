@@ -42,9 +42,16 @@ export interface RealtimeSink {
   readonly ready: () => void;
 }
 
+const normalizeDir = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+
 const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null => {
   const base = { eventId: String(event.seq), directory: event.directory ?? 'global' };
-  if (scope !== 'yuri') return { ...base, payload: { id: event.id, type: event.type, properties: event.properties } };
+  if (scope !== 'yuri') {
+    return {
+      ...base,
+      payload: { id: event.id, type: event.type, created: event.timestamp, properties: event.properties },
+    };
+  }
   // A published `yuri:session-work` is re-projected so a raw body can never pass through.
   const isWork = event.type === 'yuri:session-work';
   if (event.type.startsWith('yuri:') && !isWork) return { ...base, payload: { type: event.type, properties: event.properties } };
@@ -84,10 +91,11 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
       const latest = Effect.runSync(bus.latestSeq());
       // A cursor ahead of this process (unpersisted sequences before a restart) must not mute live events.
       let lastSeq = Math.min(request.afterSeq ?? latest, latest);
+      const normalizedRequestDir = request.directory ? normalizeDir(request.directory) : undefined;
       const deliver = (event: CanonicalEvent) => {
         if (event.seq <= lastSeq) return;
         lastSeq = event.seq;
-        if (request.directory && event.directory && event.directory !== request.directory) return;
+        if (normalizedRequestDir && event.directory && normalizeDir(event.directory) !== normalizedRequestDir) return;
         const projected = project(event);
         const frame = projected && toFrame(request.scope, projected);
         if (frame) sink.event(frame);

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import nodeCrypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -172,6 +173,14 @@ describe('workspace filesystem', () => {
     const found = await call('GET', `/api/fs/find?${query(project)}&query=tracked`);
     expect(found.status).toBe(200);
     expect(found.data.files.map((f: { relativePath: string }) => f.relativePath)).toContain('tracked.txt');
+    expect(found.data.data.map((f: { path: string }) => f.path)).toContain('tracked.txt');
+
+    const foundByLocation = await call(
+      'GET',
+      `/api/fs/find?location%5Bdirectory%5D=${encodeURIComponent(project)}&query=tracked&type=file`,
+    );
+    expect(foundByLocation.status).toBe(200);
+    expect(foundByLocation.data.data.map((f: { path: string }) => f.path)).toContain('tracked.txt');
 
     const stat = await call('GET', `/api/fs/stat?path=${encodeURIComponent(path.join(project, 'tracked.txt'))}&fingerprint=true`);
     expect(stat.status).toBe(200);
@@ -254,6 +263,38 @@ describe('workspace read boundary', () => {
     const reveal = await call('POST', '/api/fs/reveal', { path: secret }, owner);
     expect([reveal.status, reveal.data.code]).toEqual([403, 'outside_workspace']);
   });
+
+  it('allows reading back temporary prompt attachments uploaded via PUT /api/fs/prompt-attachments', async () => {
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const sha256 = nodeCrypto.createHash('sha256').update(payload).digest('hex');
+    const uploaded = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-img-1?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'image/png',
+            'x-yuri-mime': 'image/png',
+            'x-yuri-content-length': String(payload.length),
+            'x-yuri-sha256': sha256,
+            'x-yuri-filename': 'shot.png',
+          },
+          body: payload,
+        }),
+      ),
+    );
+    expect(uploaded.status).toBe(200);
+    const body = (await uploaded.json()) as { success: boolean; path: string };
+    expect(body.success).toBe(true);
+    try {
+      const statRes = await call('GET', `/api/fs/stat?${param('path', body.path)}`);
+      expect(statRes.status).toBe(200);
+      expect(statRes.data.isFile).toBe(true);
+      const rawRes = await call('GET', `/api/fs/raw?${param('path', body.path)}`);
+      expect(rawRes.status).toBe(200);
+    } finally {
+      fs.rmSync(body.path, { force: true });
+    }
+  });
 });
 
 describe('workspace git', () => {
@@ -331,16 +372,25 @@ describe('config', () => {
     expect((await call('GET', '/api/config/settings')).data.hasSummaryCustomAPIToken).toBe(true);
   });
 
-  it('ignores writes to host-owned keys', async () => {
+  it('ignores writes to host-owned keys while persisting sanitized projects', async () => {
     const before = await services.settings.read();
-    const injected = [{ id: 'evil', path: '/' }];
     const response = await call('PUT', '/api/config/settings', {
-      projects: injected, publicOrigin: 'https://evil.example', relaySigningKey: 'x', relayEncryptionKey: 'x',
+      publicOrigin: 'https://evil.example', relaySigningKey: 'x', relayEncryptionKey: 'x',
       privateRelay: {}, remoteHosts: [], uiPasswordHash: 'x', passkeys: [], remoteClients: [], pairingTokens: [],
       themeId: 'written-theme',
+      projects: [
+        { id: 'proj-1', path: '/workspace/demo', label: 'Demo', unknownSecret: 'strip-me' },
+        { id: 'proj-1', path: '/workspace/dup' },
+        { id: '', path: '/workspace/invalid' },
+      ],
     });
     expect(response.status).toBe(200);
-    expect(await services.settings.read()).toEqual({ ...before, themeId: 'written-theme' });
+    expect(response.data.projects).toEqual([{ id: 'proj-1', path: '/workspace/demo', label: 'Demo' }]);
+    expect(await services.settings.read()).toEqual({
+      ...before,
+      themeId: 'written-theme',
+      projects: [{ id: 'proj-1', path: '/workspace/demo', label: 'Demo' }],
+    });
   });
 
   it('resolves custom provider protocol URLs', async () => {

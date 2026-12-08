@@ -22,10 +22,19 @@ import type {
   RuntimeSessionHandle,
 } from '../core/types.ts';
 import { AcpRuntimeDriver, type AcpDriverOptions } from './drivers/acp.ts';
-import type { BuiltinCatalog, TurnExecutor } from './drivers/builtin-engine.ts';
+import type { BuiltinCatalog, BuiltinHistoryReader, TurnExecutor } from './drivers/builtin-engine.ts';
 import { BUILTIN_INSTANCE_ID, OpenCodeBuiltinDriver, type BuiltinServerBootstrap } from './drivers/opencode-builtin.ts';
+import { createLocalOpenCodeCatalog, createOpenCodeHistoryReader } from './drivers/opencode-local-state.ts';
 import { OpenCodeRemoteDriver, remoteEndpoint } from './drivers/opencode-remote.ts';
+import {
+  OpenCodeSharedServiceDriver,
+  SHARED_SERVICE_INSTANCE_ID,
+  type OpenCodeSharedServiceDriverOptions,
+  type SharedServiceEndpointInfo,
+} from './drivers/opencode-shared-service.ts';
 import { addWildcardRoute } from './drivers/shared.ts';
+
+export { BUILTIN_INSTANCE_ID, SHARED_SERVICE_INSTANCE_ID };
 
 /** Drivers that can report running turns; `null` means unknown and blocks reclamation. */
 export type TrackedRuntimeDriver = AgentRuntimeDriver & {
@@ -61,8 +70,11 @@ export interface RuntimeSupervisorService {
   /** Holds the instance against reclamation until the returned release is called. */
   readonly acquireLease: (instanceId: string) => Effect.Effect<() => void, GatewayError>;
   readonly reapIdleInstances: (now?: number) => Effect.Effect<ReadonlyArray<string>>;
-  /** Re-initializes the built-in runtime and reports the new probe. Other instances are rejected. */
+  /** Re-initializes the built-in runtime or re-attaches the shared OpenCode service without stopping it. */
   readonly restartInstance: (instanceId: string) => Effect.Effect<RuntimeProbeResult, GatewayError>;
+  readonly defaultInstanceId: () => string;
+  readonly getDefaultEndpoint: () => SharedServiceEndpointInfo | null;
+  readonly isDefaultConnected: () => boolean;
 }
 
 export class RuntimeSupervisor extends Context.Service<RuntimeSupervisor, RuntimeSupervisorService>()(
@@ -74,6 +86,9 @@ export interface RuntimeSupervisorOptions {
   readonly bundleModule?: string;
   readonly turnExecutor?: TurnExecutor;
   readonly catalog?: BuiltinCatalog;
+  readonly loadCatalog?: () => Promise<BuiltinCatalog> | BuiltinCatalog;
+  readonly historyReader?: BuiltinHistoryReader;
+  readonly sharedService?: Omit<OpenCodeSharedServiceDriverOptions, 'bus'>;
   readonly acp?: Omit<AcpDriverOptions, 'bus'>;
   readonly remoteFetch?: typeof fetch;
   readonly reapIntervalMs?: number;
@@ -144,13 +159,68 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
       );
 
       let builtinDriver: OpenCodeBuiltinDriver | null = null;
-      if (config.opencodeBuiltinEnabled) {
+      let sharedServiceDriver: OpenCodeSharedServiceDriver | null = null;
+      const defaultId =
+        config.opencodeMode === 'shared-service' ? SHARED_SERVICE_INSTANCE_ID : BUILTIN_INSTANCE_ID;
+
+      const readConfiguredOpenCodeBinary = (): string | undefined => {
+        try {
+          if (fs.existsSync(config.settingsPath)) {
+            const raw = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8')) as { opencodeBinary?: unknown };
+            if (typeof raw?.opencodeBinary === 'string' && raw.opencodeBinary.trim()) {
+              return raw.opencodeBinary.trim();
+            }
+          }
+        } catch {
+          // ignore unreadable settings file
+        }
+        return config.opencodeBinary;
+      };
+
+      if (config.opencodeMode === 'shared-service') {
+        const shared = yield* OpenCodeSharedServiceDriver.make({
+          bus,
+          serviceFile: options.sharedService?.serviceFile ?? config.opencodeServiceFile,
+          endpointUrl: options.sharedService?.endpointUrl ?? config.opencodeUrl,
+          password: options.sharedService?.password ?? config.opencodePassword,
+          command: options.sharedService?.command,
+          resolveBinary: options.sharedService?.resolveBinary ?? readConfiguredOpenCodeBinary,
+          version: options.sharedService?.version,
+          discoverService: options.sharedService?.discoverService,
+          ensureService: options.sharedService?.ensureService,
+          fetch: options.sharedService?.fetch,
+          bridgeEvents: options.sharedService?.bridgeEvents,
+          probeTimeoutMs: options.sharedService?.probeTimeoutMs,
+          reconnectBackoffMs: options.sharedService?.reconnectBackoffMs,
+        });
+        drivers.set('opencode-shared-service', shared);
+        sharedServiceDriver = shared;
+        tenants.set(SHARED_SERVICE_INSTANCE_ID, {
+          instance: {
+            id: SHARED_SERVICE_INSTANCE_ID,
+            label: 'OpenCode',
+            driverKind: 'opencode-shared-service',
+            scope: {
+              kind: 'local',
+              directory: config.opencodeWorkspaceDir,
+              ...(shared.currentEndpoint()?.url ? { endpointUrl: shared.currentEndpoint()!.url } : {}),
+            },
+            capabilities: shared.capabilities(),
+            idleTtlMs: 0,
+            createdAt: Date.now(),
+          },
+          leases: 0,
+          lastActive: Date.now(),
+        });
+      } else if (config.opencodeBuiltinEnabled) {
         const dbPath = path.join(config.dataDir, 'opencode-builtin.sqlite');
         const db = yield* sqlite.open(dbPath).pipe(Effect.orDie);
         // The store holds provider credentials.
         for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
           if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
         }
+        const useLocalOpenCodeState =
+          config.runtime !== 'test' && !options.catalog && !options.loadCatalog && !options.bootstrap;
         const builtin = yield* OpenCodeBuiltinDriver.make({
           bus,
           db,
@@ -161,6 +231,10 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
           bundleModule: options.bundleModule,
           turnExecutor: options.turnExecutor,
           catalog: options.catalog,
+          loadCatalog:
+            options.loadCatalog ?? (useLocalOpenCodeState ? createLocalOpenCodeCatalog({ builtinDb: db }) : undefined),
+          historyReader:
+            options.historyReader ?? (config.runtime !== 'test' ? createOpenCodeHistoryReader() : undefined),
         });
         drivers.set('opencode-builtin', builtin);
         builtinDriver = builtin;
@@ -236,13 +310,13 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
             if (typeof input.id !== 'string' || !INSTANCE_ID_PATTERN.test(input.id)) {
               return Effect.fail(invalid('id', 'Instance id is invalid'));
             }
-            if (tenants.has(input.id) || input.id === BUILTIN_INSTANCE_ID) {
+            if (tenants.has(input.id) || input.id === BUILTIN_INSTANCE_ID || input.id === SHARED_SERVICE_INSTANCE_ID) {
               return Effect.fail(
                 new GatewayHttpError({ status: 409, code: 'INSTANCE_EXISTS', message: 'Instance already exists' }),
               );
             }
             const driver = drivers.get(input.driverKind);
-            if (!driver || input.driverKind === 'opencode-builtin') {
+            if (!driver || input.driverKind === 'opencode-builtin' || input.driverKind === 'opencode-shared-service') {
               return Effect.fail(invalid('driverKind', 'Driver is not available for registration'));
             }
             const scope = input.scope;
@@ -276,8 +350,8 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
           }),
         unregisterInstance: (instanceId) =>
           Effect.gen(function* () {
-            if (instanceId === BUILTIN_INSTANCE_ID) {
-              return yield* Effect.fail(invalid('id', 'The built-in instance cannot be removed'));
+            if (instanceId === BUILTIN_INSTANCE_ID || instanceId === SHARED_SERVICE_INSTANCE_ID) {
+              return yield* Effect.fail(invalid('id', 'The default local instance cannot be removed'));
             }
             const entry = yield* tenant(instanceId);
             tenants.delete(instanceId);
@@ -310,20 +384,34 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
         restartInstance: (instanceId) =>
           Effect.gen(function* () {
             const entry = yield* tenant(instanceId);
-            const driver = builtinDriver;
-            if (entry.instance.driverKind !== 'opencode-builtin' || !driver) {
-              return yield* Effect.fail(invalid('id', 'Only the built-in instance can be restarted'));
+            if (entry.instance.driverKind === 'opencode-builtin' && builtinDriver) {
+              yield* builtinDriver.restart();
+              return yield* builtinDriver.probe(entry.instance);
             }
-            yield* driver.restart();
-            return yield* driver.probe(entry.instance);
+            if (entry.instance.driverKind === 'opencode-shared-service' && sharedServiceDriver) {
+              yield* sharedServiceDriver.reconnect();
+              return yield* sharedServiceDriver.probe(entry.instance);
+            }
+            return yield* Effect.fail(invalid('id', 'Only the local OpenCode instance can be restarted or reconnected'));
           }),
+        defaultInstanceId: () => defaultId,
+        getDefaultEndpoint: () => sharedServiceDriver?.currentEndpoint() ?? null,
+        isDefaultConnected: () =>
+          sharedServiceDriver ? sharedServiceDriver.isConnected() : builtinDriver !== null,
         reapIdleInstances: (now) =>
           Effect.gen(function* () {
             const reclaimed: string[] = [];
             for (const entry of [...tenants.values()]) {
               const { id, idleTtlMs, driverKind } = entry.instance;
               const expired = () => entry.leases === 0 && (now ?? Date.now()) - entry.lastActive >= idleTtlMs;
-              if (driverKind === 'opencode-builtin' || idleTtlMs <= 0 || !expired()) continue;
+              if (
+                driverKind === 'opencode-builtin' ||
+                driverKind === 'opencode-shared-service' ||
+                idleTtlMs <= 0 ||
+                !expired()
+              ) {
+                continue;
+              }
               const turns = yield* drivers.get(driverKind)?.activeTurns?.(entry.instance) ?? Effect.succeed(0);
               if (turns !== 0) {
                 if (turns !== null) entry.lastActive = now ?? Date.now();
@@ -458,7 +546,7 @@ export function registerRuntimeRoutes(router: GatewayRouter, supervisor: Runtime
     router,
     '*',
     '/api',
-    (ctx) => supervisor.handleRuntimeRequest(BUILTIN_INSTANCE_ID, ctx.request, ctx.url.pathname),
+    (ctx) => supervisor.handleRuntimeRequest(supervisor.defaultInstanceId(), ctx.request, ctx.url.pathname),
     RouteTier.RUNTIME_FALLBACK,
   );
 }

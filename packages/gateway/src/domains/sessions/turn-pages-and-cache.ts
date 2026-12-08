@@ -797,7 +797,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     sync,
     search,
     status,
-    start: () => schedule(0),
+    start: () => schedule(2_000),
     markDirty: (sessionID: string) => {
       db.prepare('INSERT INTO search_dirty(runtime,id,revision) VALUES(?,?,1) ON CONFLICT(runtime,id) DO UPDATE SET revision=revision+1')
         .run(runtimeKey(), sessionID);
@@ -841,7 +841,15 @@ export const TranscriptServiceLive = Layer.effect(
     yield* Effect.forkScoped(bus.subscribe().pipe(
       // Remote Host fanout never enters the local index.
       Stream.filter((event) => !event.targetHostId && Boolean(event.sessionId)
-        && ['session.updated', 'session.deleted', 'message.updated', 'turn.completed'].includes(event.type)),
+        && [
+          'session.updated',
+          'session.deleted',
+          'message.updated',
+          'turn.completed',
+          'session.execution.succeeded',
+          'session.execution.failed',
+          'session.execution.interrupted',
+        ].includes(event.type.replace(/\.\d+$/, ''))),
       Stream.runForEach((event) => Effect.sync(() => {
         if (event.type === 'session.deleted') contentSearch.removeSession(event.sessionId!);
         else contentSearch.markDirty(event.sessionId!);
