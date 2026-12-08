@@ -14,7 +14,9 @@ type ExternalDestination = { kind: 'session'; session: Session } | { kind: 'assi
 const lifecycleTypes = new Set(['session.execution.failed', 'session.error', 'session.execution.started', 'session.retry.scheduled', 'session.execution.succeeded', 'session.execution.interrupted', 'session.idle']);
 
 export function installIosLiveActivity(open: (target: ExternalDestination) => void) {
-  if (platform.os !== 'ios') return { onEvent: (_event: RuntimeEvent) => {} };
+  const isIOS = platform.os === 'ios';
+  const isMobile = isIOS || platform.os === 'android';
+  if (!isMobile) return { onEvent: (_event: RuntimeEvent) => {} };
   const alive = createActive(undefined, false), timer = createTimeout(), blocking = signal<ProjectsBlockingSnapshot>({}), terminalErrors = new Map<string, true>(), retrying = new Set<string>();
   let revision = 0, owner: string | null = null, retryCount = 0, supported: boolean | undefined, state = createInitialNativeLiveActivityState(), pending = Promise.resolve(), acceptStatus = createSessionStatusEventFence();
   const invoke = (scope: NonNullable<ReturnType<typeof app.runtimeScope>>): Pick<NativeLiveActivityPlugin, 'start' | 'update' | 'end'> => ({
@@ -24,6 +26,7 @@ export function installIosLiveActivity(open: (target: ExternalDestination) => vo
   });
 
   const evaluate = () => {
+    if (!isIOS) return;
     const ticket = ++revision; timer.clear();
     pending = pending.then(async () => {
       if (!alive() || ticket !== revision || lifecycle() !== 'active') return;
@@ -87,13 +90,16 @@ export function installIosLiveActivity(open: (target: ExternalDestination) => vo
     finally { opening = false; if (newerTap) { newerTap = false; void recover(); } }
   }
 
-  effect(() => { const key = JSON.stringify([epoch(), app.connection()?.id]), update = () => blocking.set(projectsAttention.snapshot(key).blockingByDirectory); cleanup(projectsAttention.observe(key, update)); untracked(update); });
-  effect(() => { const active = lifecycle() === 'active'; app.connection(); app.runtimeScope(); app.sessions(); sessionWork(); blocking(); if (!active) supported = undefined; untracked(evaluate); });
+  if (isIOS) {
+    effect(() => { const key = JSON.stringify([epoch(), app.connection()?.id]), update = () => blocking.set(projectsAttention.snapshot(key).blockingByDirectory); cleanup(projectsAttention.observe(key, update)); untracked(update); });
+    effect(() => { const active = lifecycle() === 'active'; app.connection(); app.runtimeScope(); app.sessions(); sessionWork(); blocking(); if (!active) supported = undefined; untracked(evaluate); });
+  }
   effect(() => { nativeNotificationScope(); app.notificationCatalog(); untracked(() => { void recover(); }); });
   cleanup(host.on('notification.external.available', () => { if (opening) newerTap = true; else void recover(); }));
 
   return {
     onEvent(raw: RuntimeEvent) {
+      if (!isIOS) return;
       const event = sessionWorkLifecycleEvent(raw), id = eventSessionID(event);
       if (!lifecycleTypes.has(event.type) || !notificationIdentifier(id) || !acceptStatus(id, event)) return;
       if (event.type === 'session.execution.failed' || event.type === 'session.error') boundedSet(terminalErrors, id, true);

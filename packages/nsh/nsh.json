@@ -10,6 +10,7 @@
   "capabilities": {
     "application": true,
     "windows": true,
+    "notifications": true,
     "clipboard": true,
     "picker": true,
     "share": true,

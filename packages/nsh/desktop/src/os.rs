@@ -209,6 +209,47 @@ pub fn reveal_in_file_manager(target: &str) -> Result<(), String> {
     }
 }
 
+pub fn open_notification_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        for uri in [
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.notifications",
+        ] {
+            if Command::new("open")
+                .arg(uri)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+        }
+        Err("notification_unavailable".to_owned())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:notifications"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|_| "notification_unavailable".to_owned())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("notification_unavailable".to_owned())
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("notification_unavailable".to_owned())
+    }
+}
+
 pub fn open_in_external_app(
     directory: &str,
     app: Option<&str>,

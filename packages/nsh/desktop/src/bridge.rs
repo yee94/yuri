@@ -3476,6 +3476,13 @@ pub fn register(
     host.handle("camera.canScan", |call| call.resolve(json!(false)));
     host.handle("camera.scan", |call| call.reject("camera_unavailable"));
 
+    {
+        let host_notify = host.clone();
+        local_server.set_notification_handler(Arc::new(move |payload| {
+            let _ = host_notify.send("desktop.localServer.notification", payload);
+        }));
+    }
+
     host.handle("notification.status", |call| {
         call.resolve(json!({
             "authorization": "notDetermined",
@@ -3485,10 +3492,17 @@ pub fn register(
             "backgroundPush": false,
         }));
     });
+    host.handle("notification.openSettings", |call| {
+        match crate::os::open_notification_settings() {
+            Ok(()) => call.resolve(Value::Null),
+            Err(err) => call.reject(err),
+        }
+    });
+    host.handle("notification.configure", |call| {
+        call.resolve(json!({ "lease": crate::os::random_uuid() }));
+    });
     for name in [
         "notification.request",
-        "notification.openSettings",
-        "notification.configure",
         "notification.live",
         "notification.test",
         "notification.launch.ack",

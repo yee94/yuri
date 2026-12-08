@@ -1,14 +1,15 @@
-import { cleanup, effect, lifecycle, Scroll, signal, Text, untracked, type ScrollRef } from 'nsh';
-import { Button } from 'nsh/base';
+import { cleanup, effect, lifecycle, platform, Scroll, signal, Text, untracked, type ScrollRef } from 'nsh';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
-import { SettingsConfirmButton, SettingsGroup, SettingsPageActions, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsHeaderRegistration } from './settings-controls';
+import { SettingsActionButton, SettingsConfirmButton, SettingsGroup, SettingsPageActions, SettingsRow, SettingsToggleRow, settingsPageContent, settingsPageLifetime, type SettingsHeaderRegistration } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { SettingsNativeNotifications } from './notification';
 import { nativeNotificationScope, nativeNotificationSettings } from './notification-runtime';
 import { createNotificationPreferencesController, notificationEventFields } from './notification-preferences-core';
+
+const isDesktop = () => platform?.desktop === true;
 
 /** Device permission never rewrites a Host preference. Only acknowledged writes + read-back configure native. */
 export function SettingsNotifications(props: { target?: string; active?: boolean; registerHeader?: SettingsHeaderRegistration }) {
@@ -42,11 +43,19 @@ export function SettingsNotifications(props: { target?: string; active?: boolean
         disabled={blocked() || permissionBusy() || state().syncPending || !Object.keys(state().draft).length} onPress={() => { void update(controller.save); }} />
     </SettingsPageActions>
     <NativeToast testID="notification-preferences-toast" active={props.active !== false && current()} message={toast()} />
-    <If when={!!state().error}><Button testID="notification-preferences-retry" class={settingsAction} disabled={state().busy || permissionBusy() || props.active === false} onPress={() => { void update(controller.refresh); }}><Text class="text-sm font-medium text-foreground">{t('chat.history.retry')}</Text></Button></If>
+    <If when={!!state().error}>
+      <SettingsGroup>
+        <SettingsRow description={t(state().error === 'saveUnconfirmed' ? 'settings.notifications.native.saveUnconfirmed' : state().error === 'syncPending' ? 'settings.notifications.native.syncPending' : 'settings.notifications.native.readFailed')}>
+          <SettingsActionButton compact icon="refresh" testID="notification-preferences-retry" disabled={state().busy || permissionBusy() || props.active === false} label={t('chat.history.retry')} onPress={() => { void update(controller.refresh); }} />
+        </SettingsRow>
+      </SettingsGroup>
+    </If>
     <SettingsTarget id="notifications.nativeNotificationsEnabled" target={props.target} onReveal={navigation.reveal}>
       <SettingsNativeNotifications hostID={nativeNotificationScope()?.hostID ?? ''} enabled={state().snapshot ? controller.value('nativeNotificationsEnabled') : undefined} active={props.active} current={current} disabled={blocked()} onBusyChange={v => permissionBusy.set(v)} onEnabledChange={v => controller.edit('nativeNotificationsEnabled', v)} />
     </SettingsTarget>
-    <SettingsTarget id="notifications.notificationMode" target={props.target} onReveal={navigation.reveal}><Text testID="notification-native-policy" class="text-xs text-muted-foreground">{t('settings.notifications.native.policy')}</Text></SettingsTarget>
+    <If when={!isDesktop()}>
+      <SettingsTarget id="notifications.notificationMode" target={props.target} onReveal={navigation.reveal}><Text testID="notification-native-policy" class="text-xs text-muted-foreground">{t('settings.notifications.native.policy')}</Text></SettingsTarget>
+    </If>
     <If when={!!state().snapshot && controller.value('nativeNotificationsEnabled')}><SettingsGroup label={t('settings.notifications.page.events.title')}>
       <Each of={notificationEventFields}>{(field, index) => <SettingsTarget id={`notifications.${field().key}`} target={props.target} onReveal={navigation.reveal}>
         <SettingsToggleRow separated={index() > 0} testID={`notification-event-${field().key}`} label={t(field().title)} checked={controller.value(field().key)} disabled={blocked() || permissionBusy()} onChange={v => controller.edit(field().key, v)} />

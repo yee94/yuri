@@ -114,6 +114,10 @@ public final class NativeHandlers {
         passkeys = new PasskeyBridge(activity, leases, view);
         passkeys.install();
         notifications = new NotificationBridge(activity, leases, view);
+        if (runtime instanceof RuntimeBridge) {
+            final RuntimeBridge bridge = (RuntimeBridge) runtime;
+            notifications.setStreamConfigProvider(bridge::notificationStreamConfig);
+        }
         add(notifications);
         if (runtime instanceof RuntimeBridge) {
             cacheCleanup = new AuthorizationCacheCleanupBridge(activity, (RuntimeBridge) runtime, view);
@@ -258,6 +262,7 @@ public final class NativeHandlers {
         if (webPreview != null) webPreview.shutdown();
         if (guiPreview != null) guiPreview.shutdown();
         if (attachments != null) attachments.shutdown();
+        if (notifications != null) notifications.detach();
         if (speech != null) {
             try {
                 speech.release();

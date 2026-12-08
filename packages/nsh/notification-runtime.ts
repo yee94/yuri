@@ -1,4 +1,4 @@
-import { locale } from 'nsh';
+import { host, locale, platform } from 'nsh';
 import { language } from './i18n';
 import { native } from './runtime';
 import { app, captureHostRequest, epoch, isCurrentHostScope } from './state';
@@ -19,7 +19,15 @@ export type NotificationRequest = (path: string, method?: string, body?: unknown
 // Root live/tap delivery and Basic read-back share this lease. Importing does not fetch or request permission.
 type RootBinding = { scope: () => NotificationScope | null; captureRequest?: () => NotificationRequest; call?: NotificationCall };
 let root: RootBinding | null = null, sender: { scope: NotificationScope; root: RootBinding | null; send: NotificationRequest } | null = null;
+let callOverride: NotificationCall | null = null;
 const currentScope = () => root ? root.scope() : nativeNotificationScope();
+
+export function registerNotificationCallOverride(call: NotificationCall | null) {
+  callOverride = call;
+}
+
+export const defaultNotificationCall: NotificationCall = (name, body, options) =>
+  callOverride ? callOverride(name, body, options) : native(name, body, options);
 
 export function notificationScopedRequest(): NotificationRequest {
   const selected = currentScope();
@@ -43,9 +51,17 @@ export function bindNativeNotificationRoot(input: NonNullable<typeof root>) {
   root = input; sender = null;
   return () => { if (root === input) { nativeNotificationSettings.invalidate(); root = null; sender = null; } };
 }
+const isDesktopRuntime = () => {
+  try { if (platform?.desktop === true) return true; } catch { /* partial mock */ }
+  try { return (host as { params?: { desktop?: boolean } })?.params?.desktop === true; } catch { return false; }
+};
 export const nativeNotificationSettings = createNotificationSettingsTransport({
   scope: currentScope, language: currentNotificationLanguage,
-  call: (name, body) => root?.call ? root.call(name, body) : native(name, body),
+  call: (name, body, options) => {
+    if (root?.call) return root.call(name, body, options);
+    if (isDesktopRuntime() && !callOverride && name === 'notification.configure') return Promise.resolve({ lease: 'desktop-host' });
+    return defaultNotificationCall(name, body, options);
+  },
   read: () => notificationScopedRequest()('/api/config/settings'),
   write: changes => notificationScopedRequest()('/api/config/settings', 'PUT', changes),
 });

@@ -26,6 +26,7 @@ pub type PrepareSshHostFuture =
     Pin<Box<dyn Future<Output = Result<PreparedHostTarget, (String, u16)>> + Send>>;
 pub type PrepareSshHostHandler =
     Arc<dyn Fn(String) -> PrepareSshHostFuture + Send + Sync + 'static>;
+pub type DesktopNotificationHandler = Arc<dyn Fn(Value) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone)]
 pub struct LocalServerReady {
@@ -128,6 +129,7 @@ pub struct LocalServerManager {
     inner: Arc<Mutex<Inner>>,
     notify: Arc<Notify>,
     rpc_handler: Arc<Mutex<Option<(TokioHandle, PrepareSshHostHandler)>>>,
+    notification_handler: Arc<Mutex<Option<DesktopNotificationHandler>>>,
 }
 
 fn write_stdin_json(inner: &Mutex<Inner>, expected_gen: Option<u64>, payload: &Value) {
@@ -153,6 +155,7 @@ impl LocalServerManager {
             inner: Arc::new(Mutex::new(Inner::new())),
             notify: Arc::new(Notify::new()),
             rpc_handler: Arc::new(Mutex::new(None)),
+            notification_handler: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -163,6 +166,14 @@ impl LocalServerManager {
     ) {
         let mut guard = self.rpc_handler.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some((rt, handler));
+    }
+
+    pub fn set_notification_handler(&self, handler: DesktopNotificationHandler) {
+        let mut guard = self
+            .notification_handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(handler);
     }
 
     pub fn notify_hosts_changed(&self) {
@@ -293,6 +304,7 @@ impl LocalServerManager {
             let inner = Arc::clone(&self.inner);
             let notify = Arc::clone(&self.notify);
             let rpc_handler = Arc::clone(&self.rpc_handler);
+            let notification_handler = Arc::clone(&self.notification_handler);
             std::thread::Builder::new()
                 .name("yuri-local-server-stdout".into())
                 .spawn(move || {
@@ -362,6 +374,24 @@ impl LocalServerManager {
                                             g.phase = LocalServerPhase::Error;
                                             g.error = Some(msg);
                                             notify.notify_waiters();
+                                        }
+                                    }
+                                    Some("notification") => {
+                                        let is_current = {
+                                            let g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                                            g.generation == gen_id
+                                        };
+                                        if is_current
+                                            && let Some(payload) = val.get("payload")
+                                            && payload.is_object()
+                                        {
+                                            let handler = notification_handler
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .clone();
+                                            if let Some(cb) = handler {
+                                                cb(payload.clone());
+                                            }
                                         }
                                     }
                                     Some("rpc") => {

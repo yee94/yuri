@@ -79,6 +79,10 @@ import {
   syncHostPoolFromNative,
 } from './desktop-window-manager';
 import { openDesktopMiniChatWindow } from './desktop-mini-chat';
+import {
+  installDesktopNotifications,
+  observeDesktopNotificationHost,
+} from './desktop-notifications';
 import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
 import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
@@ -2159,7 +2163,9 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
     const stopObserve = observeHostRuntime(rt, () => {
       void rt.refresh().catch(() => {});
     });
+    const stopNotify = observeDesktopNotificationHost(rt);
     cleanup(() => {
+      stopNotify();
       stopObserve();
       release();
     });
@@ -2193,6 +2199,7 @@ export function YuriDesktopApp() {
 
   runtimeLifecycle();
   ensureDesktopModifierMonitor();
+  installDesktopNotifications();
   cleanup(
     registerDesktopHostRuntimeFallback(() => {
       const win = useDesktopWindowState();

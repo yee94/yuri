@@ -1,15 +1,16 @@
-import { cleanup, effect, host, lifecycle, signal, Text, untracked, View } from 'nsh';
+import { cleanup, effect, host, lifecycle, platform, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { AppSettings } from 'nsh/mobile';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
-import { native } from './runtime';
 import { SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsAction } from './settings-controls';
 import { notificationAuthorized, notificationStatus, requestNotificationEnable, type NotificationCall, type NotificationStatus } from './notification-core';
-import { currentNotificationLanguage } from './notification-runtime';
+import { currentNotificationLanguage, defaultNotificationCall } from './notification-runtime';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 
 export { currentNotificationLanguage } from './notification-runtime';
+
+const isDesktop = () => platform?.desktop === true;
 
 /** Replaces Basic's raw enable row. The native parent hides browser-only focused/template controls. */
 export function SettingsNativeNotifications(props: {
@@ -17,7 +18,7 @@ export function SettingsNativeNotifications(props: {
   onEnabledChange: (enabled: boolean) => void | Promise<void>;
   disabled?: boolean; onBusyChange?: (busy: boolean) => void; call?: NotificationCall;
 }) {
-  const call: NotificationCall = props.call ?? native;
+  const call: NotificationCall = props.call ?? defaultNotificationCall;
   const status = signal<NotificationStatus | null>(null), busy = signal(false), toast = signal<ToastMessage | null>(null);
   let alive = true, refreshRevision = 0, actionTurn = 0;
   const current = () => alive && props.current(), disabled = () => busy() || props.disabled === true || props.active === false;
@@ -39,6 +40,7 @@ export function SettingsNativeNotifications(props: {
     const nextStatus = await requestNotificationEnable(call); if (!alive) return;
     ++refreshRevision; status.set(nextStatus); if (!current()) return;
     if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true);
+    else if (isDesktop() && nextStatus.alert === 'unsupported') await props.onEnabledChange(true);
     else toast.set({ kind: 'error', title: t(nextStatus.authorization === 'denied' ? 'settings.notifications.page.toast.permissionDenied.title' : 'settings.notifications.page.toast.requestPermissionFailed') });
   }, 'settings.notifications.page.toast.requestPermissionFailed');
   const test = () => perform(async () => {

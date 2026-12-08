@@ -1,11 +1,17 @@
 import com.yee94.yuri.nsh.NotificationAdmission;
 import com.yee94.yuri.nsh.NotificationConfiguration;
 import com.yee94.yuri.nsh.NotificationEvent;
+import com.yee94.yuri.nsh.NotificationExternalInbox;
 import com.yee94.yuri.nsh.NotificationFailure;
 import com.yee94.yuri.nsh.NotificationJson;
 import com.yee94.yuri.nsh.NotificationLaunchInbox;
 import com.yee94.yuri.nsh.NotificationPolicy;
+import com.yee94.yuri.nsh.NotificationReconnect;
+import com.yee94.yuri.nsh.NotificationSseParser;
+import com.yee94.yuri.nsh.NotificationStreamClient;
+import com.yee94.yuri.nsh.NotificationStreamConfig;
 import com.yee94.yuri.nsh.NotificationTarget;
+import com.yee94.yuri.nsh.RelayTunnelFailure;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -215,6 +221,71 @@ public final class Main {
         File corrupt = new File(directory, "corrupt.json");
         Files.write(corrupt.toPath(), "{\"v\":1,\"records\":[{\"v\":1}],\"queuedReceipt\":null}".getBytes(StandardCharsets.UTF_8));
         rejects("corrupt store", () -> new NotificationLaunchInbox(corrupt));
+
+        // Background SSE parser: CRLF/LF, multi-line data, heartbeat exemption, 32 KiB limit.
+        List<String> sseEvents = new ArrayList<>();
+        NotificationSseParser parser = new NotificationSseParser((id, data) -> sseEvents.add(id + "|" + data));
+        parser.accept(": heartbeat\n\nid: ep:1\r\ndata: {\"type\":\"ready\"}\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+        parser.accept("id: ep:2\ndata: line1\ndata: line2\n\n".getBytes(StandardCharsets.UTF_8));
+        check(sseEvents.size() == 2, "parsed two SSE events");
+        check("ep:1|{\"type\":\"ready\"}".equals(sseEvents.get(0)), "SSE first event");
+        check("ep:2|line1\nline2".equals(sseEvents.get(1)), "SSE multiline data");
+        NotificationSseParser oversized = new NotificationSseParser((id, data) -> {});
+        rejects("oversized SSE event", () -> oversized.accept(("data: " + repeat("x", 33 * 1024) + "\n\n").getBytes(StandardCharsets.UTF_8)));
+
+        // Reconnect backoff: exponential up to 300s, permanent = 300s, resets after 30s healthy.
+        NotificationReconnect backoff = new NotificationReconnect();
+        check(backoff.failed(false, 0) == 2_000L, "backoff 1");
+        check(backoff.failed(false, 5_000) == 4_000L, "backoff 2");
+        check(backoff.failed(true, 0) == 300_000L, "permanent backoff");
+        check(backoff.failed(false, 35_000) == 2_000L, "backoff reset after healthy stream");
+
+        // Stream config & destination parsing + secret-free toString.
+        NotificationStreamConfig streamCfg = new NotificationStreamConfig(
+                "host-a", "auth-1", "http://192.168.1.2:3456", "super-secret-token", null, "zh-CN", false);
+        check(!streamCfg.toString().contains("super-secret-token"), "toString hides token");
+        check("Yuri 通知服务".equals(NotificationStreamConfig.labels("zh-CN").get("service")), "zh-CN service label");
+        NotificationStreamConfig.Destination sessionDest = NotificationStreamConfig.destinationFromEvent(map("sessionId", "ses_1"));
+        check(sessionDest != null && "session".equals(sessionDest.kind) && "ses_1".equals(sessionDest.id), "session destination");
+        NotificationStreamConfig.Destination botDest = NotificationStreamConfig.destinationFromEvent(map("assistantID", "bot_1", "sessionId", "ses_1"));
+        check(botDest != null && "assistant".equals(botDest.kind) && "bot_1".equals(botDest.id), "assistant destination priority");
+        NotificationStreamConfig.Destination schedDest = NotificationStreamConfig.destinationFromEvent(map("taskID", "task_1", "projectID", "proj_1"));
+        check(schedDest != null && "schedule".equals(schedDest.kind) && "proj_1".equals(schedDest.projectID), "schedule destination");
+        check(NotificationStreamConfig.destinationFromEvent(map("sessionId", "../bad")) == null, "reject unsafe sessionId");
+
+        // External background tap inbox: scope-bound peek/take and authorization retirement.
+        NotificationExternalInbox externalInbox = new NotificationExternalInbox();
+        String extReceipt = externalInbox.record("host-a", "auth-1", sessionDest);
+        check(NotificationPolicy.uuid(extReceipt), "external receipt UUID");
+        check(externalInbox.receiveTap(extReceipt), "external tap queued");
+        check(externalInbox.peek("host-b", "auth-1") == null, "external peek rejects wrong host");
+        check(externalInbox.peek("host-a", "auth-2") == null, "external peek rejects wrong auth");
+        Map<String, Object> peeked = externalInbox.peek("host-a", "auth-1");
+        check(peeked != null && extReceipt.equals(peeked.get("receipt")) && "ses_1".equals(peeked.get("id")), "external peek matches");
+        check(!externalInbox.take(extReceipt, "host-b", "auth-1"), "external take rejects wrong host");
+        check(externalInbox.take(extReceipt, "host-a", "auth-1"), "external take succeeds");
+        check(externalInbox.peek("host-a", "auth-1") == null, "external take consumes");
+        String retiredReceipt = externalInbox.record("host-a", "auth-old", botDest);
+        check(externalInbox.receiveTap(retiredReceipt), "retired tap queued");
+        externalInbox.clearForAuthorization("host-a", "auth-old");
+        check(externalInbox.peek("host-a", "auth-old") == null, "clearForAuthorization drops retired entries");
+
+        // Stream client classification & origin URL join.
+        check(NotificationStreamClient.httpFailure(401, true) == NotificationStreamClient.FailureKind.AUTH, "401 auth");
+        check(NotificationStreamClient.httpFailure(403, true) == NotificationStreamClient.FailureKind.AUTH, "403 auth");
+        check(NotificationStreamClient.httpFailure(401, false) == NotificationStreamClient.FailureKind.RESPONSE, "401 health response");
+        check(NotificationStreamClient.httpFailure(503, true) == NotificationStreamClient.FailureKind.NETWORK, "503 network");
+        check(NotificationStreamClient.classifyRelayFailure(new RelayTunnelFailure(RelayTunnelFailure.Kind.AUTHENTICATION))
+                == NotificationStreamClient.FailureKind.AUTH, "relay authentication kind");
+        check(NotificationStreamClient.classifyRelayFailure(new RelayTunnelFailure(RelayTunnelFailure.Kind.WEB_SOCKET_CLOSED, 4001))
+                == NotificationStreamClient.FailureKind.AUTH, "relay ws 4001 auth");
+        check(NotificationStreamClient.classifyRelayFailure(new RelayTunnelFailure(RelayTunnelFailure.Kind.WEB_SOCKET_CLOSED, 4003))
+                == NotificationStreamClient.FailureKind.AUTH, "relay ws 4003 auth");
+        check(NotificationStreamClient.classifyRelayFailure(new RelayTunnelFailure(RelayTunnelFailure.Kind.WEB_SOCKET_CLOSED, 1006))
+                == NotificationStreamClient.FailureKind.RELAY, "relay ws 1006 transient");
+        check("http://192.168.1.2:3456/api/notifications/native-stream".equals(
+                NotificationStreamClient.joinOriginPath("http://192.168.1.2:3456/some/path?x=1", NotificationStreamClient.PATH)),
+                "joinOriginPath strips base path");
 
         System.out.println("PASS: " + checks + " notification policy/inbox checks");
     }

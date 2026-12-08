@@ -148,12 +148,14 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         target.handle("connection.select", (data, reply) -> async(reply, () -> {
             requireForeground();
             store.select(string(data, "id"));
+            YuriNotificationService.stop(activity);
             stop();
             return snapshot();
         }));
         target.handle("connection.disconnect", (data, reply) -> async(reply, () -> {
             requireForeground();
             store.unselect();
+            YuriNotificationService.stop(activity);
             stop();
             return snapshot();
         }));
@@ -163,7 +165,10 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             ConnectionEditorConnection selected = store.selected();
             boolean current = selected != null && selected.id.equals(id);
             store.remove(id);
-            if (current) stop();
+            if (current) {
+                YuriNotificationService.stop(activity);
+                stop();
+            }
             retryAuthorizationRetirementsBlocking();
             return snapshot();
         }));
@@ -243,6 +248,20 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         value.put("runtimeScope", scope == null ? null : scope.publicValue());
         value.put("authorizationCleanup", authorizationRetirementStatus());
         return value;
+    }
+
+    /** In-memory snapshot for Android's notification-only foreground service; never persisted. */
+    public NotificationStreamConfig notificationStreamConfig(String language) {
+        ConnectionEditorConnection selected = store.selected();
+        if (selected == null || selected.authorizationID == null || "legacy".equals(selected.authorizationID)) {
+            return null;
+        }
+        String url = selected.url == null ? "" : selected.url;
+        boolean hasDirect = url.startsWith("http://") || url.startsWith("https://");
+        if (!hasDirect && selected.relay == null) return null;
+        boolean preferRelay = !hasDirect;
+        return new NotificationStreamConfig(selected.id, selected.authorizationID,
+                hasDirect ? url : "", selected.token, selected.relay, language, preferRelay);
     }
 
     public Map<String, Object> authorizationRetirementStatus() {

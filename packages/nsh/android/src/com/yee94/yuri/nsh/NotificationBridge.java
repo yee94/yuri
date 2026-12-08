@@ -2,6 +2,8 @@ package com.yee94.yuri.nsh;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import com.longbridge.nsh.NshView;
@@ -15,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * Local notifications plus the durable cold-tap path. Mirrors ios/NotificationBridge.swift.
@@ -61,6 +64,8 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
     private final NshView view;
     private final NotificationSystem system;
     private final NotificationLaunch launch;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Function<String, NotificationStreamConfig> streamConfigProvider;
     private final Map<String, Claim> claims = new HashMap<>();
     private final Map<String, Entry> entries = new LinkedHashMap<>();
     private final List<String> order = new ArrayList<>();
@@ -73,6 +78,7 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
     private volatile boolean foreground;
     private boolean installed;
     private String lastTap;
+    private String lastExternalTap;
 
     public NotificationBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -82,15 +88,25 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
         this.launch = NotificationLaunch.shared(activity);
     }
 
+    public void setStreamConfigProvider(Function<String, NotificationStreamConfig> provider) {
+        this.streamConfigProvider = provider;
+    }
+
     /** Call in MainActivity.onCreate before the bundle loads so a cold tap is never dropped. */
     public static void installLaunch(Activity activity) {
         NotificationLaunch.shared(activity).refreshInbox();
     }
 
-    /** MainActivity onCreate/onNewIntent handoff for one of our notification taps. */
+    /** MainActivity onCreate/onNewIntent handoff for local or background-stream notification taps. */
     public static boolean receiveTap(Intent intent) {
+        boolean handled = false;
         NotificationLaunch owner = NotificationLaunch.installed();
-        return owner != null && owner.receive(intent);
+        if (owner != null && owner.receive(intent)) handled = true;
+        if (intent != null && intent.getIntExtra(YuriNotificationService.EXTRA_EXTERNAL_VERSION, 0) == 1) {
+            String receipt = intent.getStringExtra(YuriNotificationService.EXTRA_EXTERNAL_RECEIPT);
+            if (receipt != null && YuriNotificationService.externalInbox().receiveTap(receipt)) handled = true;
+        }
+        return handled;
     }
 
     /** MainActivity.onRequestPermissionsResult handoff. */
@@ -104,7 +120,38 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
         system.install();
         installLaunch(activity);
         launch.changed(() -> view.send("notification.launch.available", new LinkedHashMap<String, Object>()));
+        YuriNotificationService.externalInbox().setOnAvailable(
+                () -> main.post(() -> view.send("notification.external.available", new LinkedHashMap<String, Object>())));
+        YuriNotificationService.setStatusListener(
+                () -> main.post(() -> view.send("notification.status", statusMap(status()))));
         receiveTapFromIntent();
+        view.handle("notification.external.peek", (data, reply) -> {
+            try {
+                NotificationHostScope currentScope = captureOrNull();
+                if (currentScope == null || !currentScope.isCurrent()) {
+                    reply.resolve(null);
+                    return;
+                }
+                reply.resolve(YuriNotificationService.externalInbox().peek(currentScope.hostID, currentScope.authorizationID));
+            } catch (Exception error) {
+                reply.resolve(null);
+            }
+        });
+        view.handle("notification.external.take", (data, reply) -> {
+            try {
+                Map<String, Object> input = NotificationJson.map(data);
+                Object receipt = input == null ? null : input.get("receipt");
+                NotificationHostScope currentScope = captureOrNull();
+                if (!(receipt instanceof String) || currentScope == null || !currentScope.isCurrent()) {
+                    reply.resolve(false);
+                    return;
+                }
+                reply.resolve(YuriNotificationService.externalInbox().take(
+                        (String) receipt, currentScope.hostID, currentScope.authorizationID));
+            } catch (Exception error) {
+                reply.resolve(false);
+            }
+        });
         view.handle("notification.launch.peek", (data, reply) -> {
             try {
                 NotificationPolicy.object(data);
@@ -143,7 +190,10 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
             try {
                 NotificationPolicy.object(data);
                 if (!foreground) throw NotificationFailure.unavailable();
-                system.requestPermission(value -> reply.resolve(statusMap(value)));
+                system.requestPermission(value -> {
+                    syncBackgroundService();
+                    reply.resolve(statusMap(value));
+                });
             } catch (Exception error) {
                 reply.reject(code(error));
             }
@@ -180,25 +230,42 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
         });
     }
 
+    /** Releases Activity-bound listeners on shutdown without stopping a user-enabled background service. */
+    public void detach() {
+        YuriNotificationService.setStatusListener(null);
+        YuriNotificationService.externalInbox().setOnAvailable(null);
+    }
+
     /** Foreground admission; MainActivity forwards onResume/onPause. */
     public void setForeground(boolean active) {
         boolean changed = foreground != active;
         foreground = active;
+        YuriNotificationService.setAppVisible(active);
         if (!active) return;
         // MainActivity may not forward onRequestPermissionsResult; a resume after the system
         // dialog settles the outstanding prompt instead of leaving the call unanswered.
         system.settlePermission();
         receiveTapFromIntent();
+        syncBackgroundService();
         if (changed) view.send("notification.status", statusMap(status()));
     }
 
     /** The launching intent is on the activity: a cold tap survives even before the bridge exists. */
     private void receiveTapFromIntent() {
         Intent intent = activity.getIntent();
-        if (intent == null || !intent.hasExtra(NotificationSystem.EXTRA_RECEIPT)) return;
-        String receipt = intent.getStringExtra(NotificationSystem.EXTRA_RECEIPT);
-        if (receipt == null || receipt.equals(lastTap)) return;
-        if (NotificationBridge.receiveTap(intent)) lastTap = receipt;
+        if (intent == null) return;
+        if (intent.hasExtra(NotificationSystem.EXTRA_RECEIPT)) {
+            String receipt = intent.getStringExtra(NotificationSystem.EXTRA_RECEIPT);
+            if (receipt != null && !receipt.equals(lastTap)) {
+                if (NotificationBridge.receiveTap(intent)) lastTap = receipt;
+            }
+        }
+        if (intent.hasExtra(YuriNotificationService.EXTRA_EXTERNAL_RECEIPT)) {
+            String receipt = intent.getStringExtra(YuriNotificationService.EXTRA_EXTERNAL_RECEIPT);
+            if (receipt != null && !receipt.equals(lastExternalTap)) {
+                if (NotificationBridge.receiveTap(intent)) lastExternalTap = receipt;
+            }
+        }
     }
 
     /** Called synchronously from RuntimeBridge.onInvalidate: Host switch, remove or reconnect fence. */
@@ -225,6 +292,7 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
     public void retireAuthorization(String connectionID, String authorizationID) throws Exception {
         if (!NotificationPolicy.identifier(connectionID) || !NotificationPolicy.identifier(authorizationID)
                 || "legacy".equals(authorizationID)) throw NotificationFailure.invalid();
+        YuriNotificationService.clearAuthorization(activity, connectionID, authorizationID);
         NotificationLaunchInbox inbox = launch.refreshInbox();
         if (inbox == null) throw NotificationFailure.unavailable();
         NotificationLaunchInbox.RetirementBatch batch = inbox.beginRetirement(connectionID, authorizationID);
@@ -289,13 +357,41 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
         return system.authorization();
     }
 
+    private boolean hasBackgroundPush() {
+        NotificationHostScope activeScope = scope != null ? scope : captureOrNull();
+        return YuriNotificationService.isConnectedFor(activeScope);
+    }
+
+    private void syncBackgroundService() {
+        NotificationConfiguration config = configuration;
+        if (config == null || !config.enabled || !NotificationPolicy.authorized(status())) {
+            YuriNotificationService.stop(activity);
+            return;
+        }
+        Function<String, NotificationStreamConfig> provider = streamConfigProvider;
+        NotificationStreamConfig streamConfig = provider == null ? null : provider.apply(config.language);
+        if (streamConfig == null) {
+            YuriNotificationService.stop(activity);
+            return;
+        }
+        YuriNotificationService.configure(activity, streamConfig);
+    }
+
+    private NotificationHostScope captureOrNull() {
+        try {
+            return capture();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private Map<String, Object> statusMap(String authorization) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("authorization", authorization);
         out.put("alert", system.alertSetting());
         out.put("sound", system.soundSetting());
         out.put("badge", system.badgeSetting());
-        out.put("backgroundPush", false);
+        out.put("backgroundPush", hasBackgroundPush());
         return out;
     }
 
@@ -305,12 +401,14 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
         NotificationConfiguration next = NotificationConfiguration.parse(input, captured.hostID);
         if (scope != null && scope.hostID.equals(captured.hostID) && scope.isCurrent() && next.equals(configuration)
                 && !lease.isEmpty() && Objects.equals(scope.authorizationID, captured.authorizationID)) {
+            syncBackgroundService();
             return NotificationPolicy.map("lease", lease);
         }
         invalidate();
         scope = captured;
         configuration = next;
         lease = UUID.randomUUID().toString();
+        syncBackgroundService();
         return NotificationPolicy.map("lease", lease);
     }
 
@@ -342,7 +440,7 @@ public final class NotificationBridge implements NativeHandlers.Bridge, NativeHa
         seen.add(event.eventID);
         seenOrder.add(event.eventID);
         if (seenOrder.size() > LIMIT) seen.remove(seenOrder.remove(0));
-        if (!config.events.contains(event.kind) || !shouldPresent(entry)) {
+        if (hasBackgroundPush() || !config.events.contains(event.kind) || !shouldPresent(entry)) {
             return NotificationPolicy.map("result", "suppressed");
         }
         try {

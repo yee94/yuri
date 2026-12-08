@@ -136,7 +136,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 | --- | --- |
 | 下载/内置 Web 字体应用 | Android `Typeface.createFromFile` 的实例无法被 NSH 的 family-name token 解析，WOFF2 也不是 Typeface 格式；显式 UI/代码字体选择中非 `system-ui`/`monospace` 的请求仍投影为 `fontStatus: "unsupported"` 并列入 `unsupportedFonts`；主题继承字体按下述角色回退 |
 | `yuri.input.metadata`、`yuri.composer.spellcheck`、`yuri.chat.headerCollapse` | 见上表；组件发 `unsupported` 事件，不伪造成功 |
-| APNs 推送注册 | 无 FCM 依赖；`NotificationBridge` 负责本地 admission/receipt |
+| APNs 推送注册 | 无 FCM/GMS 依赖；由纯 Java 前台服务 `YuriNotificationService` 订阅 `GET /api/notifications/native-stream`（直连 `/health` `serverId` 校验 + E2EE `RelayTunnel` 自动回退）提供后台通知，使用 `res/drawable/ic_stat_notify.xml` 图标，点击走 `notification.external.peek`/`take`/`available` 授权绑定路由；`NotificationBridge` 同时保留本地 admission/receipt |
 
 TSX 通过 `setColorScheme` 更新应用界面。状态栏使用同一外观模式调整图标，在跟随系统模式下响应 `uiMode` 变化。框架控件继续使用系统主题。
 
@@ -169,11 +169,9 @@ javac --release 17 -d /tmp/nsh-bindings \
 java -cp /tmp/nsh-bindings Main
 
 # notifications / passkeys (platform-free policy classes only)
-files=$(ls src/com/yee94/yuri/nsh/Notification*.java src/com/yee94/yuri/nsh/Passkey*.java src/com/yee94/yuri/nsh/HostLease.java \
-  | grep -v -E '/(NotificationBridge|NotificationLaunch|NotificationSystem|PasskeyBridge)\.java$')
 rm -rf /tmp/nsh-policy && mkdir -p /tmp/nsh-policy
-javac -d /tmp/nsh-policy $files tests/notification-policy/Main.java && java -cp /tmp/nsh-policy Main
-javac -d /tmp/nsh-policy $files tests/passkey-policy/Main.java && java -cp /tmp/nsh-policy Main
+javac --release 17 -sourcepath src -d /tmp/nsh-policy tests/notification-policy/Main.java && java -cp /tmp/nsh-policy Main
+javac --release 17 -sourcepath src -d /tmp/nsh-policy tests/passkey-policy/Main.java && java -cp /tmp/nsh-policy Main
 
 # terminal / remote desktop / voice recognition（见各自 run.sh）
 sh packages/nsh/android/tests/realtime-io/run.sh
@@ -186,7 +184,7 @@ sh packages/nsh/android/tests/resources-preview/run.sh
 | --- | --- |
 | `tests/attachment-receipt` | assistant/uploadId 校验、percent-encoding、SHA-256、prepare→PUT→GET→ACK→DELETE、retiring fence、journal 64 上限/CAS/损坏存储 |
 | `tests/native-input-bindings` | spellcheck 只在非 composition 时启用、retire 恢复、替换与 stale generation；AX binding 写入/让权/回滚/替换/单行拒绝 |
-| `tests/notification-policy` | 通知 admission、receipt/TTL、CAS 与 retirement |
+| `tests/notification-policy` | 通知 admission、receipt/TTL、CAS、retirement、后台 SSE 解析、指数退避、流配置/目标解析、external 点击收件箱与直连/中继故障分类 |
 | `tests/passkey-policy` | passkey policy、会话隔离与单次尝试证明 |
 | `tests/realtime-io` | 终端协议/渲染、远程桌面几何、语音识别的纯逻辑 |
 | `tests/resources-preview` | 资源路由/MIME/上限、GUI 资产与响应白名单、导出策略 |
