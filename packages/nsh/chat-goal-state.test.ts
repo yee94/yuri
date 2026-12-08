@@ -236,6 +236,24 @@ describe('production follow-up delivery snapshots', () => {
     emit('session.execution.started', { sessionID: 's' }); chat.setDraftText('Follow up');
     expect(await chat.send()).toBe(true); expect(prompts()[0].body.delivery).toBe('queue');
   });
+  it.each(['queue', 'steer'] as const)('busy Mod+Enter with %s preference queues then steers the same item', async preference => {
+    const { chat } = await chatOwner(false, { followUpBehavior: () => preference });
+    const normal = handle; let admittedID = '';
+    handle = (path, method, body) => {
+      if (path.includes('/prompt?')) { admittedID = (body as { id: string }).id; return { id: admittedID, sessionID: 's', delivery: 'queue' }; }
+      if (method === 'GET' && path.includes('/inbox?')) return admittedID ? [{ id: admittedID, sessionID: 's', delivery: 'queue' }] : [];
+      return normal(path, method, body);
+    };
+    emit('session.execution.started', { sessionID: 's' }); chat.setDraftText('Steer me');
+    expect(await chat.send({ steerAfterAdmit: true })).toBe(true); await flush();
+    expect(prompts()[0].body.delivery).toBe('queue');
+    expect(requests().filter(input => input.method === 'PATCH')).toEqual([expect.objectContaining({ path: expect.stringContaining(`/inbox/${admittedID}`), body: { delivery: 'steer' } })]);
+  });
+  it('idle Mod+Enter stays a direct submit', async () => {
+    const { chat } = await chatOwner(false, { followUpBehavior: () => 'queue' }); acceptPrompts(); chat.setDraftText('Start');
+    expect(await chat.send({ steerAfterAdmit: true })).toBe(true); await flush();
+    expect(prompts()[0].body.delivery).toBe('steer'); expect(requests().some(input => input.method === 'PATCH')).toBe(false);
+  });
   it('idle submission is steer without reading a busy-only preference', async () => {
     const followUpBehavior = vi.fn(() => 'queue' as const);
     const { chat } = await chatOwner(false, { followUpBehavior }); acceptPrompts(); chat.setDraftText('Start');

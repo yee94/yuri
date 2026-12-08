@@ -2030,7 +2030,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!submission) {
         submission = goalAction
           ? { id: id(), text: '', files: [], delivery: 'steer', uncertain: false, inputMode: 'normal', references: { text: '', references: [], scope: { ...durable.scope } }, command: { name: 'goal', text: goalAction } }
-          : { id: id(), text: capturedDraft?.document.text ?? draft(), files: capturedDraft?.files ?? attachments().map(f => ({ ...f })), delivery: editMessageID ? 'steer' : (pub.busy() || pub.compactionBarrier()) && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: capturedDraft?.document ?? referenceSnapshot() };
+          : { id: id(), text: capturedDraft?.document.text ?? draft(), files: capturedDraft?.files ?? attachments().map(f => ({ ...f })), delivery: editMessageID ? 'steer' : (pub.busy() || pub.compactionBarrier()) && (options.steerAfterAdmit && pub.busy() || dependencies.followUpBehavior?.() !== 'steer') ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: capturedDraft?.document ?? referenceSnapshot() };
         const literal = normalizeSlash(submission.text), invocation = slashCommand(literal), tokenEnd = /^\s*\/\u2003?[^\s]+/.exec(submission.text)?.[0].length ?? 0;
         const authoredToken = !submission.references!.references.some(r => r.start < tokenEnd && r.end > submission!.text.indexOf('/'));
         const goalPlan = remote || goalAction || !goalArm.armed && !authoredToken ? null : planGoalSubmission({ text: literal, armed: goalArm.armed, objectiveOverride: goalArm.objectiveOverride, inputMode: submission.inputMode, sessionKind: target.kind });
@@ -2042,6 +2042,8 @@ export function createChat(target: ChatTarget, dependencies: {
         if (submission.inputMode === 'shell') { if (!isSession || submission.files.length || submission.references!.references.length) return rejectSend('Shell 仅支持会话中的文本命令'); }
         else if (!submission.command && !options.prepare && !submission.references!.references.length && isSession && invocation) submission = { ...submission, command: invocation };
         if (quotes.length && !submission.command && !literal.trimStart().startsWith('/')) submission = { ...submission, quotes: [...quotes] };
+        // Commands have no inbox item to promote afterwards, so they steer directly.
+        if (options.steerAfterAdmit && submission.command) submission = { ...submission, delivery: 'steer' };
       }
       const nativeGoal = isSession && submission.inputMode !== 'shell' && submission.command?.name.toLowerCase() === 'goal';
       if (nativeGoal && !refCurr()) throw new Error('Connection changed');
@@ -2058,7 +2060,7 @@ export function createChat(target: ChatTarget, dependencies: {
         if (queuing) pub.pendingInboxAdmission.set({ id: captured.id, delivery: 'queue', payload: { text: messageWithComposerQuotes(captured.quotes ?? [], captured.text), files: captured.files }, quotes: captured.quotes });
       });
       // A model switch still in flight holds the send button in its loading state; the message leaves once the switch lands.
-      if (pendingModelWrite && newInput && !goalPanel && submission.delivery === 'steer' && submission.inputMode === 'normal') {
+      if (pendingModelWrite && newInput && !goalPanel && (submission.delivery === 'steer' || options.steerAfterAdmit) && submission.inputMode === 'normal') {
         if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
         if (!curr() || !fg()) return false;
       }
@@ -2188,6 +2190,7 @@ export function createChat(target: ChatTarget, dependencies: {
           if (pub.pendingInboxAdmission()?.id === accepted.id) pub.pendingInboxAdmission.set(null);
           admitted(accepted, draftAtStart, lane);
         });
+        if (options.steerAfterAdmit && item && !pub.compactionBarrier()) void steerInbox(accepted.id);
       }
       if (nativeGoal && goalArmCapture?.submissionID === submission.id) goalArmCapture = undefined;
       if (editMessageID && pub.committingEdit() === editMessageID) pub.committingEdit.set(null);

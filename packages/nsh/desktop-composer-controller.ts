@@ -12,6 +12,7 @@ import { resolveComposerAutocompleteTrigger } from '../ui/src/lib/composer-autoc
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { nativeAgentPaletteTokens, nativeAppearance } from './appearance';
+import { nativeWebThemeForVariant } from './appearance-core';
 import { nativeAgentPalette } from './chat-identity-core';
 import { compileNativePrompt, magicCommand } from './composer';
 import {
@@ -337,7 +338,7 @@ export function resolveDesktopMentionVisual(
     };
   }
   if (candidate.kind === 'skill') {
-    const webTheme = nativeAppearance.current()?.webTheme?.[dark ? 'dark' : 'light'];
+    const webTheme = nativeWebThemeForVariant(nativeAppearance.current(), dark ? 'dark' : 'light');
     const fallback = dark ? '#FBBF24' : '#D97706';
     return {
       iconName: presentation?.iconName ?? resolveSkillIconName(),
@@ -940,7 +941,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
     composing.set(event.composing);
   }
 
-  async function dispatchSend(): Promise<boolean> {
+  async function dispatchSend(intent: Pick<SendOptions, 'steerAfterAdmit'> = {}): Promise<boolean> {
     options.onBeforeSend?.();
     const mode = inputMode();
     if (mode === 'shell') {
@@ -949,12 +950,13 @@ export function createDesktopComposerController(options: DesktopComposerControll
     const textValue = options.draft();
     const needsPrepare = Boolean(magicCommand(textValue) || options.references().length > 0);
     return options.send({
+      ...intent,
       inputMode: 'normal',
       ...(needsPrepare ? { prepare: input => compileNativePrompt(input, options.request) } : {}),
     });
   }
 
-  async function submit(): Promise<boolean> {
+  async function submit(intent?: Pick<SendOptions, 'steerAfterAdmit'>): Promise<boolean> {
     if (!isEnabled()) return false;
     const textValue = options.draft();
     const attachments = options.attachments?.() ?? [];
@@ -992,7 +994,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
     }
     if (routeResult === 'rejected') return false;
 
-    return dispatchSend();
+    return dispatchSend(intent);
   }
 
   const captureKeys = computed<readonly string[]>(() => {
