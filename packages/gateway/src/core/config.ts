@@ -102,11 +102,13 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
   const runtime =
     overrides.runtime ??
     ((process.env.YURI_RUNTIME as GatewayConfigData['runtime']) || 'desktop');
+  const runtimeEnv = process.env;
+  const nodeEnvKey = 'NODE_ENV';
   const devMode =
     overrides.devMode ??
-    (process.env.NODE_ENV === 'development' ||
-      process.env.YURI_DEV === '1' ||
-      process.env.YURI_DEV === 'true');
+    (runtimeEnv[nodeEnvKey] === 'development' ||
+      runtimeEnv.YURI_DEV === '1' ||
+      runtimeEnv.YURI_DEV === 'true');
   const opencodeMode = resolveOpenCodeMode(overrides, runtime);
 
   return {

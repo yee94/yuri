@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 
@@ -130,9 +130,10 @@ if (!skipGateway) {
   });
 }
 
-const stageGatewayServer = dst => {
+const stageGatewayServer = async dst => {
   if (skipGateway) return;
   mkdirSync(dst, { recursive: true });
+  writeFileSync(path.join(dst, 'package.json'), '{\n  "type": "module"\n}\n');
   cpSync(path.join(desktopDir, 'local-server.mjs'), path.join(dst, 'local-server.mjs'));
   if (existsSync(gatewayDistDir)) {
     cpSync(gatewayDistDir, path.join(dst, 'dist-gateway'), {
@@ -142,6 +143,12 @@ const stageGatewayServer = dst => {
   }
   if (existsSync(gatewayNativeStageDir)) {
     cpSync(gatewayNativeStageDir, path.join(dst, 'native'), { recursive: true });
+  }
+  const portableBuildUrl = pathToFileURL(path.join(webDir, 'scripts', 'portable', 'build.mjs')).href;
+  const { copyProductionDependencies, assertContainedSymlinks } = await import(portableBuildUrl);
+  await copyProductionDependencies(webDir, dst);
+  if (process.platform !== 'win32') {
+    await assertContainedSymlinks(dst);
   }
 };
 
@@ -211,7 +218,7 @@ if (process.platform === 'darwin') {
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(contents, 'Resources', 'gui-plugin-preview'), { recursive: true });
   }
-  stageGatewayServer(path.join(contents, 'Resources', 'server'));
+  await stageGatewayServer(path.join(contents, 'Resources', 'server'));
 
   writeFileSync(
     path.join(contents, 'Info.plist'),
@@ -279,7 +286,7 @@ ${hasAppIcon ? '  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>\n' :
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(winOut, 'gui-plugin-preview'), { recursive: true });
   }
-  stageGatewayServer(path.join(winOut, 'server'));
+  await stageGatewayServer(path.join(winOut, 'server'));
   console.log(winOut);
 } else {
   console.log(builtBin);

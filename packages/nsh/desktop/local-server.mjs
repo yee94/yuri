@@ -365,10 +365,15 @@ async function main() {
     rpc,
   });
 
+  const devMode =
+    ['1', 'true', 'yes'].includes((process.env.YURI_DEV || '').trim().toLowerCase()) ||
+    process.env.NODE_ENV === 'development';
+
   const handle = await startServer({
     port: chosenPort,
     host: LOOPBACK_HOST,
     dataDir: gatewayDataDir,
+    devMode,
     attachSignals: false,
     exitOnShutdown: false,
     apiOnly: true,

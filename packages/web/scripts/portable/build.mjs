@@ -51,7 +51,11 @@ export async function copyProductionDependencies(source, destination) {
     }
     const link = path.join(into, 'node_modules', name);
     await fs.mkdir(path.dirname(link), { recursive: true });
-    await fs.symlink(path.relative(path.dirname(link), target), link);
+    if (process.platform === 'win32') {
+      await fs.symlink(target, link, 'junction');
+    } else {
+      await fs.symlink(path.relative(path.dirname(link), target), link);
+    }
   }
   async function dependencies(pkg, from, into) {
     const names = { ...pkg.peerDependencies, ...pkg.dependencies, ...pkg.optionalDependencies };

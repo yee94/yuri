@@ -988,15 +988,17 @@ export async function runLegacyMigration(
   });
 
   if (!explicitSources) {
+    const runtimeEnv = process.env;
+    const nodeEnvKey = 'NODE_ENV';
     if (
       config.runtime === 'test' ||
-      process.env.VITEST ||
-      process.env.NODE_ENV === 'test' ||
+      runtimeEnv.VITEST ||
+      runtimeEnv[nodeEnvKey] === 'test' ||
       isEphemeralTestPath(config.dataDir)
     ) {
       return empty('test-runtime');
     }
-    if (process.env.YURI_DISABLE_LEGACY_MIGRATION === '1') return empty('disabled-by-env');
+    if (runtimeEnv.YURI_DISABLE_LEGACY_MIGRATION === '1') return empty('disabled-by-env');
   }
 
   const markerPath = path.join(config.dataDir, MARKER_FILENAME);
