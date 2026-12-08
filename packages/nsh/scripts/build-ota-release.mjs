@@ -37,7 +37,7 @@ try {
     if (process.env.YURI_NSH_OTA_EXISTING_PACKAGE) {
       await copyFile(process.env.YURI_NSH_OTA_EXISTING_PACKAGE, artifact);
     } else {
-      const stage = await stageNativeApplication({ root: path.join(work, 'source') });
+      const stage = await stageNativeApplication({ root: path.join(work, 'source'), entry: 'packages/nsh/MobileApp.tsx' });
       const scopedConfig = JSON.parse(await readFile(path.join(stage.cwd, 'nsh.json'), 'utf8'));
       await writeFile(path.join(stage.cwd, 'nsh.json'), JSON.stringify({ ...scopedConfig, version: release.version, build: release.build }));
       execFileSync(nsh, ['publish', stage.entry, '--key', path.resolve(process.env.YURI_NSH_OTA_RELEASE_SECRET_FILE), '--cert',

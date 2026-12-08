@@ -18,6 +18,10 @@ on:
         description: Attach the package to this existing native release and build from its tag
         type: string
         required: false
+      source_ref:
+        description: Optional git ref to build from instead of the release tag
+        type: string
+        required: false
       native_only:
         description: Publish links to already released native installers
         type: boolean
