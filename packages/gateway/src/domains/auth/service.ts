@@ -446,7 +446,15 @@ export function createAuthMiddleware(
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
-export function registerAuthRoutes(router: GatewayRouter, service: AuthSecurity): void {
+export interface RegisterAuthRouteHooks {
+  readonly onClientRevoked?: (clientId: string) => void;
+}
+
+export function registerAuthRoutes(
+  router: GatewayRouter,
+  service: AuthSecurity,
+  hooks?: RegisterAuthRouteHooks,
+): void {
   const tier = RouteTier.YURI_STATUS_AND_AUTH;
   const { options } = service;
   const serverId = async () => (await service.relayHooks().getServerId?.().catch(() => null)) ?? null;
@@ -616,6 +624,7 @@ export function registerAuthRoutes(router: GatewayRouter, service: AuthSecurity)
     assertSelfOrOperator(actor, params.id!, 'Client tokens can only revoke themselves');
     const result = await service.clients.revoke(params.id!);
     if (!result.revoked) throw httpError(404, 'Client not found');
+    hooks?.onClientRevoked?.(params.id!);
     reconcileRelay();
     return Response.json(result);
   }), tier);

@@ -22,6 +22,7 @@ import type { QuotaCredentialProvider } from './settings-quota-credentials-core'
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import { app, loadConnections, refresh, run } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
+import { DesktopRemoteDesktopSection } from './desktop-remote-desktop-section';
 import {
   DesktopAddDeviceDialog,
   DesktopConnectedDevicesSection,
@@ -1838,6 +1839,8 @@ function DesktopHostsSettingsPane(props: {
           onImportLink={props.onAddHost}
           onRenameDevice={props.onRenameDevice}
         />
+
+        <DesktopRemoteDesktopSection active={props.active} />
 
         <View style={{ gap: 8 }}>
           <View style={{ gap: 2 }}>

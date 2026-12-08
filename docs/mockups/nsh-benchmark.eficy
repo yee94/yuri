@@ -1,0 +1,947 @@
+import { signal, computed, component, batch } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import { RotateCcw, ChevronDown, ArrowUpDown } from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Lang = 'zh' | 'en';
+type MetricKey = 'peak' | 'idle' | 'speed';
+type SortKey = 'idleCpu' | 'idleRam' | 'n5' | 'n10' | 'n20' | 'postGc' | 'tti';
+
+interface AdeRow {
+  id: string;
+  name: string;
+  winner?: boolean;
+  idleCpu: number;
+  idleRam: number;
+  n5: number | null;
+  n10: number | null;
+  n20: number;
+  postGc: number;
+  tti: number;
+}
+
+const DATA: AdeRow[] = [
+  { id: 'yuri-nsh', name: 'Yuri (NSH)', winner: true, idleCpu: 1.0, idleRam: 398, n5: 3.9, n10: 5.2, n20: 454, postGc: 451, tti: 210 },
+  { id: 'yuri-electron', name: 'Yuri (Electron)', idleCpu: 7.8, idleRam: 1452, n5: 14.5, n10: 5.2, n20: 1829, postGc: 1442, tti: 22662 },
+  { id: 't3', name: 'T3 Code', idleCpu: 35.9, idleRam: 1828, n5: 67.7, n10: 34.7, n20: 2153, postGc: 1571, tti: 1177 },
+  { id: 'codex', name: 'Codex', idleCpu: 63.0, idleRam: 2183, n5: 70.6, n10: 93.5, n20: 1668, postGc: 1574, tti: 8768 },
+  { id: 'dsh', name: 'DeepSeek Harness', idleCpu: 2.9, idleRam: 1041, n5: 174.8, n10: null, n20: 901, postGc: 531, tti: 339 },
+  { id: 'paseo', name: 'Paseo', idleCpu: 5.8, idleRam: 1346, n5: null, n10: null, n20: 1309, postGc: 1169, tti: 936 },
+  { id: 'cursor', name: 'Cursor', idleCpu: 66.4, idleRam: 2741, n5: null, n10: null, n20: 1945, postGc: 1989, tti: 1843 },
+];
+
+const METRICS: Record<MetricKey, {
+  zh: string;
+  en: string;
+  unit: string;
+  decimals: number;
+  scaleMax: number;
+  defaultCompareId: string;
+  verbZh: string;
+  verbEn: string;
+  nounZh: string;
+  nounEn: string;
+  extract: (r: AdeRow) => number | null;
+}> = {
+  peak: {
+    zh: '20 并发内存',
+    en: '20-Task RAM',
+    unit: ' MB',
+    decimals: 0,
+    scaleMax: 2200,
+    defaultCompareId: 't3',
+    verbZh: '低于',
+    verbEn: 'Less RAM than',
+    nounZh: '峰值内存',
+    nounEn: '',
+    extract: (r) => r.n20,
+  },
+  idle: {
+    zh: '空载 CPU',
+    en: 'Idle CPU',
+    unit: '%',
+    decimals: 1,
+    scaleMax: 70,
+    defaultCompareId: 'cursor',
+    verbZh: '低于',
+    verbEn: 'Lower idle CPU than',
+    nounZh: '空载 CPU',
+    nounEn: '',
+    extract: (r) => r.idleCpu,
+  },
+  speed: {
+    zh: '并发速度',
+    en: 'Speed',
+    unit: ' s',
+    decimals: 1,
+    scaleMax: 180,
+    defaultCompareId: 't3',
+    verbZh: '快于',
+    verbEn: 'Faster than',
+    nounZh: '完成耗时',
+    nounEn: '',
+    extract: (r) => r.n5,
+  },
+};
+
+const COPY = {
+  zh: {
+    eyebrow: 'NSH · Rust',
+    title1: '20 路并发，',
+    title2: '仅占 454 MB。',
+    sub: '由 NSH 与 Rust 驱动。同一台 Apple M4 Pro 实测 7 款桌面 ADE。',
+    replay: '重播动效',
+    langBtn: 'EN',
+    kpi1: '20 并发峰值内存',
+    kpi2: '空载 CPU 占用',
+    kpi3: '5 路并发耗时',
+    compareHint: '点击任意条目切换对比基准',
+    idleRam: '空载内存',
+    postGc: 'Post-GC 稳态',
+    tti: '冷启动 TTI',
+    detailsToggle: '展开完整实测数据',
+    cols: {
+      ade: '桌面 ADE',
+      idleCpu: '空载 CPU',
+      idleRam: '空载内存',
+      n5: '5 路并发',
+      n10: '10 路并发',
+      n20: '20 并发峰值',
+      postGc: 'Post-GC 稳态',
+      tti: '冷启动 TTI',
+    },
+    method: 'Apple M4 Pro（12 核 · 64 GB RAM · macOS）· 60 模块 TypeScript 仓库 · 统一 DeepSeek Flash 模型 · 整棵进程树 RSS 与 CPU 串行独占采样。',
+  },
+  en: {
+    eyebrow: 'NSH · Rust',
+    title1: '20 concurrent tasks.',
+    title2: 'Only 454 MB.',
+    sub: 'Powered by NSH and Rust. Seven desktop ADEs tested on the same Apple M4 Pro.',
+    replay: 'Replay',
+    langBtn: '中文',
+    kpi1: '20-task peak RAM',
+    kpi2: 'Idle CPU',
+    kpi3: '5-task wall time',
+    compareHint: 'Click any row to compare directly',
+    idleRam: 'Idle RAM',
+    postGc: 'Post-GC',
+    tti: 'Cold TTI',
+    detailsToggle: 'Full benchmark dataset',
+    cols: {
+      ade: 'Desktop ADE',
+      idleCpu: 'Idle CPU',
+      idleRam: 'Idle RAM',
+      n5: '5-Task',
+      n10: '10-Task',
+      n20: '20-Task Peak',
+      postGc: 'Post-GC',
+      tti: 'Cold TTI',
+    },
+    method: 'Apple M4 Pro (12 cores · 64 GB RAM · macOS) · 60-module TypeScript repo · Unified DeepSeek Flash model · Full process-tree RSS & CPU sampled serially.',
+  },
+} as const;
+
+const lang = signal<Lang>('zh');
+const activeMetric = signal<MetricKey>('peak');
+const compareId = signal<string>('t3');
+const animCycle = signal<number>(1);
+const animProgress = signal<number>(0);
+const kpiProgress = signal<number>(0);
+const detailsOpen = signal<boolean>(false);
+const sortBy = signal<SortKey>('n20');
+const sortAsc = signal<boolean>(true);
+
+let barRaf = 0;
+let kpiRaf = 0;
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function runNumberEase(targetSignal: { value: number }, duration: number, slot: 'bar' | 'kpi') {
+  if (prefersReducedMotion() || typeof requestAnimationFrame === 'undefined') {
+    targetSignal.value = 1;
+    return;
+  }
+  if (slot === 'bar' && barRaf) cancelAnimationFrame(barRaf);
+  if (slot === 'kpi' && kpiRaf) cancelAnimationFrame(kpiRaf);
+  targetSignal.value = 0;
+  const start = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, (now - start) / duration);
+    targetSignal.value = 1 - Math.pow(1 - t, 3);
+    if (t < 1) {
+      const id = requestAnimationFrame(step);
+      if (slot === 'bar') barRaf = id;
+      else kpiRaf = id;
+    } else {
+      targetSignal.value = 1;
+    }
+  };
+  const id = requestAnimationFrame(step);
+  if (slot === 'bar') barRaf = id;
+  else kpiRaf = id;
+}
+
+function triggerStageAnimation(includeKpis = false) {
+  animCycle.value += 1;
+  runNumberEase(animProgress, 780, 'bar');
+  if (includeKpis) runNumberEase(kpiProgress, 820, 'kpi');
+}
+
+function selectMetric(next: MetricKey) {
+  batch(() => {
+    activeMetric.value = next;
+    compareId.value = METRICS[next].defaultCompareId;
+  });
+  triggerStageAnimation(false);
+}
+
+function selectCompare(id: string) {
+  if (id === 'yuri-nsh') return;
+  compareId.value = id;
+  runNumberEase(animProgress, 480, 'bar');
+}
+
+function toggleSort(key: SortKey) {
+  batch(() => {
+    if (sortBy.value === key) {
+      sortAsc.value = !sortAsc.value;
+    } else {
+      sortBy.value = key;
+      sortAsc.value = true;
+    }
+  });
+}
+
+// Kick off initial entrance animation on mount
+if (typeof requestAnimationFrame !== 'undefined') {
+  requestAnimationFrame(() => triggerStageAnimation(true));
+} else {
+  animProgress.value = 1;
+  kpiProgress.value = 1;
+}
+
+function formatNum(value: number, decimals: number, suffix: string): string {
+  const body = decimals > 0 ? value.toFixed(decimals) : Math.round(value).toLocaleString('en-US');
+  return `${body}${suffix}`;
+}
+
+const currentMetricDef = computed(() => METRICS[activeMetric.value]);
+
+const rankedRows = computed(() => {
+  const def = currentMetricDef.value;
+  return DATA
+    .map((row) => ({ row, value: def.extract(row) }))
+    .filter((entry): entry is { row: AdeRow; value: number } => entry.value !== null)
+    .sort((a, b) => a.value - b.value);
+});
+
+const yuriRow = DATA[0];
+
+const comparedEntry = computed(() => {
+  const rows = rankedRows.value;
+  const matched = rows.find((item) => item.row.id === compareId.value && !item.row.winner);
+  return matched || rows[rows.length - 1];
+});
+
+const heroMultiplier = computed(() => {
+  const def = currentMetricDef.value;
+  const yuriVal = def.extract(yuriRow) ?? 1;
+  const targetVal = comparedEntry.value?.value ?? yuriVal;
+  return targetVal / yuriVal;
+});
+
+const sidePeers = computed(() => {
+  const def = currentMetricDef.value;
+  const yuriVal = def.extract(yuriRow) ?? 1;
+  const targetId = comparedEntry.value?.row.id;
+  return rankedRows.value
+    .filter((item) => !item.row.winner && item.row.id !== targetId)
+    .slice(-3)
+    .reverse()
+    .map((item) => ({
+      id: item.row.id,
+      name: item.row.name,
+      ratio: item.value / yuriVal,
+    }));
+});
+
+const sortedTableRows = computed(() => {
+  const key = sortBy.value;
+  const asc = sortAsc.value;
+  return [...DATA].sort((a, b) => {
+    const va = a[key];
+    const vb = b[key];
+    if (va === null && vb === null) return 0;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    return asc ? va - vb : vb - va;
+  });
+});
+
+const STYLES = `
+.nsh-page {
+  --canvas: #0a0a09;
+  --ink: #eeede8;
+  --muted: #a9a8a0;
+  --border: rgba(255, 255, 255, 0.09);
+  --signal: #b3d4c7;
+  --emerald: #4ade80;
+  min-height: 100vh;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  position: relative;
+  overflow-x: clip;
+}
+.nsh-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 68% 46% at 74% 12%, rgba(179, 212, 199, 0.09), transparent 64%),
+    radial-gradient(ellipse 50% 38% at 16% 84%, rgba(74, 222, 128, 0.05), transparent 64%);
+}
+.nsh-wrap {
+  position: relative;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 56px clamp(20px, 4vw, 48px) 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 52px;
+}
+.nsh-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.nsh-eyebrow {
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.nsh-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.nsh-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+.nsh-tool-btn:hover {
+  color: var(--ink);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.055);
+}
+.nsh-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
+  gap: 56px;
+  align-items: end;
+}
+.nsh-title {
+  margin: 0;
+  font-size: clamp(38px, 4.6vw, 64px);
+  font-weight: 480;
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+}
+.nsh-title span {
+  display: block;
+}
+.nsh-sub {
+  margin: 20px 0 0;
+  max-width: 32em;
+  font-size: 17px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.nsh-kpis {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+}
+.nsh-kpis > div {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nsh-kpi-val {
+  margin: 0;
+  font-size: clamp(32px, 3.2vw, 44px);
+  font-weight: 550;
+  line-height: 1.04;
+  letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.nsh-kpi-label {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.nsh-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 36px;
+  border-bottom: 1px solid var(--border);
+}
+.nsh-tab {
+  position: relative;
+  padding: 0 0 18px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: color 0.18s ease;
+}
+.nsh-tab:hover,
+.nsh-tab[aria-pressed="true"] {
+  color: var(--ink);
+}
+.nsh-tab::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--signal), var(--emerald));
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.nsh-tab[aria-pressed="true"]::after {
+  transform: scaleX(1);
+}
+.nsh-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.62fr) minmax(280px, 0.78fr);
+  gap: 64px;
+  align-items: center;
+  padding-block: 44px 28px;
+}
+.nsh-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.nsh-row {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 6px 10px;
+  margin-inline: -10px;
+  border-radius: 12px;
+  transition: background 0.18s ease;
+}
+.nsh-row.is-interactive {
+  cursor: pointer;
+}
+.nsh-row.is-interactive:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+.nsh-row.is-compared {
+  background: rgba(255, 255, 255, 0.05);
+}
+.nsh-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.nsh-name {
+  font-size: 16px;
+  font-weight: 480;
+  letter-spacing: -0.01em;
+  color: rgba(238, 237, 232, 0.82);
+}
+.nsh-row.is-winner .nsh-name {
+  font-size: 17px;
+  font-weight: 600;
+  color: #f4fcf7;
+}
+.nsh-row.is-compared .nsh-name {
+  color: var(--ink);
+  font-weight: 550;
+}
+.nsh-val {
+  flex: none;
+  font-size: 16px;
+  font-weight: 520;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: rgba(238, 237, 232, 0.78);
+}
+.nsh-row.is-winner .nsh-val {
+  font-size: 19px;
+  font-weight: 600;
+  color: #6ee7a0;
+}
+.nsh-track {
+  position: relative;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  overflow: hidden;
+}
+.nsh-fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.36));
+  transform-origin: left center;
+  overflow: hidden;
+  animation: nsh-grow 0.78s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.nsh-row.is-compared .nsh-fill {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.56));
+}
+.nsh-row.is-winner .nsh-fill {
+  background: linear-gradient(90deg, #b3d4c7 0%, #4ade80 100%);
+  box-shadow: 0 0 26px rgba(74, 222, 128, 0.5);
+}
+.nsh-row.is-winner .nsh-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 25%, rgba(255, 255, 255, 0.65) 50%, transparent 75%);
+  animation: nsh-sheen 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.55s both;
+}
+.nsh-readout {
+  padding-left: 48px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  animation: nsh-rise 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.nsh-hero-num {
+  margin: 0;
+  font-size: clamp(68px, 6.8vw, 104px);
+  font-weight: 550;
+  line-height: 0.96;
+  letter-spacing: -0.055em;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(135deg, #f4fcf7 8%, #b3d4c7 52%, #4ade80 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.nsh-hero-label {
+  margin: 16px 0 0;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.nsh-stats {
+  margin: 30px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.nsh-stats > div {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.nsh-stats dt {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.nsh-stats dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.nsh-hint {
+  margin: 22px 0 0;
+  font-size: 12px;
+  color: rgba(169, 168, 160, 0.65);
+}
+.nsh-details {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.nsh-details-trigger {
+  width: 100%;
+  padding: 20px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+.nsh-details-body {
+  padding-bottom: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.nsh-table-scroll {
+  overflow-x: auto;
+}
+.nsh-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.nsh-table th,
+.nsh-table td {
+  padding: 13px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+}
+.nsh-table th:first-child,
+.nsh-table td:first-child {
+  padding-left: 0;
+}
+.nsh-table th:last-child,
+.nsh-table td:last-child {
+  padding-right: 0;
+}
+.nsh-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nsh-sort-btn:hover,
+.nsh-sort-btn.is-active {
+  color: var(--ink);
+}
+.nsh-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.nsh-table tbody tr.is-winner td {
+  color: #f4fcf7;
+  font-weight: 550;
+}
+.nsh-table tbody tr.is-winner td:first-child {
+  color: #6ee7a0;
+}
+.nsh-method {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+@keyframes nsh-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes nsh-sheen {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(160%); }
+}
+@keyframes nsh-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nsh-fill,
+  .nsh-row.is-winner .nsh-fill::after,
+  .nsh-readout {
+    animation: none !important;
+  }
+}
+@media (max-width: 960px) {
+  .nsh-head {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+  .nsh-stage {
+    grid-template-columns: 1fr;
+    gap: 36px;
+  }
+  .nsh-readout {
+    padding-left: 0;
+    padding-top: 28px;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+@media (max-width: 600px) {
+  .nsh-wrap {
+    padding: 36px 20px 56px;
+    gap: 36px;
+  }
+  .nsh-kpis {
+    gap: 14px;
+  }
+  .nsh-kpi-val {
+    font-size: 24px;
+  }
+  .nsh-tabs {
+    gap: 22px;
+  }
+  .nsh-hero-num {
+    font-size: 62px;
+  }
+}
+`;
+
+const App = component(() => {
+  const t = COPY[lang.value];
+  const metric = activeMetric.value;
+  const def = currentMetricDef.value;
+  const rows = rankedRows.value;
+  const target = comparedEntry.value;
+  const ratio = heroMultiplier.value;
+  const p = animProgress.value;
+  const kp = kpiProgress.value;
+  const cycle = animCycle.value;
+  const peers = sidePeers.value;
+  const tableRows = sortedTableRows.value;
+
+  const heroLabel = lang.value === 'zh'
+    ? `${def.verbZh} ${target.row.name} ${def.nounZh}`
+    : `${def.verbEn} ${target.row.name}`;
+
+  const ratioDecimals = ratio >= 20 ? 0 : 1;
+
+  const sortCols: { key: SortKey; label: string }[] = [
+    { key: 'idleCpu', label: t.cols.idleCpu },
+    { key: 'idleRam', label: t.cols.idleRam },
+    { key: 'n5', label: t.cols.n5 },
+    { key: 'n10', label: t.cols.n10 },
+    { key: 'n20', label: t.cols.n20 },
+    { key: 'postGc', label: t.cols.postGc },
+    { key: 'tti', label: t.cols.tti },
+  ];
+
+  return (
+    <main className="nsh-page">
+      <style>{STYLES}</style>
+      <div className="nsh-glow" aria-hidden="true" />
+      <div className="nsh-wrap">
+        <div className="nsh-topbar">
+          <span className="nsh-eyebrow">{t.eyebrow}</span>
+          <div className="nsh-tools">
+            <button
+              type="button"
+              className="nsh-tool-btn"
+              onClick={() => triggerStageAnimation(true)}
+            >
+              <RotateCcw size={13} />
+              <span>{t.replay}</span>
+            </button>
+            <button
+              type="button"
+              className="nsh-tool-btn"
+              onClick={() => { lang.value = lang.value === 'zh' ? 'en' : 'zh'; }}
+            >
+              {t.langBtn}
+            </button>
+          </div>
+        </div>
+
+        <header className="nsh-head">
+          <div>
+            <h1 className="nsh-title">
+              <span>{t.title1}</span>
+              <span>{t.title2}</span>
+            </h1>
+            <p className="nsh-sub">{t.sub}</p>
+          </div>
+          <dl className="nsh-kpis">
+            <div>
+              <dd className="nsh-kpi-val">{formatNum(454 * kp, 0, ' MB')}</dd>
+              <dt className="nsh-kpi-label">{t.kpi1}</dt>
+            </div>
+            <div>
+              <dd className="nsh-kpi-val">{formatNum(1.0 * kp, 1, '%')}</dd>
+              <dt className="nsh-kpi-label">{t.kpi2}</dt>
+            </div>
+            <div>
+              <dd className="nsh-kpi-val">{formatNum(3.9 * kp, 1, ' s')}</dd>
+              <dt className="nsh-kpi-label">{t.kpi3}</dt>
+            </div>
+          </dl>
+        </header>
+
+        <section>
+          <div className="nsh-tabs" role="group" aria-label={t.eyebrow}>
+            {(['peak', 'idle', 'speed'] as MetricKey[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className="nsh-tab"
+                aria-pressed={metric === key}
+                onClick={() => selectMetric(key)}
+              >
+                {lang.value === 'zh' ? METRICS[key].zh : METRICS[key].en}
+              </button>
+            ))}
+          </div>
+
+          <div className="nsh-stage">
+            <ol className="nsh-bars" key={`${metric}-${cycle}`}>
+              {rows.map(({ row, value }, idx) => {
+                const widthPct = Math.max(2.2, Math.min(100, (value / def.scaleMax) * 100));
+                const isCompared = !row.winner && row.id === target.row.id;
+                const rowClass = [
+                  'nsh-row',
+                  row.winner ? 'is-winner' : 'is-interactive',
+                  isCompared ? 'is-compared' : '',
+                ].filter(Boolean).join(' ');
+
+                return (
+                  <li
+                    key={row.id}
+                    className={rowClass}
+                    onClick={() => selectCompare(row.id)}
+                  >
+                    <div className="nsh-row-head">
+                      <span className="nsh-name">{row.name}</span>
+                      <strong className="nsh-val">
+                        {formatNum(value * p, def.decimals, def.unit)}
+                      </strong>
+                    </div>
+                    <div className="nsh-track">
+                      <span
+                        className="nsh-fill"
+                        style={{
+                          width: `${widthPct.toFixed(1)}%`,
+                          animationDelay: `${idx * 60}ms`,
+                        }}
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+
+            <aside className="nsh-readout" key={`readout-${metric}-${target.row.id}`}>
+              <p className="nsh-hero-num">
+                {formatNum(ratio * p, ratioDecimals, '×')}
+              </p>
+              <p className="nsh-hero-label">{heroLabel}</p>
+              <dl className="nsh-stats">
+                {peers.map((peer) => {
+                  const text = lang.value === 'zh'
+                    ? `${metric === 'speed' ? '快' : '低'} ${peer.ratio >= 20 ? Math.round(peer.ratio) : peer.ratio.toFixed(1)}×`
+                    : `${peer.ratio >= 20 ? Math.round(peer.ratio) : peer.ratio.toFixed(1)}× ${metric === 'speed' ? 'faster' : 'lower'}`;
+                  return (
+                    <div key={peer.id}>
+                      <dt>{peer.name}</dt>
+                      <dd>{text}</dd>
+                    </div>
+                  );
+                })}
+                <div>
+                  <dt>{t.idleRam}</dt>
+                  <dd>398 MB</dd>
+                </div>
+              </dl>
+              <p className="nsh-hint">{t.compareHint}</p>
+            </aside>
+          </div>
+        </section>
+
+        <section className="nsh-details">
+          <button
+            type="button"
+            className="nsh-details-trigger"
+            aria-expanded={detailsOpen.value}
+            onClick={() => { detailsOpen.value = !detailsOpen.value; }}
+          >
+            <span>{t.detailsToggle}</span>
+            <ChevronDown
+              size={18}
+              style={{
+                transform: detailsOpen.value ? 'rotate(180deg)' : 'none',
+                transition: 'transform 0.2s ease',
+              }}
+            />
+          </button>
+
+          {detailsOpen.value && (
+            <div className="nsh-details-body">
+              <div className="nsh-table-scroll">
+                <table className="nsh-table">
+                  <thead>
+                    <tr>
+                      <th style={{ color: 'var(--muted)', fontSize: 12, fontWeight: 500 }}>{t.cols.ade}</th>
+                      {sortCols.map((col) => (
+                        <th key={col.key}>
+                          <button
+                            type="button"
+                            className={`nsh-sort-btn${sortBy.value === col.key ? ' is-active' : ''}`}
+                            onClick={() => toggleSort(col.key)}
+                          >
+                            <span>{col.label}</span>
+                            <ArrowUpDown size={12} />
+                          </button>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tableRows.map((row) => (
+                      <tr key={row.id} className={row.winner ? 'is-winner' : undefined}>
+                        <td>{row.name}</td>
+                        <td>{row.idleCpu.toFixed(1)}%</td>
+                        <td>{row.idleRam.toLocaleString('en-US')} MB</td>
+                        <td>{row.n5 === null ? '—' : `${row.n5.toFixed(1)} s`}</td>
+                        <td>{row.n10 === null ? '—' : `${row.n10.toFixed(1)} s`}</td>
+                        <td>{row.n20.toLocaleString('en-US')} MB</td>
+                        <td>{row.postGc.toLocaleString('en-US')} MB</td>
+                        <td>{row.tti.toLocaleString('en-US')} ms</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="nsh-method">{t.method}</p>
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+});
+
+export default App;

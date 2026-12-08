@@ -60,9 +60,9 @@ export function createOutboundFrameBatcher(sendBatch: (plaintext: Uint8Array) =>
 
   return {
     flush,
-    enqueue(frame: Uint8Array) {
+    enqueue(frame: Uint8Array, immediate = false) {
       if (disposed) return;
-      const buffered = BUFFERED_TYPES.has(frame[0]! & 0x7f);
+      const buffered = !immediate && BUFFERED_TYPES.has(frame[0]! & 0x7f);
       if (buffer.length && 1 + bytes + 4 + frame.length > MAX_PLAINTEXT_BYTES) flush();
       const idle = !buffer.length && Date.now() - lastFlushAt >= windowMs;
       buffer.push(frame);

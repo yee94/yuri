@@ -18,6 +18,7 @@ use crate::os::{
     save_bytes_file, save_text_file, write_atomic_private,
 };
 use crate::relay::RelayTunnel;
+use crate::remote_desktop::RemoteDesktopHost;
 use crate::resources::{
     MAX_LEASES, RESOURCE_BINARY_LIMIT, RESOURCE_TEXT_LIMIT, ResourceLease,
     attach_desktop_media_url, build_resource_content, classify_resource_kind, encode_uri_component,
@@ -791,6 +792,7 @@ pub fn register(
     rt: Handle,
     local_server: Arc<LocalServerManager>,
     ssh_manager: Arc<SshManager>,
+    remote_desktop_host: Arc<RemoteDesktopHost>,
 ) {
     let state = Arc::new(Mutex::new(BridgeState::new()));
 
@@ -3491,6 +3493,41 @@ pub fn register(
         "remoteDesktop.ack",
     ] {
         host.handle(name, |call| call.resolve(Value::Null));
+    }
+
+    // ---- Native macOS Remote Desktop host settings & permissions ----
+    {
+        let rd = Arc::clone(&remote_desktop_host);
+        host.handle("desktop.remoteDesktop.status", move |call| {
+            call.resolve(rd.status().to_json());
+        });
+    }
+    {
+        let rd = Arc::clone(&remote_desktop_host);
+        host.handle("desktop.remoteDesktop.setEnabled", move |call| {
+            let Some(enabled) = call.data().get("enabled").and_then(Value::as_bool) else {
+                call.reject("invalid_setting");
+                return;
+            };
+            match rd.set_enabled(enabled) {
+                Ok(status) => call.resolve(status.to_json()),
+                Err(code) => call.reject(code),
+            }
+        });
+    }
+    {
+        let rd = Arc::clone(&remote_desktop_host);
+        host.handle("desktop.remoteDesktop.requestPermission", move |call| {
+            let permission = call
+                .data()
+                .get("permission")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match rd.request_permission(permission) {
+                Ok(status) => call.resolve(status.to_json()),
+                Err(code) => call.reject(code),
+            }
+        });
     }
 
     // ---- Local Node.js Yuri server + OpenCode lifecycle (matches Electron) ----

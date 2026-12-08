@@ -31,27 +31,30 @@ The Remote Projects chapter pairs a sidebar close-up with a full desktop capture
 from the real Yuri app (both localized for Chinese and English with sanitized project
 and session data).
 
-The sequence moves from overview to cross-machine workflow to details:
+The sequence moves from overview to native runtime benchmarks, cross-machine workflow, and details:
 
 1. Full-bleed portrait, Yuri wordmark, practical capability headline, and download CTA.
-2. All-platform workspace panorama: desktop diff/preview switcher paired with a
+2. Top #1 NSH & Rust Benchmark (`#native`): open, animated head-to-head comparison
+   (`20-Task RAM`, `Idle CPU`, `Speed`) with staggered bar reveals, live counter
+   roll-ups triggered via `IntersectionObserver`, and a collapsible full benchmark dataset.
+3. All-platform workspace panorama: desktop diff/preview switcher paired with a
    brushed black-titanium phone shell, followed by a responsive `.platform-deck`
    combining an enlarged titanium Apple Watch APNs alert showcase with the desktop
    (macOS/Windows/Linux), mobile (iOS/iPadOS/Android), and Web/VS Code coverage matrix.
    On wide, tall viewports only, subtle scroll-driven progress scales the hardware
    stage. There is no wheel interception, snap, or scroll hijacking.
-3. Cross-machine Remote Projects: three concrete workflow points alongside a sidebar
+4. Cross-machine Remote Projects: three concrete workflow points alongside a sidebar
    close-up (`remote-projects-sidebar.webp`), followed by the full desktop session
    capture (`remote-projects.webp`) showing remote execution and Git diff stats.
-4. A tunnel-backed connection selector distinguishes desktop SSH, LAN QR pairing,
+5. A tunnel-backed connection selector distinguishes desktop SSH, LAN QR pairing,
    and encrypted relay, with real configuration screenshots and explicit runtime boundaries.
-5. Interactive Assistants & IM channels: official WeChat, WeCom, Feishu, and DingTalk
+6. Interactive Assistants & IM channels: official WeChat, WeCom, Feishu, and DingTalk
    channel badges plus a live contact switcher built with Yuri's procedural Bot avatars,
    masked Telegram Web K line-art wallpaper (`assets/wallpaper/`), identity-tinted
    bubbles, and session/schedule receipt cards.
-6. A phone-centered Mobile & Voice scene leads with hold-to-talk dictation alongside
+7. A phone-centered Mobile & Voice scene leads with hold-to-talk dictation alongside
    assistant, swipe, and schedule screenshots, with a compact desktop/mobile ASR callout.
-7. Clickable theme previews, an expandable schedule screenshot, and source-run links.
+8. Clickable theme previews, an expandable schedule screenshot, and source-run links.
 
 Mobile has its own natural-flow composition: no sticky scenes, smaller bounded
 phones, portrait artwork framing, and stacked controls. No content depends on an

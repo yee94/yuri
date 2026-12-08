@@ -677,11 +677,12 @@ export const createSessionIndex = ({
       const payload = (await response.json()) as Json;
       const session = await projectSession((payload.data ?? payload) as Json);
       // A row written live meanwhile wins; the user message lifts the retention clock.
+      let upserted = false;
       if (!findRow(sessionID)) {
-        upsert({ ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), activityAt) } });
+        upserted = upsert({ ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), activityAt) } });
       }
       touchUserActivity(sessionID, activityAt);
-      return Boolean(findRow(sessionID));
+      return upserted || Boolean(findRow(sessionID));
     })().finally(() => adopting.delete(sessionID));
     adopting.set(sessionID, work);
     return work;
@@ -753,7 +754,16 @@ export const createSessionIndex = ({
         if (resolved) rememberMove(runtimeKey(), sessionID, resolved, timestamp(event.timestamp) || now());
         changed = await adopt(sessionID, event.timestamp).catch(() => false);
       }
-    } else if ((type === 'session.created' || type === 'session.updated') && info?.id) changed = upsert(await projectSession(info));
+    } else if (type === 'session.created' || type === 'session.updated') {
+      if (info?.id) changed = upsert(await projectSession(info));
+      else if (type === 'session.created' || !findRow(sessionID)) {
+        const at = timestamp(properties.created) || timestamp(event.timestamp) || now();
+        changed = await adopt(sessionID, at).catch(() => false);
+      }
+    } else if (type === 'session.forked') {
+      const at = timestamp(properties.created) || timestamp(event.timestamp) || now();
+      changed = await adopt(sessionID, at).catch(() => false);
+    }
     else if (type === 'session.renamed') changed = rename(sessionID, String(properties.title ?? ''), event.timestamp);
     else if (type === 'session.status') changed = updateStatus(sessionID, properties.status?.type ?? properties.status, event.timestamp);
     else if (type === 'session.execution.started') {
@@ -829,6 +839,7 @@ const SESSION_INDEX_EVENT_TYPES = new Set([
   'session.deleted',
   'session.moved',
   'session.created',
+  'session.forked',
   'session.updated',
   'session.renamed',
   'session.status',

@@ -3,8 +3,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Octokit } from '@octokit/rest';
 import type { GatewayConfigData } from '../../core/config.ts';
-import type { GatewayRouter, RouteContext } from '../../core/router.ts';
+import type { GatewayRouter, GatewayWebSocket, RouteContext, WsHandler } from '../../core/router.ts';
 import { localProjects, readJsonObject, writeFileAtomic, type LocalProject, type Settings, type SettingsStore } from '../config/settings-store.ts';
+import { dialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
 import { expandPath, isWithin, MAX_SERVE_BYTES, mimeFor } from './fs-service.ts';
 import { git, runGit } from './git-service.ts';
 import { body, fail, isRecord, json, required, route, text, type Body } from './http.ts';
@@ -605,6 +606,123 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
     const proxyRoute = route(proxy);
     router.all('/api/preview/proxy/:id', proxyRoute);
     router.all('/api/preview/proxy/:id/*', proxyRoute);
+
+    interface PreviewWsBridge {
+      upstream: UpstreamSocket | null;
+      opened: boolean;
+      closed: boolean;
+      pending: Array<string | Uint8Array>;
+      pendingBytes: number;
+      teardown: (code?: number, reason?: string) => void;
+    }
+
+    const resolvePreviewWsTarget = (ctx: RouteContext) => {
+      if (ctx.url.pathname.includes('/_file/')) return { status: 403, reason: 'Forbidden' } as const;
+      const target = activeTarget(ctx.params.id);
+      if (!target) return { status: 404, reason: 'Not Found' } as const;
+      if (target.root || !target.origin) return { status: 403, reason: 'Forbidden' } as const;
+      const token = ctx.query.get(PREVIEW_COOKIE) || cookieValue(ctx.headers.get('cookie'), PREVIEW_COOKIE);
+      if (!tokenMatches(target.token, token)) return { status: 403, reason: 'Forbidden' } as const;
+      return { target, origin: target.origin } as const;
+    };
+
+    const previewWsHandler: WsHandler = {
+      authorize: (ctx) => {
+        const res = resolvePreviewWsTarget(ctx);
+        return 'target' in res ? null : res;
+      },
+      open(ws: GatewayWebSocket, ctx: RouteContext) {
+        const res = resolvePreviewWsTarget(ctx);
+        if (!('target' in res) || !res.target) {
+          ws.close(1008, 'reason' in res ? res.reason : 'Forbidden');
+          return;
+        }
+        const { target, origin } = res;
+        const prefix = `/api/preview/proxy/${target.id}`;
+        const rest = ctx.url.pathname.slice(prefix.length) || '/';
+        const query = new URLSearchParams(ctx.url.search);
+        for (const key of [PREVIEW_COOKIE, 'yuri_url_token', 'yuri_client_token', 'oc_client_token']) query.delete(key);
+        const wsOrigin = origin.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+        const upstreamUrl = `${wsOrigin}${rest}${query.size ? `?${query}` : ''}`;
+        const rawProtocols = ctx.headers.get('sec-websocket-protocol');
+        const protocols = rawProtocols
+          ? rawProtocols.split(',').map((entry) => entry.trim()).filter(Boolean)
+          : undefined;
+        const bridge: PreviewWsBridge = {
+          upstream: null,
+          opened: false,
+          closed: false,
+          pending: [],
+          pendingBytes: 0,
+          teardown(code = 1000, reason = '') {
+            if (bridge.closed) return;
+            bridge.closed = true;
+            bridge.pending = [];
+            bridge.pendingBytes = 0;
+            const upstream = bridge.upstream;
+            bridge.upstream = null;
+            try {
+              upstream?.close(code, reason);
+            } catch {
+              // ignore
+            }
+            try {
+              ws.close(code, reason);
+            } catch {
+              // ignore
+            }
+          },
+        };
+        ws.data.previewWsBridge = bridge;
+        try {
+          bridge.upstream = dialUpstreamSocket(
+            upstreamUrl,
+            { headers: { origin }, protocols },
+            {
+              open: () => {
+                if (bridge.closed) return;
+                bridge.opened = true;
+                const queued = bridge.pending;
+                bridge.pending = [];
+                bridge.pendingBytes = 0;
+                for (const frame of queued) {
+                  if (bridge.closed || !bridge.upstream?.isOpen()) break;
+                  bridge.upstream.send(frame);
+                }
+              },
+              message: (data) => {
+                if (bridge.closed) return;
+                ws.send(data);
+              },
+              close: (code, reason) => bridge.teardown(code || 1000, reason),
+            },
+          );
+        } catch {
+          bridge.teardown(1011, 'preview_ws_dial_failed');
+        }
+      },
+      message(ws, data) {
+        const bridge = ws.data.previewWsBridge as PreviewWsBridge | undefined;
+        if (!bridge || bridge.closed) return;
+        if (bridge.opened && bridge.upstream?.isOpen()) {
+          bridge.upstream.send(data);
+          return;
+        }
+        const size = typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : data.byteLength;
+        if (bridge.pending.length >= 256 || bridge.pendingBytes + size > 1024 * 1024) {
+          bridge.teardown(1009, 'backpressure');
+          return;
+        }
+        bridge.pendingBytes += size;
+        bridge.pending.push(typeof data === 'string' ? data : data.slice());
+      },
+      close(ws, code, reason) {
+        const bridge = ws.data.previewWsBridge as PreviewWsBridge | undefined;
+        bridge?.teardown(code || 1000, reason);
+      },
+    };
+    router.ws('/api/preview/proxy/:id', previewWsHandler);
+    router.ws('/api/preview/proxy/:id/*', previewWsHandler);
 
     if (deps.terminalDelegate) {
       const delegate = deps.terminalDelegate;

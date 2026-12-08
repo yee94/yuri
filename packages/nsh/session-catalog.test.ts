@@ -60,6 +60,18 @@ describe('per-directory session-index display adoption', () => {
     expect(value.sessions.map(row => row.id)).toEqual(['keep']);
     expect(value.complete).toBe(false);
   });
+  it('an unrelated partial directory does not block authoritative adoption on a directory explicitly marked partial: false', () => {
+    const value = sessionCatalogFrom({
+      ...snapshot([
+        { directory: '/repo', partial: false, sessions: [row('fresh', 30)] },
+        { directory: '/broken', partial: true, sessions: [] },
+      ], { active: false, completed: 1, total: 1, completedDirectories: ['/other'] }),
+      partial: true,
+    }, [prior('stale', '/repo', 10), prior('keep-broken', '/broken', 10)]);
+    expect(value.sessions.filter(item => item.directory === '/repo').map(item => item.id)).toEqual(['fresh']);
+    expect(value.sessions.filter(item => item.directory === '/broken').map(item => item.id)).toEqual(['keep-broken']);
+    expect(value.complete).toBe(false);
+  });
   it('an unexplained completed/total deficit cannot clear an unproven directory even after sync becomes inactive', () => {
     const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [] }, { directory: '/done', sessions: [] }], { active: false, completed: 1, total: 2, completedDirectories: ['/done'] }), [prior('keep'), prior('clear', '/done')]);
     expect(value.sessions.map(row => row.id)).toEqual(['keep']);

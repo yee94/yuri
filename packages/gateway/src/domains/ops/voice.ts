@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { GatewayRouter } from '../../core/router.ts';
+import type { DialUpstreamSocket } from '../realtime/upstream-ws.ts';
 import { body, fail, json, route, text, type Body } from '../workspace/http.ts';
+import { createDictationWsHandler } from './dictation-ws.ts';
 
 const execFileAsync = promisify(execFile);
 const VOLCENGINE = 'https://openspeech.bytedance.com';
@@ -156,6 +158,7 @@ export interface VoiceDeps {
   readonly desktop: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly fetchImpl: typeof fetch;
+  readonly dial?: DialUpstreamSocket;
   readonly platform?: NodeJS.Platform;
 }
 
@@ -388,6 +391,12 @@ export function createVoiceService(deps: VoiceDeps) {
     router.post('/api/dictation/tts/speak', route(async (ctx) => {
       const input = text((await body(ctx)).text);
       return settings.read().voiceProvider === 'local' ? localUnavailable() : speak(input, ctx.request.signal);
+    }));
+    router.ws('/api/dictation/ws', createDictationWsHandler({
+      readSettings: () => settings.read(),
+      normalizeBaseUrl: (url) => normalizeCustomOpenAIBaseURL(url, deps.env, deps.desktop),
+      fetchImpl: deps.fetchImpl,
+      dial: deps.dial,
     }));
   }
 

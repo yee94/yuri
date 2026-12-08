@@ -4,6 +4,25 @@ import { Context, Layer } from 'effect';
 
 export type OpenCodeRuntimeMode = 'shared-service' | 'builtin';
 
+export interface RemoteDesktopStartOptions {
+  readonly send: (payload: Record<string, unknown> | Uint8Array | ArrayBuffer) => boolean;
+  readonly onEnded: (code?: string) => void;
+  readonly signal: AbortSignal;
+  readonly zoomQuality?: boolean;
+}
+
+export interface RemoteDesktopSession {
+  readonly handle: (msg: unknown) => void | Promise<void>;
+  readonly close: () => void;
+}
+
+export interface RemoteDesktopAdapter {
+  readonly supported: boolean;
+  readonly enabled: boolean;
+  readonly start: (options: RemoteDesktopStartOptions) => Promise<RemoteDesktopSession>;
+  readonly stop?: () => void;
+}
+
 export interface GatewayConfigData {
   readonly port: number;
   readonly host: string;
@@ -43,12 +62,7 @@ export interface GatewayConfigData {
     prepareHost?: (hostId: string) => Promise<Record<string, unknown>>;
     subscribe?: (listener: () => void) => () => void;
   };
-  readonly remoteDesktopAdapter?: {
-    supported: boolean;
-    readonly enabled: boolean;
-    start: (options: Record<string, unknown>) => Promise<{ handle: (msg: unknown) => void | Promise<void>; close: () => void }>;
-    stop?: () => void;
-  };
+  readonly remoteDesktopAdapter?: RemoteDesktopAdapter;
   readonly hostUpdateAdapter?: {
     host: 'cli' | 'electron' | 'nsh';
     supported: boolean;

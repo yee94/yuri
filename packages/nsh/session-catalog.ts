@@ -164,7 +164,8 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
     return v.map(p => normalizePath(p)!);
   };
   const failed = new Set(paths('failedDirectories')), pending = new Set(paths('pendingDirectories')), completed = new Set(paths('completedDirectories'));
-  const incomplete = raw.partial === true || raw.complete === false || sync.active === true || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+  const syncIncomplete = raw.complete === false || sync.active === true || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+  const incomplete = raw.partial === true || syncIncomplete;
   const grouped = new Map<string, Session[]>();
   for (const row of previous) { const p = normalizePath(row.directory); if (p) (grouped.get(p) ?? grouped.set(p, []).get(p)!).push(row); }
   const seen = new Set<string>();
@@ -192,7 +193,7 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
   for (const { path, entry, rows } of parsedEntries) {
     const prior = (grouped.get(path) ?? []).filter(r => !ownedElsewhere(r.id, path));
     const filteredRows = rows.filter(r => !ownedElsewhere(r.id, path));
-    const known = !failed.has(path) && !pending.has(path) && (!incomplete || completed.has(path));
+    const known = !failed.has(path) && !pending.has(path) && entry.partial !== true && (!incomplete || completed.has(path) || (!syncIncomplete && entry.partial === false));
     if (!known) {
       // Failed/pending index entries may seed a cold display, never erase a prior successful read.
       const retained = new Map(prior.map(r => [r.id, r]));

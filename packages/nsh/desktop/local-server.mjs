@@ -144,6 +144,11 @@ function createHostRpcChannel() {
   let seq = 0;
   const pending = new Map();
   const hostChangeListeners = new Set();
+  const remoteDesktopStateListeners = new Set();
+  let remoteDesktopState = {
+    supported: process.platform === 'darwin',
+    enabled: false,
+  };
 
   const handleMessage = (msg) => {
     if (!msg || typeof msg !== 'object') return;
@@ -151,6 +156,20 @@ function createHostRpcChannel() {
       for (const listener of hostChangeListeners) {
         try {
           listener();
+        } catch {
+          // Ignore listener errors.
+        }
+      }
+      return;
+    }
+    if (msg.type === 'remoteDesktopState') {
+      remoteDesktopState = {
+        supported: Boolean(msg.supported),
+        enabled: Boolean(msg.supported && msg.enabled),
+      };
+      for (const listener of remoteDesktopStateListeners) {
+        try {
+          listener(remoteDesktopState);
         } catch {
           // Ignore listener errors.
         }
@@ -191,6 +210,16 @@ function createHostRpcChannel() {
     };
   };
 
+  const getRemoteDesktopState = () => remoteDesktopState;
+
+  const subscribeRemoteDesktopState = (listener) => {
+    if (typeof listener !== 'function') return () => {};
+    remoteDesktopStateListeners.add(listener);
+    return () => {
+      remoteDesktopStateListeners.delete(listener);
+    };
+  };
+
   const cancelAll = () => {
     for (const [id, entry] of pending) {
       pending.delete(id);
@@ -199,7 +228,192 @@ function createHostRpcChannel() {
     }
   };
 
-  return { handleMessage, call, subscribeHostsChanged, cancelAll };
+  return {
+    handleMessage,
+    call,
+    subscribeHostsChanged,
+    getRemoteDesktopState,
+    subscribeRemoteDesktopState,
+    cancelAll,
+  };
+}
+
+const RD_FRAME_JSON = 0x01;
+const RD_FRAME_JPEG = 0x02;
+const RD_MAX_JSON_BYTES = 96 * 1024;
+const RD_MAX_JPEG_BYTES = 512 * 1024;
+
+function encodeRdFrame(kind, payloadBuf) {
+  const frame = Buffer.allocUnsafe(5 + payloadBuf.length);
+  frame[0] = kind;
+  frame.writeUInt32BE(payloadBuf.length, 1);
+  payloadBuf.copy(frame, 5);
+  return frame;
+}
+
+function createNshDesktopRemoteDesktopAdapter({ rpc }) {
+  const activeClosers = new Set();
+  const stopAll = () => {
+    for (const closeFn of [...activeClosers]) {
+      try {
+        closeFn('disabled');
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+  };
+
+  rpc.subscribeRemoteDesktopState((next) => {
+    if (!next.enabled) {
+      stopAll();
+    }
+  });
+
+  return {
+    get supported() {
+      return rpc.getRemoteDesktopState().supported;
+    },
+    get enabled() {
+      const s = rpc.getRemoteDesktopState();
+      return Boolean(s.supported && s.enabled);
+    },
+    async start({ send, onEnded, signal }) {
+      const state = rpc.getRemoteDesktopState();
+      if (!state.supported) throw Object.assign(new Error('unsupported'), { code: 'unsupported' });
+      if (!state.enabled) throw Object.assign(new Error('disabled'), { code: 'disabled' });
+      if (signal?.aborted) throw Object.assign(new Error('desktop_ended'), { code: 'desktop_ended' });
+
+      const resp = await rpc.call('openRemoteDesktop', {}, 10_000);
+      const port = Number(resp?.port);
+      const ticketHex = typeof resp?.ticket === 'string' ? resp.ticket.trim() : '';
+      if (!Number.isInteger(port) || port <= 0 || ticketHex.length !== 64) {
+        throw Object.assign(new Error('desktop_failed'), { code: 'desktop_failed' });
+      }
+      const ticketBytes = Buffer.from(ticketHex, 'hex');
+      if (ticketBytes.length !== 32) {
+        throw Object.assign(new Error('desktop_failed'), { code: 'desktop_failed' });
+      }
+
+      const socket = await new Promise((resolve, reject) => {
+        const sock = net.connect({ host: LOOPBACK_HOST, port });
+        const onConnect = () => {
+          sock.off('error', onErr);
+          sock.setNoDelay(true);
+          resolve(sock);
+        };
+        const onErr = (err) => {
+          sock.off('connect', onConnect);
+          sock.destroy();
+          reject(Object.assign(new Error(err?.message || 'desktop_failed'), { code: 'desktop_failed' }));
+        };
+        sock.once('connect', onConnect);
+        sock.once('error', onErr);
+      });
+
+      if (signal?.aborted) {
+        socket.destroy();
+        throw Object.assign(new Error('desktop_ended'), { code: 'desktop_ended' });
+      }
+
+      let disposed = false;
+      let endedNotified = false;
+      let pendingBuf = Buffer.alloc(0);
+
+      const teardown = (endCode) => {
+        if (disposed) return;
+        disposed = true;
+        activeClosers.delete(teardown);
+        signal?.removeEventListener('abort', onAbort);
+        pendingBuf = Buffer.alloc(0);
+        try {
+          socket.destroy();
+        } catch {
+          // Ignore destroy error
+        }
+        if (endCode && !endedNotified) {
+          endedNotified = true;
+          try {
+            onEnded?.(endCode);
+          } catch {
+            // Ignore callback error
+          }
+        }
+      };
+
+      const onAbort = () => teardown();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      activeClosers.add(teardown);
+
+      // Write the 32-byte one-time authentication ticket immediately.
+      socket.write(ticketBytes);
+
+      socket.on('data', (chunk) => {
+        if (disposed) return;
+        pendingBuf = pendingBuf.length === 0 ? chunk : Buffer.concat([pendingBuf, chunk]);
+        let offset = 0;
+
+        while (!disposed && pendingBuf.length - offset >= 5) {
+          const kind = pendingBuf[offset];
+          const len = pendingBuf.readUInt32BE(offset + 1);
+          const max = kind === RD_FRAME_JPEG ? RD_MAX_JPEG_BYTES : RD_MAX_JSON_BYTES;
+          if ((kind !== RD_FRAME_JSON && kind !== RD_FRAME_JPEG) || len > max) {
+            teardown('desktop_failed');
+            return;
+          }
+          if (pendingBuf.length - offset < 5 + len) {
+            break;
+          }
+          const payload = pendingBuf.subarray(offset + 5, offset + 5 + len);
+          offset += 5 + len;
+
+          if (kind === RD_FRAME_JPEG) {
+            // Copy into an isolated Uint8Array slice so remaining pendingBuf can be reclaimed immediately.
+            const frameBytes = new Uint8Array(payload.length);
+            frameBytes.set(payload);
+            const ok = send(frameBytes);
+            if (ok === false && !disposed && !socket.destroyed) {
+              // Notify host encoder to recover rather than stalling on a dropped frame.
+              socket.write(encodeRdFrame(RD_FRAME_JSON, Buffer.from('{"type":"ack"}', 'utf8')));
+            }
+          } else {
+            let parsed;
+            try {
+              parsed = JSON.parse(payload.toString('utf8'));
+            } catch {
+              continue;
+            }
+            if (parsed && typeof parsed === 'object') {
+              if (parsed.type === 'error') {
+                teardown(typeof parsed.code === 'string' && parsed.code ? parsed.code : 'desktop_ended');
+                return;
+              }
+              send(parsed);
+            }
+          }
+        }
+
+        if (offset > 0) {
+          pendingBuf = offset >= pendingBuf.length ? Buffer.alloc(0) : Buffer.from(pendingBuf.subarray(offset));
+        }
+      });
+
+      socket.on('error', () => teardown('desktop_ended'));
+      socket.on('close', () => teardown('desktop_ended'));
+
+      return {
+        handle(message) {
+          if (disposed || socket.destroyed) return;
+          const jsonBytes = Buffer.from(JSON.stringify(message), 'utf8');
+          if (jsonBytes.length > RD_MAX_JSON_BYTES) return;
+          socket.write(encodeRdFrame(RD_FRAME_JSON, jsonBytes));
+        },
+        close() {
+          teardown();
+        },
+      };
+    },
+    stop: stopAll,
+  };
 }
 
 function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
@@ -567,6 +781,8 @@ async function main() {
     rpc,
   });
 
+  const remoteDesktopAdapter = createNshDesktopRemoteDesktopAdapter({ rpc });
+
   const devMode =
     ['1', 'true', 'yes'].includes((process.env.YURI_DEV || '').trim().toLowerCase()) ||
     process.env.NODE_ENV === 'development';
@@ -581,6 +797,7 @@ async function main() {
     apiOnly: true,
     remoteHostsAdapter,
     remoteConnectionsAdapter,
+    remoteDesktopAdapter,
     onDesktopNotification: (payload) => {
       emitEvent({ type: 'notification', payload });
     },
@@ -681,6 +898,7 @@ async function main() {
       clearInterval(gcTimer);
       gcTimer = null;
     }
+    remoteDesktopAdapter.stop();
     rpc.cancelAll();
     try {
       await handle.stop({ exitProcess: false, forceCloseConnections: true });

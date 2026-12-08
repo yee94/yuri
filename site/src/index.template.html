@@ -13,7 +13,7 @@
 </head>
 <body>
 {{icons}}
-<a class="skip" href="#connect">{{t:page.skip}}</a>
+<a class="skip" href="#native">{{t:page.skip}}</a>
 <header class="yuri-site-header"><div class="yuri-site-header-row">
   <a class="yuri-site-brand" href="#top" aria-label="Yuri"><img src="{{base}}assets/brand/icon-512.webp" alt="" width="40" height="40"><img src="{{base}}assets/brand/yuri-wordmark-white.svg" alt="" width="64" height="30"></a>
   <nav class="yuri-site-menu" aria-label="{{attr:page.sections}}">{{statsNav}}<a href="{{docsHref}}">{{t:nav.docs}}</a><a class="yuri-site-language" href="{{switchHref}}" aria-label="{{attr:nav.lang}}">{{t:nav.langShort}}</a><a class="yuri-site-github" href="https://github.com/yee94/yuri" aria-label="GitHub">{{icon:github}}<span>GitHub</span></a></nav>
@@ -24,10 +24,268 @@
     <div class="hero-copy wrap">
       <h1 id="hero-title"><span class="wordmark"><img class="hero-wordmark" src="{{base}}assets/brand/yuri-wordmark-white.svg" alt="Yuri" width="320" height="150"></span><span class="tagline">{{t:hero.tagline}}</span></h1>
       <p class="hero-description">{{t:hero.sub}}</p>
-      <div class="actions"><a class="button" href="#downloads" data-download-primary><svg class="icon" aria-hidden="true"><use data-download-icon href="#icon-download"/></svg><span data-download-label>{{t:download.choose}}</span></a><a class="text-link" href="#projects">{{t:hero.more}} <span aria-hidden="true">↓</span></a></div>
+      <div class="actions"><a class="button" href="#downloads" data-download-primary><svg class="icon" aria-hidden="true"><use data-download-icon href="#icon-download"/></svg><span data-download-label>{{t:download.choose}}</span></a><a class="text-link" href="#native">{{t:hero.more}} <span aria-hidden="true">↓</span></a></div>
       <p class="hero-release"><span data-release-version>{{release}}</span> · <a href="#downloads">{{t:download.all}}</a></p>
     </div>
-    <div class="hero-bottom wrap"><p>macOS · Windows · Linux · iOS · Android · Apple Watch · Web · VS Code</p><a href="#connect">{{t:hero.scroll}} <span aria-hidden="true">↓</span></a></div>
+    <div class="hero-bottom wrap"><p>macOS · Windows · Linux · iOS · Android · Apple Watch · Web · VS Code</p><a href="#native">{{t:hero.scroll}} <span aria-hidden="true">↓</span></a></div>
+  </section>
+
+  <section id="native" class="native-section" aria-labelledby="native-title">
+    <div class="native-backdrop" aria-hidden="true"></div>
+    <div class="wrap native-inner">
+      <header class="native-head">
+        <div class="native-copy">
+          <p class="section-label">{{t:native.label}}</p>
+          <h2 id="native-title">{{words:native.title}}</h2>
+          <p class="description">{{t:native.sub}}</p>
+        </div>
+        <dl class="native-kpis">
+          <div>
+            <dt>{{t:native.kpi1.t}}</dt>
+            <dd class="kpi-value" data-count="454" data-suffix=" MB">454 MB</dd>
+          </div>
+          <div>
+            <dt>{{t:native.kpi2.t}}</dt>
+            <dd class="kpi-value" data-count="1.0" data-decimals="1" data-suffix="%">1.0%</dd>
+          </div>
+          <div>
+            <dt>{{t:native.kpi3.t}}</dt>
+            <dd class="kpi-value" data-count="3.9" data-decimals="1" data-suffix=" s">3.9 s</dd>
+          </div>
+        </dl>
+      </header>
+
+      <div class="bench-arena" data-switcher data-bench-arena data-loading="{{attr:preview.loading}}" data-error="{{attr:preview.error}}">
+        <div class="bench-tabs" role="group" aria-label="{{attr:bench.tabsAria}}">
+          <button type="button" data-choice="peak" aria-pressed="true">{{t:bench.tab.peak}}</button>
+          <button type="button" data-choice="idle" aria-pressed="false">{{t:bench.tab.idle}}</button>
+          <button type="button" data-choice="throughput" aria-pressed="false">{{t:bench.tab.throughput}}</button>
+        </div>
+        <p class="preview-status" role="status" hidden></p>
+
+        <div class="bench-stage">
+          <div class="bench-charts">
+            <div class="bench-panel" data-panel="peak">
+              <ol class="bench-bars">
+                <li class="bench-row is-winner" style="--i:0">
+                  <div class="bench-row-head"><span class="bench-name">Yuri (NSH)</span><strong class="bench-val" data-count="454" data-suffix=" MB">454 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:20.6%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:1">
+                  <div class="bench-row-head"><span class="bench-name">DeepSeek Harness</span><strong class="bench-val" data-count="901" data-suffix=" MB">901 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:41.0%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:2">
+                  <div class="bench-row-head"><span class="bench-name">Paseo</span><strong class="bench-val" data-count="1309" data-suffix=" MB">1,309 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:59.5%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:3">
+                  <div class="bench-row-head"><span class="bench-name">Codex</span><strong class="bench-val" data-count="1668" data-suffix=" MB">1,668 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:75.8%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:4">
+                  <div class="bench-row-head"><span class="bench-name">Yuri (Electron)</span><strong class="bench-val" data-count="1829" data-suffix=" MB">1,829 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:83.1%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:5">
+                  <div class="bench-row-head"><span class="bench-name">Cursor</span><strong class="bench-val" data-count="1945" data-suffix=" MB">1,945 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:88.4%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:6">
+                  <div class="bench-row-head"><span class="bench-name">T3 Code</span><strong class="bench-val" data-count="2153" data-suffix=" MB">2,153 MB</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:97.9%"></span></div>
+                </li>
+              </ol>
+            </div>
+
+            <div class="bench-panel" data-panel="idle" hidden>
+              <ol class="bench-bars">
+                <li class="bench-row is-winner" style="--i:0">
+                  <div class="bench-row-head"><span class="bench-name">Yuri (NSH)</span><strong class="bench-val" data-count="1.0" data-decimals="1" data-suffix="%">1.0%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:2.2%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:1">
+                  <div class="bench-row-head"><span class="bench-name">DeepSeek Harness</span><strong class="bench-val" data-count="2.9" data-decimals="1" data-suffix="%">2.9%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:4.1%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:2">
+                  <div class="bench-row-head"><span class="bench-name">Paseo</span><strong class="bench-val" data-count="5.8" data-decimals="1" data-suffix="%">5.8%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:8.3%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:3">
+                  <div class="bench-row-head"><span class="bench-name">Yuri (Electron)</span><strong class="bench-val" data-count="7.8" data-decimals="1" data-suffix="%">7.8%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:11.1%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:4">
+                  <div class="bench-row-head"><span class="bench-name">T3 Code</span><strong class="bench-val" data-count="35.9" data-decimals="1" data-suffix="%">35.9%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:51.3%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:5">
+                  <div class="bench-row-head"><span class="bench-name">Codex</span><strong class="bench-val" data-count="63.0" data-decimals="1" data-suffix="%">63.0%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:90.0%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:6">
+                  <div class="bench-row-head"><span class="bench-name">Cursor</span><strong class="bench-val" data-count="66.4" data-decimals="1" data-suffix="%">66.4%</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:94.9%"></span></div>
+                </li>
+              </ol>
+            </div>
+
+            <div class="bench-panel" data-panel="throughput" hidden>
+              <ol class="bench-bars">
+                <li class="bench-row is-winner" style="--i:0">
+                  <div class="bench-row-head"><span class="bench-name">Yuri (NSH)</span><strong class="bench-val" data-count="3.9" data-decimals="1" data-suffix=" s">3.9 s</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:2.6%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:1">
+                  <div class="bench-row-head"><span class="bench-name">Yuri (Electron)</span><strong class="bench-val" data-count="14.5" data-decimals="1" data-suffix=" s">14.5 s</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:8.1%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:2">
+                  <div class="bench-row-head"><span class="bench-name">T3 Code</span><strong class="bench-val" data-count="67.7" data-decimals="1" data-suffix=" s">67.7 s</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:37.6%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:3">
+                  <div class="bench-row-head"><span class="bench-name">Codex</span><strong class="bench-val" data-count="70.6" data-decimals="1" data-suffix=" s">70.6 s</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:39.2%"></span></div>
+                </li>
+                <li class="bench-row" style="--i:4">
+                  <div class="bench-row-head"><span class="bench-name">DeepSeek Harness</span><strong class="bench-val" data-count="174.8" data-decimals="1" data-suffix=" s">174.8 s</strong></div>
+                  <div class="bench-track"><span class="bench-fill" style="--w:97.1%"></span></div>
+                </li>
+              </ol>
+            </div>
+          </div>
+
+          <aside class="bench-readout" aria-live="polite">
+            <div class="readout-panel" data-panel="peak">
+              <p class="readout-hero" data-count="4.7" data-decimals="1" data-suffix="×">4.7×</p>
+              <p class="readout-label">{{t:bench.peak.heroLabel}}</p>
+              <dl class="readout-stats">
+                <div><dt>{{t:bench.peak.s1k}}</dt><dd>{{t:bench.peak.s1v}}</dd></div>
+                <div><dt>{{t:bench.peak.s2k}}</dt><dd>{{t:bench.peak.s2v}}</dd></div>
+                <div><dt>{{t:bench.peak.s3k}}</dt><dd>{{t:bench.peak.s3v}}</dd></div>
+              </dl>
+            </div>
+
+            <div class="readout-panel" data-panel="idle" hidden>
+              <p class="readout-hero" data-count="66" data-suffix="×">66×</p>
+              <p class="readout-label">{{t:bench.idle.heroLabel}}</p>
+              <dl class="readout-stats">
+                <div><dt>{{t:bench.idle.s1k}}</dt><dd>{{t:bench.idle.s1v}}</dd></div>
+                <div><dt>{{t:bench.idle.s2k}}</dt><dd>{{t:bench.idle.s2v}}</dd></div>
+                <div><dt>{{t:bench.idle.s3k}}</dt><dd>{{t:bench.idle.s3v}}</dd></div>
+              </dl>
+            </div>
+
+            <div class="readout-panel" data-panel="throughput" hidden>
+              <p class="readout-hero" data-count="17.4" data-decimals="1" data-suffix="×">17.4×</p>
+              <p class="readout-label">{{t:bench.tp.heroLabel}}</p>
+              <dl class="readout-stats">
+                <div><dt>{{t:bench.tp.s1k}}</dt><dd>{{t:bench.tp.s1v}}</dd></div>
+                <div><dt>{{t:bench.tp.s2k}}</dt><dd>{{t:bench.tp.s2v}}</dd></div>
+                <div><dt>{{t:bench.tp.s3k}}</dt><dd>{{t:bench.tp.s3v}}</dd></div>
+              </dl>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <details class="bench-details">
+        <summary><span>{{t:bench.detailsSummary}}</span><span class="details-symbol" aria-hidden="true">+</span></summary>
+        <div class="bench-details-body">
+          <div class="bench-table-scroll">
+            <table class="bench-table">
+              <thead>
+                <tr>
+                  <th>{{t:bench.col.ade}}</th>
+                  <th>{{t:bench.col.idleCpu}}</th>
+                  <th>{{t:bench.col.idleRam}}</th>
+                  <th>{{t:bench.col.n5}}</th>
+                  <th>{{t:bench.col.n10}}</th>
+                  <th>{{t:bench.col.n20}}</th>
+                  <th>{{t:bench.col.postgc}}</th>
+                  <th>{{t:bench.col.tti}}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="is-highlight">
+                  <td><strong>Yuri (NSH)</strong></td>
+                  <td>1.0%</td>
+                  <td>398 MB</td>
+                  <td>3.9 s</td>
+                  <td>5.2 s</td>
+                  <td>454 MB</td>
+                  <td>451 MB</td>
+                  <td>210 ms</td>
+                </tr>
+                <tr>
+                  <td>Yuri (Electron)</td>
+                  <td>7.8%</td>
+                  <td>1,452 MB</td>
+                  <td>14.5 s</td>
+                  <td>5.2 s</td>
+                  <td>1,829 MB</td>
+                  <td>1,442 MB</td>
+                  <td>22,662 ms</td>
+                </tr>
+                <tr>
+                  <td>T3 Code</td>
+                  <td>35.9%</td>
+                  <td>1,828 MB</td>
+                  <td>67.7 s</td>
+                  <td>34.7 s</td>
+                  <td>2,153 MB</td>
+                  <td>1,571 MB</td>
+                  <td>1,177 ms</td>
+                </tr>
+                <tr>
+                  <td>Codex</td>
+                  <td>63.0%</td>
+                  <td>2,183 MB</td>
+                  <td>70.6 s</td>
+                  <td>93.5 s</td>
+                  <td>1,668 MB</td>
+                  <td>1,574 MB</td>
+                  <td>8,768 ms</td>
+                </tr>
+                <tr>
+                  <td>DeepSeek Harness</td>
+                  <td>2.9%</td>
+                  <td>1,041 MB</td>
+                  <td>174.8 s</td>
+                  <td>—</td>
+                  <td>901 MB</td>
+                  <td>531 MB</td>
+                  <td>339 ms</td>
+                </tr>
+                <tr>
+                  <td>Paseo</td>
+                  <td>5.8%</td>
+                  <td>1,346 MB</td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>1,309 MB</td>
+                  <td>1,169 MB</td>
+                  <td>936 ms</td>
+                </tr>
+                <tr>
+                  <td>Cursor</td>
+                  <td>66.4%</td>
+                  <td>2,741 MB</td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>1,945 MB</td>
+                  <td>1,989 MB</td>
+                  <td>1,843 ms</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="bench-method-note">{{t:bench.methodNote}}</p>
+        </div>
+      </details>
+    </div>
   </section>
 
   <section id="connect" class="connection" aria-labelledby="connect-title">

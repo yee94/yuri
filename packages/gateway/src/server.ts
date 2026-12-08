@@ -92,6 +92,7 @@ import {
   registerRealtimeRoutes,
   type Realtime,
 } from './domains/realtime/service.ts';
+import { createGuiNetworkService } from './domains/realtime/gui-network.ts';
 import {
   registerRelayRoutes,
   RelayHostService,
@@ -325,25 +326,29 @@ function isPreviewProxySelfAuthenticated(ctx: RouteContext): boolean {
   return false;
 }
 
-function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
-  const len = payload.length;
-  let header: Buffer;
+function encodeWsFrameHeader(opcode: number, len: number): Buffer {
   if (len < 126) {
-    header = Buffer.alloc(2);
+    const header = Buffer.allocUnsafe(2);
     header[0] = 0x80 | (opcode & 0x0f);
     header[1] = len;
-  } else if (len < 65536) {
-    header = Buffer.alloc(4);
+    return header;
+  }
+  if (len < 65536) {
+    const header = Buffer.allocUnsafe(4);
     header[0] = 0x80 | (opcode & 0x0f);
     header[1] = 126;
     header.writeUInt16BE(len, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(len), 2);
+    return header;
   }
-  return Buffer.concat([header, payload]);
+  const header = Buffer.allocUnsafe(10);
+  header[0] = 0x80 | (opcode & 0x0f);
+  header[1] = 127;
+  header.writeBigUInt64BE(BigInt(len), 2);
+  return header;
+}
+
+function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
+  return Buffer.concat([encodeWsFrameHeader(opcode, payload.length), payload]);
 }
 
 function attachNodeWebSocket(
@@ -353,9 +358,16 @@ function attachNodeWebSocket(
   wsKey: string,
   head?: Buffer,
 ): void {
+  socket.setNoDelay(true);
   const accept = crypto.createHash('sha1').update(`${wsKey}${WS_GUID}`).digest('base64');
+  const rawProto = ctx.headers.get('sec-websocket-protocol');
+  const firstProto = rawProto
+    ?.split(',')
+    .map((entry) => entry.trim())
+    .find((entry) => /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(entry));
+  const protoLine = firstProto ? `Sec-WebSocket-Protocol: ${firstProto}\r\n` : '';
   socket.write(
-    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n${protoLine}\r\n`,
   );
 
   let closed = false;
@@ -370,14 +382,30 @@ function attachNodeWebSocket(
     id: `ws_${crypto.randomBytes(6).toString('hex')}`,
     path: ctx.url.pathname,
     data: bag,
+    getBufferedAmount: () => socket.writableLength,
     send(data) {
-      if (closed || socket.destroyed) return;
+      if (closed || socket.destroyed) return false;
+      if (socket.writableLength > 8 * 1024 * 1024) return false;
       const isText = typeof data === 'string';
-      const payload = isText ? Buffer.from(data, 'utf8') : Buffer.from(data);
+      const payload = isText
+        ? Buffer.from(data, 'utf8')
+        : Buffer.isBuffer(data)
+          ? data
+          : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+      const opcode = isText ? 0x1 : 0x2;
       try {
-        socket.write(encodeWsFrame(isText ? 0x1 : 0x2, payload));
+        const header = encodeWsFrameHeader(opcode, payload.length);
+        if (payload.length === 0) {
+          socket.write(header);
+          return true;
+        }
+        socket.cork();
+        socket.write(header);
+        socket.write(payload);
+        socket.uncork();
+        return true;
       } catch {
-        // ignore broken pipe
+        return false;
       }
     },
     close(code = 1000, reason = '') {
@@ -654,12 +682,37 @@ async function startBunListener(
     };
   };
 
+  type BunWsSocket = {
+    data: WsData;
+    send: (d: string | Uint8Array) => number | void;
+    close: (c?: number, r?: string) => void;
+    getBufferedAmount?: () => number;
+  };
+
   type WsData = {
     id: string;
     path: string;
     ctx: RouteContext;
     handler: NonNullable<ReturnType<GatewayRouter['matchWs']>>['handler'];
     bag: Record<string, unknown>;
+    wrapper?: GatewayWebSocket;
+  };
+
+  const getWrapper = (ws: BunWsSocket): GatewayWebSocket => {
+    if (ws.data.wrapper) return ws.data.wrapper;
+    const wrapper: GatewayWebSocket = {
+      id: ws.data.id,
+      path: ws.data.path,
+      send: (data) => {
+        const res = ws.send(data);
+        return res !== 0;
+      },
+      close: (code, reason) => ws.close(code, reason),
+      getBufferedAmount: () => ws.getBufferedAmount?.() ?? 0,
+      data: ws.data.bag,
+    };
+    ws.data.wrapper = wrapper;
+    return wrapper;
   };
 
   const server = BunGlobal.serve({
@@ -686,24 +739,38 @@ async function startBunListener(
           return Response.json({ error: 'WebSocket endpoint not found' }, { status: 404 });
         }
         const internalAuth = resolveInternalProxyAuth(internalProxySecret, request.headers);
+        const preCtx: RouteContext = {
+          request,
+          url,
+          params: matched.params,
+          query: url.searchParams,
+          headers: request.headers,
+        };
         let authInfo: RouteContext['auth'];
         if (internalAuth) {
           authInfo = internalAuth;
         } else {
           const authResult = await auth.authorizeUpgrade(request);
           if (!authResult.ok) {
-            return Response.json({ error: authResult.reason, code: 'WS_UNAUTHORIZED' }, { status: authResult.status });
+            if (authResult.status === 401 && isPreviewProxySelfAuthenticated(preCtx)) {
+              authInfo = { authenticated: true, method: 'url-token' };
+            } else {
+              return Response.json({ error: authResult.reason, code: 'WS_UNAUTHORIZED' }, { status: authResult.status });
+            }
+          } else {
+            authInfo = authResult.auth;
           }
-          authInfo = authResult.auth;
         }
         const ctx: RouteContext = {
-          request,
-          url,
-          params: matched.params,
-          query: url.searchParams,
-          headers: request.headers,
+          ...preCtx,
           auth: authInfo,
         };
+        if (matched.handler.authorize) {
+          const rejection = await matched.handler.authorize(ctx);
+          if (rejection) {
+            return Response.json({ error: rejection.reason, code: 'WS_UNAUTHORIZED' }, { status: rejection.status });
+          }
+        }
         const upgraded = srv.upgrade(request, {
           data: {
             id: `ws_${crypto.randomBytes(6).toString('hex')}`,
@@ -719,41 +786,18 @@ async function startBunListener(
       return Effect.runPromise(router.handle(request));
     },
     websocket: {
-      open(ws: { data: WsData; send: (d: string | Uint8Array) => void; close: (c?: number, r?: string) => void }) {
-        const wrapper: GatewayWebSocket = {
-          id: ws.data.id,
-          path: ws.data.path,
-          send: (data) => ws.send(data),
-          close: (code, reason) => ws.close(code, reason),
-          data: ws.data.bag,
-        };
+      perMessageDeflate: false,
+      maxPayloadLength: MAX_WS_MESSAGE_BYTES,
+      open(ws: BunWsSocket) {
+        const wrapper = getWrapper(ws);
         void ws.data.handler.open?.(wrapper, ws.data.ctx);
       },
-      message(
-        ws: { data: WsData; send: (d: string | Uint8Array) => void; close: (c?: number, r?: string) => void },
-        message: string | Uint8Array,
-      ) {
-        const wrapper: GatewayWebSocket = {
-          id: ws.data.id,
-          path: ws.data.path,
-          send: (data) => ws.send(data),
-          close: (code, reason) => ws.close(code, reason),
-          data: ws.data.bag,
-        };
+      message(ws: BunWsSocket, message: string | Uint8Array) {
+        const wrapper = getWrapper(ws);
         void ws.data.handler.message?.(wrapper, message);
       },
-      close(
-        ws: { data: WsData; send: (d: string | Uint8Array) => void; close: (c?: number, r?: string) => void },
-        code: number,
-        reason: string,
-      ) {
-        const wrapper: GatewayWebSocket = {
-          id: ws.data.id,
-          path: ws.data.path,
-          send: (data) => ws.send(data),
-          close: (c, r) => ws.close(c, r),
-          data: ws.data.bag,
-        };
+      close(ws: BunWsSocket, code: number, reason: string) {
+        const wrapper = getWrapper(ws);
         void ws.data.handler.close?.(wrapper, code, reason);
       },
     },
@@ -880,6 +924,13 @@ async function startNodeListener(
         peerIps.set(request, req.socket.remoteAddress);
       }
       const internalAuth = resolveInternalProxyAuth(internalProxySecret, headers);
+      const preCtx: RouteContext = {
+        request,
+        url,
+        params: matched.params,
+        query: url.searchParams,
+        headers,
+      };
       let authInfo: RouteContext['auth'];
       if (internalAuth) {
         authInfo = internalAuth;
@@ -887,20 +938,29 @@ async function startNodeListener(
         const authResult = await auth.authorizeUpgrade(request);
         if (netSocket.destroyed) return;
         if (!authResult.ok) {
-          rejectUpgrade(authResult.status, authResult.status === 403 ? 'Forbidden' : 'Unauthorized');
-          return;
+          if (authResult.status === 401 && isPreviewProxySelfAuthenticated(preCtx)) {
+            authInfo = { authenticated: true, method: 'url-token' };
+          } else {
+            rejectUpgrade(authResult.status, authResult.status === 403 ? 'Forbidden' : 'Unauthorized');
+            return;
+          }
+        } else {
+          authInfo = authResult.auth;
         }
-        authInfo = authResult.auth;
       }
       if (netSocket.destroyed) return;
       const ctx: RouteContext = {
-        request,
-        url,
-        params: matched.params,
-        query: url.searchParams,
-        headers,
+        ...preCtx,
         auth: authInfo,
       };
+      if (matched.handler.authorize) {
+        const rejection = await matched.handler.authorize(ctx);
+        if (netSocket.destroyed) return;
+        if (rejection) {
+          rejectUpgrade(rejection.status, rejection.reason);
+          return;
+        }
+      }
       attachNodeWebSocket(netSocket, ctx, matched.handler, wsKey, head);
     } catch {
       rejectUpgrade(500, 'Internal Server Error');
@@ -1945,8 +2005,27 @@ export async function startGatewayServer(
     }),
   );
 
+  const guiNetwork = createGuiNetworkService({
+    isPasswordAuthEnabled: () => services.auth.enabled,
+    getLocalPort: () => activeListener?.port ?? null,
+    isClientActive: async (clientId) => {
+      const client = await services.auth.clients.get(clientId);
+      if (!client) return false;
+      if (client.revokedAt) return false;
+      if (client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) return false;
+      return true;
+    },
+  });
+
   // Register ALL routes across strict RouteTier precedence (Yuri routes ALWAYS before RUNTIME_FALLBACK)
-  registerAuthRoutes(router, services.auth);
+  registerAuthRoutes(router, services.auth, {
+    onClientRevoked: (clientId) => {
+      workspaceRegRef?.ops.remoteDesktop.disconnectClient(clientId);
+      workspaceRegRef?.remoteHosts.disconnectClient(clientId);
+      guiNetwork.disconnectClient(clientId);
+    },
+  });
+  guiNetwork.register(router);
   registerRealtimeRoutes(router, services.realtime, {
     auth: services.auth,
     createTargetFilter: (ctx) => {
@@ -2545,6 +2624,11 @@ export async function startGatewayServer(
     if (activeListener) {
       await activeListener.close();
       activeListener = null;
+    }
+    try {
+      guiNetwork.stop();
+    } catch {
+      // Ignore shutdown error
     }
     try {
       services.relay.stop();

@@ -26,6 +26,8 @@ pub type PrepareSshHostFuture =
     Pin<Box<dyn Future<Output = Result<PreparedHostTarget, (String, u16)>> + Send>>;
 pub type PrepareSshHostHandler =
     Arc<dyn Fn(String) -> PrepareSshHostFuture + Send + Sync + 'static>;
+pub type OpenRemoteDesktopHandler =
+    Arc<dyn Fn() -> Result<crate::remote_desktop::RemoteDesktopTicket, (String, u16)> + Send + Sync + 'static>;
 pub type DesktopNotificationHandler = Arc<dyn Fn(Value) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone)]
@@ -87,7 +89,7 @@ impl Inner {
             self.logs.pop_front();
         }
         // Never retain bearer tokens or client tokens in diagnostic logs.
-        let safe = if line.contains("clientToken") || line.contains("Bearer ") {
+        let safe = if line.contains("clientToken") || line.contains("Bearer ") || line.contains("\"ticket\"") {
             "[redacted]".to_owned()
         } else {
             line
@@ -129,6 +131,8 @@ pub struct LocalServerManager {
     inner: Arc<Mutex<Inner>>,
     notify: Arc<Notify>,
     rpc_handler: Arc<Mutex<Option<(TokioHandle, PrepareSshHostHandler)>>>,
+    remote_desktop_handler: Arc<Mutex<Option<OpenRemoteDesktopHandler>>>,
+    remote_desktop_state: Arc<Mutex<(bool, bool)>>,
     notification_handler: Arc<Mutex<Option<DesktopNotificationHandler>>>,
 }
 
@@ -155,6 +159,8 @@ impl LocalServerManager {
             inner: Arc::new(Mutex::new(Inner::new())),
             notify: Arc::new(Notify::new()),
             rpc_handler: Arc::new(Mutex::new(None)),
+            remote_desktop_handler: Arc::new(Mutex::new(None)),
+            remote_desktop_state: Arc::new(Mutex::new((false, false))),
             notification_handler: Arc::new(Mutex::new(None)),
         })
     }
@@ -166,6 +172,33 @@ impl LocalServerManager {
     ) {
         let mut guard = self.rpc_handler.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some((rt, handler));
+    }
+
+    pub fn set_open_remote_desktop_handler(&self, handler: OpenRemoteDesktopHandler) {
+        let mut guard = self
+            .remote_desktop_handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(handler);
+    }
+
+    pub fn notify_remote_desktop_state(&self, supported: bool, enabled: bool) {
+        {
+            let mut guard = self
+                .remote_desktop_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = (supported, enabled);
+        }
+        write_stdin_json(
+            &self.inner,
+            None,
+            &json!({
+                "type": "remoteDesktopState",
+                "supported": supported,
+                "enabled": enabled,
+            }),
+        );
     }
 
     pub fn set_notification_handler(&self, handler: DesktopNotificationHandler) {
@@ -305,10 +338,28 @@ impl LocalServerManager {
         guard.child_stdin = stdin;
         drop(guard);
 
+        // Push current remote desktop host state immediately so newly spawned gateways know capability flags.
+        {
+            let (supported, enabled) = *self
+                .remote_desktop_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            write_stdin_json(
+                &self.inner,
+                Some(gen_id),
+                &json!({
+                    "type": "remoteDesktopState",
+                    "supported": supported,
+                    "enabled": enabled,
+                }),
+            );
+        }
+
         if let Some(out) = stdout {
             let inner = Arc::clone(&self.inner);
             let notify = Arc::clone(&self.notify);
             let rpc_handler = Arc::clone(&self.rpc_handler);
+            let remote_desktop_handler = Arc::clone(&self.remote_desktop_handler);
             let notification_handler = Arc::clone(&self.notification_handler);
             std::thread::Builder::new()
                 .name("yuri-local-server-stdout".into())
@@ -455,6 +506,37 @@ impl LocalServerManager {
                                                     }),
                                                 );
                                             }
+                                        } else if !req_id.is_empty() && method == "openRemoteDesktop" {
+                                            let handler = remote_desktop_handler
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .clone();
+                                            let resp = match handler {
+                                                Some(cb) => match cb() {
+                                                    Ok(ticket) => json!({
+                                                        "type": "rpcResponse",
+                                                        "id": req_id,
+                                                        "ok": true,
+                                                        "port": ticket.port,
+                                                        "ticket": ticket.ticket,
+                                                    }),
+                                                    Err((code, status)) => json!({
+                                                        "type": "rpcResponse",
+                                                        "id": req_id,
+                                                        "ok": false,
+                                                        "code": code,
+                                                        "status": status,
+                                                    }),
+                                                },
+                                                None => json!({
+                                                    "type": "rpcResponse",
+                                                    "id": req_id,
+                                                    "ok": false,
+                                                    "code": "unsupported",
+                                                    "status": 501,
+                                                }),
+                                            };
+                                            write_stdin_json(&inner, Some(gen_id), &resp);
                                         }
                                     }
                                     _ => {}

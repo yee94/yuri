@@ -10,6 +10,7 @@ import { body, fail, isRecord, json, route, text, type Body } from '../workspace
 import { createConfigSyncReceiver, type ConfigSyncTransfer } from './config-sync.ts';
 import { createHostUpdateService } from './host-update.ts';
 import { createQuotaService, type QuotaServiceDeps } from './quota.ts';
+import { createRemoteDesktopService } from './remote-desktop.ts';
 import { createSmallModelService, type SmallModelDeps } from './small-model.ts';
 import { createUsageAnalyticsStore, resolveOpenCodeDbSources, type UsageAnalyticsStore } from './usage-analytics.ts';
 import { createVoiceService } from './voice.ts';
@@ -141,6 +142,7 @@ export function createOpsService(deps: OpsServiceDeps) {
     readCredentials: deps.readCredentials, readProviderConfigs: deps.readProviderConfigs,
   });
   const voice = createVoiceService({ dataDir: config.dataDir, desktop: config.runtime === 'desktop', env, fetchImpl });
+  const remoteDesktop = createRemoteDesktopService({ config });
   const configSync = createConfigSyncReceiver({ home, credentials: deps.configSyncCredentials, magpie: deps.configSyncMagpie });
   const hostUpdate = createHostUpdateService({
     config,
@@ -230,11 +232,6 @@ export function createOpsService(deps: OpsServiceDeps) {
     router.delete('/api/magic-prompts/:id', route(async (ctx) => json(await prompts.reset(ctx.params.id!))));
     router.delete('/api/magic-prompts', route(async () => json(await prompts.resetAll())));
 
-    router.get('/api/remote-desktop', route(() => {
-      const adapter = config.remoteDesktopAdapter;
-      return json({ supported: Boolean(adapter?.supported), enabled: Boolean(adapter?.supported && adapter.enabled) });
-    }));
-
     const browserHost = () => {
       if (!deps.browserProviders) {
         throw fail(503, 'CATALOG_UNAVAILABLE', 'Yuri could not read the browser provider catalog.');
@@ -276,6 +273,7 @@ export function createOpsService(deps: OpsServiceDeps) {
     registerModels(router);
     quota.register(router);
     voice.register(router);
+    remoteDesktop.register(router);
     configSync.register(router);
     hostUpdate.register(router);
     registerMisc(router);
@@ -283,6 +281,7 @@ export function createOpsService(deps: OpsServiceDeps) {
 
   async function close() {
     closed = true;
+    remoteDesktop.stopAll();
     const store = await usage?.catch(() => null);
     store?.close();
     usage = null;
@@ -295,6 +294,7 @@ export function createOpsService(deps: OpsServiceDeps) {
     prompts,
     configSync,
     smallModel,
+    remoteDesktop,
     generateSummary: smallModel.generate,
     describeSmallModel: smallModel.describe,
     /** In-process access for the embedding host, which has no HTTP identity to present. */

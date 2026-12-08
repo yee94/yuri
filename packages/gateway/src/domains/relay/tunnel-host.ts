@@ -30,6 +30,11 @@ const STREAM_BODY_THRESHOLD_BYTES = 256 * 1024;
 const STRIPPED_REQUEST_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'content-length', 'forwarded']);
 const STRIPPED_RESPONSE_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding']);
 const REMOTE_WS = /^\/api\/hosts\/[^/]+\/api\/(?:terminal\/ws$|preview\/proxy\/)/;
+const isImmediateWsPath = (pathname: string): boolean =>
+  pathname === '/api/remote-desktop/ws'
+  || pathname === '/api/gui-network/ws'
+  || pathname === '/api/terminal/ws'
+  || /^\/api\/hosts\/[^/]+\/api\/(?:gui-network|terminal)\/ws$/.test(pathname);
 
 /** Resolves dot segments before matching, so an allowed prefix cannot be escaped. */
 function tunnelPathname(path: unknown): string | null {
@@ -76,7 +81,7 @@ export interface TunnelHostDeps {
   readonly engine: NativeEngineService;
   readonly connectionId: string;
   readonly getLocalPort: () => number;
-  readonly sendFrame: (frame: Uint8Array) => void | Promise<void>;
+  readonly sendFrame: (frame: Uint8Array, immediate?: boolean) => void | Promise<void>;
   readonly getBufferedAmount?: () => number;
   readonly authorizeRequest: (request: Request) => Promise<boolean>;
   readonly fetch?: typeof fetch;
@@ -95,9 +100,15 @@ export function createTunnelHost(deps: TunnelHostDeps) {
   // One logical WebSocket message finishes queueing all its fragments before the next starts.
   let wsOutbound: Promise<void> = Promise.resolve();
 
-  const send = async (type: number, streamId: number, payload: Uint8Array = new Uint8Array(0), more = false) => {
+  const send = async (
+    type: number,
+    streamId: number,
+    payload: Uint8Array = new Uint8Array(0),
+    more = false,
+    immediate = false,
+  ) => {
     if (closed) return;
-    await deps.sendFrame(Effect.runSync(engine.encodeTunnelFrame(type, streamId, payload, more)));
+    await deps.sendFrame(Effect.runSync(engine.encodeTunnelFrame(type, streamId, payload, more)), immediate);
   };
   const abort = (streamId: number, reason: string) => send(TunnelFrameType.StreamAbort, streamId, json({ reason }));
   const drop = (streamId: number) => {
@@ -117,7 +128,14 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     stream.abort.abort();
   };
 
-  const sendBody = async (type: number, streamId: number, bytes: Uint8Array, isAlive: () => boolean, message = false) => {
+  const sendBody = async (
+    type: number,
+    streamId: number,
+    bytes: Uint8Array,
+    isAlive: () => boolean,
+    message = false,
+    immediate = false,
+  ) => {
     let offset = 0;
     do {
       while (!closed && (deps.getBufferedAmount?.() ?? 0) > BACKPRESSURE_LIMIT_BYTES && isAlive()) {
@@ -125,7 +143,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
       }
       if (closed || !isAlive()) return;
       const end = Math.min(offset + MAX_PAYLOAD_BYTES, bytes.length);
-      await send(type, streamId, bytes.subarray(offset, end), message && end < bytes.length);
+      await send(type, streamId, bytes.subarray(offset, end), message && end < bytes.length, immediate);
       offset = end;
     } while (offset < bytes.length);
   };
@@ -214,7 +232,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
       'x-yuri-relay-connection': connectionId,
       origin: `http://127.0.0.1:${deps.getLocalPort()}`,
     };
-    if (/^\/api\/hosts\/[^/]+\/api\/gui-network\/ws$/.test(request.path)) {
+    if (/^\/api\/hosts\/[^/]+\/api\/.+/.test(request.path)) {
       for (const name of ['x-yuri-target-instance', 'x-yuri-target-scope-generation']) {
         const value = request.headers?.[name];
         if (value === undefined) continue;
@@ -224,6 +242,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     }
     let stream: Extract<TunnelStream, { kind: 'ws' }> | null = null;
     const alive = () => stream !== null && streams.get(streamId) === stream;
+    const immediate = isImmediateWsPath(request.path);
     try {
       const socket = (deps.dial ?? dialUpstreamSocket)(
         localUrl('ws', request),
@@ -238,7 +257,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
             const text = typeof data === 'string';
             const bytes = text ? encoder.encode(data) : data;
             wsOutbound = wsOutbound
-              .then(() => sendBody(text ? TunnelFrameType.WsText : TunnelFrameType.WsBinary, streamId, bytes, alive, true))
+              .then(() => sendBody(text ? TunnelFrameType.WsText : TunnelFrameType.WsBinary, streamId, bytes, alive, true, immediate))
               .catch(() => {});
           },
           close: (code, reason) => {

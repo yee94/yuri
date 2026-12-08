@@ -11,6 +11,7 @@ mod local_server;
 mod modifiers;
 mod os;
 mod relay;
+mod remote_desktop;
 mod resources;
 mod ssh;
 mod store;
@@ -115,11 +116,25 @@ fn main() -> ExitCode {
 
     let local_server = local_server::LocalServerManager::new();
     let ssh_manager = ssh::SshManager::new(host.clone());
+    let remote_desktop_host = remote_desktop::RemoteDesktopHost::new(rt.handle().clone());
+    {
+        let srv = std::sync::Arc::clone(&local_server);
+        remote_desktop_host.set_state_listener(std::sync::Arc::new(move |supported, enabled| {
+            srv.notify_remote_desktop_state(supported, enabled);
+        }));
+    }
+    {
+        let rd = std::sync::Arc::clone(&remote_desktop_host);
+        local_server.set_open_remote_desktop_handler(std::sync::Arc::new(move || {
+            rd.issue_session_ticket()
+        }));
+    }
     bridge::register(
         &host,
         rt.handle().clone(),
         std::sync::Arc::clone(&local_server),
         std::sync::Arc::clone(&ssh_manager),
+        std::sync::Arc::clone(&remote_desktop_host),
     );
     {
         let mgr = std::sync::Arc::clone(&local_server);
@@ -161,6 +176,7 @@ fn main() -> ExitCode {
             }
         };
         let code = platform::run_app(platform::AppSource::DevServer(effective_ws_url), options);
+        remote_desktop_host.stop_active_session();
         ssh_manager.shutdown_all();
         local_server.shutdown();
         return code;
@@ -198,6 +214,7 @@ fn main() -> ExitCode {
     }
 
     let code = platform::run_app(platform::AppSource::Bundle(bundle), options);
+    remote_desktop_host.stop_active_session();
     ssh_manager.shutdown_all();
     local_server.shutdown();
     code

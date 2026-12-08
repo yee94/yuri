@@ -233,6 +233,38 @@ describe('native projects authority', () => {
     expect(controller.byDirectory().get('/repo')?.map(value => value.id).sort()).toEqual(['kept', 'task']);
     expect(controller.buckets()['/repo']?.indexed?.get('task')).toBe(20);
   });
+  it('adopts new sessions on healthy directories when an unrelated directory is partial', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    const sync = { active: false, completed: 1, total: 1, completedDirectories: ['/synced'], pendingDirectories: [], failedDirectories: [] };
+    let snapshot: unknown = {
+      available: true,
+      partial: true,
+      sync,
+      directories: [
+        { directory: '/repo', partial: false, sessions: [row('old', '/repo')] },
+        { directory: '/broken', partial: true, sessions: [row('keep-broken', '/broken')] },
+      ],
+    };
+    handle = path => path === '/api/yuri/session-index' ? snapshot : normal(path);
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.indexed?.has('old')).toBe(true);
+    expect(controller.buckets()['/broken']?.indexed).toBeUndefined();
+
+    snapshot = {
+      available: true,
+      partial: true,
+      sync,
+      directories: [
+        { directory: '/repo', partial: false, sessions: [row('forked', '/repo'), row('old', '/repo')] },
+        { directory: '/broken', partial: true, sessions: [row('unlisted-broken', '/broken')] },
+      ],
+    };
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo')?.map(value => value.id).sort()).toEqual(['forked', 'old']);
+    expect(controller.buckets()['/repo']?.indexed?.has('forked')).toBe(true);
+    expect(controller.byDirectory().get('/broken')?.map(value => value.id)).toEqual(['keep-broken']);
+  });
   it('retains indexed execution time when a directory page replaces the display row', async () => {
     const controller = module.createProjectsController(() => true, true);
     const task = row('task');

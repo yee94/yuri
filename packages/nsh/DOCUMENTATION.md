@@ -410,6 +410,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - workspace MCP 先打开 `NativeChatMcp`，不直接跳设置；系统 Sheet 真正打开且前台活跃后才读取该目录的 config 与 v2 `mcp.list`，两域独立保留成功结果，关闭不请求。每行开关读取实际 status，不乐观猜 connected；POST 结果未知/ACK 后回读失败时保留待核验状态，刷新只 GET，不自动重发。相同 Host 的关闭/重开或 lease 更换不丢该待核验状态；完整 Chat 销毁/杀进程后的 mutation journal 尚未持久化，不能宣称跨进程恢复。新增动作等待真实 dismiss completion 后进入同目录 `create:true` 的既有 MCP 编辑器。当前 UIKit 只读验收不切换用户 MCP 服务。
 - QuickJS 的 Intl 没有完整 IANA 数据。`schedule.dateContext` 从 captured Host scope 取得 Foundation 真实 offset/transition 表，JS 校验后将其作为 Luxon ZoneLike 交回现有 cron-parser；不切 UTC、不手写 cron 算法，也不猜范围外 offset。运行预览只在四个真实结果和格式化均成功后显示，失败保留完整异常链。该桥是只读本地计算，不创建或修改真实计划。
 - 远程桌面使用独立全屏原生路由，关闭回到原 Chat/Tab。原生层使用 captured Host/generation 的认证直连或同一授权 E2EE Relay WS 子流，JS 不持有 URL 凭据。iOS 和 Android 接收 Host 切到 JPEG 时发出的 `{"type":"transport","transport":"tunnel"}` 通知，在真实 Image 解码后 ACK 并进入可操作状态。NSH 通过这一兼容流接收画面，直连、Relay 和设备输入分别验收。
+- NSH macOS 桌面宿主内置原生远程桌面服务端（`desktop/native/macos_remote_desktop.m` + `desktop/src/remote_desktop.rs`）：主进程内直接通过 ScreenCaptureKit GPU 缩放采集 + Metal `CIContext` 硬件 JPEG 编码（单槽最新帧防积压、RTT/体积自适应画质、8 秒静默保活）+ Quartz `CGEvent` 输入注入，无需隐藏 Chromium 或外部 `input-helper` 子进程；通过一次性 32 字节票据认证的 loopback 二进制 TCP 通道直连 `local-server.mjs`，再由 `packages/gateway/src/domains/ops/remote-desktop.ts` 提供 `GET /api/remote-desktop` 与 `/api/remote-desktop/ws`（强制配对或密码认证、单会话互斥、设备撤销即时断开）。设置入口位于桌面「设置 → 远程实例 → 远程桌面」（`desktop-remote-desktop-section.tsx`），默认关闭且需授予屏幕录制与辅助功能权限后方可开启。
 
 ## Wire contracts
 

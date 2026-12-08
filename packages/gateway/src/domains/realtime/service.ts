@@ -305,7 +305,14 @@ export function registerRealtimeRoutes(router: GatewayRouter, service: Realtime,
         cleanups.set(ws.id, () => {});
         const identity = await admit(ws, ctx);
         if (!identity || !cleanups.has(ws.id)) return void cleanups.delete(ws.id);
-        const send = (frame: unknown) => ws.send(JSON.stringify(frame));
+        const MAX_EVENT_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
+        const send = (frame: unknown) => {
+          if ((ws.getBufferedAmount?.() ?? 0) > MAX_EVENT_WS_BUFFERED_BYTES) {
+            ws.close(1013, 'slow_consumer');
+            return;
+          }
+          ws.send(JSON.stringify(frame));
+        };
         const detach = service.attach(streamRequest(ctx, scope, ctx.query.get('lastEventId')), {
           event: (frame) =>
             send({ type: 'event', payload: frame.payload, eventId: frame.eventId, directory: frame.directory }),

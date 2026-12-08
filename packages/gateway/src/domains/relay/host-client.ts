@@ -112,7 +112,7 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
             fetch: deps.fetch,
             dial: deps.dial,
             getBufferedAmount: () => socket?.bufferedAmount?.() ?? 0,
-            sendFrame: (frame) => (batcher ? batcher.enqueue(frame) : sendEncrypted(frame)),
+            sendFrame: (frame, immediate) => (batcher ? batcher.enqueue(frame, immediate) : sendEncrypted(frame)),
           });
           socket!.send(action.replyText);
         }

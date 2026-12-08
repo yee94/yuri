@@ -1,25 +1,30 @@
 import crypto from 'node:crypto';
 import type { GatewayConfigData } from '../../core/config.ts';
-import type { GatewayRouter, RouteContext } from '../../core/router.ts';
+import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
+import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
 import { body, fail, isRecord, json, required, route, text, type Body } from '../workspace/http.ts';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const OPERATION_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_CONTENT_LEASES = 8;
 const MAX_MODEL_FAVORITES = 64;
+const MAX_PENDING_WS_FRAMES = 256;
+const MAX_PENDING_WS_BYTES = 1024 * 1024;
 
 /** Connection material returned by the process-local adapter. Never serialized to a client. */
 export interface PreparedHost {
   readonly baseUrl: string;
   readonly token?: string;
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  readonly dial?: DialUpstreamSocket;
 }
 
 export interface RemoteHostsDeps {
   readonly config: GatewayConfigData;
   readonly db: SqliteDb;
   readonly fetchImpl?: typeof fetch;
+  readonly dialImpl?: DialUpstreamSocket;
   /** Returns the owning client id, or null to reject. Defaults to requiring an identified, authenticated client. */
   readonly authorize?: (ctx: RouteContext) => string | null;
   readonly publishEvent?: (event: {
@@ -106,6 +111,8 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const listeners = new Set<() => void>();
   const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string; channelKey: string }>();
   const contentChannels = new Map<string, ContentChannel>();
+  const activeWsBridges = new Set<() => void>();
+  const dialImpl = deps.dialImpl ?? dialUpstreamSocket;
 
   const dropChannelsForHost = (hostId: string) => {
     for (const [key, ch] of contentChannels) {
@@ -197,11 +204,13 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
           const preparedBaseUrl = text(rawPrepared?.baseUrl) || text(rawPrepared?.apiUrl) || text(rawPrepared?.url);
           const preparedToken = text(rawPrepared?.token) || text(rawPrepared?.clientToken);
           const preparedFetch = typeof rawPrepared?.fetch === 'function' ? rawPrepared.fetch as PreparedHost['fetch'] : undefined;
+          const preparedDial = typeof rawPrepared?.dial === 'function' ? rawPrepared.dial as PreparedHost['dial'] : undefined;
           if (!preparedBaseUrl) throw unavailable();
           const prepared: PreparedHost = {
             baseUrl: preparedBaseUrl,
             ...(preparedToken ? { token: preparedToken } : {}),
             ...(preparedFetch ? { fetch: preparedFetch } : {}),
+            ...(preparedDial ? { dial: preparedDial } : {}),
           };
           const response = await send(prepared, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
           if (response.status === 401 || response.status === 403) throw unavailable('remote_authorization_required', 401);
@@ -715,9 +724,204 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     }), tier);
 
     router.all('/api/hosts/:hostId/api/*', route(proxy), tier);
+
+    const isAuthorizedWsClient = (ctx: RouteContext): boolean => {
+      if (!ctx.auth?.authenticated) return false;
+      if (ctx.auth.clientId) return true;
+      return ctx.auth.method === 'cookie' || ctx.auth.method === 'loopback';
+    };
+
+    const resolveRemoteWsTarget = async (
+      ctx: RouteContext,
+    ): Promise<{ connection: Connection } | { status: number; reason: string }> => {
+      if (!isAuthorizedWsClient(ctx)) {
+        return { status: 401, reason: 'Unauthorized' };
+      }
+      const hostId = ctx.params.hostId ?? '';
+      if (!hostId) return { status: 404, reason: 'Not Found' };
+      if (ctx.url.pathname.includes('/_file/')) {
+        return { status: 403, reason: 'Forbidden' };
+      }
+      const instanceId = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+      const scopeGeneration = ctx.headers.get('x-yuri-target-scope-generation') ?? undefined;
+      if (instanceId !== undefined || scopeGeneration !== undefined) {
+        if (!instanceId || !scopeGeneration) {
+          return { status: 403, reason: 'Forbidden' };
+        }
+      }
+      const existing = connections.get(hostId);
+      if (
+        existing &&
+        (!instanceId || existing.instanceId === instanceId) &&
+        (!scopeGeneration || existing.scopeGeneration === scopeGeneration)
+      ) {
+        return { connection: existing };
+      }
+      try {
+        const connection = await connect(hostId, instanceId);
+        if (scopeGeneration && connection.scopeGeneration !== scopeGeneration) {
+          return { status: 409, reason: 'Conflict' };
+        }
+        return { connection };
+      } catch (err) {
+        const status = isRecord(err) && typeof err.status === 'number' ? err.status : 503;
+        return { status, reason: status === 404 ? 'Not Found' : status === 409 ? 'Conflict' : 'Service Unavailable' };
+      }
+    };
+
+    interface RemoteWsBridge {
+      clientId: string | undefined;
+      upstream: UpstreamSocket | null;
+      opened: boolean;
+      closed: boolean;
+      pendingFrames: Array<string | Uint8Array>;
+      pendingBytes: number;
+      teardown: (code?: number, reason?: string) => void;
+    }
+
+    const activeBridgeEntries = new Map<() => void, { clientId: string | undefined; teardown: (code?: number, reason?: string) => void }>();
+    const registerRemoteWsBridge = (pattern: string, buildUpstreamPath: (ctx: RouteContext) => string) => {
+      router.ws(pattern, {
+        authorize: async (ctx) => {
+          const resolved = await resolveRemoteWsTarget(ctx);
+          return 'connection' in resolved ? null : resolved;
+        },
+        open(ws: GatewayWebSocket, ctx: RouteContext) {
+          // Initialize bridge synchronously so frames arriving before upstream connects are buffered, never dropped.
+          const bridge: RemoteWsBridge = {
+            clientId: ctx.auth?.clientId,
+            upstream: null,
+            opened: false,
+            closed: false,
+            pendingFrames: [],
+            pendingBytes: 0,
+            teardown(code = 1000, reason = '') {
+              if (bridge.closed) return;
+              bridge.closed = true;
+              activeWsBridges.delete(stopBridge);
+              activeBridgeEntries.delete(stopBridge);
+              bridge.pendingFrames = [];
+              bridge.pendingBytes = 0;
+              const upstream = bridge.upstream;
+              bridge.upstream = null;
+              try {
+                upstream?.close(code, reason);
+              } catch {
+                // ignore
+              }
+              try {
+                ws.close(code, reason);
+              } catch {
+                // ignore
+              }
+            },
+          };
+          const stopBridge = () => bridge.teardown(1001, 'server_stopping');
+          activeWsBridges.add(stopBridge);
+          activeBridgeEntries.set(stopBridge, { clientId: bridge.clientId, teardown: bridge.teardown });
+          ws.data.remoteWsBridge = bridge;
+
+          void (async () => {
+            const resolved = await resolveRemoteWsTarget(ctx);
+            if (bridge.closed) return;
+            if (!('connection' in resolved)) {
+              bridge.teardown(resolved.status === 401 ? 4001 : 1008, resolved.reason);
+              return;
+            }
+            const { connection } = resolved;
+            const base = new URL(connection.transport.baseUrl);
+            const wsScheme = base.protocol === 'https:' ? 'wss:' : 'ws:';
+            const basePath = base.pathname.replace(/\/+$/, '');
+            const query = new URLSearchParams(ctx.url.search);
+            query.delete('yuri_url_token');
+            query.delete('oc_client_token');
+            const qs = query.size ? `?${query}` : '';
+            const upstreamUrl = `${wsScheme}//${base.host}${basePath}${buildUpstreamPath(ctx)}${qs}`;
+            const upstreamHeaders: Record<string, string> = {
+              origin: base.origin,
+              ...(connection.transport.token ? { authorization: `Bearer ${connection.transport.token}` } : {}),
+            };
+            const rawProtocols = ctx.headers.get('sec-websocket-protocol');
+            const protocols = rawProtocols
+              ? rawProtocols.split(',').map((entry) => entry.trim()).filter(Boolean)
+              : undefined;
+            const dial = connection.transport.dial ?? dialImpl;
+            try {
+              bridge.upstream = dial(
+                upstreamUrl,
+                { headers: upstreamHeaders, protocols },
+                {
+                  open: () => {
+                    if (bridge.closed) return;
+                    bridge.opened = true;
+                    const queued = bridge.pendingFrames;
+                    bridge.pendingFrames = [];
+                    bridge.pendingBytes = 0;
+                    for (const frame of queued) {
+                      if (bridge.closed || !bridge.upstream?.isOpen()) break;
+                      bridge.upstream.send(frame);
+                    }
+                  },
+                  message: (data) => {
+                    if (bridge.closed) return;
+                    ws.send(data);
+                  },
+                  close: (code, reason) => {
+                    bridge.teardown(code || 1000, reason);
+                  },
+                },
+              );
+            } catch {
+              bridge.teardown(1011, 'remote_ws_dial_failed');
+            }
+          })();
+        },
+        message(ws, data) {
+          const bridge = ws.data.remoteWsBridge as RemoteWsBridge | undefined;
+          if (!bridge || bridge.closed) return;
+          if (bridge.opened && bridge.upstream?.isOpen()) {
+            bridge.upstream.send(data);
+            return;
+          }
+          const size = typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : data.byteLength;
+          if (bridge.pendingFrames.length >= MAX_PENDING_WS_FRAMES || bridge.pendingBytes + size > MAX_PENDING_WS_BYTES) {
+            bridge.teardown(1009, 'backpressure');
+            return;
+          }
+          bridge.pendingBytes += size;
+          bridge.pendingFrames.push(typeof data === 'string' ? data : data.slice());
+        },
+        close(ws, code, reason) {
+          const bridge = ws.data.remoteWsBridge as RemoteWsBridge | undefined;
+          bridge?.teardown(code || 1000, reason);
+        },
+      });
+    };
+
+    registerRemoteWsBridge('/api/hosts/:hostId/api/gui-network/ws', () => '/api/gui-network/ws');
+    registerRemoteWsBridge('/api/hosts/:hostId/api/terminal/ws', () => '/api/terminal/ws');
+    registerRemoteWsBridge('/api/hosts/:hostId/api/preview/proxy/*', (ctx) => {
+      const prefix = `/api/hosts/${encodeURIComponent(ctx.params.hostId ?? '')}`;
+      return ctx.url.pathname.startsWith(prefix) ? ctx.url.pathname.slice(prefix.length) : ctx.url.pathname.replace(/^\/api\/hosts\/[^/]+/, '');
+    });
+
+    disconnectBridgeClient = (clientId: string) => {
+      for (const entry of [...activeBridgeEntries.values()]) {
+        if (entry.clientId === clientId) entry.teardown(4001, 'Client revoked');
+      }
+    };
+  };
+
+  let disconnectBridgeClient: (clientId: string) => void = () => {};
+  const disconnectClient = (clientId: string) => {
+    disconnectBridgeClient(clientId);
   };
 
   const close = () => {
+    for (const stopBridge of [...activeWsBridges]) {
+      stopBridge();
+    }
+    activeWsBridges.clear();
     for (const [key, ch] of contentChannels) {
       contentChannels.delete(key);
       ch.abort.abort();
@@ -766,6 +970,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     instanceFor: pinned,
     projects,
     saveProject,
+    disconnectClient,
     close,
   };
 }

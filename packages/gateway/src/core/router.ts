@@ -29,6 +29,7 @@ export interface RouteContext {
     readonly method: 'none' | 'loopback' | 'cookie' | 'bearer' | 'pairing' | 'url-token';
     readonly clientId?: string;
     readonly usesRelay?: boolean;
+    readonly sessionToken?: string;
   };
 }
 
@@ -49,7 +50,14 @@ export interface RegisteredRoute {
   readonly order: number;
 }
 
+export interface WsUpgradeRejection {
+  readonly status: number;
+  readonly reason: string;
+}
+
 export interface WsHandler {
+  /** Optional route-specific pre-upgrade gate (e.g. strict auth or capacity cap). */
+  readonly authorize?: (ctx: RouteContext) => WsUpgradeRejection | null | Promise<WsUpgradeRejection | null>;
   readonly open?: (ws: GatewayWebSocket, ctx: RouteContext) => void | Promise<void>;
   readonly message?: (ws: GatewayWebSocket, data: string | Uint8Array) => void | Promise<void>;
   readonly close?: (ws: GatewayWebSocket, code: number, reason: string) => void | Promise<void>;
@@ -58,8 +66,9 @@ export interface WsHandler {
 export interface GatewayWebSocket {
   readonly id: string;
   readonly path: string;
-  readonly send: (data: string | Uint8Array) => void;
+  readonly send: (data: string | Uint8Array) => boolean | number | void;
   readonly close: (code?: number, reason?: string) => void;
+  readonly getBufferedAmount?: () => number;
   readonly data: Record<string, unknown>;
 }
 
@@ -94,9 +103,13 @@ export function isSsePath(pathname: string): boolean {
   return /^\/api\/terminal\/[^/]+\/stream$/.test(pathname);
 }
 
+const PREVIEW_PROXY_WS_PATH = /^\/api\/preview\/proxy\/[^/]+(?:\/.*)?$/;
+const REMOTE_HOST_WS_PATH = /^\/api\/hosts\/[^/]+\/api\/(?:gui-network\/ws|terminal\/ws|preview\/proxy\/[^/]+(?:\/.*)?)$/;
+
 export function isAllowedWsPath(pathname: string): boolean {
   if ((ALLOWED_WS_PATHS as readonly string[]).includes(pathname)) return true;
-  return /^\/api\/hosts\/[^/]+\/api\/gui-network\/ws$/.test(pathname);
+  if (pathname.includes('/_file/')) return false;
+  return PREVIEW_PROXY_WS_PATH.test(pathname) || REMOTE_HOST_WS_PATH.test(pathname);
 }
 
 function compilePattern(pattern: string): { regex: RegExp; paramNames: string[] } {

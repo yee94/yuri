@@ -158,6 +158,73 @@ describe('session index', () => {
     expect(afterStaleRefresh.find((d: Json) => d.directory === sourceDir)?.sessions ?? []).toEqual([]);
     expect(afterStaleRefresh.find((d: Json) => d.directory === targetDir)?.sessions.map((s: Json) => s.id)).toEqual(['ses_move']);
   });
+
+  it('adopts OpenCode 2 flat session.created and session.forked events and publishes index tips', async () => {
+    const directory = tempDir();
+    const nowMs = Date.now();
+    const upstreamSessions: Record<string, Json> = {
+      ses_created: {
+        id: 'ses_created',
+        title: 'Fresh chat',
+        location: { directory },
+        time: { created: nowMs, updated: nowMs },
+      },
+      ses_forked: {
+        id: 'ses_forked',
+        title: 'Source (fork #1)',
+        location: { directory },
+        fork: { sessionID: 'ses_source', boundary: { type: 'before', messageID: 'msg_1' } },
+        time: { created: nowMs - 60_000, updated: nowMs - 60_000 },
+      },
+    };
+    const dataDir = tempDir();
+    const base = Layer.mergeAll(
+      CanonicalEventBusLive,
+      SessionUpstreamLive(upstreamOf((url) => {
+        const match = /^\/api\/session\/([^/]+)$/.exec(url.pathname);
+        if (match && upstreamSessions[match[1]!]) return Response.json({ data: upstreamSessions[match[1]!] });
+        return Response.json({ data: [], cursor: {} });
+      })),
+    ).pipe(Layer.provideMerge(SqliteManagerLive), Layer.provideMerge(GatewayConfigLive({ dataDir })));
+
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const bus = yield* CanonicalEventBus;
+      const { index } = yield* sessionDomainServices;
+      const tips: number[] = [];
+      if (bus.onEvent) {
+        const stop = bus.onEvent((event) => {
+          if (event.type === 'yuri:session-index-changed') tips.push(Number((event.properties as Json).revision));
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(stop));
+      }
+
+      // OpenCode 2 flat session.created carries `sessionID`, not `id` or `info`.
+      yield* bus.publish({
+        type: 'session.created',
+        instanceId: 'shared',
+        directory,
+        sessionId: 'ses_created',
+        properties: { sessionID: 'ses_created', location: { directory }, title: 'Fresh chat', created: nowMs + 10 },
+      });
+      // OpenCode 2 session.forked carries `sessionID` and source `parentID` (not a subagent parent).
+      yield* bus.publish({
+        type: 'session.forked',
+        instanceId: 'shared',
+        directory,
+        sessionId: 'ses_forked',
+        properties: { sessionID: 'ses_forked', parentID: 'ses_source', boundary: { type: 'before', messageID: 'msg_1' }, created: nowMs + 20 },
+      });
+
+      yield* Effect.promise(() => vi.waitFor(() => {
+        expect(index.findBySessionId('ses_created')?.title).toBe('Fresh chat');
+        const forked = index.findBySessionId('ses_forked');
+        expect(forked?.title).toBe('Source (fork #1)');
+        expect(forked?.parentID).toBeNull();
+        expect(forked?.activityUpdatedAt).toBeGreaterThanOrEqual(nowMs + 20);
+        expect(tips.length).toBeGreaterThan(0);
+      }));
+    })).pipe(Effect.provide(SessionsDomainLive.pipe(Layer.provideMerge(base)))));
+  });
 });
 
 describe('session index recovery', () => {

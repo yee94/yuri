@@ -394,14 +394,15 @@ export function createProjectsController(active: () => boolean = () => true, tra
     if (!valid() || rev !== catalogRev || taskRev !== taskWriteRev) return false;
     const sync = record(value.sync), syncPaths = (k: string) => new Set(Array.isArray(sync[k]) ? (sync[k] as unknown[]).filter((p): p is string => typeof p === 'string').map(normalizePath) : []);
     const failed = syncPaths('failedDirectories'), pendingDirs = syncPaths('pendingDirectories'), completed = syncPaths('completedDirectories');
-    const incomplete = value.partial === true || value.complete === false || sync.active === true || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+    const syncIncomplete = value.complete === false || sync.active === true || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+    const incomplete = value.partial === true || syncIncomplete;
     let complete = !incomplete && !failed.size && !pendingDirs.size;
     const next = { ...buckets() }, seen = new Set<string>(), verified: string[] = [], prevSettle = trackTasks ? taskSettlements() : undefined;
     const reportedPins = Array.isArray(value.pinnedSessionIds) ? value.pinnedSessionIds.filter((id): id is string => typeof id === 'string') : null;
     for (const dir of list(value.directories)) {
       const path = text(dir.directory), key = normalizePath(path); if (!path || !Array.isArray(dir.sessions)) { complete = false; continue; }
       seen.add(path);
-      const old = next[path], known = !failed.has(key) && !pendingDirs.has(key) && (!incomplete || completed.has(key)), head = dir.sessions.filter(visibleSession).map(r => sessionFrom(r, path));
+      const old = next[path], known = !failed.has(key) && !pendingDirs.has(key) && dir.partial !== true && (!incomplete || completed.has(key) || (!syncIncomplete && dir.partial === false)), head = dir.sessions.filter(visibleSession).map(r => sessionFrom(r, path));
       if (failed.has(key) || (trackTasks && !known && old)) { const ref = old ? refreshRows(old.sessions, head) : undefined; if (old && ref && ref !== old.sessions) next[path] = { ...old, sessions: ref }; continue; }
       const indexed = trackTasks && known ? new Map(head.map(r => [r.id, r.settledAt])) : undefined;
       const indexedRunStarts = indexed && new Map(head.flatMap(r => { const s = readRemoteTaskRunStartedAt(r); return s === null ? [] : [[r.id, s] as const]; }));
