@@ -1,10 +1,18 @@
-import { colorScheme, computed, Image, locale, platform, signal, Text, token, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, computed, effect, Image, locale, platform, signal, Text, token, untracked, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { nativeChatTextStyle } from './appearance';
 import { assistantBubblePath, assistantBubbleRadius } from './assistants-presentation';
 import { assistantPanelStyle } from './assistants-workspace';
 import { language } from './i18n';
+import {
+  applyStreamFadeToPlainText,
+  createStreamFadeFrameDriver,
+  createStreamTextFadeTracker,
+  isStreamFadeEnvironmentLive,
+  parseFadeColor,
+  streamFadeNow,
+} from './stream-text-fade';
 
 export function assistantContactTextStyle(outgoing: boolean, seed: string) {
   const body = nativeChatTextStyle(outgoing ? 'user' : 'assistant');
@@ -42,7 +50,7 @@ export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?:
   </View>;
 }
 
-export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; children?: JSX.Element }) {
+export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; streamFade?: boolean; streamFadeKey?: string; current?: () => boolean; children?: JSX.Element }) {
   let view: ViewRef | null = null;
   const time = computed(() => {
     if (props.media || props.createdAt === undefined) return '';
@@ -52,11 +60,48 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
   const type = () => assistantContactTextStyle(props.outgoing, props.seed);
   const desktop = platform?.desktop === true;
   const inlinePlain = () => props.plainText !== undefined;
+  const fadeTracker = createStreamTextFadeTracker();
+  const fadeDriver = createStreamFadeFrameDriver();
+  cleanup(() => { fadeTracker.reset(); });
+  const plainFadeEnabled = computed(() =>
+    props.streamFade === true
+      && !props.outgoing
+      && props.plainText !== undefined
+      && isStreamFadeEnvironmentLive(props.current),
+  );
+  const plainSync = computed(() => {
+    const enabled = plainFadeEnabled();
+    const content = props.plainText ?? '';
+    const now = streamFadeNow();
+    const active = fadeTracker.sync(content, enabled, now, props.streamFadeKey);
+    return enabled && active ? { content, now, tick: untracked(fadeDriver.frame) } : null;
+  });
+  const plainFadeSegments = computed(() => {
+    const synced = plainSync();
+    if (!synced) return null;
+    const baseColor = parseFadeColor(type().color) ?? parseFadeColor(token('foreground'));
+    if (!baseColor) return null;
+    const tick = fadeDriver.frame();
+    const now = tick === synced.tick ? synced.now : streamFadeNow();
+    const runs = fadeTracker.sample(now);
+    return runs.length ? applyStreamFadeToPlainText(synced.content, runs, baseColor) : null;
+  });
+  effect(() => {
+    const synced = plainSync();
+    const segments = plainFadeSegments();
+    untracked(() => {
+      if (synced && segments && fadeTracker.hasActive(streamFadeNow())) {
+        fadeDriver.ensureRunning(() => plainFadeEnabled() && fadeTracker.hasActive(streamFadeNow()));
+      } else {
+        fadeDriver.stop();
+      }
+    });
+  });
   return <View testID="assistant-text-bubble" ref={n => { view = n; }} accessibilityElementsHidden={props.hidden}
     style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing || (desktop && inlinePlain()) ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : (desktop ? 12 : 10), paddingTop: props.media ? 0 : (desktop ? 6 : 5), paddingBottom: props.media ? 0 : time() && !inlinePlain() ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1, transform: props.flightTranslation }}
     onLayout={() => { if (view && props.hidden) props.onFlightLayout?.(view); }}>
     <If when={!props.media}><AssistantBubbleSurface outgoing={props.outgoing} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter} fill={props.outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(props.seed).color).background : undefined} /></If>
-    <If when={props.plainText !== undefined} else={props.children}><View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}>{props.plainText}<If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View></If>
+    <If when={props.plainText !== undefined} else={props.children}><View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}><If when={plainFadeSegments()} else={props.plainText}>{segments => <Each of={segments()}>{seg => <Text style={seg().color ? { color: seg().color } : undefined}>{seg().text}</Text>}</Each>}</If><If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View></If>
     <If when={!!time()}><Text testID="assistant-bubble-time" style={{ position: 'absolute', right: 10, bottom: inlinePlain() ? 6 : 3, fontSize: desktop ? 11 : 10, lineHeight: inlinePlain() ? type().lineHeight : 16, opacity: desktop ? 0.45 : 0.4, color: type().color }}>{time()}</Text></If>
   </View>;
 }

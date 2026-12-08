@@ -1,11 +1,10 @@
-import { cleanup, colorScheme, computed, effect, Text, token, View, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, Text, token, untracked, View, type ViewRef } from 'nsh';
 import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
-import { NativeFileTypeIcon } from './file-type-icon';
 import * as appearanceModule from './appearance';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
@@ -15,6 +14,20 @@ import { t } from './i18n';
 import { indexSpeechDocument, speechAnchor } from './speech-document';
 import type { SpeechPassage } from './speech-core';
 import type { createNativeSpeechFollow, NativeSpeech } from './speech';
+import {
+  applyStreamFadeToDocument,
+  createStreamFadeFrameDriver,
+  createStreamTextFadeTracker,
+  indexDocumentForStreamFade,
+  isStreamFadeEnvironmentLive,
+  parseFadeColor,
+  STREAM_FADE_FRAME_MS,
+  STREAM_FADE_LONG_DOC_BLOCKS,
+  STREAM_FADE_LONG_DOC_FRAME_MS,
+  STREAM_FADE_MAX_DOC_BLOCKS,
+  streamFadeNow,
+  type StreamFadePalette,
+} from './stream-text-fade';
 
 const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'mermaid' };
 const mermaidExtensions = [mermaidExtension];
@@ -51,32 +64,85 @@ function sameMergedOptions(previous: Record<string, unknown>, incoming: Record<s
   return true;
 }
 
-export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
-  const imageReference = () => props.decoration.kind === 'image';
+export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; inline?: boolean; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
   const color = () => {
-    const scheme = colorScheme(), colors = referenceChipColors(nativeAppearance.current()?.webTheme?.[scheme], scheme === 'dark');
+    const scheme = colorScheme(), appearance = nativeAppearance.current(), wt = appearance?.webTheme?.[scheme];
+    let resolved = wt && wt.metadata?.variant === scheme ? wt : undefined;
+    if (!resolved) {
+      try {
+        const resolveBuiltIn = (appearanceModule as {
+          resolveBuiltInNativeTheme?: (id: string | undefined, variant: 'light' | 'dark') => ReturnType<typeof getDefaultTheme> | undefined;
+        }).resolveBuiltInNativeTheme;
+        resolved = typeof resolveBuiltIn === 'function' ? resolveBuiltIn(appearance?.themeIDs?.[scheme], scheme) : undefined;
+      } catch {
+        resolved = undefined;
+      }
+    }
+    const colors = referenceChipColors(resolved, scheme === 'dark');
     return props.decoration.kind === 'skill' ? colors.skill : colors.primary;
   };
-  const baseSize = () => nativeChatTextStyle('user').fontSize ?? 14;
-  return <View testID={`message-reference-${props.decoration.kind}`} class="flex-row items-center" style={{ gap: imageReference() ? 0 : 3, maxWidth: '100%', verticalAlign: 'middle' }}
-    role={props.decoration.skillName && props.onOpenSkill || props.decoration.kind === 'file' && props.decoration.path && props.onOpenFile ? 'button' : undefined}
-    accessibilityLabel={props.decoration.label} onPress={() => {
+  const iconName = () => {
+    if (props.decoration.icon) return props.decoration.icon;
+    if (props.decoration.kind === 'agent') return 'ai-agent' as const;
+    if (props.decoration.kind === 'file') return (props.decoration.path || props.decoration.label).endsWith('/') ? 'folder' as const : 'file' as const;
+    if (props.decoration.kind === 'attachment') return 'attachment-2' as const;
+    return null;
+  };
+  const copyPrefix = () => {
+    switch (props.decoration.kind) {
+      case 'agent':
+      case 'session':
+      case 'file':
+        return '@';
+      case 'skill':
+        return props.decoration.label.startsWith('/') ? '/' : '@';
+      case 'command':
+        return '/';
+      default:
+        return '';
+    }
+  };
+  const interactive = () => Boolean(
+    (props.decoration.skillName && props.onOpenSkill)
+    || (props.decoration.kind === 'file' && props.decoration.path && props.onOpenFile),
+  );
+  const iconSize = () => (nativeChatTextStyle('user').fontSize ?? 14) * .875;
+  const label = () => nativeReferenceLabel(props.decoration);
+  return <Text testID={`message-reference-${props.decoration.kind}`}
+    style={props.inline ? { color: color() } : { ...nativeChatTextStyle('user'), color: color() }}
+    role={interactive() ? 'button' : undefined}
+    accessibilityLabel={props.decoration.label}
+    onPress={interactive() ? () => {
       if (props.decoration.skillName) props.onOpenSkill?.(props.decoration.skillName);
       if (props.decoration.kind === 'file' && props.decoration.path) props.onOpenFile?.(props.decoration.path);
-    }}>
-    <If when={props.decoration.kind === 'file' || props.decoration.kind === 'attachment'}
-      else={<If when={!!props.decoration.icon}><Icon name={props.decoration.icon!} size={baseSize() * (imageReference() ? 1 : .875)} color={color()} /></If>}>
-      <NativeFileTypeIcon path={props.decoration.path || props.decoration.label} isDirectory={props.decoration.path?.endsWith('/')} size={baseSize() * .875} />
-    </If>
-    <Text style={{ ...nativeChatTextStyle('user'), color: color(), flexShrink: 1 }}>{nativeReferenceLabel(props.decoration)}</Text>
-  </View>;
+    } : undefined}>
+    <If when={!!iconName()}><Icon name={iconName()!} size={iconSize()} color={color()} copyText={copyPrefix()} style={{ verticalAlign: 'middle', marginRight: 3 }} /></If>{label()}
+  </Text>;
 }
 
-/** Keeps the cheap native Markdown path when there are no reference decorations. */
+function extractStyleColor(style: unknown): string | undefined {
+  if (!style) return undefined;
+  if (typeof style === 'function') return extractStyleColor((style as () => unknown)());
+  if (Array.isArray(style)) {
+    for (let i = style.length - 1; i >= 0; i--) {
+      const found = extractStyleColor(style[i]);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (typeof style === 'object') {
+    const color = (style as { color?: unknown }).color;
+    return typeof color === 'string' ? color : undefined;
+  }
+  return undefined;
+}
+
+/** Keeps the cheap native Markdown path when there are no reference decorations or active stream fades. */
 export function NativeMessageText(props: TextViewProps & {
   referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void;
   current?: () => boolean; speech?: NativeSpeech; speechMessageID?: string; speechFollow?: ReturnType<typeof createNativeSpeechFollow>;
   onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void;
+  streamFade?: boolean; streamFadeKey?: string; streamFadeTone?: 'foreground' | 'muted';
 }) {
   let selectionView: TextViewRef | undefined;
   cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
@@ -115,23 +181,100 @@ export function NativeMessageText(props: TextViewProps & {
     prevExtensions = { incoming, result };
     return result;
   });
-  const document = computed(() => {
+  const referenceDocument = computed(() => {
+    if (!props.referenceContext) return undefined;
     const source = props.markdown ?? '';
-    return props.referenceContext && buildMessageReferenceParts(source, props.referenceContext)
+    return buildMessageReferenceParts(source, props.referenceContext)
       ? decorateNativeMessageDocument(TextView.parse(source, options(), extensions()), props.referenceContext) : undefined;
   });
   const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
   const indexed = computed(() => tracking() && props.markdown
-    ? indexSpeechDocument(document() ?? TextView.parse(props.markdown, options(), extensions()), props.markdown) : undefined);
+    ? indexSpeechDocument(referenceDocument() ?? TextView.parse(props.markdown, options(), extensions()), props.markdown) : undefined);
   const passage = () => tracking() ? props.speech?.passage() : null;
   const marked = computed(() => { const value = passage(); return value ? indexed()?.(value) : undefined; });
+
+  const fadeTracker = createStreamTextFadeTracker();
+  let streamBlockCount = 0;
+  const fadeDriver = createStreamFadeFrameDriver(() =>
+    streamBlockCount > STREAM_FADE_LONG_DOC_BLOCKS ? STREAM_FADE_LONG_DOC_FRAME_MS : STREAM_FADE_FRAME_MS,
+  );
+  cleanup(() => { fadeTracker.reset(); });
+
+  const streamFadeEnabled = computed(() =>
+    props.streamFade === true
+      && !props.document
+      && !referenceDocument()
+      && !marked()
+      && isStreamFadeEnvironmentLive(props.current),
+  );
+  const streamIndexed = computed(() => {
+    if (!streamFadeEnabled()) return undefined;
+    const source = props.markdown ?? '';
+    if (!source) return undefined;
+    const parsed = TextView.parse(source, options(), extensions());
+    streamBlockCount = parsed.blocks.length;
+    if (parsed.blocks.length > STREAM_FADE_MAX_DOC_BLOCKS) return undefined;
+    return indexDocumentForStreamFade(parsed);
+  });
+  const fadePalette = computed<StreamFadePalette | null>(() => {
+    if (!streamFadeEnabled()) return null;
+    const colors = themeColors();
+    const muted = props.streamFadeTone === 'muted' || (typeof props.class === 'string' && props.class.includes('text-muted-foreground'));
+    const explicit = extractStyleColor(props.styles?.root) ?? extractStyleColor(props.style);
+    const textColor =
+      parseFadeColor(explicit)
+      ?? parseFadeColor(muted ? token('muted-foreground') : token('foreground'))
+      ?? parseFadeColor(muted ? colors.surface.mutedForeground : colors.surface.foreground);
+    if (!textColor) return null;
+    const linkColor =
+      parseFadeColor(colors.markdown?.link)
+      ?? parseFadeColor(colors.primary.base)
+      ?? textColor;
+    return { text: textColor, link: linkColor };
+  });
+  const streamSync = computed(() => {
+    const enabled = streamFadeEnabled();
+    const key = props.streamFadeKey;
+    const doc = streamIndexed();
+    const now = streamFadeNow();
+    if (!enabled) {
+      fadeTracker.sync(doc?.plainText ?? '', false, now, key);
+      return null;
+    }
+    const active = fadeTracker.sync(doc?.plainText ?? '', true, now, key);
+    return doc && active ? { doc, now, tick: untracked(fadeDriver.frame) } : null;
+  });
+  const fadedDocument = computed(() => {
+    const synced = streamSync();
+    if (!synced) return undefined;
+    const palette = fadePalette();
+    if (!palette) return undefined;
+    const tick = fadeDriver.frame();
+    const now = tick === synced.tick ? synced.now : streamFadeNow();
+    const runs = fadeTracker.sample(now);
+    if (!runs.length) return undefined;
+    return applyStreamFadeToDocument(synced.doc, runs, palette);
+  });
+  effect(() => {
+    const synced = streamSync();
+    const doc = fadedDocument();
+    untracked(() => {
+      if (synced && doc && fadeTracker.hasActive(streamFadeNow())) {
+        fadeDriver.ensureRunning(() => streamFadeEnabled() && fadeTracker.hasActive(streamFadeNow()));
+      } else {
+        fadeDriver.stop();
+      }
+    });
+  });
+
+  const document = computed(() => referenceDocument() ?? fadedDocument());
   return <TextView {...props} options={options()} styles={styles()} extensions={extensions()}
     ref={props.onQuoteSelection ? view => { selectionView = view; } : props.ref}
     onSelectionChange={props.onQuoteSelection ? event => { if (selectionView) props.onQuoteSelection?.(selectionView, event.text, event); } : props.onSelectionChange}
     classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
     markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => node.name === speechAnchor ? <SpeechAnchor passage={passage()} follow={props.speechFollow} />
-      : node.name === nativeReferenceNode ? <NativeMessageReference decoration={node.data as MessageReferenceDecoration} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />
+      : node.name === nativeReferenceNode ? <NativeMessageReference inline decoration={node.data as MessageReferenceDecoration} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />
       : node.name === mermaidExtension.name ? <NativeMessageMermaid source={node.text ?? ''} meta={node.attributes?.meta} current={props.current} styles={props.styles} />
       : props.renderCustom?.(node)} />;
 }
