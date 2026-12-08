@@ -149,6 +149,74 @@ describe('projectTurnRecords', () => {
         expect(projection.ungroupedMessageIds.size).toBe(0);
     });
 
+    const backgroundResult = (id: string, createdAt: number): ChatMessageEntry => ({
+        info: { id, role: 'user', nativeType: 'synthetic', time: { created: createdAt } } as unknown as Message,
+        parts: [{ id: `${id}:text:0`, type: 'text', text: '<background-result kind="subagent">', synthetic: true } as unknown as Part],
+    });
+    const textStep = (id: string, createdAt: number, extra: { parentID?: string; finish?: string } = {}) => createMessageEntry({
+        id,
+        role: 'assistant',
+        createdAt,
+        completedAt: createdAt + 1,
+        finish: 'stop',
+        parts: [{ id: `${id}:text`, type: 'text', text: id } as unknown as Part],
+        ...extra,
+    });
+
+    // The second case carries a notice id and clock minted before the answer it follows.
+    test.each([['n9', 10], ['a0', 1]])('a background result after a settled answer opens its own turn (notice %s)', (noticeId, createdAt) => {
+        const user = createMessageEntry({ id: 'u1', role: 'user', createdAt: 1 });
+        const answer = textStep('a1', 2);
+        const notice = backgroundResult(noticeId, createdAt);
+        const reply = textStep('a2', 11);
+        const options = { showTextJustificationActivity: true };
+
+        const pending = projectTurnRecords([user, answer, notice], options);
+        expect(pending.turns).toHaveLength(1);
+        expect(pending.ungroupedMessageIds.size).toBe(0);
+
+        const projection = projectTurnRecords([user, answer, notice, reply], { ...options, previousProjection: pending });
+
+        expect(projection.turns.map((turn) => turn.turnId)).toEqual(['u1', noticeId]);
+        expect(projection.turns.map((turn) => turn.assistantMessageIds)).toEqual([['a1'], ['a2']]);
+        expect(projection.turns.map((turn) => turn.hasConfirmedFinalBody)).toEqual([true, true]);
+        expect(projection.turns[0]?.summaryText).toBe('a1');
+        expect(projection.turns[0]?.activityParts).toEqual([]);
+        expect(projection.ungroupedMessageIds.size).toBe(0);
+    });
+
+    test('consecutive background results share the new turn, and each settled reply keeps its own body', () => {
+        const user = createMessageEntry({ id: 'u1', role: 'user', createdAt: 1 });
+        const projection = projectTurnRecords([
+            user,
+            textStep('a1', 2),
+            backgroundResult('n1', 3),
+            backgroundResult('n2', 4),
+            textStep('a2', 5),
+            backgroundResult('n3', 6),
+            textStep('a3', 7),
+        ]);
+
+        expect(projection.turns.map((turn) => turn.messages.map((record) => record.messageId))).toEqual([
+            ['u1', 'a1'],
+            ['n1', 'n2', 'a2'],
+            ['n3', 'a3'],
+        ]);
+    });
+
+    test('a background result stays merged when the reply belongs elsewhere or a checkpoint keeps the run open', () => {
+        const user = createMessageEntry({ id: 'u1', role: 'user', createdAt: 1 });
+        const parented = projectTurnRecords([user, textStep('a1', 2), backgroundResult('n1', 3), textStep('a2', 4, { parentID: 'u1' })]);
+        expect(parented.turns).toHaveLength(1);
+
+        const checkpoint: ChatMessageEntry = {
+            info: { id: 'c1', role: 'assistant', clientRole: 'compaction', time: { created: 3 } } as Message,
+            parts: [{ id: 'c1:compaction', type: 'compaction', status: 'completed', reason: 'auto' } as Part],
+        };
+        const compacted = projectTurnRecords([user, textStep('a1', 2), checkpoint, backgroundResult('n1', 4), textStep('a2', 5)]);
+        expect(compacted.turns).toHaveLength(1);
+    });
+
     test('notice-only changes invalidate their turn while unchanged history keeps its reference', () => {
         const first = createMessageEntry({ id: 'u1', role: 'user', createdAt: 1 });
         const answer = createMessageEntry({ id: 'a1', role: 'assistant', parentID: 'u1', createdAt: 2, finish: 'stop', completedAt: 3 });

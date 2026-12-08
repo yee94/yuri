@@ -33,9 +33,36 @@ const resolveMessageRole = (message: ChatMessageEntry): string => {
  * notices) continue the current turn. Their ids are minted when the work is
  * backgrounded and `time.created` is stamped on completion, so as turn anchors
  * they split one reply and move later steps between blocks.
+ *
+ * The exception is a notice that follows a confirmed final body and gets its
+ * own reply: merging that reply would demote the finished answer into Activity.
  */
 const isNativeSyntheticNotice = (message: ChatMessageEntry): boolean =>
     (message.info as { nativeType?: unknown }).nativeType === 'synthetic';
+
+/**
+ * Whether the notice is answered before the next authored user. A reply with an
+ * explicit parent elsewhere belongs to that turn, not to the notice.
+ */
+const hasNoticeReply = (messages: ChatMessageEntry[], noticeIndex: number): boolean => {
+    for (let index = noticeIndex + 1; index < messages.length; index += 1) {
+        const message = messages[index];
+        const role = resolveMessageRole(message);
+        if (role === 'assistant') {
+            const parentId = getMessageParentId(message);
+            return !parentId || parentId === messages[noticeIndex].info.id;
+        }
+        if (role === 'user' && !isNativeSyntheticNotice(message)) {
+            return false;
+        }
+    }
+    return false;
+};
+
+const isContinuationCheckpoint = (message: ChatMessageEntry): boolean => {
+    const checkpoint = message.parts.find(isSessionCompactionCard);
+    return checkpoint?.reason === 'auto' && checkpoint.status !== 'failed';
+};
 
 const getMessageParentId = (message: ChatMessageEntry): string | undefined => {
     const parentId = (message.info as { parentID?: unknown }).parentID;
@@ -298,8 +325,7 @@ const hydrateTurnRecord = (
         const record = turn.messages[index];
         if (record.role === 'assistant') break;
         if (record.role !== 'compaction') continue;
-        const checkpoint = record.message.parts.find(isSessionCompactionCard);
-        if (checkpoint?.reason === 'auto' && checkpoint.status !== 'failed') {
+        if (isContinuationCheckpoint(record.message)) {
             turn.completionDisposition = 'active';
             turn.hasConfirmedFinalBody = false;
         }
@@ -562,7 +588,8 @@ const applyV2TurnDiffProjection = (
         const turn = turns[index]!;
         const idle = idleMarkers[index];
         const snapshot = collectTurnSnapshotFiles(turn);
-        if (turn.userMessageId) {
+        // The diff route only accepts an authored user message as `from`.
+        if (turn.userMessageId && turn.userMessage && !isNativeSyntheticNotice(turn.userMessage)) {
             if (!execution || !hasIdleMarkers) {
                 execution = {
                     opener: turn.userMessageId,
@@ -793,19 +820,27 @@ export const projectTurnRecords = (
     const turnByUserId = new Map<string, TurnRecord>();
     const noticeOwnerById = new Map<string, TurnRecord>();
     const groupedMessageIds = new Set<string>();
+    // Latest step of the turn being built; decides whether a notice may split it.
+    let latestAssistant: ChatMessageEntry | undefined;
 
     messages.forEach((message, index) => {
         const role = resolveMessageRole(message);
         if (role === 'compaction' && turns.length > 0) {
+            if (isContinuationCheckpoint(message)) latestAssistant = undefined;
             noticeOwnerById.set(message.info.id, turns[turns.length - 1]);
             groupedMessageIds.add(message.info.id);
             return;
         }
+        if (role === 'assistant') latestAssistant = message;
         const isLeadingAssistant = role === 'assistant' && turns.length === 0 && !getMessageParentId(message);
         if (role !== 'user' && !isLeadingAssistant) {
             return;
         }
-        if (turns.length > 0 && isNativeSyntheticNotice(message)) {
+        if (
+            turns.length > 0
+            && isNativeSyntheticNotice(message)
+            && !(latestAssistant && resolveHasConfirmedFinalBody([latestAssistant]) && hasNoticeReply(messages, index))
+        ) {
             noticeOwnerById.set(message.info.id, turns[turns.length - 1]);
             groupedMessageIds.add(message.info.id);
             return;
@@ -837,6 +872,7 @@ export const projectTurnRecords = (
             hasConfirmedFinalBody: false,
         };
         turns.push(turn);
+        if (!isLeadingAssistant) latestAssistant = undefined;
         if (turn.userMessageId) {
             turnByUserId.set(turn.userMessageId, turn);
             groupedMessageIds.add(message.info.id);
