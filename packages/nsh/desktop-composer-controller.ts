@@ -85,6 +85,10 @@ export type DesktopComposerControllerOptions = {
   enabled?: () => boolean;
   /** True while this chat surface is active and not covered by a modal/picker/dictation overlay. */
   keyboardActive?: () => boolean;
+  /** True while window-level Escape may exit Shell Mode even if `<Input>` is not focused. Defaults to `keyboardActive`. */
+  escapeActive?: () => boolean;
+  /** Optional NSH keymap scope (`'window'` in secondary/mini-chat windows so shortcuts stay local to that window). */
+  keymapScope?: 'window' | 'app';
   /** When true, autocomplete popups and keymap bindings require `<Input>` focus (`handleFocus`/`handleBlur`). */
   trackFocus?: boolean;
   /** Current session ID, excluded from `@` session mention results. */
@@ -177,20 +181,20 @@ export function desktopComposerPopupSurfaceStyle(): ViewStyle {
   };
 }
 
-/** Subtle amber accent styling for the desktop composer card while `!` Shell Mode is active. */
+/** Amber border and subtle glow for the desktop composer card while `!` Shell Mode is active. */
 export function desktopComposerShellAccentStyle(isShellMode: boolean): ViewStyle {
   if (!isShellMode) return {};
   const dark = desktopPalette().dark;
   const accent = desktopShellAccentColor(dark);
   return {
     borderWidth: 1,
-    borderColor: desktopColorWithAlpha(accent, dark ? 0.45 : 0.42),
+    borderColor: desktopColorWithAlpha(accent, dark ? 0.56 : 0.48),
     ...(platform.os === 'android'
       ? {}
       : {
           boxShadow: dark
-            ? `0 6px 24px rgba(0, 0, 0, 0.32), 0 0 0 1px ${desktopColorWithAlpha(accent, 0.16)}`
-            : `0 4px 20px rgba(0, 0, 0, 0.06), 0 0 0 1px ${desktopColorWithAlpha(accent, 0.14)}`,
+            ? `0 6px 24px rgba(0, 0, 0, 0.32), 0 0 14px ${desktopColorWithAlpha(accent, 0.14)}, 0 0 0 1px ${desktopColorWithAlpha(accent, 0.18)}`
+            : `0 4px 20px rgba(0, 0, 0, 0.06), 0 0 12px ${desktopColorWithAlpha(accent, 0.12)}, 0 0 0 1px ${desktopColorWithAlpha(accent, 0.16)}`,
         }),
   };
 }
@@ -890,8 +894,24 @@ export function createDesktopComposerController(options: DesktopComposerControll
       inputMode.set('shell');
       dismissedText.set(null);
       caret.set({ start: stripped.length, end: stripped.length });
-      selectedRange.set({ start: stripped.length });
-      options.setDraftText(stripped);
+      if (stripped === prevDraft) {
+        // Controlled draft was already `''` while the native `<Input>` buffer now holds `'!'`.
+        // Transition through `value` -> `stripped` so controlled `value` bindings flush `''`,
+        // and replace the native selection via `InputRef` in case the bridge coalesces same-turn writes.
+        selectedRange.set(undefined);
+        options.setDraftText(value);
+        options.setDraftText(stripped);
+        const input = options.inputRef?.();
+        if (input && typeof input.setSelection === 'function' && typeof input.insertText === 'function') {
+          input.setSelection(0, value.length);
+          input.insertText(stripped);
+        } else {
+          selectedRange.set({ start: stripped.length });
+        }
+      } else {
+        selectedRange.set({ start: stripped.length });
+        options.setDraftText(stripped);
+      }
       return;
     }
 
@@ -927,6 +947,10 @@ export function createDesktopComposerController(options: DesktopComposerControll
 
   function handleKeyPress(event: { key: string }): boolean {
     if (composing()) return false;
+    if (inputMode() === 'shell' && event.key === 'Escape') {
+      exitShellMode();
+      return true;
+    }
     if (event.key === 'Backspace' && inputMode() === 'shell' && options.draft().length === 0) {
       exitShellMode();
       return true;
@@ -1058,6 +1082,13 @@ export function createDesktopComposerController(options: DesktopComposerControll
     () => (slashOpen() && slashRows().length > 0) || (mentionOpen() && mentionRows().length > 0),
   );
 
+  const keymapBindOptions = (extra?: { repeat?: boolean }) => ({
+    when: 'always' as const,
+    overFocused: true,
+    ...(extra?.repeat ? { repeat: true } : {}),
+    ...(options.keymapScope ? { scope: options.keymapScope } : {}),
+  });
+
   // NSH macOS ignores `captureKeys` / `onKeyDown` while a native `<Input>` owns first responder.
   // Bind navigation and popup keys through `keymap.bind(..., { when: 'always', overFocused: true })`
   // so typing, Backspace/Delete, caret movement, and IME composition stay 100% native.
@@ -1071,7 +1102,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
         () => {
           untracked(() => dismissPopup());
         },
-        { when: 'always', overFocused: true },
+        keymapBindOptions(),
       ),
     );
     if (!hasRows) return;
@@ -1085,7 +1116,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
             untracked(() => movePopupHighlight(1));
           },
         },
-        { when: 'always', repeat: true, overFocused: true },
+        keymapBindOptions({ repeat: true }),
       ),
     );
     cleanup(
@@ -1098,21 +1129,31 @@ export function createDesktopComposerController(options: DesktopComposerControll
             untracked(() => acceptPopupSelection(false));
           },
         },
-        { when: 'always', overFocused: true },
+        keymapBindOptions(),
       ),
     );
   });
 
+  // Escape always exits Shell Mode while this surface is active — even if `<Input>` is blurred.
+  const shellEscapeEligible = computed(
+    () =>
+      inputMode() === 'shell' &&
+      isEnabled() &&
+      !composing() &&
+      activePopup() === null &&
+      (options.escapeActive ? options.escapeActive() : options.keyboardActive ? options.keyboardActive() : true),
+  );
+
   effect(() => {
     if (typeof keymap?.bind !== 'function') return;
-    if (!keyboardEligible() || activePopup() !== null || inputMode() !== 'shell') return;
+    if (!shellEscapeEligible()) return;
     cleanup(
       keymap.bind(
         'escape',
         () => {
           untracked(() => exitShellMode());
         },
-        { when: 'always', overFocused: true },
+        keymapBindOptions(),
       ),
     );
   });
@@ -1132,7 +1173,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
             void options.onCycleAgent?.(-1);
           },
         },
-        { when: 'always', overFocused: true },
+        keymapBindOptions(),
       ),
     );
   });
@@ -1149,7 +1190,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
             else void submit();
           });
         },
-        { when: 'always', overFocused: true },
+        keymapBindOptions(),
       ),
     );
   });

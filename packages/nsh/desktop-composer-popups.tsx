@@ -749,7 +749,7 @@ export function DesktopComposerShellBanner(props: {
 /**
  * Minimalist active-only Shell Mode indicator icon for desktop composers.
  * Renders nothing in normal mode; when `!` activates Shell Mode, displays a compact
- * amber terminal icon badge that exits Shell Mode on press.
+ * solid glowing amber terminal icon that exits Shell Mode on press.
  */
 export function DesktopComposerShellIndicator(props: {
   controller: DesktopComposerController;
@@ -758,6 +758,7 @@ export function DesktopComposerShellIndicator(props: {
 }) {
   const p = () => desktopPalette();
   const accent = () => desktopShellAccentColor(p().dark);
+  const iconColor = () => (p().dark ? '#18181B' : '#FFFFFF');
 
   return (
     <If when={props.controller.isShellMode()}>
@@ -766,19 +767,31 @@ export function DesktopComposerShellIndicator(props: {
         accessibilityLabel={`${t('chat.workStatus.shell.untitled')} · ${t('gitView.common.close')}`}
         tooltip={`${t('chat.workStatus.shell.untitled')} (Esc)`}
         style={{
-          width: 28,
-          height: 28,
+          width: 24,
+          height: 24,
           borderRadius: 7,
           alignItems: 'center',
           justifyContent: 'center',
-          borderWidth: 0.5,
-          borderColor: desktopColorWithAlpha(accent(), p().dark ? 0.36 : 0.30),
-          backgroundColor: desktopColorWithAlpha(accent(), p().dark ? 0.18 : 0.13),
-          opacity: props.dimmed ? 0.4 : 1,
+          backgroundColor: accent(),
+          ...(platform.os === 'android'
+            ? {}
+            : {
+                boxShadow: p().dark
+                  ? `0 0 10px ${desktopColorWithAlpha(accent(), 0.58)}, 0 0 3px ${desktopColorWithAlpha('#FBBF24', 0.72)}`
+                  : `0 0 8px ${desktopColorWithAlpha(accent(), 0.44)}, 0 0 2px ${desktopColorWithAlpha(accent(), 0.56)}`,
+              }),
+          opacity: props.dimmed ? 0.45 : 1,
           ...desktopSpringTransition(),
         }}
         hoverStyle={{
-          backgroundColor: desktopColorWithAlpha(accent(), p().dark ? 0.26 : 0.20),
+          backgroundColor: p().dark ? '#FBBF24' : '#B45309',
+          ...(platform.os === 'android'
+            ? {}
+            : {
+                boxShadow: p().dark
+                  ? `0 0 13px ${desktopColorWithAlpha('#FBBF24', 0.72)}, 0 0 4px ${desktopColorWithAlpha('#FDE68A', 0.8)}`
+                  : `0 0 10px ${desktopColorWithAlpha(accent(), 0.56)}, 0 0 3px ${desktopColorWithAlpha(accent(), 0.68)}`,
+              }),
         }}
         activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
         onPress={() => {
@@ -786,7 +799,7 @@ export function DesktopComposerShellIndicator(props: {
           props.controller.restoreFocusAndCaret();
         }}
       >
-        <Icon name="terminal-box" size={14} strokeWidth={1.9} color={accent()} />
+        <Icon name="terminal-box" size={13} strokeWidth={2.1} color={iconColor()} />
       </Button>
     </If>
   );
