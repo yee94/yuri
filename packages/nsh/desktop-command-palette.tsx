@@ -4039,45 +4039,28 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [form, setForm] = createStore({
-    mode: 'direct' as 'direct' | 'pairing' | 'ssh',
-    url: 'http://127.0.0.1:3456',
-    password: '',
-    label: '',
+    mode: 'pairing' as 'pairing' | 'ssh',
     pairingLink: '',
     busy: false,
     error: '',
-    discovered: [] as Array<{ label: string; url: string; version?: string }>,
   });
 
   effect(() => {
-    untracked(() => {
-      void native<{ hosts?: Array<{ label: string; url: string; version?: string }> }>(
-        'desktop.discoverLocalHost',
-      )
-        .then(res => {
-          if (alive() && Array.isArray(res?.hosts)) setForm('discovered', res.hosts);
-        })
-        .catch(() => {});
+    if (props.open && !props.open()) return;
+    const link = desktopState.pendingPairingLink();
+    if (link && !form.busy()) untracked(() => {
+      setForm({ mode: 'pairing', pairingLink: link, error: '' });
+      desktopState.pendingPairingLink.set('');
     });
   });
 
-  async function submitConnect(overrideUrl?: string, overrideLabel?: string) {
+  async function submitConnect() {
     if (form.busy()) return;
     setForm({ busy: true, error: '' });
     try {
-      if (form.mode() === 'pairing' && !overrideUrl) {
-        const link = form.pairingLink().trim();
-        if (!link) throw new Error(t('mobile.connect.link.placeholder'));
-        await native('connection.connect', { pairingLink: link, label: form.label().trim() });
-      } else {
-        const targetUrl = (overrideUrl ?? form.url()).trim();
-        if (!targetUrl) throw new Error(t('mobile.connect.error.urlRequired'));
-        await native('connection.connect', {
-          url: targetUrl,
-          password: form.password().trim() || undefined,
-          label: (overrideLabel ?? form.label()).trim(),
-        });
-      }
+      const link = form.pairingLink().trim();
+      if (!link) throw new Error(t('mobile.connect.link.placeholder'));
+      await native('connection.connect', { pairingLink: link });
       await loadConnections({ forceReconnect: true });
       const snap = await syncHostPoolFromNative();
       const targetId = snap?.selected ?? untracked(app.connection)?.id;
@@ -4088,17 +4071,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
       if (alive()) props.onClose?.();
     } catch (err) {
       if (!alive()) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (overrideUrl && (msg.includes('auth_required') || msg.includes('401'))) {
-        setForm({
-          mode: 'direct',
-          url: overrideUrl,
-          ...(overrideLabel ? { label: overrideLabel } : {}),
-          error: t('mobile.connect.error.authRequired'),
-        });
-      } else {
-        setForm('error', msg);
-      }
+      setForm('error', err instanceof Error ? err.message : String(err));
     } finally {
       if (alive()) setForm('busy', false);
     }
@@ -4132,9 +4105,11 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
           <Text style={{ fontSize: 18, fontWeight: '600', color: p().foreground }}>
             {t('onboarding.remoteConnection.title')}
           </Text>
-          <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-            {t('onboarding.remoteConnection.description')}
-          </Text>
+          <If when={form.mode() === 'pairing'}>
+            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+              {t('mobile.connect.link.help')}
+            </Text>
+          </If>
         </View>
         <If when={props.modal === true}>
           <Button
@@ -4155,44 +4130,6 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
           </Button>
         </If>
       </View>
-
-      <If when={form.discovered().length > 0}>
-        <View style={{ gap: 6 }}>
-          <Text style={{ fontSize: 11, fontWeight: '600', color: p().mutedForeground }}>
-            {t('settings.remoteInstances.pairing.local')}
-          </Text>
-          <Each of={form.discovered()} key={h => h.url}>
-            {h => (
-              <Button
-                style={{
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                  borderRadius: 12,
-                  borderWidth: 0,
-                  backgroundColor: desktopGlassInsetFill(),
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                onPress={() => { void submitConnect(h().url, h().label); }}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p().success }} />
-                  <View>
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>{h().label}</Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>{h().url}</Text>
-                  </View>
-                </View>
-                <Text style={{ fontSize: 12, fontWeight: '500', color: p().primary }}>
-                  {t('desktopHostSwitcher.actions.connect')}
-                </Text>
-              </Button>
-            )}
-          </Each>
-        </View>
-      </If>
 
       <If when={!props.modal && app.connections().length > 0}>
         <View style={{ gap: 6 }}>
@@ -4253,7 +4190,6 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
       >
         {(
           [
-            ['direct', t('onboarding.remoteConnection.field.serverAddress')],
             ['pairing', t('mobile.connect.link.label')],
             ['ssh', 'SSH'],
           ] as const
@@ -4284,60 +4220,6 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
           );
         })}
       </Tabs>
-
-      <If when={form.mode() === 'direct'}>
-        <View style={{ gap: 8 }}>
-          <Input
-            testID="desktop-connect-url-input"
-            value={form.url()}
-            onChange={e => setForm('url', e.value)}
-            onSubmit={() => { void submitConnect(); }}
-            placeholder="http://127.0.0.1:3456"
-            style={{
-              height: 36,
-              paddingHorizontal: 10,
-              borderRadius: 10,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              backgroundColor: desktopGlassInsetFill(),
-              color: p().foreground,
-              fontSize: 13,
-            }}
-          />
-          <Input
-            value={form.password()}
-            onChange={e => setForm('password', e.value)}
-            onSubmit={() => { void submitConnect(); }}
-            placeholder={t('mobile.connect.password.placeholder')}
-            masked
-            style={{
-              height: 36,
-              paddingHorizontal: 10,
-              borderRadius: 10,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              backgroundColor: desktopGlassInsetFill(),
-              color: p().foreground,
-              fontSize: 13,
-            }}
-          />
-          <Input
-            value={form.label()}
-            onChange={e => setForm('label', e.value)}
-            placeholder={t('onboarding.remoteConnection.field.nameOptional')}
-            style={{
-              height: 36,
-              paddingHorizontal: 10,
-              borderRadius: 10,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              backgroundColor: desktopGlassInsetFill(),
-              color: p().foreground,
-              fontSize: 13,
-            }}
-          />
-        </View>
-      </If>
 
       <If when={form.mode() === 'pairing'}>
         <Input

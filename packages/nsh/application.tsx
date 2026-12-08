@@ -11,6 +11,7 @@ import { Chat } from './chat-page';
 import { AddConnectionPage, canScanQr, homeSurface, pendingPasswordTarget, RECOVERY_DELAY_MS, ReauthorizeConnection, recoveryElapsed, redeemFromWelcome, scanConnecting, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
 import { NativeConfirmDialogHost } from './confirm-dialog';
 import { ContextUsageRoute } from './context-usage-route';
+import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget, type NavigationLink } from './deep-links';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
@@ -21,7 +22,6 @@ import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-
 import { language, t } from './i18n';
 import { installIosLiveActivity } from './ios-live-activity';
 import { createStore, createTimeout } from './kit';
-import { parseDirectOrPairingScan } from './mobile-init-model';
 import { MobileConnectionWelcome, StartupConnectionSplash } from './mobile-welcome';
 import { nameOf, record, text, type Connection } from './model';
 import { NativeTabBar } from './native-tab-bar';
@@ -218,12 +218,78 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   });
   cleanup(() => { if (attentionScope) projectsAttention.setViewedSession(attentionScope, null); });
 
+  const pendingLink = signal<NavigationLink | null>(null);
+  const pendingPairing = signal<string | null>(null);
+  let linkRevision = 0;
+  cleanup(() => { linkRevision++; });
   cleanup(host.on('connection.link', value => {
-    const link = text(record(value).url);
-    if (!link) return;
-    if (!app.connection() && parseDirectOrPairingScan(link).kind === 'pairing') { welcomeController.pairingLink.set(link); void redeemFromWelcome(link); }
-    else nav.push({ kind: 'connect', link });
+    const link = nativePairingLink(text(record(value).url));
+    if (link) pendingPairing.set(link);
   }));
+  cleanup(host.on('navigation.link', value => {
+    const link = parseNativeDeepLink(text(record(value).url));
+    if (link && link.type !== 'connect') {
+      linkRevision++;
+      pendingLink.set(link);
+    }
+  }));
+  void native('deepLink.ready').catch(() => {});
+  effect(() => {
+    const link = pendingPairing();
+    if (!link || !appFlag('connectionsReady', true) || lifecycle() !== 'active') return;
+    untracked(() => {
+      pendingPairing.set(null);
+      if (!app.connection()) { welcomeController.pairingLink.set(link); void redeemFromWelcome(link); }
+      else nav.push({ kind: 'connect', link });
+    });
+  });
+  effect(() => {
+    const link = pendingLink();
+    if (!link || !connectedActive()) return;
+    const operation = captureHostOperation();
+    if (!operation.current()) return;
+    untracked(() => {
+      pendingLink.set(null);
+      const revision = linkRevision;
+      const current = () => revision === linkRevision && operation.current();
+      const top = displayedRoute(nav.routes().at(-1));
+      const target = top?.kind === 'chat' ? top.target : undefined;
+      const projects = app.projects();
+      const directory = target?.directory || routeDirectory(top) || (projects.find(p => p.id === app.activeProjectId()) ?? projects[0])?.path;
+      const openSettings = (section?: string, target?: string) => {
+        const page = deepLinkSettingsPage(section);
+        if (page) nav.push({ kind: 'settings', route: { page, target } });
+        else { app.tab.set(3); nav.popToRoot(); }
+      };
+      switch (link.type) {
+        case 'session':
+        case 'assistant':
+          void resolveDeepLinkTarget(link, { current, request: operation.request }, app.sessions(), app.bots(), {
+            session: session => openChat({ ...session, kind: 'session' }),
+            assistant: bot => { app.tab.set(1); openChat(assistantChatTarget(bot)); },
+          }).catch(() => {});
+          break;
+        case 'new-session':
+        case 'open-project': {
+          const project = (link.type === 'new-session' && link.projectId ? projects.find(p => p.id === link.projectId) : undefined)
+            ?? projects.find(p => link.directory && (p.path === link.directory || p.paths?.includes(link.directory)));
+          showNewSession({ kind: 'new-session', project, directory: link.directory, initialPrompt: link.type === 'new-session' ? link.prompt : undefined });
+          break;
+        }
+        case 'sessions':
+        case 'status': app.tab.set(0); nav.popToRoot(); break;
+        case 'settings': openSettings(link.section); break;
+        case 'changes':
+          if (directory) projectChangesSource.set({ kind: 'workspace', directory, path: link.path, staged: link.staged, remote: target?.remote });
+          break;
+        case 'view':
+          if (link.target === 'update') openSettings('about', 'about.check-updates');
+          else if (link.target !== 'files') openSettings(link.target);
+          else if (directory) nav.push({ kind: 'files', directory, path: directory, remote: target?.remote });
+          break;
+      }
+    });
+  });
   const recoveryTimer = createTimeout();
   effect(() => {
     const needsConnecting = Boolean(appFlag('connectionsReady', true) && app.connection() && !app.online() && !appFlag('everConnectedForHost', false) && !appFlag('authExpired', false));
@@ -275,7 +341,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     <NavStack state={nav} class="flex-1">{createRouteRenderer(nav, routes)}</NavStack>
     <If when={!!scanConnecting()}><Overlay testID="scan-connecting-overlay" margin={0} onCancel={() => {}} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}><StartupConnectionSplash connecting surface={{ phase: 'splash', connectingLabel: scanConnecting()!.label, recovery: 'none' }} /></Overlay></If>
     <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
-    <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={s => JSON.stringify([s.remote, s.directory])}>{v => { const source = v(); return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />; }}</Each>
+    <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={s => JSON.stringify([s.remote, s.directory, s.path, s.staged])}>{v => { const source = v(); return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />; }}</Each>
     <NativeToast testID="app-direct-resource-toast" active={lifecycle() === 'active'} message={appResourceNotice()} />
     <NativeConfirmDialogHost />
     <Each of={appDirectResource() ? [appDirectResource()!] : []} key={i => i}>{p => { const file = p(); return <SessionResourceSheet directory={file.directory} path={file.path} remote={file.remote} expectedHost={file.expectedHost} active={lifecycle() === 'active'} connectionExit={file.route ? owner => resourceConnectionClear.register(file.route!, owner) : undefined} onClose={() => { if (appDirectResource() === file) appDirectResource.set(null); }} onError={title => appResourceNotice.set({ kind: 'error', title })} />; }}</Each>
@@ -292,7 +358,7 @@ function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-sessi
   // Keep the native page registered while its draft and chat bodies exchange ownership.
   function PageContent(page: Parameters<typeof NavPage>[0]) { queueMicrotask(() => chrome.set(page)); return <View class="flex-1">{page.children}</View>; }
   return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerClass={chrome()?.headerClass} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
-    <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
+    <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory} initialPrompt={route.initialPrompt} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
       {session => { const chat = untracked(session); return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />; }}
     </If></View>
   </NavPage>;

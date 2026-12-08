@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
+import { buildDeepLink } from '../ui/src/apps/deepLinks';
 import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred' }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -194,7 +195,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             }
             body = { ok: true, model: sessionModel };
           } else if (p === '/api/session/ses_desk_1' || p.startsWith('/api/session/ses_desk_1?')) {
-            body = { data: { id: 'ses_desk_1', title: 'Desktop smoke session', execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
+            body = { data: { id: 'ses_desk_1', title: 'Desktop smoke session', location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
           } else if (p.startsWith('/api/config/catalog/providers')) {
             body = {
               schemaVersion: 1,
@@ -458,7 +459,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             testFile,
             `import { expect, open, test } from "nsh/test";
 test("steps", async () => {
-  const app = await open(${JSON.stringify(entryPath)}, { platform: ${JSON.stringify(options?.platform)}, width: 1280, height: 800, network: "live" });
+  const app = await open(${JSON.stringify(entryPath)}, { platform: ${JSON.stringify(options?.platform)}, width: 1280, height: 800, network: "live", urlScheme: ${JSON.stringify(options?.urlScheme)} });
   ${steps}
 });
 `,
@@ -483,6 +484,21 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('opens an external deep link at startup and another in the running workspace', () => {
+    const pairing = buildDeepLink({ type: 'connect', pairing: { v: 2, pairingId: 'fixture', secret: 'synthetic', candidates: [{ type: 'lan', url: 'http://127.0.0.1:3456' }] } });
+    runDesktopSmoke(`
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.openWithUrl("yuri://new-session?directory=%2Fworkspace%2Fyuri&prompt=Draft%20from%20link");
+      await app.waitFor("id:desktop-new-session-input");
+      await app.waitUntil(() => app.value("id:desktop-new-session-input") === "Draft from link");
+      await app.openWithUrl("yuri://settings/providers");
+      await app.waitFor("id:desktop-settings-window");
+      await app.openWithUrl(${JSON.stringify(pairing)});
+      await app.waitFor("id:desktop-connect-pairing-input");
+      expect(app.value("id:desktop-connect-pairing-input")).toBe(${JSON.stringify(pairing)});
+    `, { platform: 'macos', urlScheme: 'yuri://session/ses_desk_1' });
+  }, 65_000);
+
   test.each([
     { mode: 'browser', outcome: 'dismisses the browser prompt' },
     { mode: 'cli', outcome: 'opens GitHub after a failed CLI Star' },

@@ -17,6 +17,7 @@ const skipBundle = args.has('--no-bundle');
 const skipGateway = args.has('--no-gateway');
 const repoRoot = path.resolve(packageRoot, '../..');
 const webDir = path.join(repoRoot, 'packages', 'web');
+const { schemes } = JSON.parse(readFileSync(path.join(packageRoot, 'nsh.json'), 'utf8'));
 
 const cargoArgs = ['build', '--manifest-path', path.join(desktopDir, 'Cargo.toml')];
 if (release) cargoArgs.push('--release');
@@ -253,7 +254,13 @@ ${hasAppIcon ? '  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>\n' :
   <string>Yuri Native</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
+${withDev ? '' : `  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>com.yee94.yuri.nsh</string>
+    <key>CFBundleURLSchemes</key>
+    <array>${schemes.map(scheme => `<string>${scheme}</string>`).join('')}</array>
+  </dict></array>
+`}  <key>CFBundleShortVersionString</key>
   <string>0.1.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>

@@ -11,6 +11,7 @@ import {
   Storage,
   Text,
   untracked,
+  UrlScheme,
   View,
   type JSX,
   type KeyBindingOptions,
@@ -27,9 +28,11 @@ import {
   type MenuItem,
   type WindowPlacement,
 } from 'nsh/desktop';
-import type { Connection, Session } from './model';
+import { projectsFrom, record, unwrap, type Connection, type Session } from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { NativeAppearanceSync } from './appearance';
+import { assistantChatTarget } from './assistants';
+import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import {
@@ -44,6 +47,7 @@ import { flushAllDrafts } from './drafts';
 import { deviceChatPreferences, deviceChatPreferenceStore } from './settings-preferences-device';
 import {
   app,
+  captureHostOperation,
   disconnectConnection,
   loadConnections,
   refresh,
@@ -995,6 +999,7 @@ function YuriDesktopShell(props: {
     }
   };
   void run(initializeDesktop, { retry: initializeDesktop, current: () => true });
+  effect(() => winState.setState('deepLinkReady', boot.phase() === 'ready'));
 
   // Persist multi-window session whenever this window's route or bound connection changes
   effect(() => {
@@ -2280,6 +2285,111 @@ export function YuriDesktopApp() {
   runtimeLifecycle();
   ensureDesktopModifierMonitor();
   installDesktopNotifications();
+  const pendingLink = signal<{ intent: NonNullable<ReturnType<typeof parseNativeDeepLink>>; pairingUrl?: string } | null>(null);
+  let linkRevision = 0;
+  cleanup(() => { linkRevision++; });
+  cleanup(UrlScheme.on('open', ({ url }) => {
+    const intent = parseNativeDeepLink(url);
+    if (!intent) return;
+    linkRevision++;
+    pendingLink.set({ intent, pairingUrl: intent.type === 'connect' ? nativePairingLink(url) : undefined });
+    if (isDesktopAvailable) focusAnyOpenDesktopWindow();
+  }));
+  effect(() => {
+    const pending = pendingLink();
+    if (!pending || !app.connectionsReady() || lifecycle() !== 'active') return;
+    runInFocusedDesktopWindow(() => {
+      const window = useDesktopWindowState();
+      if (!window.state.deepLinkReady()) return;
+      const operation = captureHostOperation();
+      const link = pending.intent;
+      if (link.type !== 'connect' && (!app.online() || !operation.current())) return;
+      untracked(() => {
+        pendingLink.set(null);
+        const revision = linkRevision;
+        const boundHost = window.boundConnectionId() ?? desktopHostPool.selectedConnectionId();
+        const current = () => revision === linkRevision && operation.current()
+          && getDesktopWindowState(window.windowId) === window
+          && (window.boundConnectionId() ?? desktopHostPool.selectedConnectionId()) === boundHost;
+        const runtime = useHostRuntime();
+        const inWindow = (work: () => void) => runWithDesktopWindowState(window, () => runWithHostRuntime(runtime, work));
+        const projects = app.projects();
+        const directory = desktopCurrentDirectory(projects);
+        switch (link.type) {
+          case 'connect':
+            desktopOpenAddConnection();
+            desktopState.pendingPairingLink.set(pending.pairingUrl ?? '');
+            break;
+          case 'session': {
+            const selectedID = desktopHostPool.selectedConnectionId();
+            const candidates = [window.windowId, ...listDesktopWindowIds().filter(id => id !== window.windowId)];
+            const hosts = new Set<string>();
+            const probes = candidates.flatMap(windowId => {
+              const targetWindow = getDesktopWindowState(windowId);
+              if (!targetWindow) return [];
+              const hostID = targetWindow.boundConnectionId() ?? selectedID;
+              if (!hostID || hosts.has(hostID)) return [];
+              const targetRuntime = desktopHostPool.get(hostID);
+              const scope = targetRuntime?.captureHostOperation();
+              if (!targetRuntime || !scope?.current()) return [];
+              hosts.add(hostID);
+              const stillOwns = () => revision === linkRevision && scope.current()
+                && getDesktopWindowState(windowId) === targetWindow
+                && (targetWindow.boundConnectionId() ?? desktopHostPool.selectedConnectionId()) === hostID;
+              return [findDeepLinkSession(link, { current: stillOwns, request: scope.request }, targetRuntime.sessions()).then(session =>
+                session ? { session, targetWindow, targetRuntime, stillOwns } : null)];
+            });
+            void Promise.allSettled(probes).then(results => {
+              const hits = results.flatMap(result => result.status === 'fulfilled' && result.value?.stillOwns() ? [result.value] : []);
+              if (hits.length !== 1) return;
+              const { session, targetWindow, targetRuntime } = hits[0];
+              const ref = getDesktopWindowRef(targetWindow.windowId);
+              ref?.show();
+              ref?.focus();
+              runWithDesktopWindowState(targetWindow, () => runWithHostRuntime(targetRuntime, () => desktopOpenSession(session)));
+            });
+            break;
+          }
+          case 'assistant': {
+            const open = (target: Session | ReturnType<typeof assistantChatTarget>) => {
+              inWindow(() => desktopOpenSession(target));
+            };
+            void resolveDeepLinkTarget(link, { current, request: operation.request }, app.sessions(), app.bots(), {
+              session: open, assistant: bot => open(assistantChatTarget(bot)),
+            }).catch(() => {});
+            break;
+          }
+          case 'open-project': {
+            const existing = projects.find(project => normalizePath(project.path) === normalizePath(link.directory));
+            if (existing) desktopOpenNewSession(existing, existing.path);
+            else void operation.request('/api/projects', 'POST', { path: link.directory }).then(payload => {
+              const project = projectsFrom({ projects: [record(unwrap(payload)).project] })[0];
+              if (project && current()) inWindow(() => desktopOpenNewSession(project, project.path));
+            }).catch(() => {});
+            break;
+          }
+          case 'new-session': {
+            const project = (link.projectId ? projects.find(p => p.id === link.projectId) : undefined)
+              ?? projects.find(p => link.directory && (p.path === link.directory || p.paths?.includes(link.directory)));
+            desktopOpenNewSession(project, link.directory, link.prompt);
+            break;
+          }
+          case 'sessions':
+          case 'status': setDesktopState({ activeMainTab: 'chat', sidebarOpen: true }); break;
+          case 'settings': desktopOpenSettings({ page: deepLinkSettingsPage(link.section) ?? 'appearance' }); break;
+          case 'changes':
+            if (link.path) desktopOpenFileDiff(directory, link.path, link.staged, desktopState.activeChat()?.remote);
+            else desktopOpenRightSidebar('git');
+            break;
+          case 'view':
+            if (link.target === 'files') desktopOpenRightSidebar('files');
+            else if (link.target === 'update') desktopOpenSettings({ page: 'about', target: 'about.check-updates' });
+            else desktopOpenSettings({ page: link.target });
+            break;
+        }
+      });
+    });
+  });
   cleanup(
     registerDesktopHostRuntimeFallback(() => {
       const win = useDesktopWindowState();

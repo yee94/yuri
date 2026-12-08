@@ -408,56 +408,6 @@ fn decode_response_body(content_type: &str, bytes: &[u8]) -> Value {
     Value::String(String::from_utf8_lossy(bytes).into_owned())
 }
 
-async fn probe_local_yuri_hosts() -> Vec<Value> {
-    let candidates = [
-        ("Local Yuri (3456)", "http://127.0.0.1:3456"),
-        ("Local Yuri (3000)", "http://127.0.0.1:3000"),
-        ("Local Yuri (3001)", "http://127.0.0.1:3001"),
-        ("Local Yuri (4096)", "http://127.0.0.1:4096"),
-    ];
-    let mut set = tokio::task::JoinSet::new();
-    for (idx, (label, origin)) in candidates.into_iter().enumerate() {
-        set.spawn_blocking(move || {
-            let url = format!("{origin}/health");
-            let config = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .timeout_global(Some(Duration::from_millis(600)))
-                .build();
-            let agent: ureq::Agent = config.into();
-            let health = match agent.get(&url).call() {
-                Ok(mut resp) if resp.status().as_u16() == 200 => {
-                    let text = resp.body_mut().read_to_string().ok()?;
-                    let body: Value = serde_json::from_str(&text).ok()?;
-                    if body.get("status").and_then(Value::as_str) == Some("ok") {
-                        Some(body)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }?;
-            Some((
-                idx,
-                json!({
-                    "label": label,
-                    "url": origin,
-                    "serverId": health.get("serverId").and_then(Value::as_str),
-                    "version": health.get("version").and_then(Value::as_str),
-                }),
-            ))
-        });
-    }
-    let mut found = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok(Some(item)) = res {
-            found.push(item);
-        }
-    }
-    found.sort_by_key(|(idx, _)| *idx);
-    found.into_iter().map(|(_, v)| v).collect()
-}
-
 pub(crate) fn handle_async<F, Fut>(host: &HostChannel, name: &str, rt: Handle, f: F)
 where
     F: Fn(HostCall) -> Fut + Send + Sync + 'static,
@@ -3898,10 +3848,6 @@ pub fn register(
     });
 
     // ---- Desktop-native capabilities (dispatched off host callback thread) ----
-    handle_async(host, "desktop.discoverLocalHost", rt.clone(), |call| async move {
-        let hosts = probe_local_yuri_hosts().await;
-        call.resolve(json!({ "hosts": hosts }));
-    });
     handle_async(host, "desktop.revealInFolder", rt.clone(), |call| async move {
         let path = call
             .data()

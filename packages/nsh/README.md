@@ -102,6 +102,12 @@ bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts p
 
 验证边界：macOS ARM64 Rust 宿主构建、`YuriNative.app` 打包（含 `validateNativeApplicationBundle` 资源与路径中立性校验）及 headless NSH 引擎集成测试已在本地通过；Windows Win32 原生编译/开窗、真机多显示器/IME/实窗视觉像素对比需在对应目标平台完成。
 
+## 深链
+
+NSH 的 iOS、Android、macOS 和 Windows 复用 Yuri 的 `yuri://` 路由。可打开会话、助理、新会话草稿、项目目录、会话列表、状态、设置、文件和变更。`view/instances`、`view/mcp` 和 `view/update` 打开对应的原生设置入口。链接可在冷启动与运行中接收，导航在 Host 就绪后执行。桌面端会话链接查询已打开工作区的 Host，并在唯一命中的 Host 窗口打开。带 `prompt` 的新会话链接只预填草稿，发送仍由用户操作。
+
+历史 scheme 仅用于接收。配对链接沿用一次性 v2 授权，移动端通过系统确认，桌面端由用户在连接表单里提交。系统注册需要安装新版原生壳。Windows 首次启动新版后完成注册。
+
 ## 生产 OTA
 
 「设置 → 关于」将客户端检查与 Feedback 放在同一行，Host 的检查入口位于 Yuri Service 版本旁。Beta 偏好保存在设备上，同时选择客户端与当前 Host 的检查渠道。客户端下载签名包后，退出并重新打开 App 即可应用。启动失败时，NSH 从最近健康包或内置包继续启动。没有配置更新源的开发构建在点按客户端检查时显示原因，仍可切换 Host 的检查渠道。签名清单没有 notes 时，客户端更新半浮层从目标版本标签的 CHANGELOG 读取当前版本之后的更新内容。Host 不支持自动更新时，Host 半浮层仍会显示可用版本和更新内容，供用户通过安装方式或服务管理器手动更新。

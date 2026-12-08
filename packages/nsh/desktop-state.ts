@@ -211,6 +211,8 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     draftDirectoryExplicit: false,
     draftSourceSessionId: null as string | null,
     draftInitialPrompt: '',
+    pendingPairingLink: '',
+    deepLinkReady: false,
     lastSessionDirectory: '',
     lastDraftTarget: null as DesktopLastDraftTarget | null,
     activeProjectId: null as string | null,

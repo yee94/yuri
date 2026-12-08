@@ -113,6 +113,76 @@
     },
     {
       "kind": "content",
+      "path": "packages/nsh/nsh.json",
+      "line": "  \"schemes\": [\"yuri\", \"openchamber\", \"openchambery\"],",
+      "count": 1,
+      "category": "legacy-deep-link-registration",
+      "reason": "Register receive-only aliases for installed NSH clients",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire when historical deep links are no longer supported"
+    },
+    {
+      "kind": "content",
+      "path": "packages/nsh/android/AndroidManifest.xml",
+      "line": "                <data android:scheme=\"openchamber\" />",
+      "count": 1,
+      "category": "legacy-deep-link-registration",
+      "reason": "Deliver historical links to the Android NSH entrypoint",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire with historical deep-link support"
+    },
+    {
+      "kind": "content",
+      "path": "packages/nsh/android/AndroidManifest.xml",
+      "line": "                <data android:scheme=\"openchambery\" />",
+      "count": 1,
+      "category": "legacy-deep-link-registration",
+      "reason": "Deliver historical links to the Android NSH entrypoint",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire with historical deep-link support"
+    },
+    {
+      "kind": "content",
+      "path": "packages/nsh/android/src/com/yee94/yuri/nsh/MainActivity.java",
+      "line": "        if (scheme == null || !Set.of(\"yuri\", \"openchamber\", \"openchambery\").contains(scheme.toLowerCase(Locale.ROOT))",
+      "count": 1,
+      "category": "legacy-deep-link-input",
+      "reason": "Allow only recognized schemes at the Android NSH entrypoint",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire with historical deep-link support"
+    },
+    {
+      "kind": "content",
+      "path": "packages/nsh/ios/main.swift",
+      "line": "        guard let scheme = url.scheme?.lowercased(), [\"yuri\", \"openchamber\", \"openchambery\"].contains(scheme), url.absoluteString.count <= 16384 else { return false }",
+      "count": 1,
+      "category": "legacy-deep-link-input",
+      "reason": "Allow only recognized schemes at the iOS NSH entrypoint",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire with historical deep-link support"
+    },
+    {
+      "kind": "content",
+      "path": "packages/nsh/deep-links.test.ts",
+      "line": "    for (const scheme of ['yuri', 'openchamber', 'openchambery']) {",
+      "count": 1,
+      "category": "legacy-deep-link-test",
+      "reason": "Verify URL parsing parity for historical aliases",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire with historical deep-link support"
+    },
+    {
+      "kind": "content",
+      "path": "packages/nsh/deep-links.test.ts",
+      "line": "    expect(nativePairingLink(pairing.replace('yuri://', 'openchambery://'))).toBe(pairing);",
+      "count": 1,
+      "category": "legacy-deep-link-test",
+      "reason": "Verify the legacy scheme is normalized without changing the pairing payload",
+      "owner": "NSH runtime owner",
+      "exitCondition": "Retire with historical deep-link support"
+    },
+    {
+      "kind": "content",
       "path": "packages/electron/deep-link-protocol.mjs",
       "line": "export const DEEP_LINK_PROTOCOLS = Object.freeze(['yuri', 'openchamber', 'openchambery']);",
       "count": 1,

@@ -48,7 +48,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 | 路径 | 内容 |
 | --- | --- |
-| `AndroidManifest.xml` | 包名、权限、`MainActivity`、`yuri://connect` 深链 |
+| `AndroidManifest.xml` | 包名、权限、`MainActivity`、`yuri://` 深链 |
 | `src/com/yee94/yuri/nsh/` | 全部 Java 源码，包名 `com.yee94.yuri.nsh` |
 | `res/` | 主题、启动页、图标 |
 | `tests/` | JVM 单测（无 JUnit），用 `javac` + `java` 直接运行 |

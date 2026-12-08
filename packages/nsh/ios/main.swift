@@ -88,6 +88,7 @@ import CryptoKit
     private weak var failureView: UIView?
     private var authorizationCacheCleanup: AuthorizationCacheCleanupBridge?
     private var pendingLink: URL?
+    private var deepLinkReady = false
     private var visible = false
     private var lastPageOrientations: UIInterfaceOrientationMask?
     private var orientationBeforeLock: UIInterfaceOrientation?
@@ -97,6 +98,13 @@ import CryptoKit
         // Host typography percentages are resolved in TSX. Keep the native baseline across Host changes.
         surface.fontScale = 1.06
         surface.onError = { [weak self] _ in self?.showFailure() }
+        surface.handle("deepLink.ready") { [weak self] _, reply in
+            reply.resolve(true)
+            DispatchQueue.main.async { [weak self] in
+                self?.deepLinkReady = true
+                self?.confirmLinkIfReady()
+            }
+        }
         DraftStorage.install(on: surface)
         NativeSheetPresentation.install(on: surface)
         NativeDatePicker.install(on: surface)
@@ -444,7 +452,7 @@ import CryptoKit
     }
     @discardableResult func receive(_ url: URL) -> Bool {
         if url.scheme == "yuri-nsh" { loadViewIfNeeded(); return iosPush?.receiveActivity(url) == true }
-        guard url.scheme == "yuri", url.host == "connect", url.absoluteString.count <= 16384 else { return false }
+        guard let scheme = url.scheme?.lowercased(), ["yuri", "openchamber", "openchambery"].contains(scheme), url.absoluteString.count <= 16384 else { return false }
         pendingLink = url
         confirmLinkIfReady()
         return true
@@ -483,8 +491,12 @@ import CryptoKit
         }
     }
     private func confirmLinkIfReady() {
-        guard visible, shutdownTask == nil, presentedViewController == nil, let link = pendingLink else { return }
+        guard visible, deepLinkReady, shutdownTask == nil, presentedViewController == nil, let link = pendingLink else { return }
         pendingLink = nil
+        guard link.host?.lowercased() == "connect" else {
+            surface.send("navigation.link", ["url": link.absoluteString])
+            return
+        }
         let alert = UIAlertController(title: "导入配对链接？", message: "请确认链接来自你的 Yuri Host。导入后仍需在连接页点击连接，才会兑换授权。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in self?.confirmNextLink() })
         alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak self] _ in

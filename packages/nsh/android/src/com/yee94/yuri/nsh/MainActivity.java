@@ -45,6 +45,8 @@ public final class MainActivity extends Activity {
     private AlertDialog runtimeFailure;
     private boolean reloading;
     private String pendingLink;
+    private boolean deepLinkReady;
+    private boolean confirmingPairing;
     private boolean visible;
     private boolean pickerReturning;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -83,6 +85,13 @@ public final class MainActivity extends Activity {
         DraftStorage.install(nsh, getNoBackupFilesDir());
         NativeSwitch.install(nsh);
         nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true));
+        nsh.handle("deepLink.ready", (input, reply) -> {
+            reply.resolve(true);
+            main.post(() -> {
+                deepLinkReady = true;
+                confirmLinkIfReady();
+            });
+        });
         nsh.handle("runtime.reload", (input, reply) -> {
             if (reloading || runtimeFailure != null || isFinishing() || isDestroyed()) {
                 reply.reject("reload_unavailable");
@@ -370,11 +379,12 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** yuri://connect — buffered until visible, then confirmed before redemption. */
+    /** External Yuri links are buffered until visible. Pairing requires confirmation. */
     private void receive(Intent intent) {
-        if (intent == null || intent.getData() == null) return;
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
         Uri url = intent.getData();
-        if (!"yuri".equals(url.getScheme()) || !"connect".equals(url.getHost())
+        String scheme = url.getScheme();
+        if (scheme == null || !Set.of("yuri", "openchamber", "openchambery").contains(scheme.toLowerCase(Locale.ROOT))
             || url.toString().length() > 16384) {
             return;
         }
@@ -383,17 +393,24 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmLinkIfReady() {
-        if (!visible || pendingLink == null || isFinishing()) return;
+        if (!visible || !deepLinkReady || pendingLink == null || confirmingPairing || isFinishing()) return;
         String link = pendingLink;
         pendingLink = null;
-        new AlertDialog.Builder(this)
+        if (!"connect".equalsIgnoreCase(Uri.parse(link).getHost())) {
+            nsh.send("navigation.link", Map.of("url", link));
+            return;
+        }
+        confirmingPairing = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("导入配对链接？")
             .setMessage("请确认链接来自你的 Yuri Host。导入后仍需在连接页点击连接，才会兑换授权。")
-            .setNegativeButton("取消", (dialog, which) -> confirmLinkIfReady())
-            .setPositiveButton("导入", (dialog, which) -> {
-                nsh.send("connection.link", Map.of("url", link));
-                confirmLinkIfReady();
-            })
-            .show();
+            .setNegativeButton("取消", null)
+            .setPositiveButton("导入", (alert, which) -> nsh.send("connection.link", Map.of("url", link)))
+            .create();
+        dialog.setOnDismissListener(alert -> {
+            confirmingPairing = false;
+            confirmLinkIfReady();
+        });
+        dialog.show();
     }
 }

@@ -64,7 +64,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="yuri" android:host="connect" />
+                <data android:scheme="yuri" />
+                <data android:scheme="openchamber" />
+                <data android:scheme="openchambery" />
             </intent-filter>
         </activity>
     </application>

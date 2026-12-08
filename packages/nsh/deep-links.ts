@@ -1,0 +1,52 @@
+import { parseDeepLink, type DeepLinkIntent } from '../ui/src/apps/deepLinks';
+import { list, record, unwrap, type Row, type Session } from './model';
+import { notificationSessionLookup } from './notification-session-live';
+import { SETTINGS_ENTRIES } from './settings-entries';
+
+export type NavigationLink = Exclude<DeepLinkIntent, { type: 'connect' }>;
+
+export function parseNativeDeepLink(url: string) {
+  if (url.length > 16384) return null;
+  return parseDeepLink(url);
+}
+
+export function nativePairingLink(url: string): string | undefined {
+  if (parseNativeDeepLink(url)?.type !== 'connect') return undefined;
+  return url.replace(/^[^:]+:\/\/connect\/?\?/i, 'yuri://connect?');
+}
+
+export function deepLinkSettingsPage(section?: string) {
+  const page = section === 'skills' ? 'skills.installed' : section;
+  return SETTINGS_ENTRIES.find(entry => entry.page === page)?.page;
+}
+
+type LinkScope = {
+  current: () => boolean;
+  request: (path: string) => Promise<unknown>;
+};
+
+export async function findDeepLinkSession(
+  link: Extract<NavigationLink, { type: 'session' }>, scope: LinkScope, sessions: readonly Session[],
+) {
+  if (!scope.current()) return undefined;
+  const cached = sessions.find(session => session.id === link.sessionId && (!link.directory || session.directory === link.directory));
+  return cached ?? (await notificationSessionLookup(scope.request)(link.sessionId, link.directory ?? null, scope.current))[0];
+}
+
+export async function resolveDeepLinkTarget(
+  link: Extract<NavigationLink, { type: 'session' | 'assistant' }>,
+  scope: LinkScope,
+  sessions: readonly Session[],
+  assistants: readonly Row[],
+  open: { session: (session: Session) => void; assistant: (assistant: Row) => void },
+) {
+  if (!scope.current()) return;
+  if (link.type === 'session') {
+    const session = await findDeepLinkSession(link, scope, sessions);
+    if (session && scope.current()) open.session(session);
+  } else {
+    const assistant = assistants.find(row => row.id === link.assistantId)
+      ?? list(record(unwrap(await scope.request('/api/yuri/assistants/snapshot'))).assistants).find(row => row.id === link.assistantId);
+    if (assistant && scope.current()) open.assistant(assistant);
+  }
+}

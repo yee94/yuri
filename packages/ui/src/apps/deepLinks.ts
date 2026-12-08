@@ -19,7 +19,7 @@ import {
   encodePairingConnectionPayload,
   parsePairingConnectionPayload,
   type PairingConnectionPayload,
-} from '@/lib/connectionPayload';
+} from '../lib/connectionPayload';
 
 export const DEEP_LINK_SCHEME = 'yuri';
 
@@ -45,6 +45,14 @@ export type DeepLinkIntent =
   | { type: 'view'; target: ViewTarget };
 
 const trimSlashes = (value: string): string => value.replace(/^\/+|\/+$/g, '');
+
+const decodePath = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
 
 // Prefer OpenCode's `directory`, then legacy mobile `dir`, then CodeX-style `path`.
 const readDirectoryParam = (query: URLSearchParams): string | undefined => {
@@ -98,7 +106,7 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
     }
 
     case 'session': {
-      const sessionId = rest[0] || query.get('id') || '';
+      const sessionId = decodePath(rest[0] ?? '') || query.get('id') || '';
       if (!sessionId) {
         return null;
       }
@@ -106,7 +114,7 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
     }
 
     case 'assistant': {
-      const assistantId = rest[0] || query.get('id') || '';
+      const assistantId = decodePath(rest[0] ?? '') || query.get('id') || '';
       if (!assistantId) {
         return null;
       }
@@ -130,15 +138,7 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
     // Also accept legacy path-form yuri://project/<path>.
     case 'project':
     case 'open-project': {
-      let fromPath: string | undefined;
-      if (rest.length > 0) {
-        try {
-          fromPath = decodeURIComponent(rest.join('/'));
-        } catch {
-          fromPath = rest.join('/');
-        }
-      }
-      const directory = readDirectoryParam(query) || fromPath;
+      const directory = readDirectoryParam(query) || decodePath(rest.join('/'));
       if (!directory) {
         return null;
       }
@@ -157,12 +157,12 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
       return { type: 'status' };
 
     case 'settings':
-      return { type: 'settings', section: rest[0] || query.get('section') || undefined };
+      return { type: 'settings', section: decodePath(rest[0] ?? '') || query.get('section') || undefined };
 
     case 'changes':
       return {
         type: 'changes',
-        path: rest.join('/') || query.get('path') || undefined,
+        path: decodePath(rest.join('/')) || query.get('path') || undefined,
         staged: query.get('staged') === 'true',
       };
 
@@ -226,7 +226,7 @@ export function buildDeepLink(intent: DeepLinkIntent): string {
     case 'settings':
       return intent.section ? `${base}settings/${encodeURIComponent(intent.section)}` : `${base}settings`;
     case 'changes':
-      return withQuery(intent.path ? `changes/${intent.path}` : 'changes', {
+      return withQuery(intent.path ? `changes/${intent.path.split('/').map(encodeURIComponent).join('/')}` : 'changes', {
         staged: intent.staged ? 'true' : undefined,
       });
     case 'view':

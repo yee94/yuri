@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "singleInstance": true,
+  "schemes": ["yuri", "openchamber", "openchambery"],
   "appearance": "system",
   "theme": "theme.json",
   "tailwind": { "spacing": 4.24 },
@@ -19,6 +20,7 @@
     "network": { "http": [{ "host": "*", "schemes": ["https"], "methods": ["GET"] }] },
     "host": [
       "connection.list",
+      "deepLink.ready",
       "connection.editor",
       "connection.rename",
       "connection.edit",
@@ -127,7 +129,6 @@
       "terminal.preview.finish",
       "camera.canScan",
       "camera.scan",
-      "desktop.discoverLocalHost",
       "desktop.revealInFolder",
       "desktop.openInApp",
       "desktop.getInstalledApps",

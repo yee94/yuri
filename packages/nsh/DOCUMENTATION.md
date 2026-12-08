@@ -495,7 +495,7 @@ iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为
 
 队列取消未获权威确认前，不允许将编辑项重新发送。草稿恢复失败与写入失败分开重试，保留当前输入。Git status 失败不等于干净仓库；展开刷新失败保留前次列表，关闭时不构造每文件行。
 
-原生凭据只存于当前设备 Keychain。与移动 Web 一致，主动扫码读到配对码或直连地址后立即发起连接，仅在 Host 要求密码时显示密码输入；粘贴链接仍需用户提交。首次启动收到配对深链时直接兑换，已有连接上的外部配对深链进入欢迎页的链接弹层确认。HTTP redirect 不转发 Authorization。配对兑换的一次性 secret 不写普通 Storage、日志或仓库。
+原生凭据只存于当前设备 Keychain。与移动 Web 一致，添加远程实例只接受配对链接/配对码（桌面端另支持 SSH），不提供按服务器地址直连；主动扫码读到配对码后立即发起连接。已保存的直连实例仍可切换，Host 要求密码时显示密码输入；粘贴链接仍需用户提交。首次启动收到配对深链时直接兑换，已有连接上的外部配对深链进入欢迎页的链接弹层确认。HTTP redirect 不转发 Authorization。配对兑换的一次性 secret 不写普通 Storage、日志或仓库。
 
 ## 完整验收范围与当前缺口
 
@@ -529,7 +529,7 @@ Projects/session 全入口、P/C/R 功能和 F01–F27 逐帧场景的持续验�
 
 | 模块 | 职责 |
 | --- | --- |
-| `android/src/.../MainActivity.java` | 单一 `NshView`、`RuntimeBridge`、全部 Bridge 装配、`yuri://connect` 确认后发 `connection.link`、前台/后台与销毁生命周期 |
+| `android/src/.../MainActivity.java` | 单一 `NshView`、`RuntimeBridge`、全部 Bridge 装配、公开深链 `navigation.link`、确认配对 `connection.link`、前台/后台与销毁生命周期 |
 | `android/src/.../NativeHandlers.java` | 统一 Bridge 形状（`install`/`invalidate`/`setForeground`/活动结果）、主线程回复、结构化视图定位；`RuntimeBridge.setOnInvalidate` 统一撤销 |
 | `android/src/.../AppearanceBridge.java` + `NativeFont*` | 语义色板与字体快照整包校验、`setThemeOverrides` 覆盖、状态栏图标配色、字体投影与 ticket；Android 不能应用 App 字体，非 system family 返回 `unsupported` |
 | `android/src/.../DiagnosticsBridge.java` | 内容无关的版本快照、有界内存事件 ring、`ACTION_CREATE_DOCUMENT` 导出（有真实完成结果） |

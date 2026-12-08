@@ -80,9 +80,7 @@ export async function scanWelcomeConnection(options?: { fromConnectedHome: boole
     if (!current() || !scanned) return;
     const parsed = parseDirectOrPairingScan(scanned);
     if (parsed.kind === 'pairing') await redeemFromWelcome(parsed.link);
-    else if (parsed.kind === 'url') await connectDirectFromWelcome({ url: parsed.url, label: parsed.url });
     else welcomeError.set(t('mobile.connect.scan.invalid'));
-    if (options?.fromConnectedHome && current() && pendingPasswordTarget()) nav.push({ kind: 'connect' });
   } catch (failure) {
     if (current() && !isCameraScanCancelled(failure)) welcomeError.set(t(connectErrorKey(failure)));
   } finally {

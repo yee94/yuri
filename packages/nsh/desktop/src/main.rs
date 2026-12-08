@@ -191,6 +191,10 @@ fn main() -> ExitCode {
     {
         options.chunks = Some(bundle_dir.clone());
     }
+    #[cfg(target_os = "windows")]
+    if !is_dev {
+        options.schemes = bundle.links.schemes().to_vec();
+    }
 
     let code = platform::run_app(platform::AppSource::Bundle(bundle), options);
     ssh_manager.shutdown_all();

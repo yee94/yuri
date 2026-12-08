@@ -45,23 +45,26 @@ const globalWithBuffer = globalThis as typeof globalThis & {
 };
 
 const base64UrlEncode = (value: string): string => {
+  let base64: string;
   if (globalWithBuffer.Buffer) {
-    return globalWithBuffer.Buffer.from(value, 'utf8').toString('base64url');
+    base64 = globalWithBuffer.Buffer.from(value, 'utf8').toString('base64');
+  } else {
+    const bytes = new TextEncoder().encode(value);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
+    }
+    base64 = btoa(binary);
   }
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 };
 
 const base64UrlDecode = (value: string): string | null => {
   try {
-    if (globalWithBuffer.Buffer) {
-      return globalWithBuffer.Buffer.from(value, 'base64url').toString('utf8');
-    }
     const padded = value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '=');
+    if (globalWithBuffer.Buffer) {
+      return globalWithBuffer.Buffer.from(padded, 'base64').toString('utf8');
+    }
     const binary = atob(padded);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);

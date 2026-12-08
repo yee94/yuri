@@ -67,26 +67,21 @@ it('does not use a scan result after the selected connection changed', async () 
   expect(f.connect).not.toHaveBeenCalled();
 });
 
-it.each([
-  ['yuri://connect?v=2&p=fixture', { pairingLink: 'yuri://connect?v=2&p=fixture', url: '' }],
-  ['https://fixture.example.invalid', { pairingLink: '', url: 'https://fixture.example.invalid' }],
-])('scanning %s connects immediately from Home without pushing a confirmation form', async (code, target) => {
-  const f = fixture(async () => code);
+it('scanning a pairing code connects immediately from Home without pushing a confirmation form', async () => {
+  const f = fixture(async () => 'yuri://connect?v=2&p=fixture');
   await f.scan({ fromConnectedHome: true });
-  expect(f.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+  expect(f.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pairingLink: 'yuri://connect?v=2&p=fixture', url: '' }));
   expect(f.load).toHaveBeenCalledExactlyOnceWith({ forceReconnect: true });
   expect(f.refresh).toHaveBeenCalledTimes(1);
   expect(f.routes.map(route => route.kind)).toEqual(['root']);
 });
 
-it('from connected Home, only a Host password challenge opens the connection surface', async () => {
+it('rejects a scanned server address instead of connecting to it', async () => {
   const f = fixture(async () => 'https://fixture.example.invalid');
-  f.connect.mockRejectedValueOnce('auth_required');
   await f.scan({ fromConnectedHome: true });
-  expect(f.connect).toHaveBeenCalledTimes(1);
-  expect(f.pendingPasswordTarget()).toMatchObject({ url: 'https://fixture.example.invalid' });
-  expect(f.routes.map(route => route.kind)).toEqual(['root', 'connect']);
-  expect(f.report).not.toHaveBeenCalled();
+  expect(f.connect).not.toHaveBeenCalled();
+  expect(f.welcomeError()).toBe('mobile.connect.scan.invalid');
+  expect(f.report).toHaveBeenCalledTimes(1);
 });
 
 it('does not use a scan result after leaving its originating route', async () => {

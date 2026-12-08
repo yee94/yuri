@@ -58,7 +58,7 @@ const projectRowClass = 'min-h-[64px] px-3 py-2 gap-3 flex-row items-center roun
 export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean; keyboardHandoff?: number; preview?: Message };
 export interface NativeNewSessionPageProps {
   deviceChatPreferences?: Parameters<typeof createNativeNewSessionOwnership>[0]['deviceChatPreferences'];
-  project?: Project; directory?: string; remote?: RemoteProjectDraftTarget;
+  project?: Project; directory?: string; initialPrompt?: string; remote?: RemoteProjectDraftTarget;
   sessionMetadata?: Parameters<typeof createNativeNewSessionOwnership>[0]['sessionMetadata'];
   active: boolean; projects?: Project[];
   /** Current active owner only; undefined clears the model but retains directory. */
@@ -88,6 +88,16 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   // Same default as the WebView draft: active project, then the first one. Only when the caller picked nothing.
   const defaultProject = !props.project && !props.directory && !props.remote ? app.projects().find(p => p.id === app.activeProjectId()) ?? app.projects()[0] : undefined;
   open(props.remote?.project ?? props.project ?? defaultProject, props.remote?.directory ?? props.directory, props.remote);
+
+  let initialPrompt = props.initialPrompt;
+  if (initialPrompt) effect(() => {
+    const owner = state.ownership()?.owner;
+    if (!initialPrompt || !current() || !owner || owner.status() !== 'ready' || owner.durable.status() !== 'ready'
+      || owner.phase() !== 'draft' || !owner.operation()?.current()) return;
+    const prompt = initialPrompt;
+    initialPrompt = undefined;
+    untracked(() => { if (!owner.durable.draftRevision() && !owner.durable.draft() && !owner.durable.pendingSend()) owner.setDraftText(prompt); });
+  });
 
   async function changeProject(project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) {
     const previous = state.ownership();

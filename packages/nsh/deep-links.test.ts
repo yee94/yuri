@@ -1,0 +1,47 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildDeepLink } from '../ui/src/apps/deepLinks';
+import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+
+describe('NSH external deep links', () => {
+  it('accepts the Yuri vocabulary and receive-only aliases', () => {
+    for (const scheme of ['yuri', 'openchamber', 'openchambery']) {
+      expect(parseNativeDeepLink(`${scheme}://session/ses_1?dir=%2Frepo%20one`)).toEqual({ type: 'session', sessionId: 'ses_1', directory: '/repo one' });
+      expect(parseNativeDeepLink(`${scheme}://new?path=%2Frepo&prompt=hello%20world`)).toMatchObject({ type: 'new-session', directory: '/repo', prompt: 'hello world' });
+    }
+    expect(parseNativeDeepLink('yuri://project/%2Frepo')).toEqual({ type: 'open-project', directory: '/repo' });
+    expect(parseNativeDeepLink('yuri://changes/src/app.ts?staged=true')).toEqual({ type: 'changes', path: 'src/app.ts', staged: true });
+    const diff = { type: 'changes', path: 'src/有空格 #1.ts', staged: true } as const;
+    expect(parseNativeDeepLink(buildDeepLink(diff))).toEqual(diff);
+    expect(parseNativeDeepLink('yuri://view/instances')).toEqual({ type: 'view', target: 'instances' });
+    expect(parseNativeDeepLink('yuri://sessions?filter=attention')).toEqual({ type: 'sessions', filter: 'attention' });
+    expect(deepLinkSettingsPage('providers')).toBe('providers');
+    expect(deepLinkSettingsPage('skills')).toBe('skills.installed');
+    expect(parseNativeDeepLink('yuri-nsh://session/ses_1')).toBeNull();
+    expect(parseNativeDeepLink('https://example.invalid/session/ses_1')).toBeNull();
+    expect(parseNativeDeepLink(`yuri://new?prompt=${'a'.repeat(16384)}`)).toBeNull();
+  });
+
+  it('normalizes legacy pairing links at the native redemption boundary', () => {
+    const pairing = buildDeepLink({ type: 'connect', pairing: { v: 2, pairingId: 'fixture', secret: 'test-only', candidates: [{ type: 'lan', url: 'http://127.0.0.1:3000' }] } });
+    expect(nativePairingLink(pairing.replace('yuri://', 'openchambery://'))).toBe(pairing);
+    expect(nativePairingLink('yuri://connect?v=1&p=old')).toBeUndefined();
+    expect(nativePairingLink('yuri://connect?v=2&p=invalid')).toBeUndefined();
+  });
+
+  it('resolves unindexed sessions through the captured Host and drops late replies', async () => {
+    const session = { id: 'ses_1', directory: '/repo', title: 'Test' };
+    const open = { session: vi.fn(), assistant: vi.fn() };
+    const request = vi.fn().mockResolvedValue(session);
+    const link = { type: 'session', sessionId: session.id } as const;
+    await resolveDeepLinkTarget(link, { current: () => true, request }, [], [], open);
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/session/ses_1');
+    expect(open.session).toHaveBeenCalledExactlyOnceWith({ ...session, updated: 0 });
+
+    open.session.mockClear();
+    let current = true;
+    const flight = resolveDeepLinkTarget(link, { current: () => current, request }, [], [], open);
+    current = false;
+    await expect(flight).rejects.toThrow('notification_stale');
+    expect(open.session).not.toHaveBeenCalled();
+  });
+});

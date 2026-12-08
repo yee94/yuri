@@ -156,10 +156,12 @@ Projects 的 Apps 库存和完整目录在独立 WK 中离屏读取。库存只�
   while preserving the original authorization for existing attachment receipts.
   Relay HTTP, SSE and uploads use `RelayTunnel`; changing connections closes the
   previous tunnel. SSE keeps partial UTF-8 bytes until complete line boundaries.
-- Deep links are buffered until the controller is visible and require native
-  confirmation. Confirming emits `connection.link`; only a subsequent explicit
-  Connect action redeems the link. The TSX root must handle that event and route
-  to the connection form, including when a saved connection is already active.
+- Deep links are buffered until the controller is visible and the TSX root
+  has subscribed (`deepLink.ready`). Navigation emits `navigation.link` and
+  waits for the TSX root's current Host to be ready.
+  Pairing requires native confirmation and emits `connection.link`. The welcome
+  flow redeems after confirmation. An already connected app opens the connection
+  form for explicit submission.
 - The QR scanner serializes camera start/stop and never starts after cancellation.
 
 ## Attachments

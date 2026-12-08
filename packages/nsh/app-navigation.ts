@@ -37,7 +37,7 @@ export type Route =
   | { kind: 'root' } | { kind: 'connect'; link?: string; edit?: ConnectionEditorMutation } | { kind: 'connection-editor'; id: string }
   | { kind: 'project'; project: Project; createWorktree?: boolean } | { kind: 'project-directory' } | { kind: 'remote-desktop' }
   | { kind: 'chat'; target: ChatTarget; messageID?: string; handoff?: NativeNewSessionPageHandoff; firstSend?: NativeFirstSendPresentation; forked?: boolean }
-  | { kind: 'new-session'; project?: Project; directory?: string; remote?: import('./projects-remote-catalog').RemoteProjectDraftTarget }
+  | { kind: 'new-session'; project?: Project; directory?: string; initialPrompt?: string; remote?: import('./projects-remote-catalog').RemoteProjectDraftTarget }
   | { kind: 'project-search'; directory?: string } | { kind: 'session-switcher'; source?: ChatTarget }
   | { kind: 'files'; directory: string; path: string; registering?: boolean; sessionId?: string; remote?: RemoteRuntimeTarget; workspaceDirectories?: readonly string[] }
   | { kind: 'preview'; title: string; content: string } | { kind: 'contact-attachment-preview'; file: ContactAttachment; expectedHost: RuntimeScope }
