@@ -103,4 +103,40 @@ describe('native composer restoration', () => {
     expect([...context.agentNames!]).toEqual(['build']);
     expect([...context.filePaths!]).toEqual(['docs/my file.md', 'Makefile']);
   });
+
+  it('collapses yuri-prompt-attachments temp paths, /private/var aliases, and fs/serve URIs into image chips on edit', () => {
+    const hashPath = '/var/folders/5l/tlc329r51b17td86h3klclbw0000gn/T/yuri-prompt-attachments/28b425d3295a06e3b78346504f49218a0a1d635eab60cecb8bad24752d21960a.png';
+    // Case 1: OpenCode 2 projects the image part as a data: URI with friendly name `image-1.png`.
+    const fromDataUri = restoreNativeComposer({
+      text: `[${hashPath}] 这里就没有必要显示 worktree 目录了呀`,
+      files: [{ uri: 'data:image/png;base64,iVBORw0KGgo=', name: 'image-1.png', mime: 'image/png' }],
+      directory,
+    });
+    expect(fromDataUri.text).toBe('[\u2003image-1.png] 这里就没有必要显示 worktree 目录了呀');
+    expect(buildInlineChips({
+      references: fromDataUri.references,
+      text: fromDataUri.text,
+      attachments: fromDataUri.files,
+      textLength: fromDataUri.text.length,
+      colors: { primary: '#4c9df3', skill: '#ff8800' },
+    })).toEqual([
+      { start: 0, end: 14, kind: 'attachment', icon: 'file-image', color: '#4c9df3' },
+    ]);
+
+    // Case 2: macOS /private/var file:// URI matches /var citation path.
+    const fromPrivateAlias = restoreNativeComposer({
+      text: `[${hashPath}] check`,
+      files: [{ uri: `file:///private${hashPath}`, name: 'shot.png', mime: 'image/png' }],
+      directory,
+    });
+    expect(fromPrivateAlias.text).toBe('[\u2003shot.png] check');
+
+    // Case 3: /api/fs/serve?path=... URI collapses to its attachment name.
+    const fromServeUri = restoreNativeComposer({
+      text: `[${hashPath}] serve`,
+      files: [{ uri: `/api/fs/serve?path=${encodeURIComponent(hashPath)}`, name: 'served.png', mime: 'image/png' }],
+      directory,
+    });
+    expect(fromServeUri.text).toBe('[\u2003served.png] serve');
+  });
 });

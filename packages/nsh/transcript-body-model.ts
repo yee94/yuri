@@ -41,7 +41,10 @@ export function nativeMessageEntry(message: Message): ChatMessageEntry {
   const raw = message.projectionInfo ?? {}, nativeType = text(raw.nativeType) || text(raw.type), sessionID = text(raw.sessionID);
   const info = { ...raw, id: message.id, sessionID, role: message.role === 'compaction' ? 'assistant' : message.role, metadata: message.role === 'assistant' ? undefined : raw.metadata, ...(nativeType ? { nativeType } : {}), ...(message.role === 'compaction' ? { clientRole: 'compaction' } : {}), modelID: message.modelID, providerID: message.providerID, agent: message.agent, model: { modelID: message.modelID, providerID: message.providerID, variant: message.variant }, finish: message.finish, error: raw.error || (message.error ? { message: message.error } : undefined), time: message.time ?? {}, tokens: message.tokens };
   const baseParts = sourceParts(message).map((s, i) => projectPart(message, s, i).projection);
-  const parts = nativeType === 'shell' ? [{ id: `${message.id}:text:0`, sessionID, messageID: message.id, type: 'text', text: text(raw.command), shellAction: { command: text(raw.command), output: text(record(raw.output).output), status: raw.status === 'running' ? 'running' : raw.exit === 0 ? 'completed' : 'error' } } as Part] : nativeType === 'synthetic' ? baseParts.map(p => ({ ...p, synthetic: true })) : baseParts;
+  const shellExit = typeof raw.exit === 'number' && Number.isFinite(raw.exit) ? raw.exit : null;
+  const shellStatus = raw.status === 'running' ? 'running' : raw.status === 'pending' ? 'pending' : (raw.status === 'exited' || raw.status === undefined) && shellExit === 0 ? 'completed' : 'error';
+  const shellID = text(raw.shellID) || undefined;
+  const parts = nativeType === 'shell' ? [{ id: `${message.id}:text:0`, sessionID, messageID: message.id, type: 'text', text: text(raw.command), shellAction: { command: text(raw.command), output: text(record(raw.output).output), status: shellStatus, exit: shellExit, ...(shellID ? { shellID } : {}) } } as Part] : nativeType === 'synthetic' ? baseParts.map(p => ({ ...p, synthetic: true })) : baseParts;
   const entry = getNormalizedMessageForDisplay({ info: info as ChatMessageEntry['info'], parts });
   entries.set(message, entry); return entry;
 }
@@ -255,8 +258,11 @@ function messageBodyParts(message: Message): NativeBodyPart[] {
   const result = parts.map(projection => {
     const original = source.get(projection.id);
     const originalSource = original?.source ?? projection as unknown as Row;
-    return { key: projection.id, messageID: message.id, projection,
-      source: projection.type === 'text' && projection.text !== originalSource.text ? { ...originalSource, text: projection.text } : originalSource };
+    const projectedShell = (projection as unknown as { shellAction?: unknown }).shellAction;
+    const nextSource = projection.type === 'text' && (projection.text !== originalSource.text || projectedShell !== undefined)
+      ? { ...originalSource, text: projection.text, ...(projectedShell !== undefined ? { shellAction: projectedShell } : {}) }
+      : originalSource;
+    return { key: projection.id, messageID: message.id, projection, source: nextSource };
   });
   messagePartsCache.set(message, result);
   return result;
@@ -266,7 +272,7 @@ const bodyPlanCache = new WeakMap<NativeBodyRow, Map<string, NativeBodyPlanResul
 function computeNativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; showReasoning?: boolean; mode?: 'sorted' | 'live'; activityMode?: 'collapsed' | 'summary' }) {
   const all = row.messages.length === 1 ? messageBodyParts(row.messages[0]!) : row.messages.flatMap(messageBodyParts);
   const visible = all.filter(part => {
-    if (part.source.type === 'text') return hasVisibleText(text(part.source.text));
+    if (part.source.type === 'text') return hasVisibleText(text(part.source.text)) || (typeof part.source.shellAction === 'object' && part.source.shellAction !== null);
     if (part.source.type === 'reasoning') return options.showReasoning !== false && hasVisibleText(text(part.source.text));
     return !['step-start', 'step-finish'].includes(text(part.source.type));
   });

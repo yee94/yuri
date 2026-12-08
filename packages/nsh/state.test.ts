@@ -917,6 +917,38 @@ describe('native chat authority and lifecycle', () => {
     await second.retrySend(); expect(second.pendingSend()?.inputMode).toBe('shell'); expect(second.draft()).toBe('printf TEST');
     expect(requests().filter(input => input.method === 'POST')).toHaveLength(1);
   });
+  it('projects live session.shell.started and session.shell.ended SSE events into native shell messages', async () => {
+    const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady; await flush();
+    const emitRaw = (payload: Record<string, unknown>) => {
+      for (const listener of harness.listeners.get('runtime.event') ?? []) {
+        listener({ ...issuedStream(harness.call, 'chat'), data: JSON.stringify(payload) });
+      }
+    };
+    emitRaw({
+      id: 'evt_shell_live_1',
+      type: 'session.shell.started',
+      created: 1000,
+      data: { sessionID: 's', shell: { id: 'sh_live_1', command: 'echo hello', status: 'running' } },
+    });
+    expect(chat.messages().at(-1)).toMatchObject({
+      id: 'msg_shell_live_1',
+      role: 'user',
+      projectionInfo: { nativeType: 'shell', shellID: 'sh_live_1', command: 'echo hello', status: 'running' },
+      time: { created: 1000 },
+    });
+    emitRaw({
+      id: 'evt_shell_live_2',
+      type: 'session.shell.ended',
+      created: 1450,
+      data: { sessionID: 's', shell: { id: 'sh_live_1', command: 'echo hello', status: 'exited', exit: 0 }, output: { output: 'hello\n' } },
+    });
+    expect(chat.messages().at(-1)).toMatchObject({
+      id: 'msg_shell_live_1',
+      role: 'user',
+      projectionInfo: { nativeType: 'shell', shellID: 'sh_live_1', command: 'echo hello', status: 'exited', exit: 0, output: { output: 'hello\n' } },
+      time: { created: 1000, completed: 1450 },
+    });
+  });
   it('blocks network admission on durable write failure and keeps draft/attachments intact', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady; await flush();
     chat.draft.set('keep this'); harness.setItem.mockRejectedValue(new Error('quota'));

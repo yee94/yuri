@@ -184,12 +184,23 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   async function submit(presetText?: string, starter?: ViewRef | null) {
     if (!current() || state.pending() || owner.submitting() || ownership.transferred() || state.branchBusy() || keyboard.composing()) return;
     if (owner.phase() === 'draft' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && commandRouter.submit() !== 'pass') return;
+    const isShell = state.mode() === 'shell';
+    if (isShell && (owner.durable.attachments().length > 0 || owner.durable.references().length > 0)) {
+      showError(t('chat.btw.plainTextRequired'));
+      return;
+    }
     const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments(), pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
-    const pressedViewport = windowSize(), pressedMeasurement = pressedSource?.measure().catch(() => null), operation = captureHostOperation(remote);
+    const pressedViewport = windowSize(), pressedMeasurement = !isShell ? pressedSource?.measure().catch(() => null) : undefined, operation = captureHostOperation(remote);
     const keepForeground = async (receipt: Parameters<typeof ownership.transfer>[0]) => { if (current()) return true; await deliverDetachedNewSession(ownership.transfer(receipt, operation), operation, props.deviceChatPreferences); return false; };
     await batch(() => ownership.submit(() => perform(async () => {
       const receipt = await owner.submit({ inputMode: state.mode(), ...(presetText !== undefined ? { presetText } : {}), onPreview: input => {
         if (!current()) return;
+        if (isShell) {
+          const msg = messageFrom({ id: input.id, type: 'shell', command: input.text, status: 'running', time: { created: Date.now() } });
+          const row = msg && nativeBodyRows([msg])[0];
+          if (row) setState('preview', row);
+          return;
+        }
         const sel = owner.selection(), media = input.files.length > 0;
         const msg = messageFrom({ id: input.id, role: 'user', parts: [...(input.text.trim() ? [{ type: 'text', text: input.text }] : []), ...input.files.map(file => ({ ...file, type: 'file', filename: file.name }))], model: sel.model, agent: sel.agent, time: { created: Date.now() } });
         const row = msg && nativeBodyRows([msg])[0];
@@ -207,7 +218,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       const cancelKeyboardHandoff = () => { if (keyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: keyboardHandoff }).catch(() => {}); };
       if (!current()) { cancelKeyboardHandoff(); await keepForeground(receipt); return; }
       const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0, viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, preview: previewMessage };
-      setState('panel', null); voice.cancel();
+      setState({ panel: null, mode: 'normal' }); voice.cancel();
       let handoff: NativeNewSessionPageHandoff | undefined;
       try { handoff = ownership.transfer(receipt); props.onOpenChat(receipt.target, handoff, presentation); }
       catch (failure) { if (handoff) ownership.reclaim(handoff); if (keyboardHandoff != null && current()) keyboard.focus(); cancelKeyboardHandoff(); throw failure; }
@@ -272,7 +283,9 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview()}
           onChange={event => { if (state.preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && state.mode() === 'normal' && value.startsWith('!')) { setState('mode', 'shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
           onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} voiceTouch={voice.touch}
-          modeControl={<If when={state.mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => setState('mode', 'normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
+          shellMode={state.mode() === 'shell'}
+          shellExitTestID="new-session-normal-mode"
+          onExitShellMode={() => setState('mode', 'normal')}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
           <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
           <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} optimistic={!!state.preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />

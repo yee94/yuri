@@ -6,7 +6,13 @@ import {
   reconcileAttachmentCitations,
   removeAttachmentCitation,
 } from './composer-attachments';
-import type { NativeReference } from './composer-references';
+import {
+  sameReferenceScope,
+  type NativeReference,
+  type ReferenceCandidate,
+  type ReferenceScope,
+  type ScopedReferenceDocument,
+} from './composer-references';
 import { openDraft, sameAttachment } from './drafts';
 import type { Attachment, ChatTarget } from './model';
 
@@ -58,6 +64,8 @@ export function resolveDesktopNewSessionDraftScope(input: {
 export type DesktopNewSessionDraftOptions = {
   scope: () => DesktopNewSessionDraftScope | null;
   persistChatDraft: () => boolean | null;
+  /** Live directory that `@` lookups run against; project-bound partitions store none. */
+  directory?: () => string;
   discardLocalAttachment?: (uri: string) => Promise<unknown>;
 };
 
@@ -129,6 +137,59 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
     const current = active();
     return current ? current.error() : '';
   });
+
+  const referenceScope = computed<ReferenceScope>(() => {
+    const current = active();
+    if (!current) return { host: '', draft: '', directory: '' };
+    return { ...current.scope, directory: options.directory?.() || current.scope.directory };
+  });
+
+  const referenceDocument = (): ScopedReferenceDocument => ({
+    text: text(),
+    references: [...references()],
+    scope: referenceScope(),
+  });
+
+  const draftRevision = () => untracked(active)?.draftRevision() ?? 0;
+
+  const setReferenceDocument = (next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) => {
+    const current = untracked(active);
+    const scope = untracked(referenceScope);
+    if (!current || !sameReferenceScope(next.scope, scope)) return false;
+    if (expected && !current.matchesDocument(expected.text, expected.references)) return false;
+    current.setDocument({
+      text: next.text,
+      references: next.references.map(({ scope: _scope, ...reference }) => reference),
+      scope: current.scope,
+    });
+    return true;
+  };
+
+  const applyPastedContent = (next: { text: string; references: NativeReference[]; files: Attachment[] }) => {
+    const current = untracked(active);
+    if (current) {
+      current.applyPastedContent({
+        text: next.text,
+        references: next.references.map(({ scope: _scope, ...reference }) => reference),
+        files: next.files,
+      });
+      return true;
+    }
+    batch(() => {
+      fallbackText.set(next.text);
+      fallbackAttachments.set(next.files);
+    });
+    return true;
+  };
+
+  const insertReference = (candidate: ReferenceCandidate, start?: number, end?: number) => {
+    const current = untracked(active);
+    if (!current) return false;
+    const { scope, ...plain } = candidate;
+    if (scope && !sameReferenceScope(scope, untracked(referenceScope))) return false;
+    current.insertReference(plain, start, end);
+    return true;
+  };
 
   const setText = (next: string) => {
     const current = untracked(active);
@@ -266,6 +327,12 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
     text,
     attachments,
     references,
+    referenceScope,
+    referenceDocument,
+    draftRevision,
+    setReferenceDocument,
+    applyPastedContent,
+    insertReference,
     status,
     error,
     setText,

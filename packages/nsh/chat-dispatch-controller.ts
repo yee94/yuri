@@ -237,12 +237,17 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       return;
     }
     if (target.kind === 'session' && commandRouter.submit() !== 'pass') return;
+    const isShell = inputMode() === 'shell';
     const sourceRevision = chat.draftRevision(), sourceAttachments = chat.attachments();
-    const sourceQuotes = inputMode() === 'normal' && !chat.draft().trimStart().startsWith('/') ? deps.conversationQuotes() : EMPTY_COMPOSER_QUOTES;
+    if (isShell && (sourceAttachments.length > 0 || chat.references().length > 0)) {
+      deps.showChatError('chat.btw.plainTextRequired');
+      return;
+    }
+    const sourceQuotes = !isShell && !chat.draft().trimStart().startsWith('/') ? deps.conversationQuotes() : EMPTY_COMPOSER_QUOTES;
     const pressedKb = keyboardFrame().height, pressedPreview = !isAssistant && !deps.editorExpanded();
-    const attachmentSource = sourceAttachments.length && !pressedPreview ? composerAttachmentStrip?.measure().catch(() => null) : undefined;
+    const attachmentSource = !isShell && sourceAttachments.length && !pressedPreview ? composerAttachmentStrip?.measure().catch(() => null) : undefined;
     // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
-    const editorSource = (pressedPreview ? deps.compactEditor() : deps.editor())?.measure().catch(() => null);
+    const editorSource = !isShell ? (pressedPreview ? deps.compactEditor() : deps.editor())?.measure().catch(() => null) : undefined;
     let capturedRevision: number | undefined, presentedID: string | undefined;
     const stage = (messageID: string, body: string, draftRevision: number, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>) => {
       if (!lane?.current() || presentedID === messageID) return;
@@ -261,14 +266,16 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
         sendDispatch.set({ message, draftRevision, attachments: files.length ? sourceAttachments : [], quotes: sourceQuotes });
       });
     };
+    if (isShell && (!deps.atLatest() || !deps.following())) deps.resumeLatest();
     void chat.send({
-      inputMode: inputMode(), quotes: sourceQuotes,
-      onDraftCaptured: (revision, value, queuing) => { capturedRevision = revision; submittedComposer.set({ revision, text: queuing ? '' : value }); },
-      ...(isAssistant ? { onContactDispatch: stage } : { onPromptPreview: i => stage(i.id, i.text, i.draftRevision, i.files), onPromptDispatch: i => { if (i.delivery === 'steer') stage(i.id, i.text, i.draftRevision, i.files); } }),
-      ...(target.kind === 'session' && inputMode() === 'normal' && (magicCommand(chat.draft()) || chat.references().length) ? { prepare: i => compileNativePrompt(i, lane.request) } : {}),
+      inputMode: isShell ? 'shell' : 'normal', quotes: sourceQuotes,
+      onDraftCaptured: (revision, value, queuing) => { capturedRevision = revision; if (!isShell) submittedComposer.set({ revision, text: queuing ? '' : value }); },
+      ...(isAssistant ? { onContactDispatch: stage } : isShell ? {} : { onPromptPreview: i => stage(i.id, i.text, i.draftRevision, i.files), onPromptDispatch: i => { if (i.delivery === 'steer') stage(i.id, i.text, i.draftRevision, i.files); } }),
+      ...(target.kind === 'session' && !isShell && (magicCommand(chat.draft()) || chat.references().length) ? { prepare: i => compileNativePrompt(i, lane.request) } : {}),
     }).then(ok => {
       const held = submittedComposer();
       if (held && !held.id && held.revision === capturedRevision) submittedComposer.set(null);
+      if (ok && isShell && lane.current()) inputMode.set('normal');
       if (!ok && lane.current() && chat.active() && chat.error() && chat.draftStatus() !== 'error') {
         if (deps.uncertainGoal()) deps.showChatError('chat.goal.toast.actionFailed');
         else if (!chat.pendingSend()) deps.showChatError(target.kind === 'session' ? 'chat.chatInput.toast.messageSendFailed' : 'assistants.contact.sendFailed');

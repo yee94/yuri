@@ -747,6 +747,52 @@ export function DesktopComposerShellBanner(props: {
 }
 
 /**
+ * Minimalist active-only Shell Mode indicator icon for desktop composers.
+ * Renders nothing in normal mode; when `!` activates Shell Mode, displays a compact
+ * amber terminal icon badge that exits Shell Mode on press.
+ */
+export function DesktopComposerShellIndicator(props: {
+  controller: DesktopComposerController;
+  testID?: string;
+  dimmed?: boolean;
+}) {
+  const p = () => desktopPalette();
+  const accent = () => desktopShellAccentColor(p().dark);
+
+  return (
+    <If when={props.controller.isShellMode()}>
+      <Button
+        testID={props.testID ?? 'desktop-shell-mode-indicator'}
+        accessibilityLabel={`${t('chat.workStatus.shell.untitled')} · ${t('gitView.common.close')}`}
+        tooltip={`${t('chat.workStatus.shell.untitled')} (Esc)`}
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: 7,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderWidth: 0.5,
+          borderColor: desktopColorWithAlpha(accent(), p().dark ? 0.36 : 0.30),
+          backgroundColor: desktopColorWithAlpha(accent(), p().dark ? 0.18 : 0.13),
+          opacity: props.dimmed ? 0.4 : 1,
+          ...desktopSpringTransition(),
+        }}
+        hoverStyle={{
+          backgroundColor: desktopColorWithAlpha(accent(), p().dark ? 0.26 : 0.20),
+        }}
+        activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+        onPress={() => {
+          props.controller.exitShellMode();
+          props.controller.restoreFocusAndCaret();
+        }}
+      >
+        <Icon name="terminal-box" size={14} strokeWidth={1.9} color={accent()} />
+      </Button>
+    </If>
+  );
+}
+
+/**
  * Interactive Liquid Glass reference chips row for active `@` mentions (files, directories,
  * agents, skills, sessions) inside the desktop composer card.
  */

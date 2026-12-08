@@ -22,7 +22,7 @@ function nativeShellScalarStyle(key: string, value: unknown): { color: string; b
 const resolveDefaultViewMode = (p: ParsedShellOutput): InspectorViewMode => p.isJson ? (p.isFlatObject ? 'fields' : 'tree') : p.hasMixedJson ? 'events' : 'log';
 const NoMatches = () => <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>;
 
-function NativeShellExitBadge(props: { code: number | null; showZero?: boolean; testID?: string }) {
+export function NativeShellExitBadge(props: { code: number | null; showZero?: boolean; testID?: string }) {
   const ok = () => props.code === 0, p = () => inspectorPalette();
   return <If when={props.code !== null && (props.code !== 0 || props.showZero === true)}>
     <View testID={props.testID} accessibilityLabel={t('chat.toolPart.shell.exitCodeAria', { code: props.code ?? 0 })} class={ok() ? 'size-5 items-center justify-center rounded-md' : 'flex-row items-center gap-1 rounded-md px-1.5 py-0.5'} style={{ flexShrink: 0, backgroundColor: ok() ? p().successBg : p().errorBg }}>
@@ -115,7 +115,7 @@ function NativeLogLinesView(props: { body: () => string; onlyErrors: () => boole
   </If>;
 }
 
-export type NativeShellOutputInspectorProps = { open: boolean; mounted: boolean; title: string; command: string; parsed: ParsedShellOutput; duration?: string; error?: string; current: () => boolean; onOpenChange: (open: boolean) => void; onClosed: () => void };
+export type NativeShellOutputInspectorProps = { open: boolean; mounted: boolean; title: string; command: string; parsed: ParsedShellOutput; duration?: string; error?: string; running?: boolean; current: () => boolean; onOpenChange: (open: boolean) => void; onClosed: () => void };
 
 export function NativeShellOutputInspector(props: NativeShellOutputInspectorProps) {
   const desktop = platform?.desktop === true;
@@ -141,7 +141,7 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
   });
   const inlineCopied = () => inlineCopy.copied() === props.command && !!props.command;
   return <InspectorSheet prefix="tool-shell-inspector" open={props.open} mounted={props.mounted} icon="terminal" title={props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}
-    headerExtra={<><If when={!!props.duration}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}>{props.duration}</Text></If><NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero /></>}
+    headerExtra={<><If when={!!props.duration}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}>{props.duration}</Text></If><If when={props.running === true} else={<NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />}><View testID="tool-shell-inspector-running-badge" class="flex-row items-center gap-1 rounded-md px-1.5 py-0.5" style={{ flexShrink: 0, backgroundColor: inspectorPalette().warningBg }}><Text class="font-medium" style={{ ...inspectorMicroCodeStyle(), color: inspectorPalette().warning }}>{t('chat.assistantStatus.runningCommand')}</Text></View></If></>}
     actions={actions()} optionsCopied={copyState.copied() === 'command'} outputCopied={copyState.copied() === 'output'} hasOutput={hasOutput()} error={props.error} current={props.current}
     onCopyOutput={() => { void copyState.copy('output', props.parsed.cleanBody); }} onOpenChange={props.onOpenChange} onClose={props.onClosed}>
     <If when={hasCommand()}>
@@ -152,7 +152,7 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
       </View>
     </If>
     <View class="min-w-0 rounded-xl bg-foreground/3 p-2">
-      <If when={!hasOutput()}><View class="flex-row items-center justify-between px-1 py-2"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text></View></If>
+      <If when={!hasOutput()}><View class="flex-row items-center justify-between px-1 py-2"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t(props.running === true ? 'chat.assistantStatus.runningCommand' : 'chat.toolPart.noOutputProduced')}</Text></View></If>
       <If when={hasOutput() && props.parsed.isJson && mode() === 'fields' && props.parsed.isFlatObject}><NativeFlatFieldsView data={() => props.parsed.parsedJson as Record<string, unknown>} /></If>
       <If when={hasOutput() && props.parsed.isJson && mode() === 'tree'}><View testID="tool-shell-inspector-view-tree" class="p-1"><NativeJsonTreeNode path="$" value={props.parsed.parsedJson} depth={0} toggled={toggled} /></View></If>
       <If when={hasOutput() && props.parsed.hasMixedJson && mode() === 'events'}><NativeMixedEventsView segments={() => props.parsed.mixedSegments} toggled={toggled} /></If>

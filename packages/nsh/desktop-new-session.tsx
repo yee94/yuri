@@ -24,8 +24,17 @@ import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/work
 import { NativeAttachmentCard } from './attachment-card';
 import { localAttachmentURI } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
+import { applyComposerPaste, stashComposerCopy } from './composer-clipboard';
 import { openDraft } from './drafts';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
+import { magicCommand } from './composer';
+import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
+import {
+  DesktopComposerPopups,
+  DesktopComposerReferenceChips,
+  DesktopComposerShellIndicator,
+  desktopComposerShellAccentStyle,
+} from './desktop-composer-popups';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { planGoalSubmission } from './chat-goal-model';
 import {
@@ -856,6 +865,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         directory: directory(),
       }),
     persistChatDraft: () => deviceChatPreferences()?.persistChatDraft ?? null,
+    directory,
     discardLocalAttachment: async uri => {
       if (retainedLocalUris.has(uri)) return;
       const activeLane = untracked(lane.lane);
@@ -1637,7 +1647,24 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       if (!draft.submitting()) {
         if (plan.textToInsert) {
           dictation.cancelPendingInputHold();
-          if (draftInputRef) {
+          const currentDraft = untracked(newSessionDraft.text);
+          const pastedChips = applyComposerPaste(
+            {
+              text: currentDraft,
+              references: untracked(newSessionDraft.references),
+              files: untracked(newSessionDraft.attachments),
+              selection: draftSelection ?? { start: currentDraft.length, end: currentDraft.length },
+            },
+            plan.textToInsert,
+            { sessions: untracked(app.sessions), includeIconSlot: false },
+          );
+          if (pastedChips && newSessionDraft.applyPastedContent(pastedChips)) {
+            draftSelection = { start: pastedChips.caret, end: pastedChips.caret };
+            draftSelectionNonEmpty = false;
+            draftSelectedRange.set({ start: pastedChips.caret });
+            draftInputRef?.focus();
+            draftInputRef?.setSelection(pastedChips.caret);
+          } else if (draftInputRef) {
             draftInputRef.insertText(plan.textToInsert);
           } else {
             const spliced = splicePastedText(untracked(newSessionDraft.text), plan.textToInsert, draftSelection);
@@ -1769,59 +1796,77 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     }
   }
 
-  async function submitPrompt(overrideText?: string) {
+  async function submitPrompt(overrideText?: string, sendOpts?: { inputMode?: 'normal' | 'shell' }): Promise<boolean> {
     const sourceText = overrideText ?? newSessionDraft.text();
     const rawPrompt = sourceText.trim();
-    const pendingQuotes = untracked(() => desktopConversationQuotes('draft', quoteWindowId));
+    const isShell = overrideText === undefined && (sendOpts?.inputMode === 'shell' || composer.isShellMode());
+    const pendingQuotes = isShell ? [] : untracked(() => desktopConversationQuotes('draft', quoteWindowId));
     const prompt = messageWithComposerQuotes(pendingQuotes, rawPrompt);
     const pendingFiles = newSessionDraft.attachments().map(f => ({ ...f }));
     const sourceRefs = overrideText === undefined ? newSessionDraft.references() : [];
     const project = selectedProject();
     const targetDir = directory() || project?.path || '';
-    if ((!prompt && pendingFiles.length === 0) || draft.submitting()) return;
+    if ((!prompt && pendingFiles.length === 0) || draft.submitting()) return false;
+    if (isShell && (pendingFiles.length > 0 || sourceRefs.length > 0)) {
+      showActionToast(DESKTOP_SHELL_UNSUPPORTED_MESSAGE, 'error');
+      return false;
+    }
     if (!targetDir) {
       desktopState.addProjectDialogOpen.set(true);
-      return;
+      return false;
     }
 
     const normalizedSlash = rawPrompt.replace(/^(\s*)\/\u2003/, '$1/');
-    const goalPlan = planGoalSubmission({ text: normalizedSlash, armed: false });
+    const goalPlan = isShell ? { kind: 'ordinary' as const } : planGoalSubmission({ text: normalizedSlash, armed: false });
     if (goalPlan.kind === 'invalid') {
       showActionToast(t('chat.goal.toast.actionFailed'), 'error');
-      return;
+      return false;
     }
-    const parsedCommand =
-      goalPlan.kind === 'command'
+    const parsedCommand = isShell
+      ? undefined
+      : goalPlan.kind === 'command'
         ? { name: 'goal', text: goalPlan.command.text }
-        : sourceRefs.length === 0
+        : sourceRefs.length === 0 && !magicCommand(normalizedSlash)
           ? slashCommand(normalizedSlash)
           : undefined;
 
     const currentLane = untracked(lane.lane);
-    if (!currentLane?.current()) return;
+    if (!currentLane?.current()) return false;
     const isStillCurrent = () => alive() && currentLane.current();
     const targetHost =
       (currentLane.scope?.hostID ? desktopHostPool.get(currentLane.scope.hostID) : undefined) ??
       ownerHost;
     const hostID = currentLane.scope?.hostID || app.connection()?.id || '';
-    if (!hostID) return;
+    if (!hostID) return false;
 
     const sel = draft.selection();
     const messageID = generateId();
     const createdAt = Date.now();
-    const activeQuotes = pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/') ? [...pendingQuotes] : [];
+    const activeQuotes = !isShell && pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/') ? [...pendingQuotes] : [];
     let handoff: DesktopFirstSendHandoff = {
       messageID,
       text: sourceText,
-      files: pendingFiles,
+      files: isShell ? [] : pendingFiles,
       quotes: activeQuotes,
       createdAt,
       ...(sel.model ? { model: { ...sel.model } } : {}),
       ...(sel.agent ? { agent: sel.agent } : {}),
-      ...(parsedCommand ? { isCommand: true } : {}),
+      ...(parsedCommand || isShell ? { isCommand: true } : {}),
     };
 
-    if (!parsedCommand) {
+    if (isShell) {
+      const previewMessage = messageFrom({
+        id: messageID,
+        type: 'shell',
+        command: sourceText,
+        status: 'running',
+        time: { created: createdAt },
+      });
+      const previewRow = previewMessage ? nativeBodyRows([previewMessage])[0] : undefined;
+      if (previewRow) {
+        optimisticFirstSend.set({ handoff, row: previewRow });
+      }
+    } else if (!parsedCommand) {
       const previewBody = messageWithComposerQuotes(
         activeQuotes,
         deliverAttachmentCitations(sourceText, pendingFiles),
@@ -1866,7 +1911,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         }
         const workspaceId = resolvedProject?.id.trim() || undefined;
         const workspaceContext =
-          resolvedProject && !parsedCommand
+          resolvedProject && !parsedCommand && !isShell
             ? (buildWorkspacePromptContext(
                 { ...resolvedProject, label: resolvedProject.label ?? resolvedProject.name },
                 targetDir,
@@ -1925,22 +1970,24 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           const submission: Submission = {
             id: messageID,
             text: sourceText,
-            files: pendingFiles.map(f => ({ ...f })),
+            files: isShell ? [] : pendingFiles.map(f => ({ ...f })),
             delivery: 'steer',
             uncertain: false,
-            inputMode: 'normal',
+            inputMode: isShell ? 'shell' : 'normal',
             references: {
               text: sourceText,
-              references: sourceRefs.map(r => ({
-                kind: r.kind,
-                value: r.value,
-                label: r.label,
-                display: r.display,
-                start: r.start,
-                end: r.end,
-                ...(r.directory !== undefined ? { directory: r.directory } : {}),
-                ...(r.description !== undefined ? { description: r.description } : {}),
-              })),
+              references: isShell
+                ? []
+                : sourceRefs.map(r => ({
+                    kind: r.kind,
+                    value: r.value,
+                    label: r.label,
+                    display: r.display,
+                    start: r.start,
+                    end: r.end,
+                    ...(r.directory !== undefined ? { directory: r.directory } : {}),
+                    ...(r.description !== undefined ? { description: r.description } : {}),
+                  })),
               scope: { ...targetDraft.scope },
             },
             ...(activeQuotes.length > 0 ? { quotes: activeQuotes } : {}),
@@ -1981,9 +2028,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     } finally {
       if (alive()) {
         setDraft('submitting', false);
+        if (handedOff && isShell) composer.exitShellMode();
         if (!handedOff) optimisticFirstSend.set(null);
       }
     }
+    return handedOff;
   }
 
   const worktreeByBranch = computed(() => {
@@ -2495,9 +2544,64 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     });
   });
 
-  // New-session composer `Tab` / `Shift+Tab` agent cycle & `Mod+Enter` submit.
+  const composerCommands = signal<{ directory: string; rows: Row[] }>({ directory: '', rows: [] });
+  const composer = createDesktopComposerController({
+    trackFocus: true,
+    keyboardActive: () =>
+      alive() &&
+      isDraftActive() &&
+      !draft.submitting() &&
+      !dictation.active() &&
+      pickers.open() === null &&
+      !pickers.projectOpen() &&
+      !pickers.branchOpen() &&
+      !pickers.starterOpen() &&
+      (miniChat || !desktopHasOpenModal()),
+    scope: newSessionDraft.referenceScope,
+    owner: () => lane.lane(),
+    draft: newSessionDraft.text,
+    draftRevision: newSessionDraft.draftRevision,
+    references: newSessionDraft.references,
+    referenceDocument: newSessionDraft.referenceDocument,
+    attachments: newSessionDraft.attachments,
+    commands: () => (composerCommands().directory === directory() ? composerCommands().rows : []),
+    commandContext: () => ({ hasSession: false, hasMessages: false, hasNewDraft: true }),
+    loadCommands: async () => {
+      const currentLane = untracked(lane.lane);
+      const dir = untracked(directory);
+      if (!currentLane?.current() || !dir) return;
+      const rows = list(
+        unwrap(await currentLane.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(dir)}`)),
+      );
+      if (alive() && currentLane.current()) composerCommands.set({ directory: dir, rows });
+    },
+    request: path => {
+      const currentLane = untracked(lane.lane);
+      if (!currentLane?.current()) return Promise.reject(new Error('inactive'));
+      return currentLane.request(path);
+    },
+    localSessions: () =>
+      untracked(app.sessions)
+        .filter(s => s.id)
+        .map(s => ({ kind: 'session' as const, value: s.id, label: s.title || s.id, directory: s.directory })),
+    setDraftText: newSessionDraft.setText,
+    setReferenceDocument: newSessionDraft.setReferenceDocument,
+    insertReference: newSessionDraft.insertReference,
+    editAttachmentCitations: newSessionDraft.editAttachmentCitations,
+    send: async sendOpts => submitPrompt(undefined, sendOpts),
+    onModEnter: () => { void submitPrompt(); },
+    inputRef: () => draftInputRef,
+    actions: {
+      new: () => { focusDraftInputNow(); },
+      model: () => openPicker('model'),
+    },
+    onToast: (msg, kind) => showActionToast(msg, kind ?? 'info'),
+  });
+
+  // New-session composer `Tab` / `Shift+Tab` agent cycle; the composer controller owns `Mod+Enter`.
   effect(() => {
     if (
+      composer.activePopup() !== null ||
       !draftInputFocused() ||
       draft.submitting() ||
       dictation.active() ||
@@ -2514,9 +2618,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         {
           tab: () => cycleAgent(1),
           'shift+tab': () => cycleAgent(-1),
-          'mod+enter': () => {
-            void submitPrompt();
-          },
         },
         { when: 'always', overFocused: true },
       ),
@@ -3460,6 +3561,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         <View style={{ position: 'relative', width: '100%' }}>
           <DesktopLeaderKeyHint showProjectAction showBranchAction />
 
+          <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
+            <DesktopComposerPopups controller={composer} />
+          </View>
+
           <View
             testID="desktop-new-session-composer"
             style={{
@@ -3468,6 +3573,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               paddingTop: 14,
               paddingBottom: 10,
               gap: 8,
+              ...desktopComposerShellAccentStyle(composer.isShellMode()),
               ...desktopDictationRingStyle(dictation.active()),
             }}
           >
@@ -3494,13 +3600,22 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               </Each>
             </View>
           </If>
-          <NativeConversationQuoteChips
-            quotes={draftQuotes()}
-            disabled={draft.submitting()}
-            onRemove={idx => {
-              if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx, quoteWindowId);
-            }}
-          />
+          <If when={!composer.isShellMode()}>
+            <NativeConversationQuoteChips
+              quotes={draftQuotes()}
+              disabled={draft.submitting()}
+              onRemove={idx => {
+                if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx, quoteWindowId);
+              }}
+            />
+          </If>
+          <If when={platform.os !== 'macos' && !composer.isShellMode()}>
+            <DesktopComposerReferenceChips
+              references={newSessionDraft.references()}
+              disabled={draft.submitting()}
+              onRemove={composer.removeReference}
+            />
+          </If>
           <View
             testID="desktop-new-session-editor"
             ref={r => { draftInputBoxRef = r; }}
@@ -3523,9 +3638,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             inputID="desktop-new-session-input"
             textLength={newSessionDraft.text().length}
             text={newSessionDraft.text()}
-            attachments={newSessionDraft.attachments()}
-            references={newSessionDraft.references()}
-            active={alive() && isDraftActive() && !draft.submitting()}
+            attachments={composer.isShellMode() ? undefined : newSessionDraft.attachments()}
+            references={composer.isShellMode() ? [] : newSessionDraft.references()}
+            active={alive() && isDraftActive() && !draft.submitting() && !composer.isShellMode()}
             foreground={p().foreground}
           />
           <Input
@@ -3540,32 +3655,34 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             caret={!dictation.active()}
             disabled={draft.submitting()}
             value={newSessionDraft.text()}
-            selectedRange={draftSelectedRange()}
-            onFocus={() => draftInputFocused.set(true)}
+            selectedRange={draftSelectedRange() ?? composer.selectedRange()}
+            onFocus={() => {
+              draftInputFocused.set(true);
+              composer.handleFocus();
+            }}
             onBlur={() => {
               draftComposing = false;
               draftInputFocused.set(false);
+              composer.handleBlur();
             }}
             onCompositionChange={e => {
               draftComposing = e.composing;
+              composer.handleCompositionChange(e);
             }}
-            onKeyPress={() => dictation.cancelPendingInputHold()}
+            onKeyPress={e => {
+              dictation.cancelPendingInputHold();
+              const mods = (e as { modifiers?: { platform?: boolean; control?: boolean; alt?: boolean } }).modifiers;
+              const k = e.key?.toLowerCase();
+              const sel = draftSelection;
+              if ((mods?.platform || mods?.control) && !mods?.alt && (k === 'c' || k === 'x') && sel && sel.end > sel.start) {
+                stashComposerCopy(untracked(newSessionDraft.text), untracked(newSessionDraft.references), untracked(newSessionDraft.attachments), sel);
+              }
+              composer.handleKeyPress(e);
+            }}
             onChange={e => {
               dictation.cancelPendingInputHold();
-              if (!draftComposing) {
-                const edited = newSessionDraft.editAttachmentCitations(e.value);
-                if (edited) {
-                  if (edited.text !== e.value) {
-                    draftSelection = { start: edited.caret, end: edited.caret };
-                    draftSelectedRange.set({ start: edited.caret });
-                  } else {
-                    draftSelectedRange.set(undefined);
-                  }
-                  return;
-                }
-              }
               draftSelectedRange.set(undefined);
-              newSessionDraft.setText(e.value);
+              composer.handleChange(e.value);
             }}
             pasteBehavior="report"
             pasteMaxSize={DESKTOP_PASTE_MAX_BYTES}
@@ -3574,6 +3691,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               draftSelectionNonEmpty = e.start !== e.end;
               draftSelection = { start: e.start, end: e.end };
               draftSelectedRange.set(undefined);
+              composer.handleSelectionChange(e);
             }}
             onCaretMove={dictation.onCaretMove}
             onSubmit={() => {
@@ -3581,14 +3699,20 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 void dictation.finish({ restoreFocus: true });
                 return;
               }
-              void submitPrompt();
+              if (composer.activePopup() !== null) composer.handleInputSubmit();
+              else void submitPrompt();
             }}
-            placeholder={desktopVoiceInputPlaceholder(asrSupported(), dictation.active())}
+            placeholder={
+              composer.isShellMode()
+                ? composer.placeholder()
+                : desktopVoiceInputPlaceholder(asrSupported(), dictation.active())
+            }
             style={{
               minHeight: 44,
               maxHeight: 192,
               fontSize: 14,
               lineHeight: 22,
+              ...(composer.isShellMode() ? { fontFamily: 'monospace' } : {}),
               color: p().foreground,
               placeholderColor: p().mutedForeground,
               paddingHorizontal: 2,
@@ -3602,9 +3726,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: DESKTOP_COMPOSER_LEFT_GAP }}>
               <DesktopComposerAttachButton
                 testID="desktop-new-session-attach"
-                disabled={draft.submitting()}
+                disabled={draft.submitting() || composer.isShellMode()}
                 dimmed={dictation.active()}
                 onPress={() => { void handlePickAttachment(); }}
+              />
+              <DesktopComposerShellIndicator
+                testID="desktop-new-session-shell-indicator"
+                controller={composer}
+                dimmed={dictation.active()}
               />
               <If when={asrSupported()}>
                 <DesktopDictationButton

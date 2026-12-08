@@ -45,21 +45,72 @@ export function reconcileAttachmentCitations(document: ReferenceDocument, next: 
 }
 export const deliverAttachmentCitations = (text: string, files: Attachment[]): string => mapAttachmentCitations(text, files, false);
 export const restoreAttachmentCitations = (text: string, files: Attachment[]): string => mapAttachmentCitations(text, files, true);
+const PROMPT_ATTACHMENT_IMAGE_PATH = /(?:^|[\\/])yuri-prompt(?:-attachments|-[^\\/]+)[\\/][^\\/]+\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|svg)$/i;
+function pathExtension(value: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(value.trim());
+  return m ? m[1]!.toLowerCase() : '';
+}
 function attachmentFilePath(uri: string): string | undefined {
-  if (!/^file:[/]{3}/.test(uri)) return undefined;
-  try { const p = decodeURIComponent(uri.slice('file://'.length)).replace(/^\/(?=[A-Za-z]:\/)/, ''); if (!/[\[\]\r\n]/.test(p)) return p; }
-  catch { /* The file part still carries the original URI. */ }
+  if (/^file:[/]{3}/i.test(uri)) {
+    try { const p = decodeURIComponent(uri.slice('file://'.length)).replace(/^\/(?=[A-Za-z]:\/)/, ''); if (!/[\[\]\r\n]/.test(p)) return p; }
+    catch { /* The file part still carries the original URI. */ }
+    return undefined;
+  }
+  const serveMatch = /(?:^|\/)api\/fs\/serve\?([^#]+)/i.exec(uri);
+  if (serveMatch) {
+    for (const entry of serveMatch[1]!.split('&')) {
+      const eq = entry.indexOf('=');
+      if (eq < 0 || entry.slice(0, eq) !== 'path') continue;
+      try { const p = decodeURIComponent(entry.slice(eq + 1).replace(/\+/g, ' ')); if (p && !/[\[\]\r\n]/.test(p)) return p; }
+      catch { /* Keep original URI when malformed. */ }
+    }
+  }
+}
+function registerPathAliases(map: Map<string, Attachment>, file: Attachment, rawPath: string) {
+  map.set(filenameKey(rawPath), file);
+  if (rawPath.startsWith('/private/var/')) map.set(filenameKey(rawPath.slice('/private'.length)), file);
+  else if (rawPath.startsWith('/var/')) map.set(filenameKey(`/private${rawPath}`), file);
 }
 function mapAttachmentCitations(text: string, files: Attachment[], restore: boolean): string {
   if (!files.length || !text.includes('[')) return text;
-  const byName = new Map(files.flatMap(f => f.kind === 'contact' ? [] : [[filenameKey(f.name), f] as const]));
-  if (restore) for (const file of [...byName.values()]) { const p = attachmentFilePath(file.uri); if (p) byName.set(filenameKey(p), file); }
-  // Messages projected via data: URLs carry sent temp paths like `[/tmp/yuri-prompt-.../shot.jpg]`;
-  // collapse path citations whose basename uniquely matches a restored attachment back to `[ shot.jpg]`.
+  const nonContact = files.filter(f => f.kind !== 'contact');
+  const byName = new Map(nonContact.map(f => [filenameKey(f.name), f] as const));
+  if (restore) for (const file of nonContact) { const p = attachmentFilePath(file.uri); if (p) registerPathAliases(byName, file, p); }
+  const matchedFiles = new Set<Attachment>();
+  // Pass 1: collapse exact path and basename matches (including `/private/var` <-> `/var` and fs/serve URIs).
   let delivered = restore ? text.replace(/\[([^\[\]\r\n]+)\]/g, (match, rawInner: string) => {
-    const inner = stripComposerTriggerIconSlot(rawInner).trim(), slash = Math.max(inner.lastIndexOf('/'), inner.lastIndexOf('\\')), file = inner && slash >= 0 && !byName.has(filenameKey(inner)) ? byName.get(filenameKey(inner.slice(slash + 1))) : undefined;
-    return file && !/[\[\]\r\n]/.test(file.name) ? attachmentCitationDisplay(file.name) : match;
+    const inner = stripComposerTriggerIconSlot(rawInner).trim();
+    if (!inner) return match;
+    const exact = byName.get(filenameKey(inner));
+    if (exact) {
+      matchedFiles.add(exact);
+      return !/[\[\]\r\n]/.test(exact.name) ? attachmentCitationDisplay(exact.name) : match;
+    }
+    const slash = Math.max(inner.lastIndexOf('/'), inner.lastIndexOf('\\'));
+    const byBase = slash >= 0 ? byName.get(filenameKey(inner.slice(slash + 1))) : undefined;
+    if (byBase) {
+      matchedFiles.add(byBase);
+      return !/[\[\]\r\n]/.test(byBase.name) ? attachmentCitationDisplay(byBase.name) : match;
+    }
+    return match;
   }) : text;
+  // Pass 2: OpenCode 2 often projects pasted image parts as `data:` URIs with friendly `image-1.png`
+  // names while authored text holds the temp upload hash path (`[/.../yuri-prompt-attachments/<sha>.png]`).
+  // Collapse remaining Yuri prompt-attachment image paths in order against uncited restored image attachments.
+  if (restore) {
+    const uncitedImages = nonContact.filter(f => nativeAttachmentImage(f) && !matchedFiles.has(f) && !/[\[\]\r\n]/.test(f.name));
+    if (uncitedImages.length) {
+      delivered = delivered.replace(/\[([^\[\]\r\n]+)\]/g, (match, rawInner: string) => {
+        const inner = stripComposerTriggerIconSlot(rawInner).trim();
+        if (!inner || !PROMPT_ATTACHMENT_IMAGE_PATH.test(inner)) return match;
+        const ext = pathExtension(inner);
+        let idx = ext ? uncitedImages.findIndex(f => pathExtension(f.name) === ext) : -1;
+        if (idx < 0) idx = 0;
+        const chosen = uncitedImages.splice(idx, 1)[0];
+        return chosen ? attachmentCitationDisplay(chosen.name) : match;
+      });
+    }
+  }
   for (const r of findAttachmentCitationRanges(delivered, [...byName.keys()]).reverse()) {
     const token = delivered.slice(r.start, r.end), file = byName.get(filenameKey(stripComposerTriggerIconSlot(token.slice(1, -1))));
     if (!file || /[\[\]\r\n]/.test(file.name)) continue;

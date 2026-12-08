@@ -123,6 +123,8 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
         desktopSpringTransition: () => ({}),
       };
       if (id === './desktop-theme') return { desktopPalette: () => ({ success: '#198038' }) };
+      if (id === './composer-clipboard') return { stashCopiedMessageForComposer: () => {} };
+      if (id === './composer-restoration') return { composerSourceFromMessage: () => ({ text: '' }), restoreNativeComposer: () => ({ text: '', references: [], files: [] }) };
       if (id === '../ui/src/components/chat/message/partUtils') return { hasVisibleText: () => true };
       throw new Error(`Unexpected import in transcript-actions: ${id}`);
     },

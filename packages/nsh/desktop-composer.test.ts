@@ -805,21 +805,37 @@ describe('Desktop Composer `!` Shell Mode', () => {
     expect(fx.controller.isShellMode()).toBe(false);
   });
 
-  it('submits shell commands with `{ inputMode: "shell" }` and guards against attachments/references', async () => {
+  it('submits shell commands with `{ inputMode: "shell" }`, exits shell mode on success, and guards against attachments/references', async () => {
     const fx = createFixture();
     fx.controller.handleChange('!git status');
     expect(await fx.controller.submit()).toBe(true);
     expect(fx.sentCalls).toHaveLength(1);
     expect(fx.sentCalls[0].options).toEqual({ inputMode: 'shell' });
+    // Successful shell submission automatically returns to normal mode
+    expect(fx.controller.isShellMode()).toBe(false);
 
-    // Attachments in shell mode are blocked with a clear toast
+    // Re-enter shell mode: attachments in shell mode are blocked with a clear toast without losing attachments
+    fx.controller.enterShellMode('git status');
     fx.attachmentsSig.set([{ uri: 'file:///tmp/photo.png', name: 'photo.png' }]);
     expect(await fx.controller.submit()).toBe(false);
     expect(fx.sentCalls).toHaveLength(1);
     expect(fx.toasts.at(-1)).toEqual({ message: DESKTOP_SHELL_UNSUPPORTED_MESSAGE, kind: 'error' });
+    expect(fx.controller.isShellMode()).toBe(true);
+    expect(fx.attachmentsSig()).toHaveLength(1);
 
     // Switching sessions resets shell mode back to normal
     fx.scopeSig.set(makeScope({ draft: 'session-2' }));
+    expect(fx.controller.isShellMode()).toBe(false);
+  });
+
+  it('supports `!` shell mode in new-session drafts (`hasSession: false, hasNewDraft: true`)', async () => {
+    const fx = createFixture({ hasSession: false });
+    fx.controller.handleChange('!pwd');
+    expect(fx.controller.isShellMode()).toBe(true);
+    expect(fx.docSig().text).toBe('pwd');
+    expect(await fx.controller.submit()).toBe(true);
+    expect(fx.sentCalls).toHaveLength(1);
+    expect(fx.sentCalls[0].options).toEqual({ inputMode: 'shell' });
     expect(fx.controller.isShellMode()).toBe(false);
   });
 

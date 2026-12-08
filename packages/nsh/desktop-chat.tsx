@@ -130,7 +130,7 @@ import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
-  DesktopComposerShellBanner,
+  DesktopComposerShellIndicator,
   desktopComposerShellAccentStyle,
 } from './desktop-composer-popups';
 import { createDesktopScrollController, desktopScrollSnapshots } from './desktop-scroll-controller';
@@ -150,6 +150,10 @@ import {
 import { hasNativeConfirmation } from './confirm-dialog';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { deliverAttachmentCitations } from './composer-attachments';
+import {
+  applyComposerPaste,
+  stashComposerCopy,
+} from './composer-clipboard';
 import {
   consumeDesktopFirstSendHandoff,
   desktopClearPendingComposerFocus,
@@ -3050,7 +3054,25 @@ export function DesktopChat(props: DesktopChatProps) {
       if (!readOnlyPrompt()) {
         if (plan.textToInsert) {
           dictation.cancelPendingInputHold();
-          if (composerInputRef) {
+          const currentDraft = displayedDraft();
+          const pastedChips =
+            !assistantSurface() && !composer.isShellMode()
+              ? applyComposerPaste(
+                  {
+                    text: currentDraft,
+                    references: chat.references(),
+                    files: displayedAttachments(),
+                    selection: composerSelection ?? { start: currentDraft.length, end: currentDraft.length },
+                  },
+                  plan.textToInsert,
+                  { sessions: remote ? undefined : untracked(app.sessions), includeIconSlot: false },
+                )
+              : null;
+          if (pastedChips && chat.applyPastedContent(pastedChips)) {
+            composerSelection = { start: pastedChips.caret, end: pastedChips.caret };
+            composerSelectionNonEmpty = false;
+            composer.restoreFocusAndCaret(pastedChips.caret);
+          } else if (composerInputRef) {
             composerInputRef.insertText(plan.textToInsert);
           } else {
             const spliced = splicePastedText(displayedDraft(), plan.textToInsert, composerSelection);
@@ -4557,6 +4579,12 @@ export function DesktopChat(props: DesktopChatProps) {
                       onBlur={composer.handleBlur}
                       onKeyPress={e => {
                         dictation.cancelPendingInputHold();
+                        const mods = (e as { modifiers?: { platform?: boolean; control?: boolean; alt?: boolean } }).modifiers;
+                        const k = e.key?.toLowerCase();
+                        const sel = composerSelection;
+                        if ((mods?.platform || mods?.control) && !mods?.alt && (k === 'c' || k === 'x') && !assistantSurface() && !composer.isShellMode() && sel && sel.end > sel.start) {
+                          stashComposerCopy(displayedDraft(), chat.references(), displayedAttachments(), sel);
+                        }
                         composer.handleKeyPress(e);
                       }}
                       onChange={e => {
@@ -4596,6 +4624,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         maxHeight: 192,
                         fontSize: 14,
                         lineHeight: 22,
+                        ...(composer.isShellMode() ? { fontFamily: 'monospace' } : {}),
                         color: p().foreground,
                         placeholderColor: p().mutedForeground,
                         paddingHorizontal: 2,
@@ -4615,9 +4644,14 @@ export function DesktopChat(props: DesktopChatProps) {
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: DESKTOP_COMPOSER_LEFT_GAP }}>
                       <DesktopComposerAttachButton
                         testID="desktop-composer-attach"
-                        disabled={readOnlyPrompt()}
+                        disabled={readOnlyPrompt() || composer.isShellMode()}
                         dimmed={dictation.active()}
                         onPress={() => { void handlePickAttachment(); }}
+                      />
+                      <DesktopComposerShellIndicator
+                        testID="desktop-shell-mode-indicator"
+                        controller={composer}
+                        dimmed={dictation.active()}
                       />
                       <If when={session && goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: dictation.active() ? 0.4 : 1 }}>

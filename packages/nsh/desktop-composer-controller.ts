@@ -615,7 +615,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
     });
   });
 
-  function restoreFocusAndCaret(position: number) {
+  function restoreFocusAndCaret(position = options.draft().length) {
     const clamped = Math.max(0, Math.min(position, options.draft().length));
     inputFocused.set(true);
     caret.set({ start: clamped, end: clamped });
@@ -707,8 +707,10 @@ export function createDesktopComposerController(options: DesktopComposerControll
     mentionRetryTick.set(mentionRetryTick() + 1);
   }
 
+  const canUseShell = () => options.commandContext().hasSession || options.commandContext().hasNewDraft;
+
   function enterShellMode(initialText?: string) {
-    if (!isEnabled() || !options.commandContext().hasSession) return false;
+    if (!isEnabled() || !canUseShell()) return false;
     inputMode.set('shell');
     dismissedText.set(null);
     if (initialText !== undefined && initialText !== options.draft()) {
@@ -880,7 +882,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
     if (
       inputMode() === 'normal' &&
       !composing() &&
-      options.commandContext().hasSession &&
+      canUseShell() &&
       prevDraft.length === 0 &&
       value.startsWith('!')
     ) {
@@ -963,13 +965,15 @@ export function createDesktopComposerController(options: DesktopComposerControll
     const references = options.references();
     if (!textValue.trim() && attachments.length === 0) return false;
 
-    // Shell mode submission: validate text-only session constraint before hitting transport.
+    // Shell mode submission: validate text-only constraint before hitting transport.
     if (inputMode() === 'shell') {
-      if (!options.commandContext().hasSession || attachments.length > 0 || references.length > 0) {
+      if (!canUseShell() || attachments.length > 0 || references.length > 0) {
         options.onToast?.(DESKTOP_SHELL_UNSUPPORTED_MESSAGE, 'error');
         return false;
       }
-      return dispatchSend();
+      const ok = await dispatchSend();
+      if (ok) exitShellMode();
+      return ok;
     }
 
     // `/clear` alias -> `/new` action.

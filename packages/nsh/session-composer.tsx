@@ -1,14 +1,21 @@
-import { platform, signal, View, type JSX, type ViewRef } from 'nsh';
-import { Input, type InputProps } from 'nsh/base';
+import { colorScheme, platform, signal, View, type JSX, type ViewRef } from 'nsh';
+import { Button, Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
+import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
+import { Icon } from './Icon';
+import { t } from './i18n';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
 import { NativeInputMetadata } from './native-input-metadata';
 import type { Attachment } from './model';
 import type { NativeReference } from './composer-references';
+
+const mobileShellAccent = () => (colorScheme() === 'dark' ? '#F59E0B' : '#D97706');
+const mobileShellBadgeBg = () => (colorScheme() === 'dark' ? 'rgba(245, 158, 11, 0.20)' : 'rgba(217, 119, 6, 0.14)');
+const mobileShellBorder = () => (colorScheme() === 'dark' ? 'rgba(245, 158, 11, 0.42)' : 'rgba(217, 119, 6, 0.36)');
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
@@ -19,7 +26,9 @@ export function NativeSessionComposer(props: {
   surfaceRef: (node: ViewRef | null) => void; actionsRef?: (node: ViewRef | null) => void;
   editorRef?: Extract<InputProps['ref'], (node: never) => void>;
   onFocus?: () => void; onBlur?: () => void; onChange: NonNullable<InputProps['onChange']>;
+  onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
+  shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
   accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
   const glassReady = signal(false);
@@ -32,7 +41,12 @@ export function NativeSessionComposer(props: {
       ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
       paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
+      ...(props.shellMode ? { borderWidth: 1, borderColor: mobileShellBorder() } : {}),
     };
+  };
+  const exitShell = () => {
+    chatPressFeedback();
+    props.onExitShellMode?.();
   };
   return <View class={resizedClass()}>
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
@@ -46,18 +60,37 @@ export function NativeSessionComposer(props: {
       <View testID={editorID} class={resizedClass()} style={{ minHeight: props.showingSubmittedPreview ? editorHeight : undefined }}
         onLayout={({ bounds }) => { if (bounds.size.height > 0) editorHeight = bounds.size.height; }}>
         {props.submittedPreview}
-        <NativeComposerInlineChips ownerID={editorID} inputID={props.inputID} textLength={props.value.length} text={props.decorationText} attachments={props.attachments} references={props.references} active={props.decorate} />
+        <NativeComposerInlineChips ownerID={editorID} inputID={props.inputID} textLength={props.value.length} text={props.decorationText} attachments={props.shellMode ? undefined : props.attachments} references={props.shellMode ? [] : props.references} active={props.decorate && !props.shellMode} />
         <Input testID={props.inputID} accessibilityLabel={props.label} placeholder={props.showingSubmittedPreview ? '' : props.placeholder}
           class={`text-foreground android:placeholder:text-foreground/70 ${props.resized ? 'flex-1 min-h-0 py-[10px]' : 'min-h-[52px] max-h-36 py-[10px]'}`}
-          style={{ ...nativeChatTextStyle('composer'), ...(props.resized ? {} : nativeDensity().chat.input), backgroundColor: 'transparent', borderWidth: 0 }}
+          style={{ ...nativeChatTextStyle('composer'), ...(props.resized ? {} : nativeDensity().chat.input), ...(props.shellMode ? { fontFamily: 'monospace' } : {}), backgroundColor: 'transparent', borderWidth: 0 }}
           multiline readonly={props.readonly} value={props.value} ref={node => { props.editorRef?.(node); props.keyboard.ref(node); }}
           selectedRange={props.keyboard.selectedRange()} submitBehavior={props.keyboard.submitBehavior()} onSubmit={props.keyboard.onSubmit}
           onFocus={() => { props.onFocus?.(); props.keyboard.onFocus(); }} onBlur={() => { props.onBlur?.(); props.keyboard.onBlur(); }}
+          onKeyPress={e => {
+            if (props.shellMode && props.value.length === 0 && e.key === 'Backspace') {
+              props.onExitShellMode?.();
+              return;
+            }
+            props.onKeyPress?.(e);
+          }}
           onSelectionChange={props.keyboard.onSelectionChange} onCompositionChange={props.keyboard.onCompositionChange} onChange={props.onChange} />
         {props.voiceTouch}
       </View>
-      <View ref={props.actionsRef} class="min-h-10 flex-row items-center" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
+      <View ref={props.actionsRef} class="min-h-10 flex-row items-center gap-1" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
         <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />
+        <If when={props.shellMode === true}>
+          <Button
+            testID={props.shellExitTestID ?? 'composer-normal-mode'}
+            class="h-8 w-8 min-h-0 min-w-0 items-center justify-center rounded-full active:opacity-80"
+            style={{ backgroundColor: mobileShellBadgeBg(), borderWidth: 0.5, borderColor: mobileShellBorder() }}
+            hitSlop={6}
+            accessibilityLabel={t('settings.common.actions.cancel')}
+            onPress={exitShell}
+          >
+            <Icon name="terminal-box" size={16} color={mobileShellAccent()} />
+          </Button>
+        </If>
         {props.modeControl}
         <View class="flex-1" />
         {props.children}

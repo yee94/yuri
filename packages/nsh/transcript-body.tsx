@@ -33,6 +33,8 @@ import { NativeVirtualRows } from './virtual-rows';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle, type createNativeSendFlight } from './assistants-send-flight';
 import { createSendFlightLayoutGate } from './send-flight-plan';
 import { desktopConfigureDisclosureLayout } from './desktop-motion';
+import { NativeUserShellCard } from './transcript-shell-card';
+import { readNativeShellAction } from './transcript-shell-model';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 
 type GroupNode = Extract<NativeBodyNode, { kind: 'process' | 'skill' | 'agents' }>;
@@ -312,9 +314,12 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   const landFlight = () => { if (flightView && flightHidden() && layoutGate.ready(props.part.key, props.part.source.type === 'text' && collapsePreference(props.body) === true)) props.body.sendFlight?.destination(props.part.messageID, flightView); };
   const registerFlight = (view: ViewRef | null) => { flightView = view; landFlight(); };
   const createdAt = () => { const s = props.body.row.messages.find(m => m.id === props.part.messageID), ts = s?.time?.created ?? s?.contextRaw?.createdAt; return typeof ts === 'number' && Number.isFinite(ts) ? ts : undefined; };
+  const shellAction = computed(() => !contact() && role() === 'user' ? readNativeShellAction(props.part.source) : null);
+  const shellMessage = () => props.body.row.messages.find(m => m.id === props.part.messageID);
   return <View>
     <If when={props.part.source.type === 'reasoning'}><Reasoning part={props.part} body={props.body} inActivity={props.inActivity} /></If>
-    <If when={props.part.source.type === 'text'}><If when={contact()} else={<View class={role() === 'user' ? 'flex-row items-center justify-end gap-2' : ''}>
+    <If when={props.part.source.type === 'text' && !!shellAction()}><NativeUserShellCard partKey={props.part.key} action={shellAction()!} message={shellMessage()} current={props.body.current} /></If>
+    <If when={props.part.source.type === 'text' && !shellAction()}><If when={contact()} else={<View class={role() === 'user' ? 'flex-row items-center justify-end gap-2' : ''}>
       <If when={role() === 'user'}><UserSendMark body={props.body} messageID={props.part.messageID} /></If>
       <View class={role() === 'user' ? nativeSessionUserBubbleClass : ''} testID={role() === 'user' ? 'session-user-text-bubble' : undefined} ref={flightHidden() ? registerFlight : undefined} onLayout={flightHidden() ? landFlight : undefined} accessibilityElementsHidden={flightHidden()} style={role() === 'user' ? userBubbleStyle(props.body, flightHidden(), flightTranslation()) : undefined}>
         <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current} speech={props.body.target.remote ? undefined : props.body.speech} speechMessageID={props.part.messageID} speechFollow={props.body.target.remote ? undefined : props.body.speechFollow} streamFade={props.body.streaming === true && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && (!props.inActivity || nativeAppearance.current()?.chatRenderMode !== 'sorted')} streamFadeKey={props.part.key} class="text-foreground" style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} />}>
@@ -389,7 +394,7 @@ function SessionBody(props: BodyProps) {
   const userAttachments = computed(() => {
     if (nativeMessageRole(props.row.head) !== 'user') return null;
     const files: NativeBodyPart[] = [], texts: NativeBodyPart[] = [], remaining: NativeBodyNode[] = [];
-    for (const n of plan().inline) { if (n.kind === 'part' && visibleAttachment(n.part)) files.push(n.part); else if (n.kind === 'part' && n.part.source.type === 'text') texts.push(n.part); else remaining.push(n); }
+    for (const n of plan().inline) { if (n.kind === 'part' && visibleAttachment(n.part)) files.push(n.part); else if (n.kind === 'part' && n.part.source.type === 'text' && !readNativeShellAction(n.part.source)) texts.push(n.part); else remaining.push(n); }
     return files.length ? { files, texts, remaining } : null;
   });
   const replyNodes = computed(() => {

@@ -3,6 +3,7 @@ import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
 import { attachmentFrom, discardLocalAttachments, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
+import { rememberComposerSnapshot } from './composer-clipboard';
 import { editNativeReferences, insertNativeReference, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceKind, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
 type DraftRecord = { version: 1; revision: number; draft: string; references: NativeReference[]; attachments: Attachment[]; pendingSend: Submission | null; queueEdit: QueueEdit | null };
@@ -135,20 +136,39 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   const draftField = tracked('draft', ''), filesField = tracked<Attachment[]>('attachments', []), referenceField = tracked<NativeReference[]>('references', []);
   const pendingField = tracked<Submission | null>('pendingSend', null), editField = tracked<QueueEdit | null>('queueEdit', null);
   const references = () => referenceField.value(), document = (): ScopedReferenceDocument => ({ text: draftField.value(), references: references(), scope: { ...scope } });
+  const syncClipboardSnapshot = () => {
+    if (target.kind !== 'session') return;
+    rememberComposerSnapshot(key, untracked(draftField.value), untracked(referenceField.value), untracked(filesField.value));
+  };
   const setDocument = (next: ScopedReferenceDocument) => {
     assert(sameReferenceScope(next.scope, scope), 'native-reference-scope-mismatch');
     const valid = validateNativeReferences(next);
     assert(!valid.some(ref => ref.scope && !sameReferenceScope(ref.scope, scope)), 'native-reference-scope-mismatch');
     batch(() => { draftField.value.set(next.text); if (!sameReferences(untracked(referenceField.value), valid)) referenceField.value.set(valid.map(r => ({ ...r, ...(r.scope ? { scope: { ...r.scope } } : {}) }))); });
+    syncClipboardSnapshot();
   };
   const setDraftText = (next: string) => {
     if (untracked(referenceField.value).length === 0) {
       draftField.value.set(next);
+      syncClipboardSnapshot();
       return;
     }
     setDocument({ ...editNativeReferences(untracked(document), next), scope });
   };
   const insertReference = (candidate: ReferenceCandidate, start?: number, end?: number) => setDocument({ ...insertNativeReference(untracked(document), candidate, start, end), scope });
+  const applyPastedContent = (next: { text: string; references: NativeReference[]; files: Attachment[] }) => {
+    const valid = validateNativeReferences({ text: next.text, references: next.references });
+    batch(() => {
+      draftField.value.set(next.text);
+      if (!sameReferences(untracked(referenceField.value), valid)) {
+        referenceField.value.set(valid.map(({ scope: _scope, ...r }) => ({ ...r })));
+      }
+      if (!sameFiles(untracked(filesField.value), next.files)) {
+        filesField.value.set(next.files.map(f => ({ ...f })));
+      }
+    });
+    syncClipboardSnapshot();
+  };
   // Keep legacy draft.set consumers on the same atomic text + reference path.
   const draft = Object.assign(() => draftField.value(), { set: setDraftText, update: (work: (previous: string) => string) => setDraftText(work(untracked(draftField.value))) });
   const attachments = filesField.value, pendingSend = pendingField.value, queueEdit = editField.value;
@@ -157,12 +177,14 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
     if (target.kind !== 'session') { attachments.set([...untracked(attachments), ...files]); return; }
     const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection, citationOptions);
     batch(() => { setDocument({ ...inserted.document, scope }); attachments.set(inserted.files); });
+    syncClipboardSnapshot();
     return inserted.caret;
   };
   const removeAttachment = (file: Attachment) => {
     const prev = untracked(attachments); if (!prev.includes(file)) return;
     const rem = prev.filter(v => v !== file);
     batch(() => { if (target.kind === 'session' && !rem.some(v => v.name.toLowerCase() === file.name.toLowerCase())) setDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope }); attachments.set(rem); });
+    syncClipboardSnapshot();
   };
   const editAttachmentCitations = (next: string) => {
     if (target.kind !== 'session') return null;
@@ -189,6 +211,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
       if (persistence === true && !ordinaryResolved && !versions.draft && !versions.references) batch(() => { draftField.restore(saved.draft); referenceField.restore(saved.references); });
       if (persistence !== null) ordinaryResolved = true;
       if (!versions.attachments) filesField.restore(saved.attachments);
+      syncClipboardSnapshot();
       if (!versions.pendingSend) pendingField.restore(saved.pendingSend);
       if (!versions.queueEdit) editField.restore(saved.queueEdit);
       hydrated = true; status.set('ready'); error.set('');
@@ -234,7 +257,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   lane.flush = flush;
 
   return {
-    key, scope: { ...scope }, draft, references, document, setDocument, setDraftText, insertReference,
+    key, scope: { ...scope }, draft, references, document, setDocument, setDraftText, insertReference, applyPastedContent,
     attachments, addPickedAttachments, removeAttachment, editAttachmentCitations, pendingSend, queueEdit, status, error, ready, whenReady: () => restoreFlight, restore,
     async retry() { if (!hydrated) await restore(); await flush(); }, flush,
     close() {

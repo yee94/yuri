@@ -184,7 +184,7 @@ export function messageFrom(raw: Row): Message | null {
       nativeType: text(raw.nativeType) || type, clientRole: raw.clientRole, sessionID: raw.sessionID, parentID: raw.parentID,
       mode: raw.mode, description: raw.description, error: raw.error, summary: raw.summary, snapshot: raw.snapshot,
       ...(type === 'synthetic' ? { metadata: raw.metadata } : {}),
-      ...(type === 'shell' ? { command: raw.command, output: raw.output, status: raw.status, exit: raw.exit } : {}),
+      ...(type === 'shell' ? { shellID: raw.shellID, command: raw.command, output: raw.output, status: raw.status, exit: raw.exit } : {}),
     },
     text: text(raw.text) || texts.join('\n\n') || (type === 'synthetic' ? text(raw.description) : type === 'shell' ? [text(raw.command), text(record(raw.output).output)].filter(Boolean).join('\n') : ''),
     reasoning: joinPartsByType(content, 'reasoning', '\n'), tools: collectTools(content),

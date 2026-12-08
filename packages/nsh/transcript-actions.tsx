@@ -12,7 +12,9 @@ import type { PageOperation } from './page-operations';
 import { Icon } from './Icon';
 import { NativeTurnMetrics } from './transcript-tools-turn';
 import { NativeUserTimestamp } from './transcript-time';
-import { createTranscriptActions, nativeRevertFrom, type NativeEditDraft, type NativeRevert, type NativeSessionHistorySnapshot, type NativeSessionHistoryReceipt } from './transcript-actions-core';
+import { createTranscriptActions, nativeEditFiles, nativeRevertFrom, type NativeEditDraft, type NativeRevert, type NativeSessionHistorySnapshot, type NativeSessionHistoryReceipt } from './transcript-actions-core';
+import { stashCopiedMessageForComposer } from './composer-clipboard';
+import { composerSourceFromMessage, restoreNativeComposer } from './composer-restoration';
 import { historyDraftSnapshot, replaceHistoryDraft, sameHistoryDraft, type HistoryDraftSnapshot } from './transcript-actions-backup';
 import type { ReferenceScope, ScopedReferenceDocument } from './composer-references';
 import { NativeSpeechAction, type NativeSpeech } from './speech';
@@ -131,11 +133,11 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
       </Button>
     );
   };
-  const isUser = () => message().role === 'user', isSession = () => options().target.kind === 'session';
+  const isUser = () => message().role === 'user', isShellUser = () => isUser() && message().projectionInfo?.nativeType === 'shell', isSession = () => options().target.kind === 'session';
   const isEditCommitting = () => isSession() && isUser() && props.history.committingEdit?.() === message().id;
   const isEditStaged = () => isSession() && isUser() && !isEditCommitting() && props.history.stagedEdit?.() === message().id;
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'} accessibilityElementsHidden={props.provisional} style={props.provisional || props.concealed || props.style ? { ...props.style, ...(props.provisional ? { pointerEvents: 'none' as const } : undefined), ...(props.concealed ? { opacity: 0 } : undefined) } : undefined}>
-    <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
+    <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() && !isShellUser() ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
       <If when={isEditCommitting()}><Text testID={`history-editing-${message().id}`} class="text-xs text-primary">{t('chat.messageBody.actions.editing')}</Text></If>
       <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
       <If when={!isEditCommitting() && !isEditStaged()}>
@@ -144,10 +146,10 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
         <If when={!isUser() && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
         <If when={isSession()}>
           <If when={isUser()}>{renderAction({ kind: 'revert', testID: `history-revert-${message().id}`, icon: 'arrow-go-back', label: t('chat.messageBody.actions.revert'), disabled: disabled() || options().scope.busy(), onPress: () => { void perform('revert', c => c.actions.revert(true)); } })}</If>
-          <If when={isUser() && !!options().onEditDraft}>{renderAction({ kind: 'edit', testID: `history-edit-${message().id}`, icon: 'edit', label: t('chat.messageBody.actions.edit'), disabled: disabled() || options().canEditDraft?.() === false, onPress: () => { void perform('edit', c => c.actions.edit()); } })}</If>
+          <If when={isUser() && !isShellUser() && !!options().onEditDraft}>{renderAction({ kind: 'edit', testID: `history-edit-${message().id}`, icon: 'edit', label: t('chat.messageBody.actions.edit'), disabled: disabled() || options().canEditDraft?.() === false, onPress: () => { void perform('edit', c => c.actions.edit()); } })}</If>
           <If when={!!options().onOpenChat}>{renderAction({ kind: 'fork', testID: `history-fork-${message().id}`, icon: 'git-branch', label: t('chat.messageBody.actions.fork'), disabled: disabled(), onPress: () => { void perform('fork', c => c.actions.fork()); } })}</If>
         </If>
-        <If when={isUser() && !!(message().text || message().error)}>{renderAction({ kind: 'copy', testID: `history-copy-${message().id}`, icon: copied() ? 'check' : 'file-copy', label: t(copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage'), disabled: disabled(), onPress: () => { void perform('copy', async c => { await Clipboard.writeText(nativeUserCopyText(message()) || message().error); if (c.scope.current()) copied.set(true); }); } })}</If>
+        <If when={isUser() && !!(message().text || message().error)}>{renderAction({ kind: 'copy', testID: `history-copy-${message().id}`, icon: copied() ? 'check' : 'file-copy', label: t(copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage'), disabled: disabled(), onPress: () => { void perform('copy', async c => { const msg = message(); const copiedText = nativeUserCopyText(msg) || msg.error; if (isSession()) { try { const restored = restoreNativeComposer({ ...composerSourceFromMessage(record(msg.contextRaw), msg), files: nativeEditFiles(msg.files.filter(f => f.slim !== true)), directory: c.options.target.directory, sessions: c.options.sessions?.() }); stashCopiedMessageForComposer(copiedText, restored); } catch { /* Plain text copy still succeeds if an attachment is non-restorable. */ } } await Clipboard.writeText(copiedText); if (c.scope.current()) copied.set(true); }); } })}</If>
         <If when={!isUser()}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} timestamp={props.timestamp} timestampVisible={props.timestampVisible} /></If>
       </If>
     </View>

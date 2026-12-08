@@ -54,7 +54,7 @@ const contactLanguage = () => {
 };
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
+import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
@@ -1180,6 +1180,10 @@ export function createChat(target: ChatTarget, dependencies: {
     if (!referenceCurrent() || expected && (!sameReferenceScope(expected.scope, durable.scope) || !durable.matchesDocument(expected.text, expected.references))) return false;
     durable.setDocument(next); return true;
   };
+  const applyPastedContent = (next: { text: string; references: NativeReference[]; files: Attachment[] }) => {
+    if (!referenceCurrent()) return false;
+    durable.applyPastedContent(next); return true;
+  };
 
   let assistantRead: { lane: OperationLane; writing: boolean; confirmed?: AssistantReadPosition; failed?: { position: AssistantReadPosition; retryAt: number } } | undefined;
   async function confirmAssistantRead(lane: OperationLane, page: ReturnType<typeof messagesFrom>, bot: Row) {
@@ -1513,6 +1517,38 @@ export function createChat(target: ChatTarget, dependencies: {
     if (message) { bufferStream(message); if (starting || failed || ended) publishStream(); }
   }
 
+  function projectShellEvent(event: RuntimeEvent) {
+    const starting = event.type === 'session.shell.started', ended = event.type === 'session.shell.ended';
+    if (!starting && !ended) return;
+    const shell = record(event.body.shell), shellID = text(shell.id);
+    if (!shellID) return;
+    const isMatch = (m: Message) => m.projectionInfo?.nativeType === 'shell' && text(m.projectionInfo.shellID) === shellID;
+    const existing = [...streaming.values()].map(e => e.message).find(isMatch) ?? pub.messages().findLast(isMatch);
+    const id = existing?.id ?? (starting ? messageIDFromEventID(event.id) : undefined);
+    if (!id || committedHiddenIDs.has(id)) return;
+    if (starting && existing) return;
+    const created = existing?.time?.created ?? event.created;
+    const message = messageFrom({
+      id,
+      type: 'shell',
+      sessionID: target.id,
+      shellID,
+      command: text(shell.command) || existing?.projectionInfo?.command,
+      status: text(shell.status) || (starting ? 'running' : 'exited'),
+      ...(shell.exit !== undefined ? { exit: shell.exit } : {}),
+      ...(event.body.output !== undefined ? { output: event.body.output } : existing?.projectionInfo?.output !== undefined ? { output: existing.projectionInfo.output } : {}),
+      time: {
+        ...(created !== undefined ? { created } : {}),
+        ...(ended && event.created !== undefined ? { completed: event.created } : {}),
+      },
+    });
+    if (message) {
+      invalidateHistoryValidation();
+      bufferStream(message);
+      publishStream();
+    }
+  }
+
   function prepareMessages(next: Message[], streamAtStart: number, retainLive = true) {
     const dropped = new Map<string, Message>();
     for (const message of next) {
@@ -1522,6 +1558,7 @@ export function createChat(target: ChatTarget, dependencies: {
         if (isSession) { const merged = reconcileStreamOverlay(message, overlay.message); if (merged !== overlay.message) streaming.set(message.id, { message: merged, revision: overlay.revision }); }
         continue;
       }
+      if (message.projectionInfo?.nativeType === 'shell' && message.projectionInfo.status === 'running' && overlay.message.projectionInfo?.nativeType === 'shell' && overlay.message.projectionInfo.status !== 'running') continue;
       const incoming = checkpointPart(message), live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
       // A running history snapshot may not contain the already streamed summary or terminal event.
       if (incoming && live && (live.status !== 'running' || text(live.summary).length > text(incoming.summary).length && text(live.summary).startsWith(text(incoming.summary)))) continue;
@@ -2341,6 +2378,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!delivered && pendingSend()?.id === inboxID) pendingSend.set(null);
     }
     if (isSession && event.type.startsWith('session.compaction.')) { projectCompactionEvent(event); if (event.type !== 'session.compaction.delta') schedule(['messages']); return; }
+    if (isSession && (event.type === 'session.shell.started' || event.type === 'session.shell.ended')) { projectShellEvent(event); if (event.type === 'session.shell.ended') schedule(['messages']); return; }
     if (assistantQueue && event.type === 'yuri:assistants-changed' && isNonNegInt(event.body.revision) && event.body.revision > assistantQueueRevision) assistantQueueRevision = event.body.revision;
     if (assistantQueue && (event.type === 'yuri:contact-turn-start' || event.type === 'yuri:contact-turn-end')) {
       assistantQueueEpoch++;
@@ -2616,7 +2654,7 @@ export function createChat(target: ChatTarget, dependencies: {
     messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
     loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope,
-    setReferenceDocument, setDraftText, insertReference, attachments, pendingSend, queueEdit,
+    setReferenceDocument, applyPastedContent, setDraftText, insertReference, attachments, pendingSend, queueEdit,
     editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview,
     draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry,
     load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion, retainFirstSend, dispose,
