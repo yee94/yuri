@@ -13,6 +13,7 @@ node_modules
 dist
 dist-ssr
 packages/web/dist-gateway/
+packages/web/native/
 packages/gateway-native/npm/
 release
 
