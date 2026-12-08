@@ -777,20 +777,55 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
   const search = (query: string, { limit = 30, directory }: { limit?: number; directory?: string } = {}) => {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length) return [];
-    const conditions = ['m.runtime=?', ...terms.map(() => 'instr(lower(m.body),?)>0')];
-    const args: unknown[] = [runtimeKey(), ...terms];
-    if (directory) { conditions.push('s.directory=?'); args.push(directory); }
+    const maxHits = Math.min(50, Math.max(1, limit));
+    const runtime = runtimeKey();
+    const runQuery = (extraWhere: string[], extraArgs: unknown[], remaining: number, excludeSessions: string[] = []): Array<Json & { snippet: string }> => {
+      if (remaining <= 0) return [];
+      const conditions = ['m.runtime=?', ...extraWhere];
+      const args: unknown[] = [runtime, ...extraArgs];
+      if (directory) { conditions.push('s.directory=?'); args.push(directory); }
+      if (excludeSessions.length) {
+        conditions.push(`m.session NOT IN (${excludeSessions.map(() => '?').join(',')})`);
+        args.push(...excludeSessions);
+      }
+      args.push(remaining);
+      return db.prepare(`WITH matches AS (
+        SELECT m.id, ROW_NUMBER() OVER (PARTITION BY m.session ORDER BY m.created DESC, m.message DESC) AS position
+        FROM search_message m JOIN search_session s ON s.runtime=m.runtime AND s.id=m.session
+        WHERE ${conditions.join(' AND ')}
+      ) SELECT m.session AS sessionID, m.message AS messageID, m.role, m.created AS createdAt, m.body, s.title, s.directory
+        FROM matches JOIN search_message m ON m.id=matches.id JOIN search_session s ON s.runtime=m.runtime AND s.id=m.session
+        WHERE matches.position=1 ORDER BY m.created DESC, m.message DESC, m.session DESC LIMIT ?`)
+        .all<Json>(...args).map((row) => {
+          const { body, ...hit } = row;
+          return { ...hit, snippet: snippetOf(String(body ?? ''), terms) };
+        });
+    };
+
+    const bodyConditions = terms.map(() => 'instr(lower(m.body),?)>0');
+    const bodyArgs: unknown[] = [...terms];
     const match = ftsQuery(terms);
-    if (match) { conditions.push('m.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)'); args.push(match); }
-    args.push(Math.min(50, Math.max(1, limit)));
-    return db.prepare(`WITH matches AS (
-      SELECT m.id, ROW_NUMBER() OVER (PARTITION BY m.session ORDER BY m.created DESC, m.message DESC) AS position
-      FROM search_message m JOIN search_session s ON s.runtime=m.runtime AND s.id=m.session
-      WHERE ${conditions.join(' AND ')}
-    ) SELECT m.session AS sessionID, m.message AS messageID, m.role, m.created AS createdAt, m.body, s.title, s.directory
-      FROM matches JOIN search_message m ON m.id=matches.id JOIN search_session s ON s.runtime=m.runtime AND s.id=m.session
-      WHERE matches.position=1 ORDER BY m.created DESC, m.message DESC, m.session DESC LIMIT ?`)
-      .all<Json>(...args).map(({ body, ...hit }) => ({ ...hit, snippet: snippetOf(body, terms) }));
+    if (match) {
+      bodyConditions.push('m.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)');
+      bodyArgs.push(match);
+    }
+    const hits = runQuery(bodyConditions, bodyArgs, maxHits);
+    if (terms.length > 1 && hits.length < maxHits) {
+      const seen = hits.map((hit) => String(hit.sessionID));
+      const crossConditions = terms.map(() => '(instr(lower(s.title),?)>0 OR instr(lower(m.body),?)>0)');
+      const crossArgs: unknown[] = terms.flatMap((term) => [term, term]);
+      const orTerms = terms.filter((term) => term.length >= 3);
+      if (orTerms.length > 0) {
+        const orMatch = orTerms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' OR ');
+        crossConditions.push(
+          `(${orTerms.map(() => 'instr(lower(s.title),?)>0').join(' OR ')} OR m.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?))`,
+        );
+        crossArgs.push(...orTerms, orMatch);
+      }
+      hits.push(...runQuery(crossConditions, crossArgs, maxHits - hits.length, seen));
+      hits.sort((a, b) => Number(b.createdAt) - Number(a.createdAt) || String(b.messageID).localeCompare(String(a.messageID)));
+    }
+    return hits;
   };
 
   return {

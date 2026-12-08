@@ -721,7 +721,7 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
         const directory = url.searchParams.get('directory');
         const canonicalRequested = directory ? canonicalizeDir(directory) : null;
         const parentID = url.searchParams.get('parentID');
-        const search = url.searchParams.get('search')?.toLowerCase();
+        const searchTerms = (url.searchParams.get('search') ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
         const limit = Math.max(1, Number(url.searchParams.get('limit')) || 50);
         const fallbackOrder: PageCursorOrder = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
         const decodedCursor = decodePageCursor(url.searchParams.get('cursor'), fallbackOrder);
@@ -731,7 +731,7 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
               session.location.directory === directory ||
               canonicalizeDir(session.location.directory) === canonicalRequested) &&
             (!parentID || (parentID === 'null' ? !session.parentID : session.parentID === parentID)) &&
-            (!search || (session.title ?? '').toLowerCase().includes(search)),
+            (searchTerms.length === 0 || searchTerms.every((term) => (session.title ?? '').toLowerCase().includes(term))),
         );
         if (decodedCursor.order === 'asc') matched.reverse();
         const page = paginateOrdered(matched, limit, decodedCursor);
