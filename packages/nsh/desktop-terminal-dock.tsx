@@ -29,6 +29,7 @@ import {
 } from './desktop-state';
 import {
   desktopColorWithAlpha,
+  desktopElevatedPaneStyle,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassPopoverStyle,
@@ -126,6 +127,7 @@ export function DesktopTerminalDock() {
   const scopeTabSeq = new Map<string, number>();
   let connEpoch = 0;
   let reclaimingFocus = false;
+  let suppressAutoFocusScope: string | null = null;
 
   const hasLiveShellTimer = computed(() =>
     dock.shellsMenuOpen() ||
@@ -409,7 +411,8 @@ export function DesktopTerminalDock() {
         if (
           untracked(activeTab)?.id === target.id &&
           desktopState.bottomTerminalOpen() &&
-          desktopState.activeMainTab() === 'chat'
+          desktopState.activeMainTab() === 'chat' &&
+          suppressAutoFocusScope !== untracked(scopeKey)
         ) {
           refs.get(target.id)?.focus();
         }
@@ -488,7 +491,8 @@ export function DesktopTerminalDock() {
       if (
         untracked(activeTab)?.id === localId &&
         desktopState.bottomTerminalOpen() &&
-        desktopState.activeMainTab() === 'chat'
+        desktopState.activeMainTab() === 'chat' &&
+        suppressAutoFocusScope !== untracked(scopeKey)
       ) {
         refs.get(localId)?.focus();
       }
@@ -798,34 +802,53 @@ export function DesktopTerminalDock() {
     lastConnKey = key;
   });
 
+  let prevTerminalOpen = false;
+  let prevTerminalScope = untracked(scopeKey);
   effect(() => {
     const open = desktopState.bottomTerminalOpen();
     const visible = desktopState.activeMainTab() === 'chat';
+    const expanded = desktopState.bottomTerminalExpanded();
     const scope = scopeKey();
     const curId = activeId();
     const curTab = activeTab();
+    const scopeChanged = scope !== prevTerminalScope;
+    const justOpened = open && !prevTerminalOpen;
+    prevTerminalOpen = open;
+    prevTerminalScope = scope;
     focusTimer.clear();
     if (!open || !visible) {
       untracked(() => {
+        suppressAutoFocusScope = null;
         reclaimingFocus = false;
         setDesktopTerminalFocused(false, ownerWindowId);
         if (curId) refs.get(curId)?.node?.blur();
       });
       return;
     }
+    if (expanded) {
+      suppressAutoFocusScope = null;
+    } else if (scopeChanged) {
+      // Restoring a session's open terminal must not steal focus from the newly active session's composer.
+      suppressAutoFocusScope = scope;
+      reclaimingFocus = false;
+      setDesktopTerminalFocused(false, ownerWindowId);
+    } else if (justOpened) {
+      suppressAutoFocusScope = null;
+    }
     untracked(() => {
       const pendingShell =
         typeof hasPendingDesktopShellLogRequest === 'function' && hasPendingDesktopShellLogRequest(ownerWindowId);
       if (currentTabs().length === 0 && !pendingShell) {
         void spawnTab(scope);
-      } else if (curId && curTab?.kind === 'pty') {
+      } else if (curId && curTab?.kind === 'pty' && suppressAutoFocusScope !== scope) {
         focusTimer.schedule(() => {
           reclaimingFocus = false;
           if (
             !alive() ||
             !desktopState.bottomTerminalOpen() ||
             desktopState.activeMainTab() !== 'chat' ||
-            untracked(scopeKey) !== scope
+            untracked(scopeKey) !== scope ||
+            suppressAutoFocusScope === scope
           ) {
             return;
           }
@@ -840,6 +863,7 @@ export function DesktopTerminalDock() {
       if (!alive()) return;
       if (targetWindowId && targetWindowId !== ownerWindowId) return;
       if (cmd === 'open-new-terminal') {
+        suppressAutoFocusScope = null;
         const targetScope = untracked(scopeKey);
         void spawnTab(targetScope);
         if (!desktopState.bottomTerminalOpen()) {
@@ -862,10 +886,12 @@ export function DesktopTerminalDock() {
         return;
       }
       if (cmd === 'new-terminal-tab') {
+        suppressAutoFocusScope = null;
         void spawnTab();
         return;
       }
       if (cmd === 'previous-terminal-tab' || cmd === 'next-terminal-tab') {
+        suppressAutoFocusScope = null;
         const scope = untracked(scopeKey);
         const list = untracked(currentTabs);
         if (list.length <= 1) return;
@@ -967,6 +993,7 @@ export function DesktopTerminalDock() {
     <View
       testID="desktop-terminal-dock"
       onFocusIn={() => {
+        suppressAutoFocusScope = null;
         reclaimingFocus = false;
         setDesktopTerminalFocused(true, ownerWindowId);
       }}
@@ -977,11 +1004,22 @@ export function DesktopTerminalDock() {
       style={{
         flex: 1,
         backgroundColor: p().background,
-        borderTopWidth: 1,
-        borderTopColor: p().border,
+        paddingHorizontal: 8,
+        paddingBottom: 8,
+        paddingTop: 4,
         flexDirection: 'column',
       }}
     >
+      <View
+        style={{
+          flex: 1,
+          ...(typeof desktopElevatedPaneStyle === 'function'
+            ? desktopElevatedPaneStyle(14)
+            : { borderRadius: 14, backgroundColor: p().card }),
+          overflow: 'hidden',
+          flexDirection: 'column',
+        }}
+      >
       {/* Terminal Dock Header Bar */}
       <View
         style={{
@@ -1046,6 +1084,7 @@ export function DesktopTerminalDock() {
                         hoverStyle={{ backgroundColor: selected() ? 'transparent' : p().hover }}
                         activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                         onPress={() => {
+                          suppressAutoFocusScope = null;
                           const current = tab();
                           setActiveIdForScope(current.scopeKey, current.id);
                           if (current.kind === 'pty') refs.get(current.id)?.focus();
@@ -1134,7 +1173,10 @@ export function DesktopTerminalDock() {
             }}
             hoverStyle={desktopIconSpringHoverStyle()}
             activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
-            onPress={() => { void spawnTab(); }}
+            onPress={() => {
+              suppressAutoFocusScope = null;
+              void spawnTab();
+            }}
           >
             <Icon name="add" size={14} color={p().mutedForeground} />
           </Button>
@@ -1761,7 +1803,8 @@ export function DesktopTerminalDock() {
                         !isShellLog() &&
                         isSelected() &&
                         desktopState.bottomTerminalOpen() &&
-                        desktopState.activeMainTab() === 'chat'
+                        desktopState.activeMainTab() === 'chat' &&
+                        suppressAutoFocusScope !== untracked(scopeKey)
                       ) {
                         r.focus();
                       }
@@ -1811,6 +1854,7 @@ export function DesktopTerminalDock() {
             );
           }}
         </Each>
+      </View>
       </View>
     </View>
   );

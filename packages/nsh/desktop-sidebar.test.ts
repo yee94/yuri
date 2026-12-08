@@ -297,3 +297,99 @@ describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConn
     expect(footerSlice).not.toContain('"server"');
   });
 });
+
+function extractHoverActionMaskHelper(): (input: {
+  active: boolean;
+  actionCount: number;
+  rowPadRight: number;
+  supportsMask: boolean;
+}) => { maskImage?: string; clipPath?: string; paddingRight?: number } {
+  const start = sidebarSource.indexOf('const DESKTOP_HOVER_ACTION_BTN_SIZE = 20;');
+  const end = sidebarSource.indexOf('\nconst DESKTOP_FOOTER_ICON_STROKE = 1.5;', start);
+  if (start < 0 || end < 0) throw new Error('Hover action mask helper not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod, platform: { os: 'macos' } });
+  return mod.exports.buildDesktopHoverActionMaskStyle as ReturnType<typeof extractHoverActionMaskHelper>;
+}
+
+const buildDesktopHoverActionMaskStyle = extractHoverActionMaskHelper();
+
+describe('desktop sidebar hover action alpha fade mask', () => {
+  it('returns an empty style when idle or when no hover actions are present', () => {
+    expect(
+      buildDesktopHoverActionMaskStyle({
+        active: false,
+        actionCount: 3,
+        rowPadRight: 8,
+        supportsMask: true,
+      }),
+    ).toEqual({});
+    expect(
+      buildDesktopHoverActionMaskStyle({
+        active: true,
+        actionCount: 0,
+        rowPadRight: 8,
+        supportsMask: true,
+      }),
+    ).toEqual({});
+  });
+
+  it('produces a native px-stop to-left GPU alpha mask and matching clipPath without altering layout padding', () => {
+    // 3 session actions: 4 right inset + (3*20 + 2*2) + 4 breathing gap - 8 rowPadRight = 64px clip
+    const sessionMask = buildDesktopHoverActionMaskStyle({
+      active: true,
+      actionCount: 3,
+      rowPadRight: 8,
+      supportsMask: true,
+    });
+    expect(sessionMask.paddingRight).toBeUndefined();
+    expect(sessionMask).toEqual({
+      maskImage: 'linear-gradient(to left, #00000000 0px, #00000000 64px, #000000ff 84px, #000000ff 100%)',
+      clipPath: 'inset(0 64px 0 0)',
+    });
+
+    // 2 project header actions: 4 right inset + (2*20 + 1*2) + 4 breathing gap - 6 rowPadRight = 44px clip
+    const projectMask = buildDesktopHoverActionMaskStyle({
+      active: true,
+      actionCount: 2,
+      rowPadRight: 6,
+      supportsMask: true,
+    });
+    expect(projectMask.paddingRight).toBeUndefined();
+    expect(projectMask).toEqual({
+      maskImage: 'linear-gradient(to left, #00000000 0px, #00000000 44px, #000000ff 64px, #000000ff 100%)',
+      clipPath: 'inset(0 44px 0 0)',
+    });
+  });
+
+  it('falls back to right padding without maskImage support', () => {
+    expect(
+      buildDesktopHoverActionMaskStyle({
+        active: true,
+        actionCount: 3,
+        rowPadRight: 8,
+        supportsMask: false,
+      }),
+    ).toEqual({ paddingRight: 64 });
+
+    expect(
+      buildDesktopHoverActionMaskStyle({
+        active: true,
+        actionCount: 3,
+        rowPadRight: 10,
+        supportsMask: false,
+      }),
+    ).toEqual({ paddingRight: 62 });
+  });
+
+  it('wires hoverActionMask across all hover-action rows and avoids opaque sidebar paint overlays', () => {
+    expect(sidebarSource).not.toContain('compositeOverSidebar');
+    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 3, 8)');
+    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 3, 10)');
+    expect(sidebarSource).toContain('...hoverActionMask(hovered(), 2, 6)');
+  });
+});

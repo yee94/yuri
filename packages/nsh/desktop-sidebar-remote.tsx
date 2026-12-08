@@ -1,5 +1,6 @@
-import { cleanup, colorScheme, computed, effect, Scroll, signal, Text, untracked, View } from 'nsh';
+import { cleanup, colorScheme, computed, effect, Scroll, signal, Text, untracked, View, type Point } from 'nsh';
 import { Button } from 'nsh/base';
+import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
 import type { RemoteHostSummaries } from '../ui/src/lib/remote-projects/summaries';
@@ -45,6 +46,7 @@ import {
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
+import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { app } from './state';
 
 export type DesktopSidebarRemoteSectionProps = {
@@ -767,9 +769,47 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     }
   }
 
+  function remoteUnreadEntry(entryKey: string, sessionId: string) {
+    return catalog.projectState(entryKey).summary?.unread?.sessions[sessionId];
+  }
+
+  async function mutateRemoteSessionUnread(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow, nextUnread: boolean) {
+    const op = hostLane.lane();
+    const remote = entry.target;
+    if (!op?.scope || !op.current() || !remote) return;
+    const att = remoteUnreadEntry(entry.key, row.id);
+    if (!nextUnread && !att?.unreadCount) return;
+    try {
+      await bindRemoteRequest(op.scope, remote)(
+        `/api/yuri/session-unread/${encodeURIComponent(row.id)}`,
+        'PUT',
+        nextUnread ? { unread: true } : { unread: false, expectedRevision: att?.revision ?? 0 },
+      );
+      if (op.current()) invalidate();
+    } catch {
+      // Preserve authoritative host state on failure.
+    }
+  }
+
+  function showRemoteSessionContextMenu(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow, position: Point) {
+    if (!isDesktopAvailable || !entry.online || !entry.target) return;
+    const att = remoteUnreadEntry(entry.key, row.id);
+    const unread = (att?.unreadCount ?? 0) > 0;
+    const items: MenuItem[] = [
+      {
+        label: unread ? t('sessions.sidebar.session.menu.markRead') : t('sessions.sidebar.session.menu.markUnread'),
+        onSelect: () => {
+          void mutateRemoteSessionUnread(entry, row, !unread);
+        },
+      },
+    ];
+    void Menu.popup(items, position);
+  }
+
   function handleOpenSession(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow, snap?: readonly RemoteSidebarSessionRow[]) {
     const target = catalog.open(entry.key, row, snap);
     if (!target) return;
+    void mutateRemoteSessionUnread(entry, row, false);
     props.onOpenRemoteSession(target, entry);
   }
 
@@ -791,6 +831,14 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
   const resolvedMaxHeight = () => props.maxHeight?.() ?? 300;
   const sectionCount = () =>
     props.viewMode() === 'tasks' ? remoteTasks().length : hostGroups().length;
+  const remoteTasksMotion = createSessionListMotion<RemoteTaskItem>({
+    items: remoteTasks,
+    keyOf: item => item.key,
+    resetKey: () => `${props.viewMode()}\0${props.searchQuery().trim()}`,
+    disabled: () => !alive() || !ui.sectionOpen() || props.viewMode() !== 'tasks',
+    rowStep: 58,
+    exitMode: 'layout',
+  });
 
   function RemoteProjectRow(rowProps: { item: () => RemoteSidebarProjectItem }) {
     const project = () => rowProps.item().entry.project;
@@ -802,6 +850,14 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
       const q = props.searchQuery().trim();
       const rows = rowProps.item().rows;
       return q ? rows : rows.slice(0, visibleLimit());
+    });
+    const rowsMotion = createSessionListMotion<RemoteSidebarSessionRow>({
+      items: visibleRows,
+      keyOf: r => `${r.directory}\0${r.id}`,
+      resetKey: () => `${entry().key}\0${props.searchQuery().trim()}\0${visibleLimit()}`,
+      disabled: () => !alive() || collapsed() || !ui.sectionOpen(),
+      rowStep: 32,
+      exitMode: 'layout',
     });
     const showMore = () => {
       const item = rowProps.item();
@@ -913,8 +969,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
 
         <If when={!collapsed()}>
           <View style={{ width: '100%', minWidth: 0 }}>
-            <Each of={visibleRows()} key={r => `${r.directory}\0${r.id}`}>
-              {row => {
+            <Each of={rowsMotion.entries()} key={r => r.key}>
+              {animated => {
+                const row = () => animated().item;
                 const active = () =>
                   isRemoteSessionActive(props.activeChat(), entry().target, row().id, row().directory);
                 const busy = () => rowProps.item().runningSessionIds.has(row().id);
@@ -922,73 +979,80 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                 const pinned = () => rowProps.item().pinnedSessionIds.has(row().id);
                 const stamp = () => row().activity || row().updated;
                 return (
-                  <Button
-                    testID={`desktop-remote-session-${projectId()}-${row().id}`}
-                    disabled={!rowProps.item().online}
-                    style={{
-                      width: '100%',
-                      minWidth: 0,
-                      height: 30,
-                      marginVertical: 1,
-                      paddingLeft: 26,
-                      paddingRight: 8,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                      ...desktopGlassTaskCardStyle(active(), 8),
-                    }}
-                    hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(active()) }}
-                    onPress={() => handleOpenSession(entry(), row(), rowProps.item().rows)}
+                  <SessionListAnimatedRow
+                    controller={rowsMotion}
+                    itemKey={() => animated().key}
+                    exiting={() => animated().exiting}
                   >
-                    <If when={!busy() && unread()}>
-                      <View
-                        style={{
-                          width: 6,
-                          height: 6,
-                          borderRadius: 3,
-                          backgroundColor: p().primary,
-                          flexShrink: 0,
-                        }}
-                      />
-                    </If>
-                    <If when={!busy() && pinned()}>
-                      <View style={{ flexShrink: 0 }}>
-                        <Icon name="pushpin" size={11} color={p().mutedForeground} />
-                      </View>
-                    </If>
-                    <Text
+                    <Button
+                      testID={`desktop-remote-session-${projectId()}-${row().id}`}
+                      disabled={!rowProps.item().online}
                       style={{
-                        flex: 1,
+                        width: '100%',
                         minWidth: 0,
-                        fontSize: 13,
-                        fontWeight: active() ? '500' : '400',
-                        color: active() ? p().selectionForeground : p().sidebarInk,
-                        numberOfLines: 1,
-                        textOverflow: 'ellipsis',
+                        height: 30,
+                        marginVertical: 1,
+                        paddingLeft: 26,
+                        paddingRight: 8,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        ...desktopGlassTaskCardStyle(active(), 8),
                       }}
+                      hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(active()) }}
+                      onContextMenu={e => showRemoteSessionContextMenu(entry(), row(), e.pagePosition)}
+                      onPress={() => handleOpenSession(entry(), row(), rowProps.item().rows)}
                     >
-                      {row().title || t('sessions.switcher.draftTitle')}
-                    </Text>
-                    <If
-                      when={busy()}
-                      else={() => (
-                        <If when={stamp() > 0}>
-                          <Text
-                            style={{
-                              fontSize: 11,
-                              color: p().mutedForeground,
-                              fontVariant: ['tabular-nums'],
-                              flexShrink: 0,
-                            }}
-                          >
-                            {formatRelativeShort(stamp())}
-                          </Text>
-                        </If>
-                      )}
-                    >
-                      <DesktopBusyRing size={12} color={p().primary} active={alive()} />
-                    </If>
-                  </Button>
+                      <If when={!busy() && unread()}>
+                        <View
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: 3,
+                            backgroundColor: p().primary,
+                            flexShrink: 0,
+                          }}
+                        />
+                      </If>
+                      <If when={!busy() && pinned()}>
+                        <View style={{ flexShrink: 0 }}>
+                          <Icon name="pushpin" size={11} color={p().mutedForeground} />
+                        </View>
+                      </If>
+                      <Text
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 13,
+                          fontWeight: active() ? '500' : '400',
+                          color: p().sidebarInk,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {row().title || t('sessions.switcher.draftTitle')}
+                      </Text>
+                      <If
+                        when={busy()}
+                        else={() => (
+                          <If when={stamp() > 0}>
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                color: p().mutedForeground,
+                                fontVariant: ['tabular-nums'],
+                                flexShrink: 0,
+                              }}
+                            >
+                              {formatRelativeShort(stamp())}
+                            </Text>
+                          </If>
+                        )}
+                      >
+                        <DesktopBusyRing size={12} color={p().primary} active={alive()} />
+                      </If>
+                    </Button>
+                  </SessionListAnimatedRow>
                 );
               }}
             </Each>
@@ -1134,8 +1198,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
               when={props.viewMode() === 'projects'}
               else={() => (
                 <View testID="desktop-sidebar-remote-tasks" style={{ width: '100%', gap: 2 }}>
-                  <Each of={remoteTasks()} key={item => item.key}>
-                    {task => {
+                  <Each of={remoteTasksMotion.entries()} key={entry => entry.key}>
+                    {animated => {
+                      const task = () => animated().item;
                       const active = () =>
                         isRemoteSessionActive(
                           props.activeChat(),
@@ -1152,6 +1217,11 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           : undefined;
                       };
                       return (
+                        <SessionListAnimatedRow
+                          controller={remoteTasksMotion}
+                          itemKey={() => animated().key}
+                          exiting={() => animated().exiting}
+                        >
                         <Button
                           testID={`desktop-remote-task-${task().entry.project.id}-${task().session.id}`}
                           disabled={!task().entry.online}
@@ -1159,16 +1229,17 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                             width: '100%',
                             minWidth: 0,
                             paddingHorizontal: 8,
-                            paddingVertical: 6,
+                            paddingVertical: 4,
                             marginVertical: 1,
                             flexDirection: 'column',
-                            gap: 2,
+                            gap: 1,
                             ...desktopGlassTaskCardStyle(active(), 8),
                           }}
                           hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(active()) }}
+                          onContextMenu={e => showRemoteSessionContextMenu(task().entry, task().session, e.pagePosition)}
                           onPress={() => handleOpenSession(task().entry, task().session)}
                         >
-                          <View style={{ width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <View style={{ height: 17, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                             <View style={{ flexShrink: 0 }}>
                               <NativeProjectIcon
                                 project={iconMark()}
@@ -1191,7 +1262,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                                 flex: 1,
                                 minWidth: 0,
                                 fontSize: 11,
-                                color: p().mutedForeground,
+                                color: active()
+                                  ? desktopColorWithAlpha(p().sidebarInk, 0.80)
+                                  : p().sidebarMutedForeground,
                                 numberOfLines: 1,
                                 textOverflow: 'ellipsis',
                               }}
@@ -1226,7 +1299,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                                   <Text
                                     style={{
                                       fontSize: 10,
-                                      color: p().mutedForeground,
+                                      color: active()
+                                        ? desktopColorWithAlpha(p().sidebarInk, 0.70)
+                                        : desktopColorWithAlpha(p().sidebarMutedForeground, 0.70),
                                       fontVariant: ['tabular-nums'],
                                       flexShrink: 0,
                                     }}
@@ -1262,8 +1337,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                                 flex: 1,
                                 minWidth: 0,
                                 fontSize: 13,
+                                lineHeight: 17,
                                 fontWeight: active() || task().unread ? '500' : '400',
-                                color: active() ? p().selectionForeground : p().sidebarInk,
+                                color: p().sidebarInk,
                                 numberOfLines: 1,
                                 textOverflow: 'ellipsis',
                               }}
@@ -1273,14 +1349,23 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           </View>
 
                           <If when={!!task().branch}>
-                            <View style={{ width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                              <Icon name="git-branch" size={10} color={p().mutedForeground} />
+                            <View style={{ height: 14, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                              <Icon
+                                name="git-branch"
+                                size={10}
+                                color={active()
+                                  ? desktopColorWithAlpha(p().sidebarInk, 0.60)
+                                  : desktopColorWithAlpha(p().sidebarMutedForeground, 0.60)}
+                              />
                               <Text
                                 style={{
                                   flex: 1,
                                   minWidth: 0,
                                   fontSize: 10,
-                                  color: p().mutedForeground,
+                                  lineHeight: 14,
+                                  color: active()
+                                    ? desktopColorWithAlpha(p().sidebarInk, 0.60)
+                                    : desktopColorWithAlpha(p().sidebarMutedForeground, 0.60),
                                   numberOfLines: 1,
                                   textOverflow: 'ellipsis',
                                 }}
@@ -1290,6 +1375,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                             </View>
                           </If>
                         </Button>
+                        </SessionListAnimatedRow>
                       );
                     }}
                   </Each>

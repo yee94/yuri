@@ -13,7 +13,13 @@ import {
   desktopState,
   desktopWorkStatusFits,
 } from './desktop-state';
-import { desktopColorWithAlpha, desktopGlassHoverFill, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
+import {
+  DESKTOP_GEOMETRY,
+  desktopColorWithAlpha,
+  desktopGlassHoverFill,
+  desktopGlassPopoverStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { extractSessionBackgroundShells, type DesktopShellSummary } from './desktop-shell-log';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -107,6 +113,7 @@ export function DesktopWorkStatusPanel(props: {
   const lane = createScopeLane({ active: () => visible(), remote: props.target.remote });
   const [ui, setUi] = createStore({
     copiedKey: null as string | null,
+    hoveredCopyKey: null as string | null,
     todosExpanded: true,
     subagentsExpanded: false,
     shellCommands: {} as Record<string, string>,
@@ -116,6 +123,12 @@ export function DesktopWorkStatusPanel(props: {
   effect(() => {
     if (fits() && untracked(desktopState.workStatusOverlayOpen)) {
       untracked(() => desktopState.workStatusOverlayOpen.set(false));
+    }
+  });
+
+  effect(() => {
+    if (!visible() && untracked(ui.hoveredCopyKey) !== null) {
+      untracked(() => setUi('hoveredCopyKey', null));
     }
   });
 
@@ -306,6 +319,7 @@ export function DesktopWorkStatusPanel(props: {
   });
 
   function CopyIconButton(cProps: { copyKey: string; value: () => string; label: string }) {
+    const revealed = () => ui.hoveredCopyKey() === cProps.copyKey || ui.copiedKey() === cProps.copyKey;
     return (
       <Button
         accessibilityLabel={cProps.label}
@@ -315,6 +329,8 @@ export function DesktopWorkStatusPanel(props: {
           borderRadius: 5,
           alignItems: 'center',
           justifyContent: 'center',
+          opacity: revealed() ? 1 : 0,
+          pointerEvents: revealed() ? 'auto' : 'none',
           ...DESKTOP_BTN_TRANSITION,
         }}
         hoverStyle={{ backgroundColor: hoverBg() }}
@@ -345,12 +361,14 @@ export function DesktopWorkStatusPanel(props: {
           accessibilityLabel={t('chat.workStatus.ariaLabel')}
           style={{
             position: 'absolute',
-            top: isOverlay() ? 12 : 8,
-            right: DESKTOP_WORK_STATUS_SCROLLBAR_LANE,
+            top: DESKTOP_GEOMETRY.headerHeight + (isOverlay() ? 4 : 8),
+            right: isOverlay() ? 12 : DESKTOP_WORK_STATUS_SCROLLBAR_LANE,
             width: isOverlay() ? 264 : DESKTOP_WORK_STATUS_INLINE_WIDTH,
-            maxHeight: '85%',
+            maxHeight: '80%',
             zIndex: isOverlay() ? 30 : 20,
-            ...(isOverlay() ? { ...desktopGlassPopoverStyle(12), padding: 8 } : { backgroundColor: 'transparent' }),
+            ...(isOverlay()
+              ? { ...desktopGlassPopoverStyle(16), borderCurve: 'continuous' as const, padding: 8 }
+              : { backgroundColor: 'transparent' }),
           }}
         >
           <Scroll style={{ maxHeight: 520 }}>
@@ -363,7 +381,13 @@ export function DesktopWorkStatusPanel(props: {
               </If>
 
               <If when={!!gitInfo().branch}>
-                <View style={rowStyle()}>
+                <View
+                  style={rowStyle()}
+                  onMouseEnter={() => setUi('hoveredCopyKey', 'branch')}
+                  onMouseLeave={() => {
+                    if (untracked(ui.hoveredCopyKey) === 'branch') setUi('hoveredCopyKey', null);
+                  }}
+                >
                   <Icon name="git-branch" size={14} color={p().mutedForeground} />
                   <Text style={labelStyle()}>{gitInfo().branch ?? ''}</Text>
                   <CopyIconButton
@@ -375,7 +399,13 @@ export function DesktopWorkStatusPanel(props: {
               </If>
 
               <If when={!!secondaryWorktree()}>
-                <View style={rowStyle()}>
+                <View
+                  style={rowStyle()}
+                  onMouseEnter={() => setUi('hoveredCopyKey', 'worktree')}
+                  onMouseLeave={() => {
+                    if (untracked(ui.hoveredCopyKey) === 'worktree') setUi('hoveredCopyKey', null);
+                  }}
+                >
                   <Icon name="node-tree" size={14} color={p().mutedForeground} />
                   <Text style={labelStyle()}>{secondaryWorktree()?.name ?? ''}</Text>
                   <CopyIconButton

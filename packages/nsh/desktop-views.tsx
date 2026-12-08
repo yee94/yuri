@@ -1,4 +1,4 @@
-import { cleanup, computed, platform, Scroll, Text, View, windowSize } from 'nsh';
+import { cleanup, computed, platform, Scroll, Text, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import {
@@ -37,6 +37,7 @@ import {
   desktopCurrentDirectory,
   desktopOpenMainTab,
   desktopOpenSettings,
+  desktopRequestComposerFocus,
   desktopState,
 } from './desktop-state';
 import {
@@ -77,6 +78,12 @@ function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
     const items = orderedBots();
     return (id ? items.find(b => text(b.id) === id) : undefined) ?? items[0] ?? null;
   });
+  let previousBotId = untracked(() => text(selectedBot()?.id));
+  const shouldAnimateAssistantEntrance = (nextBotId: string): boolean => {
+    const changed = Boolean(previousBotId) && nextBotId !== previousBotId;
+    previousBotId = nextBotId;
+    return changed;
+  };
 
   const panelBg = () => assistantPanelColor(p().background, p().dark);
   const collapsedLeftPad = () => (desktopState.sidebarOpen() ? 16 : desktopLeftControlsClearance());
@@ -386,9 +393,11 @@ function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
                       hoverStyle={{ backgroundColor: selected() ? selectedBg() : desktopGlassHoverFill() }}
                       activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                       onPress={() => {
+                        const nextId = text(pinned().id);
                         desktopState.creatingBot.set(false);
                         desktopState.editingBot.set(null);
-                        desktopState.selectedAssistantId.set(text(pinned().id));
+                        desktopState.selectedAssistantId.set(nextId);
+                        desktopRequestComposerFocus(`assistant:${nextId}`);
                       }}
                     >
                       <View style={{ position: 'relative', width: 64, height: 64, flexShrink: 0 }}>
@@ -487,9 +496,11 @@ function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
                       hoverStyle={{ backgroundColor: selected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                       activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                       onPress={() => {
+                        const nextId = botId();
                         desktopState.creatingBot.set(false);
                         desktopState.editingBot.set(null);
-                        desktopState.selectedAssistantId.set(botId());
+                        desktopState.selectedAssistantId.set(nextId);
+                        desktopRequestComposerFocus(`assistant:${nextId}`);
                       }}
                     >
                       <View style={{ position: 'relative', width: 44, height: 44, flexShrink: 0 }}>
@@ -673,14 +684,18 @@ function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
           >
             {/* Full-pane transparent DesktopChat so AssistantWallpaper tiles behind conversation & composer */}
             <Each of={selectedBot() ? [selectedBot()!] : []} key={b => text(b.id)}>
-              {bot => (
-                <DesktopChat
-                  assistantSurface
-                  active={viewActive}
-                  target={assistantChatTarget(bot())}
-                  contactBot={() => selectedBot()}
-                />
-              )}
+              {bot => {
+                const animateEntrance = shouldAnimateAssistantEntrance(text(bot().id));
+                return (
+                  <DesktopChat
+                    assistantSurface
+                    active={viewActive}
+                    animateEntrance={animateEntrance}
+                    target={assistantChatTarget(bot())}
+                    contactBot={() => selectedBot()}
+                  />
+                );
+              }}
             </Each>
 
             {/* Floating overlay vertical identity button matching Electron assistant-workspace.css */}

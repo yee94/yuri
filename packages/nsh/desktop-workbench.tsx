@@ -83,7 +83,14 @@ import {
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { DESKTOP_GEOMETRY, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
+import {
+  DESKTOP_GEOMETRY,
+  desktopElevatedPaneStyle,
+  desktopGlassDividerColor,
+  desktopGlassInsetFill,
+  desktopGlassPopoverStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { DesktopFilePreviewError } from './desktop-illustrations';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 import {
@@ -731,6 +738,9 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   const pluginMatched = computed(
     () => st.pluginPhase() === 'mounted' || st.pluginPhase() === 'source',
   );
+  const showingGuiPreview = computed(
+    () => pluginMatched() && st.pluginViewMode() === 'preview',
+  );
   const showGuiPluginPreview = computed(
     () =>
       canTryGuiPlugin() &&
@@ -970,95 +980,91 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   return (
     <View testID="desktop-file-editor-pane" style={{ flex: 1, flexDirection: 'column' }}>
-      <View
-        style={{
-          height: 34,
-          paddingHorizontal: 12,
-          borderBottomWidth: 1,
-          borderBottomColor: p().divider,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-        }}
-      >
-        <Text style={{ fontSize: 12, color: p().mutedForeground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-          {props.tab.path}
-          {dirty() ? ' •' : ''}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-          <If when={pluginMatched()}>
-            <WorkbenchIconButton
-              testID="desktop-file-plugin-mode-toggle"
-              selected={st.pluginViewMode() === 'preview'}
-              accessibilityLabel={
-                st.pluginViewMode() === 'preview'
-                  ? t('guiPlugins.preview.viewSource')
-                  : t('contextPanel.mode.preview')
-              }
-              onPress={() =>
-                setSt('pluginViewMode', v => (v === 'preview' ? 'source' : 'preview'))
-              }
-            >
-              <Icon
-                name={st.pluginViewMode() === 'preview' ? 'eye' : 'eye-off'}
-                size={14}
-                color={st.pluginViewMode() === 'preview' ? p().foreground : p().mutedForeground}
+      <If when={!showingGuiPreview() || dirty()}>
+        <View
+          style={{
+            height: 34,
+            paddingHorizontal: 12,
+            borderBottomWidth: 1,
+            borderBottomColor: p().divider,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <Text style={{ fontSize: 12, color: p().mutedForeground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+            {props.tab.path}
+            {dirty() ? ' •' : ''}
+          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <If when={pluginMatched() && !showingGuiPreview()}>
+              <WorkbenchIconButton
+                testID="desktop-file-plugin-mode-toggle"
+                selected={false}
+                accessibilityLabel={t('contextPanel.mode.preview')}
+                onPress={() => setSt('pluginViewMode', 'preview')}
+              >
+                <Icon
+                  name="eye-off"
+                  size={14}
+                  color={p().mutedForeground}
+                />
+              </WorkbenchIconButton>
+            </If>
+            <If when={isMarkdown() && !showingGuiPreview()}>
+              <NativeSpeechAction
+                speech={fileSpeech}
+                messageID={fileSpeechID()}
+                text={st.content()}
+                color={p().mutedForeground}
+                file
+                current={() => isVisibleActive() && isMarkdown()}
               />
-            </WorkbenchIconButton>
-          </If>
-          <If when={isMarkdown() && !(pluginMatched() && st.pluginViewMode() === 'preview')}>
-            <NativeSpeechAction
-              speech={fileSpeech}
-              messageID={fileSpeechID()}
-              text={st.content()}
-              color={p().mutedForeground}
-              file
-              current={() => isVisibleActive() && isMarkdown()}
-            />
-            <WorkbenchIconButton
-              selected={st.previewMarkdown()}
-              accessibilityLabel={
-                st.previewMarkdown()
-                  ? t('guiPlugins.preview.viewSource')
-                  : t('contextPanel.mode.preview')
-              }
-              onPress={() => setSt('previewMarkdown', v => !v)}
-            >
-              <Icon
-                name={st.previewMarkdown() ? 'eye' : 'eye-off'}
-                size={14}
-                color={st.previewMarkdown() ? p().foreground : p().mutedForeground}
-              />
-            </WorkbenchIconButton>
-          </If>
-          <If when={dirty() || saving()}>
-            <WorkbenchIconButton
-              testID="desktop-file-save-button"
-              disabled={!dirty() || saving()}
-              opacity={saving() ? 0.65 : 1}
-              accessibilityLabel={
-                saving() ? t('filesView.editor.saving') : t('settings.plugins.page.action.save')
-              }
-              onPress={saveFile}
-            >
-              <DesktopSpinner
-                name={saving() ? 'loader-4' : 'save-3'}
-                size={14}
-                color={p().foreground}
-                spinning={saving()}
-              />
-            </WorkbenchIconButton>
-          </If>
+              <WorkbenchIconButton
+                selected={st.previewMarkdown()}
+                accessibilityLabel={
+                  st.previewMarkdown()
+                    ? t('guiPlugins.preview.viewSource')
+                    : t('contextPanel.mode.preview')
+                }
+                onPress={() => setSt('previewMarkdown', v => !v)}
+              >
+                <Icon
+                  name={st.previewMarkdown() ? 'eye' : 'eye-off'}
+                  size={14}
+                  color={st.previewMarkdown() ? p().foreground : p().mutedForeground}
+                />
+              </WorkbenchIconButton>
+            </If>
+            <If when={dirty() || saving()}>
+              <WorkbenchIconButton
+                testID="desktop-file-save-button"
+                disabled={!dirty() || saving()}
+                opacity={saving() ? 0.65 : 1}
+                accessibilityLabel={
+                  saving() ? t('filesView.editor.saving') : t('settings.plugins.page.action.save')
+                }
+                onPress={saveFile}
+              >
+                <DesktopSpinner
+                  name={saving() ? 'loader-4' : 'save-3'}
+                  size={14}
+                  color={p().foreground}
+                  spinning={saving()}
+                />
+              </WorkbenchIconButton>
+            </If>
+          </View>
         </View>
-      </View>
+      </If>
 
       <If when={showGuiPluginPreview()}>
         <View
           testID="desktop-file-gui-plugin-preview"
           style={{
             flex: 1,
-            display: pluginMatched() && st.pluginViewMode() === 'preview' ? 'flex' : 'none',
+            display: showingGuiPreview() ? 'flex' : 'none',
           }}
         >
           <DesktopGuiPluginSurface
@@ -1078,7 +1084,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         </View>
       </If>
 
-      <If when={!pluginMatched() || st.pluginViewMode() === 'source'}>
+      <If when={!showingGuiPreview()}>
         <If when={loading()}>
           <WorkbenchCenterState text={t('common.loading')} />
         </If>
@@ -3105,24 +3111,18 @@ export function DesktopWorkbench() {
         flex: 1,
         height: '100%',
         paddingTop: 6,
-        paddingBottom: 6,
+        paddingBottom: 8,
         paddingLeft: 4,
-        paddingRight: 6,
+        paddingRight: 8,
         backgroundColor: p().background,
       }}
     >
       <View
         style={{
           flex: 1,
-          borderRadius: DESKTOP_GEOMETRY.workspaceCardRadius,
-          borderWidth: 1,
-          borderColor: p().workspaceRing,
-          backgroundColor: p().workspaceSurface,
+          ...desktopElevatedPaneStyle(14),
           overflow: 'hidden',
           flexDirection: 'column',
-          ...(platform.os === 'android'
-            ? {}
-            : { boxShadow: p().dark ? undefined : '0 1px 3px rgba(0, 0, 0, 0.06)' }),
         }}
       >
         <View
@@ -3212,11 +3212,12 @@ export function DesktopWorkbench() {
             <View
               style={{
                 height: 26,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: p().border,
+                borderRadius: 8,
+                padding: 2,
+                gap: 2,
+                backgroundColor: desktopGlassInsetFill(),
                 flexDirection: 'row',
-                overflow: 'hidden',
+                alignItems: 'center',
               }}
             >
               {(
@@ -3231,8 +3232,9 @@ export function DesktopWorkbench() {
                     testID={`desktop-right-rail-${tabId}`}
                     accessibilityLabel={label}
                     style={{
-                      width: 28,
-                      height: 24,
+                      width: 26,
+                      height: 22,
+                      borderRadius: 6,
                       alignItems: 'center',
                       justifyContent: 'center',
                       backgroundColor: active() ? p().selection : 'transparent',
@@ -3378,8 +3380,8 @@ export function DesktopWorkbench() {
                 style={{
                   flex: 1,
                   backgroundColor: 'transparent',
-                  borderLeftWidth: showDocPane() ? 1 : 0,
-                  borderLeftColor: p().divider,
+                  borderLeftWidth: showDocPane() ? 0.5 : 0,
+                  borderLeftColor: desktopGlassDividerColor(),
                 }}
               >
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'files' ? 'flex' : 'none' }}>

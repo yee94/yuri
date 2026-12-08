@@ -5,6 +5,7 @@ import {
   effect,
   Image,
   keymap,
+  locale,
   platform,
   Scroll,
   signal,
@@ -24,6 +25,7 @@ import {
   OPEN_IN_APPS,
   type OpenInApp,
 } from '../ui/src/lib/openInApps';
+import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { YuriMark, YuriWordmark } from './branding';
@@ -34,7 +36,7 @@ import {
   type HeaderQuotaSnapshot,
 } from './chat-header-quota';
 import { Icon } from './Icon';
-import { t } from './i18n';
+import { language, t } from './i18n';
 import {
   createActive,
   createQuery,
@@ -47,6 +49,7 @@ import {
 import { onLocalCompatibilityPreferenceSaved } from './local-compatibility-preferences';
 import { list, record, text } from './model';
 import { native } from './runtime';
+import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
 import {
   formatSshUpdateSummary,
@@ -67,6 +70,7 @@ import {
   desktopOpenNewSession,
   desktopOpenSession,
   desktopOpenSettings,
+  desktopRequestComposerFocus,
   desktopState,
   desktopToggleBottomTerminal,
   desktopToggleBrowserTab,
@@ -78,6 +82,7 @@ import {
   type DesktopContextUsage,
 } from './desktop-state';
 import {
+  createDesktopSessionTitleMotion,
   DESKTOP_BTN_TRANSITION,
   DESKTOP_ICON_SPRING_ACTIVE_STYLE,
   DesktopSpinner,
@@ -89,14 +94,20 @@ import {
   DESKTOP_GEOMETRY,
   desktopButtonHoverStyle,
   desktopButtonStyle,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassPopoverStyle,
+  desktopGlassSelectionStyle,
+  desktopGlassToolbarCapsuleActiveStyle,
+  desktopGlassToolbarCapsuleHoverStyle,
+  desktopGlassToolbarCapsuleStyle,
   desktopIconButtonHoverStyle,
   desktopIconButtonStyle,
   desktopPalette,
+  desktopStageOpaqueColor,
 } from './desktop-theme';
 import { DesktopShortcutKbd } from './desktop-shortcuts';
 import {
@@ -337,7 +348,7 @@ function titleBarRightInset(): number {
 }
 
 export function desktopLeftControlsClearance(): number {
-  return titleBarLeftInset() + (isWindows() ? 104 : 72);
+  return titleBarLeftInset() + (isWindows() ? 104 : 80);
 }
 
 export function DesktopWindowsWindowControls(props: { visible?: boolean; height?: number; testID?: string }) {
@@ -378,29 +389,32 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
   const iconBtnStyle = () => ({
     width: 28,
     height: 28,
-    borderRadius: 6,
+    borderRadius: 14,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     ...desktopSpringTransition(),
   });
   const controlsWidth = () => (isWindows() ? 108 : 74);
   const dockedRight = () => desktopState.sidebarOpen();
-  const collapsedLeft = () => Math.max(0, titleBarLeftInset() - 4);
+  const collapsedLeft = () => Math.max(8, titleBarLeftInset() + (isMac() ? 2 : -4));
   return (
     <View
       testID="desktop-titlebar-left-controls"
       desktop={{ windowDrag: false }}
       style={{
         position: 'absolute',
-        left: dockedRight() ? Math.max(collapsedLeft(), desktopState.sidebarWidth() - controlsWidth()) : collapsedLeft(),
-        top: 0,
+        left: dockedRight()
+          ? Math.max(collapsedLeft(), desktopState.sidebarWidth() - controlsWidth() - (isMac() ? 4 : 0))
+          : collapsedLeft(),
+        top: isMac() ? 7 : 0,
         zIndex: 30,
-        height: DESKTOP_GEOMETRY.headerHeight,
-        paddingLeft: 4,
-        paddingRight: dockedRight() ? 10 : 8,
+        height: isMac() ? 34 : DESKTOP_GEOMETRY.headerHeight,
+        paddingLeft: dockedRight() ? 4 : 5,
+        paddingRight: dockedRight() ? 10 : 5,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 4,
+        gap: dockedRight() ? 4 : 2,
+        ...(!dockedRight() && isMac() ? desktopGlassToolbarCapsuleStyle(999) : {}),
       }}
     >
       <If when={isWindows()}>
@@ -539,12 +553,12 @@ export function DesktopSidebarTopBar() {
       testID="desktop-sidebar-topbar"
       desktop={{ windowDrag: true }}
       style={{
-        height: DESKTOP_GEOMETRY.headerHeight,
+        height: isMac() ? 32 : DESKTOP_GEOMETRY.headerHeight,
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: Math.max(8, titleBarLeftInset() - 5),
-        paddingRight: isWindows() ? 114 : 80,
+        paddingLeft: isMac() ? Math.max(8, titleBarLeftInset() - 12) : Math.max(8, titleBarLeftInset() - 5),
+        paddingRight: isWindows() ? 114 : 68,
         overflow: 'hidden',
       }}
     >
@@ -555,8 +569,8 @@ export function DesktopSidebarTopBar() {
             accessibilityLabel={t('layout.brand.editName')}
             style={{
               height: 26,
-              paddingHorizontal: 5,
-              borderRadius: 6,
+              paddingHorizontal: 4,
+              borderRadius: 8,
               flexDirection: 'row',
               alignItems: 'center',
               gap: 4,
@@ -566,8 +580,8 @@ export function DesktopSidebarTopBar() {
               overflow: 'hidden',
               ...DESKTOP_BTN_TRANSITION,
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={{ backgroundColor: p().selection }}
+            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
             onPress={() => desktopOpenSettings({ page: 'appearance', target: 'appearance.sidebar-brand' })}
           >
             <If when={brand().showPortrait}>
@@ -719,25 +733,21 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
     });
   });
 
-  const pillBorderColor = () => (p().dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)');
-
   return (
     <View
       testID="desktop-header-open-in-app"
       style={{
-        width: 48,
+        width: 44,
         height: 28,
-        paddingHorizontal: 4,
-        borderRadius: 6,
-        borderWidth: 1,
-        borderColor: pillBorderColor(),
+        paddingHorizontal: 3,
+        ...desktopGlassSelectionStyle(st.menuOpen(), 14),
+        borderWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: st.menuOpen() ? p().selection : 'transparent',
         ...DESKTOP_BTN_TRANSITION,
       }}
-      hoverStyle={{ backgroundColor: st.menuOpen() ? p().selection : p().hover }}
+      hoverStyle={st.menuOpen() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
     >
       <Button
         testID="desktop-header-open-in-app-launch"
@@ -797,9 +807,9 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
               testID="desktop-open-in-app-copy-path"
               style={{
                 ...glassMenuRowStyle(),
-                backgroundColor: st.activeIndex() === 0 ? desktopGlassActiveFill() : 'transparent',
+                ...desktopGlassSelectionStyle(st.activeIndex() === 0, 8),
               }}
-              hoverStyle={{ backgroundColor: st.activeIndex() === 0 ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+              hoverStyle={st.activeIndex() === 0 ? undefined : { backgroundColor: desktopGlassHoverFill() }}
               onMouseEnter={() => setSt('activeIndex', 0)}
               onPress={copyPath}
             >
@@ -823,9 +833,9 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
                     testID={`desktop-open-in-app-${item().id}`}
                     style={{
                       ...glassMenuRowStyle(),
-                      backgroundColor: focused() ? desktopGlassActiveFill() : 'transparent',
+                      ...desktopGlassSelectionStyle(focused(), 8),
                     }}
-                    hoverStyle={{ backgroundColor: focused() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                    hoverStyle={focused() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
                     onMouseEnter={() => setSt('activeIndex', rowIndex())}
                     onPress={() => selectAndOpen(item())}
                   >
@@ -851,11 +861,11 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
                 }}
                 style={{
                   ...glassMenuRowStyle(),
-                  backgroundColor: st.activeIndex() === apps().length + 1 ? desktopGlassActiveFill() : 'transparent',
+                  ...desktopGlassSelectionStyle(st.activeIndex() === apps().length + 1, 8),
                 }}
-                hoverStyle={{
-                  backgroundColor: st.activeIndex() === apps().length + 1 ? desktopGlassActiveFill() : desktopGlassHoverFill(),
-                }}
+                hoverStyle={
+                  st.activeIndex() === apps().length + 1 ? undefined : { backgroundColor: desktopGlassHoverFill() }
+                }
                 onMouseEnter={() => setSt('activeIndex', apps().length + 1)}
                 onPress={() => {
                   setSt('menuOpen', false);
@@ -946,9 +956,8 @@ function DesktopGitHubControl() {
     width: 24,
     height: 24,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: p().border,
-    backgroundColor: p().muted,
+    borderWidth: 0,
+    backgroundColor: desktopGlassInsetFill(),
     overflow: 'hidden' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
@@ -1011,14 +1020,13 @@ function DesktopGitHubControl() {
                     style={{
                       paddingHorizontal: 8,
                       paddingVertical: 6,
-                      borderRadius: 8,
+                      ...desktopGlassSelectionStyle(isCurrent(), 8),
                       flexDirection: 'row',
                       alignItems: 'center',
                       gap: 8,
-                      backgroundColor: isCurrent() ? desktopGlassActiveFill() : 'transparent',
                       ...DESKTOP_BTN_TRANSITION,
                     }}
-                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    hoverStyle={isCurrent() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
                     onPress={() => {
                       if (!isCurrent()) void switchAccount(account().id);
                       else setSt('menuOpen', false);
@@ -1109,6 +1117,14 @@ export function DesktopHeader(props: {
     return app.projects().find(item => item.path === activeDir())?.name ?? 'Yuri';
   });
 
+  const headerSessionIdentityKey = computed(() => {
+    const chat = activeChat();
+    if (desktopState.newSessionDraftOpen() && !chat) return 'draft';
+    if (!chat) return 'none';
+    return `${chat.kind}:${chat.id}:${chat.directory}`;
+  });
+  const headerTitleMotion = createDesktopSessionTitleMotion(headerSessionIdentityKey);
+
   const filteredSessions = computed(() => {
     const q = header.switcherQuery().trim();
     const listItems = app.sessions();
@@ -1116,10 +1132,13 @@ export function DesktopHeader(props: {
     return scoreByFuzzyQuery(listItems, q, s => [s.title, s.directory], { limit: 12 }).map(entry => entry.item);
   });
 
+  let focusComposerAfterSwitcherClose = false;
+
   const selectSwitcherSession = (
     session: (typeof app.sessions extends () => (infer T)[] ? T : never) | undefined,
   ) => {
     if (!session) return;
+    focusComposerAfterSwitcherClose = true;
     setHeader({ switcherQuery: '', switcherIndex: 0 });
     desktopState.sessionSwitcherOpen.set(false);
     desktopOpenSession(session);
@@ -1210,10 +1229,9 @@ export function DesktopHeader(props: {
   const iconBtnStyle = (pressed = false) => ({
     width: 28,
     height: 28,
-    borderRadius: 6,
+    ...desktopGlassSelectionStyle(pressed, 14),
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    backgroundColor: pressed ? p().selection : 'transparent',
     ...DESKTOP_BTN_TRANSITION,
   });
 
@@ -1265,32 +1283,59 @@ export function DesktopHeader(props: {
       testID="desktop-header"
       desktop={{ windowDrag: true }}
       style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 20,
         height: DESKTOP_GEOMETRY.headerHeight,
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: p().background,
-        paddingLeft: 8,
+        backgroundColor: 'transparent',
+        paddingLeft: 10,
         paddingRight: isWindows() && !desktopState.contextPanelOpen() ? titleBarRightInset() : 12,
       }}
     >
+      {/* Soft top edge fade so scrolled messages glide beneath the floating Liquid Glass pills */}
+      <View
+        accessible={false}
+        accessibilityElementsHidden
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: p().dark ? 62 : 56,
+          pointerEvents: 'none',
+          backgroundImage: p().dark
+            ? `linear-gradient(to bottom, ${desktopColorWithAlpha(p().background, 0.98)} 0%, ${desktopColorWithAlpha(p().background, 0.94)} 14%, ${desktopColorWithAlpha(p().background, 0.56)} 58%, ${desktopColorWithAlpha(p().background, 0)} 100%)`
+            : `linear-gradient(to bottom, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.92)} 0%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.68)} 34%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.24)} 74%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0)} 100%)`,
+        }}
+      />
       <View desktop={{ windowDrag: false }} style={{ width: leftSpacerWidth(), flexShrink: 0 }} />
 
       <View
-        desktop={{ windowDrag: false }}
-        style={{ flex: 1, minWidth: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', gap: 6 }}
+        desktop={{ windowDrag: true }}
+        style={{ flex: 1, minWidth: 0, overflow: 'visible', flexDirection: 'row', alignItems: 'center', gap: 6 }}
       >
         <Popover
           open={desktopState.sessionSwitcherOpen()}
           placement="bottom"
           align="start"
-          offset={4}
+          offset={6}
           margin={8}
           closeOnEscape
           closeOnPressOutside
           onOpenChange={e => {
-            if (!e.open) setHeader('switcherQuery', '');
+            if (e.open) focusComposerAfterSwitcherClose = false;
+            else setHeader('switcherQuery', '');
             desktopState.sessionSwitcherOpen.set(e.open);
+          }}
+          onClose={() => {
+            if (!focusComposerAfterSwitcherClose) return;
+            focusComposerAfterSwitcherClose = false;
+            desktopRequestComposerFocus();
           }}
           popupStyle={{ ...desktopGlassPopoverStyle(16), width: 320, maxHeight: 380, padding: 10, ...glassPopoverTransition('top left') }}
           popupStartingClass="opacity-0 scale-95"
@@ -1298,39 +1343,41 @@ export function DesktopHeader(props: {
           trigger={
             <View
               testID="desktop-session-title-button"
+              desktop={{ windowDrag: false }}
               role="button"
               accessibilityLabel={t('sessions.switcher.openAria')}
               style={{
+                ...desktopGlassToolbarCapsuleStyle(999, { active: desktopState.sessionSwitcherOpen() }),
                 height: 32,
                 maxWidth: '100%',
                 minWidth: 0,
                 flexShrink: 1,
-                paddingHorizontal: 10,
-                borderRadius: 6,
+                paddingHorizontal: 13,
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 6,
-                backgroundColor: desktopState.sessionSwitcherOpen() ? p().selection : 'transparent',
                 ...DESKTOP_BTN_TRANSITION,
               }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={{ backgroundColor: p().selection }}
+              hoverStyle={desktopGlassToolbarCapsuleHoverStyle(desktopState.sessionSwitcherOpen())}
+              activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             >
-              <NativeShimmerText
-                active={headerTitleGenerating()}
-                text={headerTitle()}
-                shimmerBaseColor={p().mutedForeground}
-                highlightColor={p().foreground}
-                style={{
-                  fontSize: 14,
-                  fontWeight: '400',
-                  color: p().foreground,
-                  flexShrink: 1,
-                  minWidth: 0,
-                  numberOfLines: 1,
-                  textOverflow: 'ellipsis',
-                }}
-              />
+              <View style={{ ...headerTitleMotion.style, flexShrink: 1, minWidth: 0 }}>
+                <NativeShimmerText
+                  active={headerTitleGenerating()}
+                  text={headerTitle()}
+                  shimmerBaseColor={p().mutedForeground}
+                  highlightColor={p().foreground}
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '500',
+                    color: p().foreground,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                />
+              </View>
             </View>
           }
         >
@@ -1366,6 +1413,7 @@ export function DesktopHeader(props: {
                 }}
                 hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                 onPress={() => {
+                  focusComposerAfterSwitcherClose = true;
                   setHeader('switcherQuery', '');
                   desktopState.sessionSwitcherOpen.set(false);
                   desktopOpenNewSession();
@@ -1391,18 +1439,14 @@ export function DesktopHeader(props: {
                         style={{
                           paddingHorizontal: 10,
                           paddingVertical: 7,
-                          borderRadius: 10,
+                          ...desktopGlassSelectionStyle(isSelected(), 10),
+                          ...(!isSelected() && isFocused() ? { backgroundColor: desktopGlassHoverFill() } : {}),
                           flexDirection: 'row',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          backgroundColor: isSelected()
-                            ? desktopGlassActiveFill()
-                            : isFocused()
-                              ? desktopGlassHoverFill()
-                              : 'transparent',
                           ...DESKTOP_BTN_TRANSITION,
                         }}
-                        hoverStyle={{ backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                        hoverStyle={isSelected() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
                         onPress={() => selectSwitcherSession(session())}
                       >
                         <Text style={{ fontSize: 13, color: p().foreground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
@@ -1438,14 +1482,24 @@ export function DesktopHeader(props: {
           8. WindowsWindowControls (Windows only when right panel closed) */}
       <View
         desktop={{ windowDrag: false }}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0, paddingLeft: 6 }}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, paddingLeft: 8 }}
       >
+        <View
+          style={{
+            ...desktopGlassToolbarCapsuleStyle(999),
+            height: 34,
+            paddingHorizontal: 5,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 2,
+          }}
+        >
         {/* 1. Session overflow menu (···) */}
         <Popover
           open={header.moreMenuOpen()}
           placement="bottom"
           align="end"
-          offset={4}
+          offset={6}
           margin={8}
           closeOnEscape
           closeOnPressOutside
@@ -1459,18 +1513,17 @@ export function DesktopHeader(props: {
               role="button"
               accessibilityLabel={t('header.actions.sessionMenuAria')}
               style={{
-                width: 32,
-                height: 32,
-                borderRadius: 6,
+                width: 28,
+                height: 28,
+                ...desktopGlassSelectionStyle(header.moreMenuOpen(), 14),
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: header.moreMenuOpen() ? p().selection : 'transparent',
                 ...DESKTOP_BTN_TRANSITION,
               }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={{ backgroundColor: p().selection }}
+              hoverStyle={header.moreMenuOpen() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+              activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             >
-              <Icon name="more-2" size={18} color={p().mutedForeground} />
+              <Icon name="more-2" size={17} color={p().mutedForeground} />
             </View>
           }
         >
@@ -1527,8 +1580,8 @@ export function DesktopHeader(props: {
 
             <Button
               testID="desktop-header-menu-browser"
-              style={glassMenuRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              style={{ ...glassMenuRowStyle(), ...desktopGlassSelectionStyle(isBrowserTabActive(), 8) }}
+              hoverStyle={isBrowserTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
               onPress={() => runMoreAction(() => desktopToggleBrowserTab(activeDir(), t('contextPanel.mode.browser')))}
             >
               <Icon name="global" size={14} color={p().mutedForeground} />
@@ -1555,16 +1608,15 @@ export function DesktopHeader(props: {
             onMouseLeave={() => setHeader('contextHover', false)}
             style={{
               height: 28,
-              paddingHorizontal: 6,
-              borderRadius: 6,
+              paddingHorizontal: 7,
+              ...desktopGlassSelectionStyle(isContextTabActive(), 14),
               flexDirection: 'row',
               alignItems: 'center',
               gap: 5,
-              backgroundColor: isContextTabActive() ? p().hover : 'transparent',
               ...DESKTOP_BTN_TRANSITION,
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={{ backgroundColor: p().selection }}
+            hoverStyle={isContextTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+            activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             onPress={toggleContextUsageTab}
           >
             <Image src={contextRingSrc()} fadeDuration={0} style={{ width: 16, height: 16 }} />
@@ -1586,9 +1638,9 @@ export function DesktopHeader(props: {
           <Button
             testID="desktop-header-work-status-toggle"
             accessibilityLabel={t('header.workStatusPanel.toggleAria')}
-            style={{ ...iconBtnStyle(), ...desktopSpringTransition(), opacity: workStatusSelected() ? 1 : 0.55 }}
-            hoverStyle={desktopIconSpringHoverStyle()}
-            activeStyle={{ backgroundColor: p().selection, ...DESKTOP_ICON_SPRING_ACTIVE_STYLE }}
+            style={{ ...iconBtnStyle(workStatusSelected()), ...desktopSpringTransition(), opacity: workStatusSelected() ? 1 : 0.65 }}
+            hoverStyle={workStatusSelected() ? undefined : desktopIconSpringHoverStyle(desktopGlassHoverFill())}
+            activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             onPress={() => desktopToggleWorkStatus(workStatusFits())}
           >
             <Icon name="settings-2" size={16} color={workStatusSelected() ? p().foreground : p().mutedForeground} />
@@ -1628,22 +1680,20 @@ export function DesktopHeader(props: {
               style={
                 showHostButton()
                   ? {
-                      width: 48,
+                      width: 44,
                       height: 28,
-                      paddingHorizontal: 4,
-                      borderRadius: 6,
-                      borderWidth: 1,
-                      borderColor: p().dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)',
+                      paddingHorizontal: 3,
+                      ...desktopGlassSelectionStyle(desktopState.servicesMenuOpen(), 14),
+                      borderWidth: 0,
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      backgroundColor: desktopState.servicesMenuOpen() ? p().selection : 'transparent',
                       ...DESKTOP_BTN_TRANSITION,
                     }
                   : { width: 0, height: 28, overflow: 'hidden', pointerEvents: 'none' }
               }
-              hoverStyle={showHostButton() ? { backgroundColor: p().hover } : undefined}
-              activeStyle={showHostButton() ? { backgroundColor: p().selection } : undefined}
+              hoverStyle={showHostButton() && !desktopState.servicesMenuOpen() ? { backgroundColor: desktopGlassHoverFill() } : undefined}
+              activeStyle={showHostButton() ? desktopGlassToolbarCapsuleActiveStyle() : undefined}
             >
               <If when={showHostButton()}>
                 <View style={{ width: 28, height: 26, alignItems: 'center', justifyContent: 'center' }}>
@@ -1666,8 +1716,8 @@ export function DesktopHeader(props: {
           testID="desktop-header-right-panel-button"
           accessibilityLabel={t('contextPanel.actions.togglePanel')}
           style={{ ...iconBtnStyle(desktopState.contextPanelOpen()), ...desktopSpringTransition(), opacity: desktopState.contextPanelOpen() ? 1 : 0.78 }}
-          hoverStyle={desktopIconSpringHoverStyle()}
-          activeStyle={{ backgroundColor: p().selection, ...DESKTOP_ICON_SPRING_ACTIVE_STYLE }}
+          hoverStyle={desktopState.contextPanelOpen() ? undefined : desktopIconSpringHoverStyle(desktopGlassHoverFill())}
+          activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
           onPress={desktopToggleContextPanel}
         >
           <Icon name="folder-3" size={16} color={desktopState.contextPanelOpen() ? p().foreground : p().mutedForeground} />
@@ -1675,6 +1725,7 @@ export function DesktopHeader(props: {
 
         {/* 7. GitHub account avatar / multi-account switcher */}
         <DesktopGitHubControl />
+        </View>
 
         {/* 8. Windows frameless window controls */}
         <DesktopWindowsWindowControls visible={!desktopState.contextPanelOpen()} />
@@ -1688,6 +1739,17 @@ type ServicesMcpServer = {
   status: string;
   error?: string;
 };
+
+const titlebarIntlLocale = () => (language() === 'system' ? locale() : language());
+const { formatWindowLabel: formatTitlebarQuotaWindowLabel } = createUsageQuotaHelpers({
+  t,
+  formatTimeForPreference: (time, pref, opts) => formatTimeForLocale(time, pref, titlebarIntlLocale(), opts),
+  formatDateTimeForPreference: (time, pref, opts) =>
+    new Date(time).toLocaleString(titlebarIntlLocale(), {
+      ...opts,
+      hour12: pref === 'auto' ? opts.hour12 : pref === '12h',
+    }),
+});
 
 const INITIAL_QUOTA_SNAPSHOT: HeaderQuotaSnapshot = {
   loading: false,
@@ -1710,6 +1772,7 @@ function DesktopServicesPopover(props: {
     mcpBusyName: null as string | null,
     quotaSnapshot: INITIAL_QUOTA_SNAPSHOT,
     quotaDisplayMode: 'usage' as 'usage' | 'remaining',
+    quotaModePinned: false,
     quotaLastUpdated: null as number | null,
   });
 
@@ -1729,21 +1792,29 @@ function DesktopServicesPopover(props: {
     if (quotaController && quotaScopeKey === scopeKey) return quotaController;
     quotaController?.dispose();
     quotaScopeKey = scopeKey;
+    setSt('quotaModePinned', false);
     quotaController = createHeaderQuotas({
       directory: dir,
       read: path => lane.request(path),
+      write: (path, method, body) => lane.request(path, method, body),
       current: () => alive() && desktopState.servicesMenuOpen() && lane.current(),
       changed: snap => {
         if (!alive()) return;
         setSt(
           snap.loaded
-            ? { quotaSnapshot: snap, quotaDisplayMode: snap.displayMode, quotaLastUpdated: Date.now() }
+            ? {
+                quotaSnapshot: snap,
+                ...(!st.quotaModePinned() ? { quotaDisplayMode: snap.displayMode } : {}),
+                ...(!snap.loading ? { quotaLastUpdated: Date.now() } : {}),
+              }
             : { quotaSnapshot: snap },
         );
       },
     });
     return quotaController;
   }
+
+  const refreshingQuotaKeys = () => st.quotaSnapshot().refreshingKeys ?? [];
 
   const mcpQuery = createQuery<ServicesMcpServer[]>({
     lane: hostLane,
@@ -1903,12 +1974,10 @@ function DesktopServicesPopover(props: {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              backgroundColor: activeTab() === id ? desktopGlassActiveFill() : 'transparent',
+              ...desktopGlassSelectionStyle(activeTab() === id, 8),
               ...DESKTOP_BTN_TRANSITION,
             }}
-            hoverStyle={{
-              backgroundColor: activeTab() === id ? desktopGlassActiveFill() : desktopGlassHoverFill(),
-            }}
+            hoverStyle={activeTab() === id ? undefined : { backgroundColor: desktopGlassHoverFill() }}
             onPress={() => desktopState.servicesTab.set(id)}
           >
             <Icon name={icon} size={14} color={activeTab() === id ? p().foreground : p().mutedForeground} />
@@ -1954,8 +2023,7 @@ function DesktopServicesPopover(props: {
                   return (
                     <View
                       style={{
-                        borderRadius: 10,
-                        backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
+                        ...desktopGlassSelectionStyle(selected(), 10),
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 4,
@@ -2121,16 +2189,13 @@ function DesktopServicesPopover(props: {
                     style={{
                       height: 22,
                       paddingHorizontal: 7,
-                      borderRadius: 5,
+                      ...desktopGlassSelectionStyle(st.quotaDisplayMode() === mode, 5),
                       alignItems: 'center',
                       justifyContent: 'center',
-                      backgroundColor: st.quotaDisplayMode() === mode ? desktopGlassActiveFill() : 'transparent',
                       ...DESKTOP_BTN_TRANSITION,
                     }}
-                    hoverStyle={{
-                      backgroundColor: st.quotaDisplayMode() === mode ? desktopGlassActiveFill() : desktopGlassHoverFill(),
-                    }}
-                    onPress={() => setSt('quotaDisplayMode', mode)}
+                    hoverStyle={st.quotaDisplayMode() === mode ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+                    onPress={() => setSt({ quotaDisplayMode: mode, quotaModePinned: true })}
                   >
                     <Text
                       style={{
@@ -2177,42 +2242,131 @@ function DesktopServicesPopover(props: {
             <Scroll style={{ maxHeight: 330 }}>
               <View style={{ gap: 8 }}>
                 <Each of={st.quotaSnapshot().groups} key={g => g.id}>
-                  {group => (
-                    <View style={{ borderRadius: 12, backgroundColor: desktopGlassInsetFill(), padding: 12, gap: 8 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <HeaderProviderLogo providerID={group().logoID} />
-                        <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>{group().name}</Text>
-                      </View>
-                      <If
-                        when={group().rows.length > 0}
-                        else={() => (
-                          <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                            {group().error ?? t('header.services.noRateLimitsReported')}
+                  {group => {
+                    const multi = () => group().rows.some(r => !!r.accountHeading);
+                    const cardRefreshKey = () => (!multi() ? (group().refreshKey ?? null) : null);
+                    const cardRefreshing = () => {
+                      const k = cardRefreshKey();
+                      return !!k && refreshingQuotaKeys().includes(k);
+                    };
+                    return (
+                      <View style={{ borderRadius: 12, backgroundColor: desktopGlassInsetFill(), padding: 12, gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <HeaderProviderLogo providerID={group().logoID} />
+                          <Text
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 13,
+                              fontWeight: '500',
+                              color: p().foreground,
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {group().name}
                           </Text>
-                        )}
-                      >
-                        <UsageRingGrid
-                          layout="chat-header"
-                          items={group().rows.map(row => ({
-                            key: `${group().id}-${row.key}`,
-                            label: row.label,
-                            subtitle: row.subtitle,
-                            window: row.window,
-                            accountHeading: row.accountHeading,
-                            stale: row.stale,
-                            accountError: row.accountError,
-                          }))}
-                          displayMode={st.quotaDisplayMode()}
-                          formatReset={win => headerQuotaReset(win, st.quotaSnapshot().timeFormat)}
-                          resetsAt={when => t('header.services.resetsAt', { when })}
-                          staleLabel={t('settings.usage.magpie.cached')}
-                        />
-                      </If>
-                    </View>
-                  )}
+                          <If when={!!cardRefreshKey()}>
+                            <Button
+                              testID={`desktop-services-quota-refresh-${group().id}`}
+                              disabled={cardRefreshing()}
+                              tooltip={t('usageInsights.actions.refreshProvider', { provider: group().name })}
+                              accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: group().name })}
+                              style={{
+                                width: 24,
+                                height: 24,
+                                borderRadius: 999,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                                opacity: cardRefreshing() ? 0.45 : 1,
+                                ...DESKTOP_BTN_TRANSITION,
+                              }}
+                              hoverStyle={cardRefreshing() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+                              onPress={() => {
+                                const k = cardRefreshKey();
+                                if (k) void ensureQuotaController()?.refreshMagpieItem(k);
+                              }}
+                            >
+                              <If
+                                when={cardRefreshing()}
+                                else={() => <Icon name="refresh" size={12.5} color={p().mutedForeground} />}
+                              >
+                                <DesktopSpinner name="refresh" size={12.5} color={p().mutedForeground} />
+                              </If>
+                            </Button>
+                          </If>
+                        </View>
+                        <If
+                          when={group().rows.length > 0}
+                          else={() => (
+                            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                              {group().error ?? t('header.services.noRateLimitsReported')}
+                            </Text>
+                          )}
+                        >
+                          <UsageRingGrid
+                            layout="chat-header"
+                            testIDPrefix={`desktop-services-quota-${group().id}`}
+                            active={desktopState.servicesMenuOpen() && activeTab() === 'usage'}
+                            items={group().rows.map(row => ({
+                              key: `${group().id}-${row.key}`,
+                              label: formatTitlebarQuotaWindowLabel(row.label),
+                              subtitle: row.subtitle,
+                              window: row.window,
+                              accountHeading: row.accountHeading,
+                              refreshKey: row.refreshKey,
+                              stale: row.stale || !!group().error || !!row.accountError,
+                              accountError: row.accountError,
+                            }))}
+                            displayMode={st.quotaDisplayMode()}
+                            formatReset={win => headerQuotaReset(win, st.quotaSnapshot().timeFormat)}
+                            resetsAt={when => t('header.services.resetsAt', { when })}
+                            staleLabel={t('settings.usage.magpie.cached')}
+                            canRefreshSection={multi() ? s => !!s.refreshKey : undefined}
+                            isSectionRefreshing={s =>
+                              !!s.refreshKey &&
+                              (refreshingQuotaKeys().includes(s.refreshKey) ||
+                                (!!group().refreshKey && refreshingQuotaKeys().includes(group().refreshKey!)))
+                            }
+                            sectionRefreshLabel={s =>
+                              t('usageInsights.actions.refreshAccount', { account: s.heading || group().name })
+                            }
+                            onRefreshSection={
+                              multi()
+                                ? s => {
+                                    if (s.refreshKey) void ensureQuotaController()?.refreshMagpieItem(s.refreshKey);
+                                  }
+                                : undefined
+                            }
+                          />
+                        </If>
+                      </View>
+                    );
+                  }}
                 </Each>
               </View>
             </Scroll>
+          </If>
+
+          <If when={Boolean(st.quotaSnapshot().itemError)}>
+            <View
+              testID="desktop-services-quota-item-error"
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 10,
+                backgroundColor: desktopColorWithAlpha(p().error, p().dark ? 0.16 : 0.1),
+              }}
+            >
+              <Icon name="error-warning" size={13} color={p().error} />
+              <Text style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: p().error }}>
+                {st.quotaSnapshot().itemError ?? ''}
+              </Text>
+            </View>
           </If>
 
           <View style={footerRowContainerStyle()}>

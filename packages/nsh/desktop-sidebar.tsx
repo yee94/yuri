@@ -1,4 +1,4 @@
-import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, platform, Scroll, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, platform, Scroll, signal, Text, untracked, View, type Point, type Signal, type ViewStyle } from 'nsh';
 import { Button, Input, Popover, Tab, Tabs } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
@@ -31,7 +31,7 @@ import {
   type ScopeLaneController,
 } from './kit';
 import { id as randomId, list, messagesFrom, nameOf, record, sessionActivityAt, text, unwrap, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
-import { projectsAttention } from './projects-attention';
+import { resolveActiveProjectsAttention } from './desktop-host-pool';
 import { readProjectsBlocking, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
@@ -52,6 +52,7 @@ import {
   desktopState,
   desktopToggleSessionPinned,
   schedulePersistDesktopLayout,
+  useDesktopWindowState,
 } from './desktop-state';
 import {
   desktopGuiPluginPages,
@@ -83,16 +84,17 @@ import {
   desktopGlassInsetFill,
   desktopGlassModalStyle,
   desktopGlassPopoverStyle,
+  desktopGlassSidebarStyle,
   desktopGlassTaskCardHoverBg,
   desktopGlassTaskCardStyle,
   desktopPalette,
-  desktopSidebarSurfaceStyle,
 } from './desktop-theme';
 import { DesktopTasksAllDoneEmpty } from './desktop-illustrations';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { buildRemoteSessionChatTarget, DesktopSidebarRemoteSection } from './desktop-sidebar-remote';
 import { NativeShimmerText } from './text-motion';
 import { readSessionTitleGeneration } from './text-motion-model';
+import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 
 type MenuIconName = keyof typeof iconSpriteData;
 const menuIconCache = new Map<string, string>();
@@ -238,7 +240,11 @@ function formatRelativeCompact(updatedMs: number): string {
 
 function readSessionBranch(session: Session): string {
   const wt = readSessionWorktreeMetadata(session);
-  if (wt?.branch?.trim()) return wt.branch.trim();
+  const dir = session.directory?.trim();
+  const wtMatchesDir =
+    !!wt &&
+    (!dir || !wt.path || normalizePath(dir) === normalizePath(wt.path));
+  if (wtMatchesDir && wt.branch?.trim()) return wt.branch.trim();
   const meta = record(session.metadata);
   const direct = text(record(meta.yuri).branch).trim() || text(meta.branch).trim();
   return direct && direct !== 'HEAD' ? direct : '';
@@ -314,7 +320,12 @@ export function resolveDesktopProjectSessionWorktreeLabel(input: {
     return formatSessionCheckoutWorktree(indexedCheckout) ?? '';
   }
   const effectiveLiveBranch = liveBranch && liveBranch !== 'HEAD' ? liveBranch : null;
-  const worktree = readSessionWorktreeMetadata(session);
+  const rawWt = readSessionWorktreeMetadata(session);
+  const rawDirForWt = session.directory?.trim();
+  const worktree =
+    rawWt && (!rawDirForWt || !rawWt.path || normalizePath(rawDirForWt) === normalizePath(rawWt.path))
+      ? rawWt
+      : null;
   const formatted = worktree
     ? formatWorktreeFooterLabel(
         {
@@ -384,7 +395,7 @@ export function partitionDesktopTaskSessions(input: {
 }
 
 /** Single slim settled row height (30px row + 2px vertical margin). */
-const DESKTOP_SETTLED_ROW_STEP = 32;
+const DESKTOP_SETTLED_ROW_STEP = 30;
 
 /**
  * Computes the expanded Settled shelf list height, giving ~45% of sidebar height
@@ -611,17 +622,50 @@ const asProjectSession = (entry: SidebarListItem) => (entry.kind === 'project-se
 const asShowMore = (entry: SidebarListItem) => (entry.kind === 'show-more' ? entry : null);
 const asTaskCard = (entry: SidebarListItem) => (entry.kind === 'task-card' ? entry : null);
 
-function compositeOverSidebar(baseHex: string, overlay: string): string {
-  const hexMatch = /^#([0-9a-f]{6})/i.exec(baseHex.trim());
-  const rgbaMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(overlay.trim());
-  if (!hexMatch || !rgbaMatch) return baseHex;
-  const br = parseInt(hexMatch[1].slice(0, 2), 16);
-  const bg = parseInt(hexMatch[1].slice(2, 4), 16);
-  const bb = parseInt(hexMatch[1].slice(4, 6), 16);
-  const a = rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4]);
-  const mix = (fg: number, base: number) =>
-    Math.max(0, Math.min(255, Math.round(fg * a + base * (1 - a)))).toString(16).padStart(2, '0');
-  return `#${mix(Number(rgbaMatch[1]), br)}${mix(Number(rgbaMatch[2]), bg)}${mix(Number(rgbaMatch[3]), bb)}`;
+const DESKTOP_HOVER_ACTION_BTN_SIZE = 20;
+const DESKTOP_HOVER_ACTION_GAP = 2;
+const DESKTOP_HOVER_ACTION_RIGHT_INSET = 4;
+const DESKTOP_HOVER_ACTION_BREATHING_GAP = 4;
+const DESKTOP_HOVER_ACTION_FADE_WIDTH = 20;
+
+function desktopSupportsHoverActionMask(): boolean {
+  return platform.os === 'macos' || platform.os === 'ios' || platform.os === 'web';
+}
+
+/**
+ * Matches Electron's vibrancy-safe hover reveal (`sortableItems.tsx` / `SessionNodeItem.tsx`):
+ * applies a GPU `CAGradientLayer` alpha feather (`to left` with exact `px` stops resolved
+ * natively against the view's live bounds, so scrollbar width and nesting depth never drift)
+ * paired with `clipPath: inset(...)` to prevent text overlap and hit-area intrusion while
+ * keeping sidebar glass continuous; falls back to right padding where `maskImage` is
+ * unsupported (Windows/GPUI).
+ */
+export function buildDesktopHoverActionMaskStyle(input: {
+  active: boolean;
+  actionCount: number;
+  rowPadRight: number;
+  supportsMask: boolean;
+}): ViewStyle {
+  if (!input.active || input.actionCount <= 0) return {};
+  const actionsWidth =
+    input.actionCount * DESKTOP_HOVER_ACTION_BTN_SIZE +
+    Math.max(0, input.actionCount - 1) * DESKTOP_HOVER_ACTION_GAP;
+  const clipPx = Math.max(
+    0,
+    DESKTOP_HOVER_ACTION_RIGHT_INSET +
+      actionsWidth +
+      DESKTOP_HOVER_ACTION_BREATHING_GAP -
+      input.rowPadRight,
+  );
+  if (clipPx <= 0) return {};
+  if (!input.supportsMask) {
+    return { paddingRight: clipPx };
+  }
+  const fadeStartPx = clipPx + DESKTOP_HOVER_ACTION_FADE_WIDTH;
+  return {
+    maskImage: `linear-gradient(to left, #00000000 0px, #00000000 ${clipPx}px, #000000ff ${fadeStartPx}px, #000000ff 100%)`,
+    clipPath: `inset(0 ${clipPx}px 0 0)`,
+  };
 }
 
 const DESKTOP_FOOTER_ICON_STROKE = 1.5;
@@ -966,6 +1010,8 @@ export function DesktopSidebar(props: {
   onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void;
 }) {
   const p = () => desktopPalette();
+  const desktopWindow = useDesktopWindowState();
+  const attentionStore = () => resolveActiveProjectsAttention();
   const alive = createActive(() => true, false);
   const hostLane = createDesktopHostLane(alive);
   const syncingSessionIds = createKeySet<string>();
@@ -981,6 +1027,16 @@ export function DesktopSidebar(props: {
     sidebarHeight: 800,
     settledHeaderHovered: false,
   });
+
+  const hoverActionMask = (active: boolean, actionCount: number, rowPadRight: number): ViewStyle => {
+    if (!active) return {};
+    return buildDesktopHoverActionMaskStyle({
+      active: true,
+      actionCount,
+      rowPadRight,
+      supportsMask: desktopSupportsHoverActionMask(),
+    });
+  };
 
   // O(1) key-indexed row flags so switching sessions, busy status, unread, pin, rename, or collapse
   // notifies only the 1-2 affected cells instead of fanning out across every row.
@@ -1030,18 +1086,19 @@ export function DesktopSidebar(props: {
 
   effect(() => {
     const scopeKey = attentionScopeKey();
+    const att = attentionStore();
     if (!scopeKey) {
       unreadSessionFlags.sync([]);
       setSidebar({ blockingByDirectory: {}, foldersPayload: EMPTY_FOLDERS_PAYLOAD });
       return;
     }
     const syncAttentionSnapshot = () => {
-      const snap = projectsAttention.snapshot(scopeKey);
+      const snap = att.snapshot(scopeKey);
       unreadSessionFlags.sync(Object.keys(snap.unseenBySession));
       setSidebar('blockingByDirectory', snap.blockingByDirectory);
     };
     syncAttentionSnapshot();
-    const unobserve = projectsAttention.observe(scopeKey, syncAttentionSnapshot);
+    const unobserve = att.observe(scopeKey, syncAttentionSnapshot);
     cleanup(unobserve);
   });
 
@@ -1052,12 +1109,28 @@ export function DesktopSidebar(props: {
     void loadSessionFolders(lane);
   });
 
+  let viewedAttention: { store: ReturnType<typeof resolveActiveProjectsAttention>; scopeKey: string } | null = null;
   effect(() => {
     const chat = desktopState.activeChat();
-    const id = desktopState.activeMainTab() === 'chat' && chat?.kind === 'session' && !chat.remote ? chat.id : null;
-    activeSessionFlags.syncSingle(id);
+    const activeId = desktopState.activeMainTab() === 'chat' && chat?.kind === 'session' && !chat.remote ? chat.id : null;
+    activeSessionFlags.syncSingle(activeId);
     const scopeKey = attentionScopeKey();
-    if (scopeKey) projectsAttention.setViewedSession(scopeKey, id);
+    const att = attentionStore();
+    if (viewedAttention && (viewedAttention.store !== att || viewedAttention.scopeKey !== scopeKey)) {
+      viewedAttention.store.setViewedSession(viewedAttention.scopeKey, null, desktopWindow.windowId);
+      viewedAttention = null;
+    }
+    if (scopeKey) {
+      viewedAttention = { store: att, scopeKey };
+      const viewedId = lifecycle() === 'active' && desktopWindow.windowFocused() ? activeId : null;
+      att.setViewedSession(scopeKey, viewedId, desktopWindow.windowId);
+    }
+  });
+  cleanup(() => {
+    if (viewedAttention) {
+      viewedAttention.store.setViewedSession(viewedAttention.scopeKey, null, desktopWindow.windowId);
+      viewedAttention = null;
+    }
   });
 
   const runningSessionIds = computed(() => {
@@ -1309,6 +1382,26 @@ export function DesktopSidebar(props: {
       ...pinned.map(s => ({ kind: 'task-card' as const, key: `pin:${s.id}`, session: s })),
       ...active.map(s => ({ kind: 'task-card' as const, key: `task:${s.id}`, session: s })),
     ];
+  });
+
+  const sidebarListMotion = createSessionListMotion<SidebarListItem>({
+    items: sidebarItems,
+    keyOf: item => item.key,
+    resetKey: () => `${desktopState.sidebarView()}\0${hostLane.lane()?.scope?.hostID ?? ''}\0${hostLane.lane()?.scope?.lease ?? ''}\0${searchQuery()}`,
+    disabled: () => !desktopState.sidebarOpen(),
+    rowStep: () => (desktopState.sidebarView() === 'tasks' ? 60 : 34),
+    exitMode: 'compositor',
+    canAnimateItem: item => item.kind !== 'empty-projects' && item.kind !== 'empty-tasks',
+    canExitItem: item => item.kind === 'project-session' || item.kind === 'task-card',
+  });
+
+  const settledListMotion = createSessionListMotion<Session>({
+    items: settledTaskSessions,
+    keyOf: s => `settled:${s.id}`,
+    resetKey: () => `${desktopState.sidebarView()}\0${hostLane.lane()?.scope?.hostID ?? ''}\0${hostLane.lane()?.scope?.lease ?? ''}\0${desktopState.settledShelfOpen() ? '1' : '0'}`,
+    disabled: () => !desktopState.sidebarOpen() || !desktopState.settledShelfOpen(),
+    rowStep: DESKTOP_SETTLED_ROW_STEP,
+    exitMode: 'compositor',
   });
 
   // Top-9 logically visible sidebar sessions matching exact visual top-to-bottom order
@@ -1629,7 +1722,8 @@ export function DesktopSidebar(props: {
     const isTaskView = options?.taskView === true || isSettledRow;
     const pinned = desktopState.pinnedSessionIds().has(session.id);
     const scopeKey = attentionScopeKey();
-    const unread = scopeKey ? (projectsAttention.snapshot(scopeKey).unseenBySession[session.id] ?? 0) > 0 : false;
+    const att = attentionStore();
+    const unread = scopeKey ? (att.snapshot(scopeKey).unseenBySession[session.id] ?? 0) > 0 : false;
     const busy = sessionWork().executing.has(session.id) || sessionWork().running.has(session.id);
     const syncing = syncingSessionIds.peekHas(session.id);
     const { folders } = resolveFolderScope(session.directory);
@@ -1668,8 +1762,8 @@ export function DesktopSidebar(props: {
         icon: menuIcon(unread ? 'mail-open' : 'mail'),
         onSelect: () => {
           if (!scopeKey) return;
-          if (unread) projectsAttention.markSessionViewed(scopeKey, session.id);
-          else projectsAttention.markSessionUnread(scopeKey, session.id);
+          if (unread) att.markSessionViewed(scopeKey, session.id);
+          else att.markSessionUnread(scopeKey, session.id);
         },
       },
       {
@@ -1747,6 +1841,7 @@ export function DesktopSidebar(props: {
   }
 
   function setCollapsedProjects(next: Set<string>) {
+    sidebarListMotion.suppressNext();
     desktopState.collapsedProjects.set(next);
     schedulePersistDesktopLayout();
   }
@@ -2019,10 +2114,11 @@ export function DesktopSidebar(props: {
     });
     const branchLabel = computed(() => formatDesktopTaskBranchLabel(resolvedBranch(), projectLabel()));
     const shortPath = computed(() => formatShortPath(rowProps.session().directory));
+    const showHoverActions = () => hovered() && !isRenaming() && !desktopModHintsVisible();
     const footerMutedColor = () =>
       isActive()
-        ? p().dark ? 'rgba(237, 237, 237, 0.58)' : 'rgba(33, 33, 33, 0.62)'
-        : p().dark ? 'rgba(255, 255, 255, 0.46)' : 'rgba(33, 33, 33, 0.52)';
+        ? desktopColorWithAlpha(p().sidebarInk, 0.60)
+        : desktopColorWithAlpha(p().sidebarMutedForeground, 0.60);
 
     return (
       <View
@@ -2036,14 +2132,14 @@ export function DesktopSidebar(props: {
           position: 'relative',
           width: '100%',
           minWidth: 0,
-          minHeight: 68,
+          minHeight: 54,
           flexShrink: 0,
           overflow: 'hidden',
-          marginVertical: 2,
+          marginVertical: 1,
           paddingHorizontal: 8,
-          paddingVertical: 6,
+          paddingVertical: 4,
           flexDirection: 'column',
-          gap: 2,
+          gap: 1,
           ...desktopGlassTaskCardStyle(isActive()),
           transitionProperty: 'background-color',
           transitionDuration: '120ms',
@@ -2052,26 +2148,40 @@ export function DesktopSidebar(props: {
         hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
       >
         {/* Line 1: [ProjectIcon 14px] [UnreadDot?] project-name | [BusyRing + 运行 Xm] or relative time */}
-        <View style={{ height: 20, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <View
+          style={{
+            height: 17,
+            width: '100%',
+            minWidth: 0,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            ...hoverActionMask(showHoverActions(), 3, 8),
+          }}
+        >
           <Button
             style={{ flex: 1, minWidth: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', gap: 4 }}
-            onPress={() => desktopOpenSession(rowProps.session())}
+            onPress={() => {
+              const scopeKey = attentionScopeKey();
+              if (scopeKey) attentionStore().markSessionViewed(scopeKey, rowProps.session().id);
+              desktopOpenSession(rowProps.session());
+            }}
           >
             <View style={{ flexShrink: 0 }}>
-              <DesktopProjectBadgeIcon project={project} size={14} />
+              <DesktopProjectBadgeIcon project={project} size={13} />
             </View>
             <If when={unread() && !busy() && !blocking().hasPendingQuestion && !blocking().hasPendingPermission}>
-              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p().unreadBadge, flexShrink: 0 }} />
+              <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: p().unreadBadge, flexShrink: 0 }} />
             </If>
             <Text
               style={{
                 flex: 1,
                 minWidth: 0,
-                fontSize: 12,
-                lineHeight: 16,
+                fontSize: 11,
+                lineHeight: 15,
                 color: isActive()
-                  ? p().dark ? 'rgba(237, 237, 237, 0.80)' : 'rgba(33, 33, 33, 0.80)'
-                  : p().mutedForeground,
+                  ? desktopColorWithAlpha(p().sidebarInk, 0.80)
+                  : p().sidebarMutedForeground,
                 numberOfLines: 1,
                 textOverflow: 'ellipsis',
               }}
@@ -2080,83 +2190,87 @@ export function DesktopSidebar(props: {
             </Text>
           </Button>
 
-          <View
-            style={{
-              flexShrink: 0,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 4,
-              opacity: hovered() || slot() !== null ? 0 : 1,
-              transitionDuration: '0ms',
-            }}
-          >
-            <If
-              when={blocking().hasPendingQuestion || blocking().hasPendingPermission}
-              else={() => (
-                <If
-                  when={busy()}
-                  else={() => (
-                    <If when={activityAt() > 0}>
-                      <Text
-                        style={{
-                          fontSize: 10,
-                          color: p().dark ? 'rgba(255, 255, 255, 0.46)' : 'rgba(33, 33, 33, 0.52)',
-                          fontVariant: ['tabular-nums'],
-                        }}
-                      >
-                        {formatRelativeCompact(activityAt())}
-                      </Text>
-                    </If>
-                  )}
-                >
-                  <DesktopTaskRunElapsed
-                    startedAt={runStartedAt}
-                    active={() => !hovered() && slot() === null && desktopState.sidebarOpen()}
-                    color={() => p().info}
-                  />
-                </If>
-              )}
+          <If when={desktopSupportsHoverActionMask() || !showHoverActions()}>
+            <View
+              style={{
+                flexShrink: 0,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                opacity: hovered() || slot() !== null ? 0 : 1,
+                transitionDuration: '0ms',
+              }}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-                <Icon name={blocking().hasPendingQuestion ? 'question' : 'shield'} size={10} color={p().warning} />
-                <Text style={{ fontSize: 10, fontWeight: '500', color: p().warning, flexShrink: 0 }}>
-                  {t(
-                    blocking().hasPendingQuestion
-                      ? 'sessions.sidebar.session.status.questionRequired'
-                      : 'sessions.sidebar.session.status.permissionRequired',
-                  )}
-                </Text>
-              </View>
-            </If>
-          </View>
+              <If
+                when={blocking().hasPendingQuestion || blocking().hasPendingPermission}
+                else={() => (
+                  <If
+                    when={busy()}
+                    else={() => (
+                      <If when={activityAt() > 0}>
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            color: isActive()
+                              ? desktopColorWithAlpha(p().sidebarInk, 0.70)
+                              : desktopColorWithAlpha(p().sidebarMutedForeground, 0.70),
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
+                          {formatRelativeCompact(activityAt())}
+                        </Text>
+                      </If>
+                    )}
+                  >
+                    <DesktopTaskRunElapsed
+                      startedAt={runStartedAt}
+                      active={() => !hovered() && slot() === null && desktopState.sidebarOpen()}
+                      color={() => p().info}
+                    />
+                  </If>
+                )}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                  <Icon name={blocking().hasPendingQuestion ? 'question' : 'shield'} size={10} color={p().warning} />
+                  <Text style={{ fontSize: 10, fontWeight: '500', color: p().warning, flexShrink: 0 }}>
+                    {t(
+                      blocking().hasPendingQuestion
+                        ? 'sessions.sidebar.session.status.questionRequired'
+                        : 'sessions.sidebar.session.status.permissionRequired',
+                    )}
+                  </Text>
+                </View>
+              </If>
+            </View>
+          </If>
         </View>
 
         {/* Line 2: Session title (or inline rename input) */}
         <If when={!isRenaming()} else={() => <DesktopInlineRenameInput session={rowProps.session} fullWidth />}>
           <Button
             testID={`desktop-session-row-${sessionId()}`}
-            style={{ width: '100%', minWidth: 0, flexDirection: 'column', gap: 2 }}
+            style={{ width: '100%', minWidth: 0, flexDirection: 'column', gap: 1 }}
             onPress={() => desktopOpenSession(rowProps.session())}
           >
             <NativeShimmerText
               active={isTitleGenerating()}
               text={rowProps.session().title || t('sessions.switcher.draftTitle')}
-              shimmerBaseColor={p().mutedForeground}
-              highlightColor={isActive() ? p().selectionForeground : p().foreground}
+              shimmerBaseColor={p().sidebarMutedForeground}
+              highlightColor={p().sidebarInk}
               style={{
                 width: '100%',
                 fontSize: 13,
-                lineHeight: 18,
+                lineHeight: 17,
                 fontWeight: unread() ? '500' : '400',
-                color: isActive() ? p().selectionForeground : p().sidebarInk,
+                color: p().sidebarInk,
                 numberOfLines: 1,
                 textOverflow: 'ellipsis',
               }}
             />
 
             {/* Line 3: [git-branch 10px] branch OR [folder-open 10px] ~/short-path */}
-            <View style={{ height: 16, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <View style={{ width: 14, height: 14, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ height: 14, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <View style={{ width: 13, height: 13, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
                 <Icon name={branchLabel() ? 'git-branch' : 'folder-open'} size={10} color={footerMutedColor()} />
               </View>
               <Text
@@ -2164,7 +2278,7 @@ export function DesktopSidebar(props: {
                   flex: 1,
                   minWidth: 0,
                   fontSize: 10,
-                  lineHeight: 16,
+                  lineHeight: 14,
                   color: footerMutedColor(),
                   numberOfLines: 1,
                   textOverflow: 'ellipsis',
@@ -2179,15 +2293,15 @@ export function DesktopSidebar(props: {
           </Button>
         </If>
 
-        <DesktopSessionSlotBadge slot={slot} right={6} top={6} />
+        <DesktopSessionSlotBadge slot={slot} right={6} top={4} />
 
         <DesktopSessionHoverActions
           session={rowProps.session}
           pinned={pinned}
           isActive={isActive}
           taskView
-          visible={() => hovered() && !isRenaming() && !desktopModHintsVisible()}
-          top={6}
+          visible={showHoverActions}
+          top={2}
           height={20}
           onAction={() => setHovered(false)}
         />
@@ -2209,11 +2323,12 @@ export function DesktopSidebar(props: {
     const slot = computed(() => (desktopModHintsVisible() ? desktopSessionSlotNumber(sessionId()) : null));
     const project = computed(() => resolveProjectForSession(rowProps.session()));
     const activityAt = computed(() => sessionActivityAt(rowProps.session()));
+    const showHoverActions = () => hovered() && !isRenaming() && !desktopModHintsVisible();
     const titleColor = () =>
       isActive()
-        ? p().selectionForeground
-        : p().dark ? 'rgba(237, 237, 237, 0.78)' : 'rgba(33, 33, 33, 0.74)';
-    const timeColor = () => (p().dark ? 'rgba(255, 255, 255, 0.44)' : 'rgba(33, 33, 33, 0.48)');
+        ? p().sidebarInk
+        : p().sidebarMutedForeground;
+    const timeColor = () => desktopColorWithAlpha(p().sidebarMutedForeground, 0.70);
 
     return (
       <View
@@ -2228,14 +2343,13 @@ export function DesktopSidebar(props: {
           position: 'relative',
           width: '100%',
           minWidth: 0,
-          height: 30,
+          height: 28,
           flexShrink: 0,
           overflow: 'hidden',
           marginVertical: 1,
           paddingLeft: 8,
           paddingRight: 10,
-          borderRadius: 8,
-          backgroundColor: isActive() ? p().selection : 'transparent',
+          ...desktopGlassTaskCardStyle(isActive(), 8),
           flexDirection: 'row',
           alignItems: 'center',
           gap: 6,
@@ -2243,11 +2357,10 @@ export function DesktopSidebar(props: {
           transitionDuration: '120ms',
           transitionTimingFunction: 'ease-out',
         }}
-        hoverStyle={{ backgroundColor: isActive() ? p().selection : p().hover }}
+        hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
       >
         <If when={!isRenaming()} else={() => <DesktopInlineRenameInput session={rowProps.session} />}>
-          <Button
-            testID={`desktop-settled-session-${sessionId()}`}
+          <View
             style={{
               flex: 1,
               height: '100%',
@@ -2255,48 +2368,62 @@ export function DesktopSidebar(props: {
               overflow: 'hidden',
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 6,
-              paddingRight: hovered() && !desktopModHintsVisible() ? 64 : 0,
+              ...hoverActionMask(showHoverActions(), 3, 10),
             }}
-            onPress={() => desktopOpenSession(rowProps.session())}
           >
-            <View style={{ width: 14, height: 14, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
-              <DesktopProjectBadgeIcon project={project} size={14} />
-            </View>
-            <NativeShimmerText
-              active={isTitleGenerating()}
-              text={rowProps.session().title || t('sessions.switcher.draftTitle')}
-              shimmerBaseColor={p().mutedForeground}
-              highlightColor={titleColor()}
+            <Button
+              testID={`desktop-settled-session-${sessionId()}`}
               style={{
                 flex: 1,
+                height: '100%',
                 minWidth: 0,
-                fontSize: 13,
-                fontWeight: isActive() ? '500' : '400',
-                color: titleColor(),
-                numberOfLines: 1,
-                textOverflow: 'ellipsis',
-              }}
-            />
-            <View
-              style={{
-                flexShrink: 0,
+                overflow: 'hidden',
                 flexDirection: 'row',
                 alignItems: 'center',
-                opacity: hovered() || slot() !== null ? 0 : 1,
-                transitionDuration: '0ms',
+                gap: 6,
               }}
+              onPress={() => desktopOpenSession(rowProps.session())}
             >
-              <If when={activityAt() > 0}>
-                <Text style={{ fontSize: 11, color: timeColor(), fontVariant: ['tabular-nums'] }}>
-                  {formatRelativeCompact(activityAt())}
-                </Text>
+              <View style={{ width: 14, height: 14, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
+                <DesktopProjectBadgeIcon project={project} size={14} />
+              </View>
+              <NativeShimmerText
+                active={isTitleGenerating()}
+                text={rowProps.session().title || t('sessions.switcher.draftTitle')}
+                shimmerBaseColor={p().sidebarMutedForeground}
+                highlightColor={titleColor()}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: 13,
+                  fontWeight: isActive() ? '500' : '400',
+                  color: titleColor(),
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis',
+                }}
+              />
+              <If when={desktopSupportsHoverActionMask() || !showHoverActions()}>
+                <View
+                  style={{
+                    flexShrink: 0,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    opacity: hovered() || slot() !== null ? 0 : 1,
+                    transitionDuration: '0ms',
+                  }}
+                >
+                  <If when={activityAt() > 0}>
+                    <Text style={{ fontSize: 11, color: timeColor(), fontVariant: ['tabular-nums'] }}>
+                      {formatRelativeCompact(activityAt())}
+                    </Text>
+                  </If>
+                </View>
               </If>
-            </View>
-          </Button>
+            </Button>
+          </View>
         </If>
 
-        <DesktopSessionSlotBadge slot={slot} right={6} top={5} />
+        <DesktopSessionSlotBadge slot={slot} right={6} top={4} />
 
         <DesktopSessionHoverActions
           session={rowProps.session}
@@ -2304,8 +2431,8 @@ export function DesktopSidebar(props: {
           isActive={isActive}
           settled
           taskView
-          visible={() => hovered() && !isRenaming() && !desktopModHintsVisible()}
-          top={5}
+          visible={showHoverActions}
+          top={4}
           height={20}
           onAction={() => setHovered(false)}
         />
@@ -2339,6 +2466,7 @@ export function DesktopSidebar(props: {
       const depth = rowProps.depth();
       return depth === 0 ? 8 : depth === 1 ? 28 : 28 + (depth - 1) * 14;
     };
+    const showHoverActions = () => hovered() && !isRenaming() && !desktopModHintsVisible();
 
     return (
       <View
@@ -2366,8 +2494,7 @@ export function DesktopSidebar(props: {
         hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
       >
         <If when={!isRenaming()} else={() => <DesktopInlineRenameInput session={rowProps.session} />}>
-          <Button
-            testID={`desktop-session-row-${sessionId()}`}
+          <View
             style={{
               flex: 1,
               height: '100%',
@@ -2375,81 +2502,100 @@ export function DesktopSidebar(props: {
               overflow: 'hidden',
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 6,
+              ...hoverActionMask(showHoverActions(), 3, 8),
             }}
-            onPress={() => desktopOpenSession(rowProps.session())}
           >
-            <View style={{ flex: 1, minWidth: 0, flexDirection: 'column', justifyContent: 'center', gap: 2 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                <If when={!busy() && unread()}>
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: p().primary, flexShrink: 0 }} />
-                </If>
-                <If when={!busy() && pinned()}>
-                  <View style={{ flexShrink: 0 }}>
-                    <Icon name="pushpin" size={12} color={p().mutedForeground} />
-                  </View>
-                </If>
-                <NativeShimmerText
-                  active={isTitleGenerating()}
-                  text={rowProps.session().title || t('sessions.switcher.draftTitle')}
-                  shimmerBaseColor={p().mutedForeground}
-                  highlightColor={isActive() ? p().selectionForeground : p().foreground}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    fontSize: 13,
-                    fontWeight: isActive() ? '500' : '400',
-                    color: isActive() ? p().selectionForeground : p().sidebarInk,
-                    numberOfLines: 1,
-                    textOverflow: 'ellipsis',
-                  }}
-                />
-              </View>
-              <If when={!!branch()}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
-                  <Icon name="git-branch" size={11} color={p().mutedForeground} />
-                  <Text
+            <Button
+              testID={`desktop-session-row-${sessionId()}`}
+              style={{
+                flex: 1,
+                height: '100%',
+                minWidth: 0,
+                overflow: 'hidden',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+              }}
+              onPress={() => {
+                const scopeKey = attentionScopeKey();
+                if (scopeKey) attentionStore().markSessionViewed(scopeKey, rowProps.session().id);
+                desktopOpenSession(rowProps.session());
+              }}
+            >
+              <View style={{ flex: 1, minWidth: 0, flexDirection: 'column', justifyContent: 'center', gap: 2 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <If when={!busy() && unread()}>
+                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: p().primary, flexShrink: 0 }} />
+                  </If>
+                  <If when={!busy() && pinned()}>
+                    <View style={{ flexShrink: 0 }}>
+                      <Icon name="pushpin" size={12} color={p().mutedForeground} />
+                    </View>
+                  </If>
+                  <NativeShimmerText
+                    active={isTitleGenerating()}
+                    text={rowProps.session().title || t('sessions.switcher.draftTitle')}
+                    shimmerBaseColor={p().sidebarMutedForeground}
+                    highlightColor={p().sidebarInk}
                     style={{
                       flex: 1,
                       minWidth: 0,
-                      fontSize: 11,
-                      color: p().mutedForeground,
+                      fontSize: 13,
+                      fontWeight: isActive() ? '500' : '400',
+                      color: p().sidebarInk,
                       numberOfLines: 1,
                       textOverflow: 'ellipsis',
                     }}
+                  />
+                </View>
+                <If when={!!branch()}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                    <Icon name="git-branch" size={11} color={p().mutedForeground} />
+                    <Text
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 11,
+                        color: p().mutedForeground,
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {branch()}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+              <If when={desktopSupportsHoverActionMask() || !showHoverActions()}>
+                <View
+                  style={{
+                    flexShrink: 0,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    opacity: hovered() || slot() !== null ? 0 : 1,
+                    transitionDuration: '0ms',
+                  }}
+                >
+                  <If
+                    when={busy()}
+                    else={() => (
+                      <If when={!!rowProps.session().updated}>
+                        <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                          {formatRelativeCompact(rowProps.session().updated)}
+                        </Text>
+                      </If>
+                    )}
                   >
-                    {branch()}
-                  </Text>
+                    <DesktopBusyRing
+                      size={14}
+                      color={p().primary}
+                      active={!hovered() && slot() === null && desktopState.sidebarOpen()}
+                    />
+                  </If>
                 </View>
               </If>
-            </View>
-            <View
-              style={{
-                flexShrink: 0,
-                flexDirection: 'row',
-                alignItems: 'center',
-                opacity: hovered() || slot() !== null ? 0 : 1,
-                transitionDuration: '0ms',
-              }}
-            >
-              <If
-                when={busy()}
-                else={() => (
-                  <If when={!!rowProps.session().updated}>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                      {formatRelativeCompact(rowProps.session().updated)}
-                    </Text>
-                  </If>
-                )}
-              >
-                <DesktopBusyRing
-                  size={14}
-                  color={p().primary}
-                  active={!hovered() && slot() === null && desktopState.sidebarOpen()}
-                />
-              </If>
-            </View>
-          </Button>
+            </Button>
+          </View>
         </If>
 
         <DesktopSessionSlotBadge slot={slot} right={8} centered />
@@ -2458,7 +2604,7 @@ export function DesktopSidebar(props: {
           session={rowProps.session}
           pinned={pinned}
           isActive={isActive}
-          visible={() => hovered() && !isRenaming() && !desktopModHintsVisible()}
+          visible={showHoverActions}
           onAction={() => setHovered(false)}
         />
       </View>
@@ -2494,8 +2640,7 @@ export function DesktopSidebar(props: {
         }}
         hoverStyle={{ backgroundColor: p().hover }}
       >
-        <Button
-          testID={`desktop-project-row-${projectId()}`}
+        <View
           style={{
             flex: 1,
             height: '100%',
@@ -2503,34 +2648,47 @@ export function DesktopSidebar(props: {
             overflow: 'hidden',
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 6,
-          }}
-          onPress={() => {
-            const id = projectId();
-            desktopState.activeProjectId.set(id);
-            toggleProjectCollapsed(id);
+            ...hoverActionMask(hovered(), 2, 6),
           }}
         >
-          <View style={{ flexShrink: 0 }}>
-            <Icon name={collapsed() ? 'arrow-right-s' : 'arrow-down-s'} size={14} color={p().mutedForeground} />
-          </View>
-          <View style={{ flexShrink: 0 }}>
-            <DesktopProjectBadgeIcon project={rowProps.project} size={15} fallbackSize={14} />
-          </View>
-          <Text
+          <Button
+            testID={`desktop-project-row-${projectId()}`}
             style={{
               flex: 1,
+              height: '100%',
               minWidth: 0,
-              fontSize: 13,
-              fontWeight: '500',
-              color: p().sidebarInk,
-              numberOfLines: 1,
-              textOverflow: 'ellipsis',
+              overflow: 'hidden',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+            }}
+            onPress={() => {
+              const id = projectId();
+              desktopState.activeProjectId.set(id);
+              toggleProjectCollapsed(id);
             }}
           >
-            {rowProps.project().name}
-          </Text>
-        </Button>
+            <View style={{ flexShrink: 0 }}>
+              <Icon name={collapsed() ? 'arrow-right-s' : 'arrow-down-s'} size={14} color={p().mutedForeground} />
+            </View>
+            <View style={{ flexShrink: 0 }}>
+              <DesktopProjectBadgeIcon project={rowProps.project} size={15} fallbackSize={14} />
+            </View>
+            <Text
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 13,
+                fontWeight: '500',
+                color: p().sidebarInk,
+                numberOfLines: 1,
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {rowProps.project().name}
+            </Text>
+          </Button>
+        </View>
         <View
           style={{
             position: 'absolute',
@@ -2541,8 +2699,7 @@ export function DesktopSidebar(props: {
             flexDirection: 'row',
             alignItems: 'center',
             gap: 2,
-            paddingLeft: 14,
-            backgroundImage: `linear-gradient(to right, transparent 0%, ${compositeOverSidebar(p().sidebar, p().hover)} 25%, ${compositeOverSidebar(p().sidebar, p().hover)} 100%)`,
+            backgroundColor: 'transparent',
             opacity: hovered() ? 1 : 0,
             pointerEvents: hovered() ? 'auto' : 'none',
             transitionDuration: '0ms',
@@ -2575,11 +2732,10 @@ export function DesktopSidebar(props: {
   const navBtnStyle = (selected: boolean) => ({
     height: 32,
     paddingHorizontal: 8,
-    borderRadius: 8,
+    ...desktopGlassTaskCardStyle(selected, 8),
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 8,
-    backgroundColor: selected ? p().selection : 'transparent',
     ...DESKTOP_BTN_TRANSITION,
   });
 
@@ -2605,17 +2761,29 @@ export function DesktopSidebar(props: {
       testID="desktop-sidebar"
       onLayout={e => {
         const nextHeight = Math.round(e.bounds.size.height);
-        if (nextHeight > 0) setSidebar('sidebarHeight', nextHeight);
+        if (nextHeight > 0 && nextHeight !== untracked(sidebar.sidebarHeight)) {
+          setSidebar('sidebarHeight', nextHeight);
+        }
       }}
       style={{
         flex: 1,
         height: '100%',
-        ...desktopSidebarSurfaceStyle(),
-        borderRightWidth: 1,
-        borderRightColor: p().divider,
-        flexDirection: 'column',
+        paddingTop: 8,
+        paddingBottom: 8,
+        paddingLeft: 8,
+        paddingRight: 10,
+        backgroundColor: p().background,
       }}
     >
+      <View
+        style={{
+          flex: 1,
+          height: '100%',
+          ...desktopGlassSidebarStyle(16),
+          overflow: 'hidden',
+          flexDirection: 'column',
+        }}
+      >
       <DesktopSidebarTopBar />
 
       <If when={desktopState.sidebarSearchOpen()}>
@@ -2623,10 +2791,9 @@ export function DesktopSidebar(props: {
           <View
             style={{
               height: 30,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: p().border,
-              backgroundColor: p().background,
+              borderRadius: 10,
+              borderWidth: 0,
+              backgroundColor: desktopGlassInsetFill(),
               flexDirection: 'row',
               alignItems: 'center',
               paddingHorizontal: 8,
@@ -2773,8 +2940,8 @@ export function DesktopSidebar(props: {
       <View
         style={{
           paddingHorizontal: 12,
-          paddingTop: 8,
-          paddingBottom: 6,
+          paddingTop: 6,
+          paddingBottom: 4,
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -2877,136 +3044,144 @@ export function DesktopSidebar(props: {
       <List
         testID="desktop-sidebar-list"
         style={{ flex: 1, width: '100%' }}
-        contentStyle={{ paddingHorizontal: 10, paddingBottom: 16 }}
-        estimatedItemSize={desktopState.sidebarView() === 'tasks' ? 72 : 34}
-        each={sidebarItems()}
-        keyExtractor={item => item.key}
+        contentStyle={{ paddingHorizontal: 10, paddingBottom: 8 }}
+        estimatedItemSize={desktopState.sidebarView() === 'tasks' ? 60 : 34}
+        each={sidebarListMotion.entries()}
+        keyExtractor={entry => entry.key}
       >
-        {item => (
-          <View style={{ width: '100%', minWidth: 0 }}>
-            <If when={asSectionHeader(item())}>
-              {row => (
-                <Text
-                  style={{
-                    fontSize: 11,
-                    fontWeight: '500',
-                    color: p().mutedForeground,
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                  }}
-                >
-                  {row().label}
-                </Text>
-              )}
-            </If>
-            <If when={asProjectHeader(item())}>
-              {row => <DesktopProjectRowHeader project={() => row().project} />}
-            </If>
-            <If when={asProjectSession(item())}>
-              {row => <DesktopSessionRow session={() => row().session} depth={() => row().depth} />}
-            </If>
-            <If when={asShowMore(item())}>
-              {row => (
-                <Button
-                  testID={`desktop-project-show-more-${row().projectId}`}
-                  style={{
-                    width: '100%',
-                    height: 28,
-                    flexShrink: 0,
-                    paddingLeft: 28,
-                    paddingRight: 8,
-                    borderRadius: 8,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                  }}
-                  hoverStyle={{ backgroundColor: p().hover }}
-                  onPress={() => {
-                    const pid = row().projectId;
-                    setSidebar('projectVisibleLimits', prev => ({ ...prev, [pid]: (prev[pid] ?? 5) + 10 }));
-                  }}
-                >
-                  <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                    {t('sessions.sidebar.group.showMore')}
+        {entry => {
+          const item = () => entry().item;
+          return (
+            <SessionListAnimatedRow
+              controller={sidebarListMotion}
+              itemKey={() => entry().key}
+              exiting={() => entry().exiting}
+            >
+              <If when={asSectionHeader(item())}>
+                {row => (
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '500',
+                      color: p().mutedForeground,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    {row().label}
                   </Text>
-                </Button>
-              )}
-            </If>
-            <If when={asTaskCard(item())}>
-              {row => <DesktopTaskCardRow session={() => row().session} />}
-            </If>
-            <If when={item().kind === 'empty-projects'}>
-              <If
-                when={app.loading()}
-                else={() => (
-                  <If
-                    when={!!searchQuery()}
-                    else={() => (
-                      <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 10 }}>
-                        <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
-                          {t('mobile.sessions.empty.noProjectsTitle')}
-                        </Text>
-                        <Button
-                          style={{
-                            height: 30,
-                            paddingHorizontal: 12,
-                            borderRadius: 8,
-                            backgroundColor: p().buttonSolid,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                          onPress={() => desktopOpenAddProject()}
-                        >
-                          <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                            {t('sessions.sidebar.header.actions.addProject')}
+                )}
+              </If>
+              <If when={asProjectHeader(item())}>
+                {row => <DesktopProjectRowHeader project={() => row().project} />}
+              </If>
+              <If when={asProjectSession(item())}>
+                {row => <DesktopSessionRow session={() => row().session} depth={() => row().depth} />}
+              </If>
+              <If when={asShowMore(item())}>
+                {row => (
+                  <Button
+                    testID={`desktop-project-show-more-${row().projectId}`}
+                    style={{
+                      width: '100%',
+                      height: 28,
+                      flexShrink: 0,
+                      paddingLeft: 28,
+                      paddingRight: 8,
+                      borderRadius: 8,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                    }}
+                    hoverStyle={{ backgroundColor: p().hover }}
+                    onPress={() => {
+                      const pid = row().projectId;
+                      sidebarListMotion.suppressNext();
+                      setSidebar('projectVisibleLimits', prev => ({ ...prev, [pid]: (prev[pid] ?? 5) + 10 }));
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                      {t('sessions.sidebar.group.showMore')}
+                    </Text>
+                  </Button>
+                )}
+              </If>
+              <If when={asTaskCard(item())}>
+                {row => <DesktopTaskCardRow session={() => row().session} />}
+              </If>
+              <If when={item().kind === 'empty-projects'}>
+                <If
+                  when={app.loading()}
+                  else={() => (
+                    <If
+                      when={!!searchQuery()}
+                      else={() => (
+                        <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 10 }}>
+                          <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
+                            {t('mobile.sessions.empty.noProjectsTitle')}
                           </Text>
-                        </Button>
+                          <Button
+                            style={{
+                              height: 30,
+                              paddingHorizontal: 12,
+                              borderRadius: 8,
+                              backgroundColor: p().buttonSolid,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              ...DESKTOP_BTN_TRANSITION,
+                            }}
+                            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                            onPress={() => desktopOpenAddProject()}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                              {t('sessions.sidebar.header.actions.addProject')}
+                            </Text>
+                          </Button>
+                        </View>
+                      )}
+                    >
+                      <View testID="desktop-sidebar-search-empty" style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center', gap: 4 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground, textAlign: 'center' }}>
+                          {t('sessions.sidebar.empty.noMatches.title')}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: p().mutedForeground, textAlign: 'center' }}>
+                          {t('sessions.sidebar.empty.noMatches.description')}
+                        </Text>
                       </View>
-                    )}
-                  >
-                    <View testID="desktop-sidebar-search-empty" style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center', gap: 4 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground, textAlign: 'center' }}>
-                        {t('sessions.sidebar.empty.noMatches.title')}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: p().mutedForeground, textAlign: 'center' }}>
-                        {t('sessions.sidebar.empty.noMatches.description')}
-                      </Text>
-                    </View>
-                  </If>
-                )}
-              >
-                <View style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center' }}>
-                  <NativeShimmerText active text={t('common.loading')} style={{ fontSize: 12, color: p().mutedForeground }} />
-                </View>
+                    </If>
+                  )}
+                >
+                  <View style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center' }}>
+                    <NativeShimmerText active text={t('common.loading')} style={{ fontSize: 12, color: p().mutedForeground }} />
+                  </View>
+                </If>
               </If>
-            </If>
-            <If when={item().kind === 'empty-tasks'}>
-              <If
-                when={app.loading()}
-                else={() => (
-                  <If
-                    when={!!searchQuery()}
-                    else={() => <DesktopTasksAllDoneEmpty />}
-                  >
-                    <View testID="desktop-sidebar-search-empty" style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center', gap: 4 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground, textAlign: 'center' }}>
-                        {t('sessions.sidebar.empty.noMatches.title')}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: p().mutedForeground, textAlign: 'center' }}>
-                        {t('sessions.sidebar.empty.noMatches.description')}
-                      </Text>
-                    </View>
-                  </If>
-                )}
-              >
-                <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 8 }}>
-                  <NativeShimmerText active text={t('common.loading')} style={{ fontSize: 12, color: p().mutedForeground }} />
-                </View>
+              <If when={item().kind === 'empty-tasks'}>
+                <If
+                  when={app.loading()}
+                  else={() => (
+                    <If
+                      when={!!searchQuery()}
+                      else={() => <DesktopTasksAllDoneEmpty />}
+                    >
+                      <View testID="desktop-sidebar-search-empty" style={{ paddingVertical: 24, paddingHorizontal: 12, alignItems: 'center', gap: 4 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground, textAlign: 'center' }}>
+                          {t('sessions.sidebar.empty.noMatches.title')}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: p().mutedForeground, textAlign: 'center' }}>
+                          {t('sessions.sidebar.empty.noMatches.description')}
+                        </Text>
+                      </View>
+                    </If>
+                  )}
+                >
+                  <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 8 }}>
+                    <NativeShimmerText active text={t('common.loading')} style={{ fontSize: 12, color: p().mutedForeground }} />
+                  </View>
+                </If>
               </If>
-            </If>
-          </View>
-        )}
+            </SessionListAnimatedRow>
+          );
+        }}
       </List>
 
       {/* Hub remote machines & cross-machine projects/tasks (renders only when Hub catalog is supported) */}
@@ -3024,7 +3199,7 @@ export function DesktopSidebar(props: {
       <If when={desktopState.sidebarView() === 'tasks' && settledTaskSessions().length > 0}>
         <View
           testID="desktop-sidebar-settled-shelf"
-          style={{ flexShrink: 0, paddingHorizontal: 10, paddingTop: 8, paddingBottom: 4 }}
+          style={{ flexShrink: 0, paddingHorizontal: 10, paddingTop: 4, paddingBottom: 2 }}
         >
           <Button
             testID="desktop-sidebar-settled-toggle"
@@ -3034,7 +3209,7 @@ export function DesktopSidebar(props: {
               flexDirection: 'row',
               alignItems: 'center',
               gap: 6,
-              height: 28,
+              height: 26,
               paddingLeft: 8,
               paddingRight: 10,
               borderRadius: 8,
@@ -3091,16 +3266,24 @@ export function DesktopSidebar(props: {
             <List
               testID="desktop-sidebar-settled-list"
               style={{
-                height: computeDesktopSettledShelfHeight(sidebar.sidebarHeight(), settledTaskSessions().length),
+                height: computeDesktopSettledShelfHeight(sidebar.sidebarHeight(), settledListMotion.entries().length),
                 width: '100%',
                 marginTop: 2,
               }}
               contentStyle={{ paddingBottom: 4 }}
               estimatedItemSize={DESKTOP_SETTLED_ROW_STEP}
-              each={settledTaskSessions()}
-              keyExtractor={s => `settled:${s.id}`}
+              each={settledListMotion.entries()}
+              keyExtractor={entry => entry.key}
             >
-              {session => <DesktopSettledTaskRow session={session} />}
+              {entry => (
+                <SessionListAnimatedRow
+                  controller={settledListMotion}
+                  itemKey={() => entry().key}
+                  exiting={() => entry().exiting}
+                >
+                  <DesktopSettledTaskRow session={() => entry().item} />
+                </SessionListAnimatedRow>
+              )}
             </List>
           </If>
         </View>
@@ -3108,6 +3291,7 @@ export function DesktopSidebar(props: {
 
       {/* Bottom Footer matching Electron SidebarFooter */}
       <DesktopSidebarFooter />
+      </View>
 
       {/* Create Session Folder Modal (Liquid Glass) */}
       <DesktopModalOverlay

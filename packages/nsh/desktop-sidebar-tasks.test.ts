@@ -33,6 +33,7 @@ vi.mock('nsh', () => env.nsh);
 vi.mock('./appearance', () => ({
   nativeAgentPaletteTokens: () => ({}),
   nativeAppearance: { current: () => null },
+  resolveBuiltInNativeTheme: () => undefined,
 }));
 
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
@@ -132,6 +133,7 @@ describe('desktopGlassTaskCardStyle & desktopGlassTaskCardHoverBg', () => {
   });
 
   it('uses flat neutral fill without gradient or shadow in light mode', () => {
+    env.state.os = 'macos';
     env.state.scheme = 'light';
     const idle = desktopGlassTaskCardStyle(false);
     expect(idle.borderRadius).toBe(8);

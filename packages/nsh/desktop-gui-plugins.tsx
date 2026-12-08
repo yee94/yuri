@@ -427,7 +427,13 @@ export function DesktopGuiPluginSurface(props: {
         onState: next => {
           if (alive()) setPhase(next);
         },
-        onDevice: handleDesktopGuiDevice,
+        onDevice: (method, input) => {
+          if (method === 'viewSource' && props.intent.kind === 'file' && props.onViewSource) {
+            if (alive()) props.onViewSource();
+            return Promise.resolve(true);
+          }
+          return handleDesktopGuiDevice(method, input);
+        },
       });
     });
   });
