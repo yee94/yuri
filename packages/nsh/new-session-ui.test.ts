@@ -427,4 +427,99 @@ describe('production favorite closures (no native engine)', () => {
     await flush();
     expect(load).toHaveBeenCalledTimes(2);
   });
+
+  it('desktop model picker arrow navigation only scrolls when the highlighted row leaves the viewport', () => {
+    const effects: Array<() => void> = [];
+    const bindings = new Map<string, () => void>();
+    const scrollToIndex = vi.fn();
+    const providers = signal<model.Row[]>([
+      {
+        id: 'acme',
+        name: 'Acme',
+        models: Object.fromEntries(
+          Array.from({ length: 8 }, (_, index) => [`m${index}`, { id: `m${index}`, name: `Model ${index}` }]),
+        ),
+      },
+    ]);
+    const catalog = {
+      load: vi.fn(async () => {}),
+      dispose: () => {},
+      preferences: signal({}),
+      preferencesReady: () => true,
+      partial: () => false,
+      persistPreference: vi.fn(async () => {}),
+      agents: signal([]),
+      providers,
+      busy: signal(false),
+      error: signal(''),
+    };
+    const factory = componentClosures(
+      'chat-models.tsx',
+      'ChatModels',
+      'rows, selectableModelRows, highlightedIndex, handleModelViewableChange, setModelList: (ref) => { modelList = ref; }',
+      {
+        ...pickerPorts,
+        platform: { os: 'macos', desktop: true },
+        keymap: {
+          bind: (map: Record<string, () => void> | string, handler?: () => void) => {
+            if (typeof map === 'string') {
+              if (handler) bindings.set(map, handler);
+              return () => bindings.delete(map);
+            }
+            for (const [k, fn] of Object.entries(map)) bindings.set(k, fn);
+            return () => { for (const k of Object.keys(map)) bindings.delete(k); };
+          },
+        },
+        effect: (work: () => void) => { effects.push(work); work(); },
+        createNewSessionCatalog: () => catalog,
+        captureHostRequest: () => vi.fn(async () => ({})),
+        captureHostOperation: () => ({ current: () => true, request: vi.fn(async () => ({})) }),
+        sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}`,
+        query: (dir: string) => `directory=${encodeURIComponent(dir)}`,
+        chatPressFeedback: () => {},
+      },
+    );
+    const api = factory({
+      draft: { directory: '/repo', current: () => true, selection: () => ({}), status: () => 'ready' },
+      initialTab: 'model',
+      embedded: true,
+      active: () => true,
+      onDone: vi.fn(),
+    });
+    api.setModelList({ scrollToIndex });
+    const allRows = api.rows() as Array<{ key: string }>;
+    const setVisible = (start: number, end: number) => {
+      api.handleModelViewableChange(
+        allRows.slice(start, end + 1).map((item, offset) => ({
+          item,
+          key: item.key,
+          index: start + offset,
+          isViewable: true,
+        })),
+      );
+    };
+
+    // Header at index 0, models m0..m2 at indices 1..3 are visible.
+    setVisible(0, 3);
+    bindings.get('down')!(); // m0 -> m1 (index 2, visible)
+    bindings.get('down')!(); // m1 -> m2 (index 3, visible)
+    bindings.get('up')!();   // m2 -> m1 (index 2, visible)
+    bindings.get('down')!(); // m1 -> m2 (index 3, visible)
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    // Moving past bottom edge (m3 at index 4) scrolls to bottom edge (viewPosition: 1).
+    bindings.get('down')!();
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 4, animated: false, viewPosition: 1 });
+
+    // Once native reports visible window 2..5, moving up inside 2..5 does not scroll.
+    scrollToIndex.mockClear();
+    setVisible(2, 5);
+    bindings.get('up')!(); // m3 -> m2 (index 3, visible)
+    bindings.get('up')!(); // m2 -> m1 (index 2, visible)
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    // Moving past top edge to first selectable model (m0 at index 1) reveals from top (index 0, viewPosition: 0).
+    bindings.get('up')!();
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 0, animated: false, viewPosition: 0 });
+  });
 });

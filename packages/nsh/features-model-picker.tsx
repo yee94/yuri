@@ -7,7 +7,7 @@ import { NativeProviderLogo } from './provider-logo';
 import { NativeSheet } from './native-sheet';
 import { NativeToast } from './error-notice';
 import { createModelPickerSheet, NativeModelPickerEmpty, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader } from './model-picker-presentation';
-import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, rankedPickerGroups, resolvedVariant, sameModel, variantLabel, type ModelRef, type PickerModel } from './chat-models-helpers';
+import { contextLabel, createPickerPreferenceIndex, isFavoriteModel, modelCapabilities, modelKey, modelLabel, modelMatches, modelVariants, pickerLists, pickerModels, rankedPickerGroups, resolvedVariant, sameModel, variantLabel, type ModelRef, type PickerModel } from './chat-models-helpers';
 import { language, t } from './i18n';
 import { text, type Row } from './model';
 import { createFeaturePicker } from './features-picker-core';
@@ -57,10 +57,11 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
     const models = !!ui.search() || expanded.has(group.providerID) ? group.models : [];
     return [{ key: `provider:${group.providerID}`, group, entry: undefined, last: !models.length }, ...models.map((entry, index) => ({ key: modelKey(entry), group, entry, last: index === models.length - 1 }))];
   }));
+  const preferenceIndex = computed(() => createPickerPreferenceIndex(read().preferences()));
   const blocked = () => !alive() || !props.current() || props.disabled || props.loading || read().busy() || read().pending() || !read().loaded();
-  const resolve = (entry: PickerModel, remembered = false) => resolvedVariant(entry, props.selected, read().preferences(), remembered);
+  const resolve = (entry: PickerModel, remembered = false) => resolvedVariant(entry, props.selected, read().preferences(), remembered, undefined, preferenceIndex());
   const choose = (entry: PickerModel, variant?: string) => { if (!blocked()) void props.choose({ providerID: entry.providerID, modelID: entry.modelID, variant: variant ?? '' }); };
-  const favorite = (entry: PickerModel) => modelRefs(read().preferences().favoriteModels).some(ref => sameModel(ref, entry));
+  const favorite = (entry: PickerModel) => isFavoriteModel(entry, preferenceIndex());
   const row = (entry: () => PickerModel, section: string) => {
     const key = () => `${section}:${modelKey(entry())}`, selectedVariant = () => resolve(entry(), section !== 'all' && !sameModel(entry(), props.selected));
     const pressed = signal(false), pressFeedback = { onPressDown: () => pressed.set(true), onPressUp: () => pressed.set(false) };

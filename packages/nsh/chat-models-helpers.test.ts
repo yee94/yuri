@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { compactVariantLabel, contextLabel, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelPickerVariantOptions, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
+import { compactVariantLabel, contextLabel, createPickerPreferenceIndex, isFavoriteModel, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelPickerVariantOptions, modelRefs, modelVariants, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
 
 test('compact model controls omit default effort without hiding explicit levels', () => {
   for (const variant of [undefined, '', 'default', ' Default ']) expect(compactVariantLabel(variant)).toBe('');
@@ -147,5 +147,51 @@ describe('native model picker mirrors Web catalog/preferences contracts', () => 
     expect(ranked[3].variant).toBe('high');
     const searchedGroups = rankedPickerGroups(entries, 'sonnet', preferences, null);
     expect(searchedGroups.map(group => group.providerID)).toEqual(['cursor', 'vps%2Dus%2Fclaude']);
+  });
+  test('createPickerPreferenceIndex resolves favorites and falls back from expired favorite variant to valid recent variant', () => {
+    const entry = pickerModels(providers, {})[0]!;
+    const other = { providerID: 'q', modelID: 'a' };
+    const preferences = {
+      favoriteModels: [{ providerID: 'p', modelID: 'a', variant: 'expired' }],
+      recentModels: [{ providerID: 'p', modelID: 'a', variant: 'high' }],
+    };
+    const index = createPickerPreferenceIndex(preferences);
+    expect(isFavoriteModel(entry, index)).toBe(true);
+    expect(isFavoriteModel(other, index)).toBe(false);
+    expect(resolvedVariant(entry, other, preferences, true, undefined, index)).toBe('high');
+    expect(resolvedVariant(entry, other, preferences, false, 'low', index)).toBe('low');
+    expect(modelVariants(entry)).toEqual(['low', 'high']);
+  });
+  test('pickerModels and pickerLists handle production-scale catalog with many hidden models accurately', () => {
+    const largeProviders = Array.from({ length: 21 }, (_, pi) => {
+      const id = `provider-${pi}`;
+      const models = Object.fromEntries(
+        Array.from({ length: 24 }, (_, mi) => {
+          const mid = `model-${mi}`;
+          return [mid, { id: mid, name: `Model ${pi}-${mi}`, variants: { low: {}, high: {} } }];
+        }),
+      );
+      return { id, name: `Provider ${pi}`, models };
+    });
+    const hiddenModels = Array.from({ length: 120 }, (_, i) => ({
+      providerID: `provider-${i % 21}`,
+      modelID: `model-${Math.floor(i / 21)}`,
+    }));
+    const favoriteModels = Array.from({ length: 14 }, (_, i) => ({
+      providerID: `provider-${i}`,
+      modelID: 'model-20',
+      variant: 'high',
+    }));
+    const recentModels = Array.from({ length: 5 }, (_, i) => ({
+      providerID: `provider-${i}`,
+      modelID: 'model-21',
+    }));
+    const preferences = { hiddenModels, favoriteModels, recentModels, providerOrder: ['provider-5', 'provider-2'] };
+    const entries = pickerModels(largeProviders, preferences);
+    expect(entries).toHaveLength(21 * 24 - 120);
+    expect(entries[0]?.providerID).toBe('provider-5');
+    const lists = pickerLists(entries, preferences, { providerID: 'provider-10', modelID: 'model-22' });
+    expect(lists.favorites).toHaveLength(14);
+    expect(lists.recents[0]).toMatchObject({ providerID: 'provider-10', modelID: 'model-22' });
   });
 });

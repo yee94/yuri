@@ -447,6 +447,23 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
 }
 
 /**
+ * Compositor-only opacity transition for desktop Liquid Glass popovers, selects, and tooltips.
+ * Never animate `transform` (`scale-*` / `translateY`) on `NSGlassEffectView`: scaling a glass
+ * surface forces per-frame SwiftUI/CoreAnimation glass & shadow re-compositing (~20x heavier per frame).
+ */
+export const DESKTOP_GLASS_POPOVER_TRANSITION: ViewStyle = Object.freeze({
+  transitionProperty: 'opacity',
+  transitionDuration: '120ms',
+  transitionTimingFunction: 'ease-out',
+});
+
+export const DESKTOP_GLASS_POPOVER_FADE_STYLE: ViewStyle = Object.freeze({
+  opacity: 0,
+});
+
+export const DESKTOP_GLASS_POPOVER_FADE_CLASS = 'opacity-0' as const;
+
+/**
  * Native macOS 26 Liquid Glass modal surface (Command Palette, Settings, Connections, Dialogs).
  * Slightly higher tint density than popovers so dense text remains effortlessly legible.
  */

@@ -30,7 +30,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './error-notice') return { NativeToast: 'NativeToast' };
     if (id === './state') return { app: { connection: () => null, online: () => true, runtimeScope: () => 1 }, captureHostOperation: () => ({ current: () => false }), epoch: () => 1 };
     if (id === './usage-currency') return { loadUsageCurrencyPreference: () => Promise.resolve(), usageDisplayCurrency: () => 'CNY' };
-    if (id === './usage-insights-cache') return { loadUsageInsightsCache: () => Promise.resolve(), readCachedUsageAnalytics: () => null, writeCachedUsageAnalytics: () => {} };
+    if (id === './usage-insights-cache') return { loadUsageInsightsCache: () => Promise.resolve(), readCachedUsageAnalytics: () => null, writeCachedUsageAnalytics: () => {}, usageHostCacheKey: () => null };
     if (id === './usage-insights-core') return {
       buildUsageAnalyticsRequestPath: () => '/usage',
       formatInsightsCompactOrbCurrency: () => '¥2.1K',

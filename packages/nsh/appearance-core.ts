@@ -59,6 +59,13 @@ export function resolveBuiltInNativeTheme(id: string | undefined, variant: 'ligh
   return theme && theme.metadata.variant === variant ? theme : undefined;
 }
 
+/** Returns the snapshot's Web theme for `variant` only when its variant matches, otherwise falls back to the configured built-in theme. */
+export function nativeWebThemeForVariant(appearance: NativeAppearance | null | undefined, variant: 'light' | 'dark'): Theme | undefined {
+  const webTheme = appearance?.webTheme?.[variant];
+  if (webTheme && webTheme.metadata?.variant === variant) return webTheme;
+  return resolveBuiltInNativeTheme(appearance?.themeIDs?.[variant], variant);
+}
+
 const fallbackCssVarsCache = new Map<string, Record<string, string>>();
 
 /** Returns CSS vars matching `variant`, falling back to the variant's configured/default theme when a fixed-mode snapshot carries the opposite variant. */

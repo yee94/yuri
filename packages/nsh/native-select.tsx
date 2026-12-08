@@ -9,6 +9,8 @@ import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { androidFloatingSurface } from './glass-surface';
 import {
+  DESKTOP_GLASS_POPOVER_FADE_STYLE,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassActiveFill,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
@@ -18,6 +20,8 @@ import {
 
 export type NativeSelectProps = SelectProps & { searchResults?: (query: string, items: NonNullable<SelectProps['items']>) => { items: NonNullable<SelectProps['items']>; notice?: SelectProps['empty'] }; listHeader?: SelectProps['empty'] };
 const typeaheadKeys = [...'abcdefghijklmnopqrstuvwxyz0123456789'];
+const selectListViewabilityConfig = { itemVisibleThreshold: 0.99 } as const;
+type SelectFocusSource = 'sync' | 'sync-reset' | 'up' | 'down' | 'home' | 'end' | 'pageup' | 'pagedown' | 'type';
 
 /** Mobile choices use the shared sheet; desktop choices stay anchored as native Select / Popover dropdowns. */
 export function NativeSelect(props: NativeSelectProps) {
@@ -30,11 +34,8 @@ export function NativeSelect(props: NativeSelectProps) {
     maxWidth: 340,
     maxHeight: 420,
     padding: 5,
-    transitionProperty: 'opacity, transform' as const,
-    transitionDuration: '140ms' as const,
-    transitionTimingFunction: 'ease-out' as const,
+    ...DESKTOP_GLASS_POPOVER_TRANSITION,
   });
-  const desktopPopupTransition = { opacity: 0, transform: [{ scale: 0.96 }, { translateY: -4 }] };
 
   if (!android && platform.os !== 'ios' && !props.searchResults && !props.listHeader) {
     return (
@@ -49,12 +50,11 @@ export function NativeSelect(props: NativeSelectProps) {
           desktop ? desktopPopupStyle() : undefined,
           ...nativeSheetSpacing(props.popupClass, nativeDensity()),
           props.popupStyle,
-          desktop ? desktopGlassPopoverStyle(14) : undefined,
         ]}
         listClass={desktop ? stripDesktopSurfaceClasses(props.listClass) : props.listClass}
         listStyle={[desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle]}
-        popupStartingStyle={desktop ? desktopPopupTransition : props.popupStartingStyle}
-        popupEndingStyle={desktop ? desktopPopupTransition : props.popupEndingStyle}
+        popupStartingStyle={desktop ? DESKTOP_GLASS_POPOVER_FADE_STYLE : props.popupStartingStyle}
+        popupEndingStyle={desktop ? DESKTOP_GLASS_POPOVER_FADE_STYLE : props.popupEndingStyle}
         searchClass={
           props.searchClass ??
           (desktop
@@ -114,10 +114,9 @@ export function NativeSelect(props: NativeSelectProps) {
               overflow: 'hidden',
             },
             props.popupStyle,
-            desktopGlassPopoverStyle(14),
           ]}
-          popupStartingStyle={desktopPopupTransition}
-          popupEndingStyle={desktopPopupTransition}
+          popupStartingStyle={DESKTOP_GLASS_POPOVER_FADE_STYLE}
+          popupEndingStyle={DESKTOP_GLASS_POPOVER_FADE_STYLE}
           trigger={
             <View
               testID={props.testID}
@@ -163,19 +162,83 @@ export function NativeSelect(props: NativeSelectProps) {
 function NativeSelectContent(options: { props: NativeSelectProps; value: () => string | null | undefined; presented: () => boolean; active: () => boolean; select: (value: string) => void }) {
   const { props } = options, localSearch = signal(props.defaultQuery ?? ''), highlighted = signal<string | null>(null), composing = signal(false);
   const search = () => props.query ?? localSearch(), changeSearch = (query: string) => { localSearch.set(query); props.onQueryChange?.({ query }); };
-  let list: ListRef | undefined, previousQuery: string | undefined;
-  effect(() => { if (!options.presented()) untracked(() => localSearch.set(props.defaultQuery ?? '')); });
+  let list: ListRef | undefined, previousQuery: string | undefined, previousEntryKeys: string[] | undefined;
+  let visibleKeys = new Set<string>(), visibleMinIndex = Infinity, visibleMaxIndex = -1, lastFocusIndex = -1;
+  let focusSource: SelectFocusSource = 'sync';
+  const resetVisible = () => { visibleKeys = new Set(); visibleMinIndex = Infinity; visibleMaxIndex = -1; };
+  const handleViewableItemsChange = (info: { viewableItems: Array<{ key: string; index: number; isViewable: boolean }> }) => {
+    const next = new Set<string>();
+    let min = Infinity, max = -1;
+    for (const item of info.viewableItems) {
+      if (!item.isViewable) continue;
+      next.add(item.key);
+      if (item.index < min) min = item.index;
+      if (item.index > max) max = item.index;
+    }
+    visibleKeys = next;
+    visibleMinIndex = min;
+    visibleMaxIndex = max;
+  };
+  const scrollIntoViewIfNeeded = (val: string | null, index: number) => {
+    const previousIndex = lastFocusIndex;
+    lastFocusIndex = index;
+    if (index < 0 || val === null || visibleKeys.has(val)) return;
+    let viewPosition: number;
+    if (visibleMaxIndex >= 0) {
+      if (index < visibleMinIndex) viewPosition = 0;
+      else if (index > visibleMaxIndex) viewPosition = 1;
+      else viewPosition = previousIndex >= 0 && index < previousIndex ? 0 : 1;
+    } else if (focusSource === 'sync-reset') {
+      viewPosition = 0;
+    } else if (focusSource === 'sync') {
+      viewPosition = index === 0 ? 0 : 0.5;
+    } else if (focusSource === 'home') {
+      viewPosition = 0;
+    } else if (focusSource === 'end') {
+      viewPosition = 1;
+    } else if (focusSource === 'up' || focusSource === 'pageup') {
+      viewPosition = previousIndex >= 0 && index > previousIndex ? 1 : 0;
+    } else {
+      viewPosition = previousIndex >= 0 && index < previousIndex ? 0 : 1;
+    }
+    if (!list) return;
+    list.scrollToIndex({ index, animated: false, viewPosition });
+    resetVisible();
+  };
+  effect(() => { if (!options.presented()) untracked(() => { localSearch.set(props.defaultQuery ?? ''); resetVisible(); lastFocusIndex = -1; }); });
   const results = computed(() => props.searchResults ? (options.presented() ? props.searchResults(search(), props.items ?? []) : { items: [], notice: undefined }) : { items: props.items ?? [], notice: undefined });
   const entries = computed(() => {
     const term = props.searchResults ? '' : search().trim().toLocaleLowerCase(), groups = new Set<string>();
     return results().items.map((item, index) => ({ ...item, index })).filter(i => !term || i.title.toLocaleLowerCase().includes(term)).map(item => { const header = !!item.group && !groups.has(item.group); if (item.group) groups.add(item.group); return { ...item, disabled: item.disabled === true, header }; });
   });
-  const keyboard = createSelectKeyboard({ items: entries, selected: options.value, choose: next => { if (options.active() && !composing()) options.select(next); }, focus: (val, index) => { highlighted.set(val); if (index >= 0) list?.scrollToIndex({ index, animated: false, viewPosition: .5 }); } });
-  effect(() => { const q = props.searchResults ? search() : undefined; entries(); untracked(() => { keyboard.sync(previousQuery !== undefined && q !== previousQuery); previousQuery = q; }); });
+  const keyboard = createSelectKeyboard({ items: entries, selected: options.value, choose: next => { if (options.active() && !composing()) options.select(next); }, focus: (val, index) => { highlighted.set(val); scrollIntoViewIfNeeded(val, index); } });
+  const move = (key: 'up' | 'down' | 'home' | 'end' | 'pageup' | 'pagedown') => {
+    focusSource = key;
+    try { keyboard.move(key); } finally { focusSource = 'sync'; }
+  };
+  const type = (key: string) => {
+    focusSource = 'type';
+    try { keyboard.type(key); } finally { focusSource = 'sync'; }
+  };
+  effect(() => {
+    const q = props.searchResults ? search() : undefined;
+    const currentEntries = entries();
+    untracked(() => {
+      const nextKeys = currentEntries.map(item => item.value);
+      if (previousEntryKeys === undefined || nextKeys.length !== previousEntryKeys.length || nextKeys.some((key, index) => key !== previousEntryKeys![index])) {
+        previousEntryKeys = nextKeys;
+        resetVisible();
+      }
+      const queryReset = previousQuery !== undefined && q !== previousQuery;
+      focusSource = queryReset ? 'sync-reset' : 'sync';
+      try { keyboard.sync(queryReset); } finally { focusSource = 'sync'; }
+      previousQuery = q;
+    });
+  });
   effect(() => {
     if (!options.active() || composing()) return;
-    const nav = keymap.bind({ up: () => keyboard.move('up'), down: () => keyboard.move('down'), enter: keyboard.choose }, { when: 'always', repeat: true });
-    const rest = keymap.bind({ home: () => keyboard.move('home'), end: () => keyboard.move('end'), pageup: () => keyboard.move('pageup'), pagedown: () => keyboard.move('pagedown'), space: keyboard.choose, ...Object.fromEntries(typeaheadKeys.map(k => [k, () => keyboard.type(k)])) }, { when: 'notEditing', repeat: true });
+    const nav = keymap.bind({ up: () => move('up'), down: () => move('down'), enter: keyboard.choose }, { when: 'always', repeat: true, overFocused: true });
+    const rest = keymap.bind({ home: () => move('home'), end: () => move('end'), pageup: () => move('pageup'), pagedown: () => move('pagedown'), space: keyboard.choose, ...Object.fromEntries(typeaheadKeys.map(k => [k, () => type(k)])) }, { when: 'notEditing', repeat: true });
     cleanup(() => { nav(); rest(); });
   });
   const android = platform.os === 'android';
@@ -185,10 +248,13 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
     <If when={!desktop && !!props.accessibilityLabel}><Text class="text-base font-semibold text-foreground">{props.accessibilityLabel}</Text></If>
     <If when={props.searchable}><NativeSheetSearch testID={props.searchTestID ?? undefined} value={search()} onChange={e => changeSearch(e.value)} onCompositionChange={e => composing.set(e.composing)} onClear={() => changeSearch('')} accessibilityLabel={props.searchAccessibilityLabel ?? props.accessibilityLabel ?? undefined} placeholder={props.searchPlaceholder ?? props.accessibilityLabel ?? undefined} class={props.searchClass ?? (desktop ? 'h-8 px-2.5 rounded-lg text-sm text-foreground' : undefined)} style={desktop ? [{ borderWidth: 0, borderRadius: 8, backgroundColor: desktopGlassInsetFill() }, props.searchStyle] : props.searchStyle} /></If>
     {props.listHeader}{results().notice}
-    <List role="listbox" ref={node => { list = node; }} class={`flex-1 ${desktop ? stripDesktopSurfaceClasses(props.listClass) ?? '' : props.listClass ?? ''}`} style={[android || desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={i => i.value} keyboardDismissMode="interactive">
-      {entry => <View>
+    <List role="listbox" ref={node => { list = node; }} estimatedItemSize={desktop ? 32 : nativeDensity().select.item.minHeight} viewabilityConfig={selectListViewabilityConfig} onViewableItemsChange={handleViewableItemsChange} class={`flex-1 ${desktop ? stripDesktopSurfaceClasses(props.listClass) ?? '' : props.listClass ?? ''}`} style={[android || desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={i => i.value} keyboardDismissMode="interactive">
+      {entry => {
+        const isSelected = computed(() => options.value() === entry().value);
+        const isHighlighted = computed(() => highlighted() === entry().value);
+        return <View>
         <If when={entry().header}><View class={props.groupClass ?? (desktop ? 'px-2 py-1' : 'px-3 py-2')} style={[...(props.groupClass ? nativeSheetSpacing(props.groupClass, nativeDensity()) : [nativeDensity().select.group]), props.groupStyle]}>{props.renderGroup ? props.renderGroup({ title: entry().group! }) : <Text class="text-xs text-muted-foreground">{entry().group}</Text>}</View></If>
-        <Button role="option" selected={options.value() === entry().value} disabled={entry().disabled || !options.active()}
+        <Button role="option" selected={isSelected()} disabled={entry().disabled || !options.active()}
           class={props.itemClass ?? (desktop ? 'min-h-8 px-2.5 rounded-lg text-sm flex-row items-center disabled:opacity-40' : 'min-h-12 px-3 rounded-xl flex-row items-center selected:bg-accent disabled:opacity-40')}
           hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
           style={[
@@ -196,17 +262,18 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
               ? {
                   minHeight: 32,
                   paddingHorizontal: 10,
-                  backgroundColor: options.value() === entry().value ? desktopGlassActiveFill() : 'transparent',
+                  backgroundColor: isSelected() ? desktopGlassActiveFill() : 'transparent',
                 }
               : (props.itemClass ? props.itemClass.split(/\s+/).includes('min-h-11') ? nativeDensity().select.compactItem : { minHeight: nativeDensity().select.item.minHeight } : nativeDensity().select.item),
             ...(desktop ? [] : nativeSheetSpacing(props.itemClass, nativeDensity())),
             props.itemStyle,
-            highlighted() === entry().value ? { backgroundColor: desktop ? desktopGlassHoverFill() : token('accent') } : null,
+            isHighlighted() ? { backgroundColor: desktop ? desktopGlassHoverFill() : token('accent') } : null,
           ]}
           accessibilityLabel={entry().title} onPress={() => { if (options.active()) options.select(entry().value); }}>
-          {props.renderItem ? props.renderItem(entry()) : <View class={desktop ? 'flex-row items-center gap-1.5 flex-1 min-w-0' : 'flex-row items-center gap-2'} style={nativeDensity().select.label}><Text class={desktop ? 'text-sm text-foreground flex-1' : 'text-foreground flex-1'} style={desktop ? { numberOfLines: 1, textOverflow: 'ellipsis' } : undefined}>{entry().title}</Text><If when={options.value() === entry().value}><Icon name="check" size={desktop ? 14 : 18} /></If></View>}
+          {props.renderItem ? props.renderItem(entry()) : <View class={desktop ? 'flex-row items-center gap-1.5 flex-1 min-w-0' : 'flex-row items-center gap-2'} style={nativeDensity().select.label}><Text class={desktop ? 'text-sm text-foreground flex-1' : 'text-foreground flex-1'} style={desktop ? { numberOfLines: 1, textOverflow: 'ellipsis' } : undefined}>{entry().title}</Text><If when={isSelected()}><Icon name="check" size={desktop ? 14 : 18} /></If></View>}
         </Button>
-      </View>}
+      </View>;
+      }}
     </List>
     <If when={entries().length === 0}><View style={{ paddingBottom: bottomInset() }}>{props.empty ?? <Text class={desktop ? 'text-sm text-muted-foreground px-2 py-1.5' : 'text-muted-foreground'}>{t('commandPalette.empty.noResults')}</Text>}</View></If>
   </View>;

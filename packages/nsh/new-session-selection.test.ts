@@ -86,4 +86,40 @@ describe('new-session local picker catalog', () => {
     expect(catalog.busy()).toBe(false);
     expect(catalog.refreshing()).toBe(false);
   });
+  it('unchanged warm refresh preserves providers and preferences references even when variant payloads differ in metadata', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    let fullVariants = false;
+    const send = vi.fn(async (path: string) =>
+      path.includes('/providers?')
+        ? {
+            schemaVersion: 1,
+            providers: [
+              {
+                id: 'openai',
+                name: 'OpenAI',
+                models: {
+                  'gpt-5': {
+                    id: 'gpt-5',
+                    name: 'GPT-5',
+                    limit: { context: 200000, output: 16000 },
+                    capabilities: { toolcall: true, reasoning: true, input: { text: true } },
+                    variants: fullVariants ? { low: { thinkingBudget: 1024 }, high: { thinkingBudget: 8192 } } : { low: {}, high: {} },
+                  },
+                },
+              },
+            ],
+          }
+        : { favoriteModels: [{ providerID: 'openai', modelID: 'gpt-5', variant: 'high' }], recentModels: [] },
+    );
+    const catalog = createNewSessionCatalog('/repo', () => true, send, 'host:stable');
+    await catalog.load('model');
+    const initialProviders = catalog.providers();
+    const initialPreferences = catalog.preferences();
+
+    fullVariants = true;
+    await catalog.load('model');
+    expect(catalog.providers()).toBe(initialProviders);
+    expect(catalog.preferences()).toBe(initialPreferences);
+    expect(send).toHaveBeenCalledTimes(4);
+  });
 });

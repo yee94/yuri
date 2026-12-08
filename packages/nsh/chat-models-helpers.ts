@@ -19,6 +19,24 @@ export const wireModelOf = (ref: ModelRef) => ({ providerID: ref.providerID, id:
 export const variantHostID = (hostID: string, remote?: { hubId: string; hostId: string; instanceId: string }) => remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID;
 export const sameModel = (a: ModelRef, b: ModelRef) => a.providerID === b.providerID && a.modelID === b.modelID;
 export const modelKey = (entry: ModelRef) => JSON.stringify([entry.providerID, entry.modelID]);
+const fastModelKey = (providerID: string, modelID: string) => `${providerID}\0${modelID}`;
+const variantKeysCache = new WeakMap<object, string[]>();
+export type PickerPreferenceIndex = { favoriteKeys: Set<string>; favoriteVariants: Map<string, string>; recentVariants: Map<string, string> };
+export function createPickerPreferenceIndex(preferences: Row): PickerPreferenceIndex {
+  const favoriteKeys = new Set<string>(), favoriteVariants = new Map<string, string>(), recentVariants = new Map<string, string>();
+  const favs = modelRefs(preferences.favoriteModels), recents = modelRefs(preferences.recentModels);
+  for (let i = 0; i < favs.length; i++) {
+    const r = favs[i]!, k = fastModelKey(r.providerID, r.modelID);
+    favoriteKeys.add(k);
+    if (r.variant && !favoriteVariants.has(k)) favoriteVariants.set(k, r.variant);
+  }
+  for (let i = 0; i < recents.length; i++) {
+    const r = recents[i]!, k = fastModelKey(r.providerID, r.modelID);
+    if (r.variant && !recentVariants.has(k)) recentVariants.set(k, r.variant);
+  }
+  return { favoriteKeys, favoriteVariants, recentVariants };
+}
+export const isFavoriteModel = (entry: ModelRef, index: PickerPreferenceIndex) => index.favoriteKeys.has(fastModelKey(entry.providerID, entry.modelID));
 export const modelLabel = (entry: PickerModel) => getModelDisplayName(entry.model, entry.modelID, { maxLength: 40 });
 export const modelSearchText = (entry: PickerModel) => buildModelSearchText({ providerName: text(entry.provider.name), providerID: entry.providerID, modelName: modelLabel(entry), modelID: entry.modelID });
 export const modelMatches = (entry: PickerModel, query: string) => matchesModelSearch(modelSearchText(entry), query);
@@ -47,18 +65,45 @@ export function rankedPickerGroups(entries: readonly PickerModel[], query: strin
 
 export function pickerModels(providers: Row[], preferences: Row): PickerModel[] {
   const hidden = modelRefs(preferences.hiddenModels), order = Array.isArray(preferences.providerOrder) ? preferences.providerOrder : [];
-  const rank = (p: Row) => { const i = order.indexOf(p.id); return i < 0 ? order.length : i; };
-  return [...providers].filter(p => text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b)).flatMap(provider => {
-    const providerID = text(provider.id);
-    return Object.values(record(provider.models)).map(record).filter(m => text(m.id) && m.hidden !== true && !hidden.some(r => sameModel(r, { providerID, modelID: text(m.id) }))).map(model => ({ provider, model, providerID, modelID: text(model.id) }));
-  });
+  const hiddenKeys = hidden.length ? new Set(hidden.map(r => fastModelKey(r.providerID, r.modelID))) : null;
+  const orderMap = order.length ? new Map<unknown, number>(order.map((id, i) => [id, i])) : null;
+  const fallbackRank = order.length;
+  const rank = (p: Row) => orderMap?.get(p.id) ?? fallbackRank;
+  const sortedProviders = providers.filter(p => text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b));
+  const out: PickerModel[] = [];
+  for (let i = 0; i < sortedProviders.length; i++) {
+    const provider = sortedProviders[i]!, providerID = text(provider.id);
+    const models = record(provider.models);
+    for (const raw of Object.values(models)) {
+      const model = record(raw), modelID = text(model.id);
+      if (!modelID || model.hidden === true) continue;
+      if (hiddenKeys?.has(fastModelKey(providerID, modelID))) continue;
+      out.push({ provider, model, providerID, modelID });
+    }
+  }
+  return out;
 }
 
 export function pickerLists(entries: PickerModel[], preferences: Row, selected: ModelRef) {
-  const resolve = (refs: ModelRef[]) => refs.flatMap(r => { const e = entries.find(i => sameModel(i, r)); return e ? [{ ...e, ...r }] : []; });
-  const favorites = resolve(modelRefs(preferences.favoriteModels)), recents = resolve(modelRefs(preferences.recentModels)).filter(e => !favorites.some(f => sameModel(f, e)));
-  if (!favorites.some(e => sameModel(e, selected))) {
-    const current = recents.find(e => sameModel(e, selected)) || entries.find(e => sameModel(e, selected));
+  const byKey = new Map<string, PickerModel>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!, k = fastModelKey(entry.providerID, entry.modelID);
+    if (!byKey.has(k)) byKey.set(k, entry);
+  }
+  const resolve = (refs: ModelRef[]) => {
+    const resolved: PickerModel[] = [];
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i]!, e = byKey.get(fastModelKey(r.providerID, r.modelID));
+      if (e) resolved.push({ ...e, ...r });
+    }
+    return resolved;
+  };
+  const favorites = resolve(modelRefs(preferences.favoriteModels));
+  const favoriteKeys = favorites.length ? new Set(favorites.map(f => fastModelKey(f.providerID, f.modelID))) : null;
+  const recents = resolve(modelRefs(preferences.recentModels)).filter(e => !favoriteKeys?.has(fastModelKey(e.providerID, e.modelID)));
+  const selectedKey = selected.providerID && selected.modelID ? fastModelKey(selected.providerID, selected.modelID) : '';
+  if (selectedKey && !favoriteKeys?.has(selectedKey)) {
+    const current = recents.find(e => sameModel(e, selected)) || byKey.get(selectedKey);
     if (current) return { favorites, recents: [current, ...recents.filter(e => !sameModel(e, selected))] };
   }
   return { favorites, recents };
@@ -72,11 +117,30 @@ export const pickerBrowseRows = (lists: ReturnType<typeof pickerLists>, groups: 
   ...groups.flatMap(g => [{ key: `heading:provider:${g.providerID}`, section: 'provider' as const, providerID: g.providerID, title: text(g.provider.name) || g.providerID }, ...pickerModelRows('provider', g.entries)]),
 ];
 
-export const modelVariants = (entry: PickerModel) => Object.keys(record(entry.model.variants));
-export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferences: Row, preferRemembered = false, fallback?: string): string | undefined {
-  const valid = (v?: string) => v && modelVariants(entry).includes(v) ? v : undefined;
-  const remembered = valid(entry.variant) || valid(modelRefs(preferences.favoriteModels).find(r => sameModel(r, entry))?.variant) || valid(modelRefs(preferences.recentModels).find(r => sameModel(r, entry))?.variant);
-  return preferRemembered && remembered ? remembered : sameModel(entry, selected) ? valid(selected.variant) : valid(fallback);
+export const modelVariants = (entry: PickerModel): string[] => {
+  const raw = entry.model.variants;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  let cached = variantKeysCache.get(raw);
+  if (!cached) { cached = Object.keys(raw); variantKeysCache.set(raw, cached); }
+  return cached;
+};
+export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferences: Row, preferRemembered = false, fallback?: string, index?: PickerPreferenceIndex): string | undefined {
+  const variants = modelVariants(entry);
+  if (variants.length === 0) return undefined;
+  const valid = (v?: string) => v && variants.includes(v) ? v : undefined;
+  if (preferRemembered) {
+    let remembered = valid(entry.variant);
+    if (!remembered) {
+      if (index) {
+        const k = fastModelKey(entry.providerID, entry.modelID);
+        remembered = valid(index.favoriteVariants.get(k)) || valid(index.recentVariants.get(k));
+      } else {
+        remembered = valid(modelRefs(preferences.favoriteModels).find(r => sameModel(r, entry))?.variant) || valid(modelRefs(preferences.recentModels).find(r => sameModel(r, entry))?.variant);
+      }
+    }
+    if (remembered) return remembered;
+  }
+  return sameModel(entry, selected) ? valid(selected.variant) : valid(fallback);
 }
 export const modelPickerVariantOptions = (entry: PickerModel, full = false): string[] => { const opts = ['', ...orderModelVariants(modelVariants(entry))]; return full ? opts : opts.slice(0, 8); };
 export const variantLabel = (variant: string | undefined, defaultLabel: string) => variant?.trim() ? variant.trim().charAt(0).toUpperCase() + variant.trim().slice(1) : defaultLabel;

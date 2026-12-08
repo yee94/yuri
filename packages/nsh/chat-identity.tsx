@@ -23,10 +23,29 @@ import { nativeAgentPaletteTokens, nativeToolPaletteTokens } from './appearance'
 import { nativeAgentAvatarDataUri, nativeAgentPalette } from './chat-identity-core';
 
 const logos: Record<string, typeof gpt> = { gpt, openai: gpt, claude, anthropic: claude, gemini, google: gemini, gemma, grok, qwen, kimi, glm, deepseek, minimax, hunyuan, hy, doubao, seed, mimo, longcat, composer, cursor };
+const maxModelLogoCache = 512;
+const modelLogoCache = new Map<string, typeof gpt | undefined>();
+
+function resolveCachedModelLogo(modelID?: string | null, providerID?: string | null): typeof gpt | undefined {
+  const key = `${providerID ?? ''}\0${modelID ?? ''}`;
+  if (modelLogoCache.has(key)) return modelLogoCache.get(key);
+  const candidates = getModelBrandLogoCandidates(resolveModelBrand(modelID, providerID));
+  let matched: typeof gpt | undefined;
+  for (let i = 0; i < candidates.length; i++) {
+    const found = logos[candidates[i]!];
+    if (found) { matched = found; break; }
+  }
+  if (modelLogoCache.size >= maxModelLogoCache) {
+    const oldest = modelLogoCache.keys().next().value;
+    if (oldest !== undefined) modelLogoCache.delete(oldest);
+  }
+  modelLogoCache.set(key, matched);
+  return matched;
+}
 
 /** Same pure brand matching and original artwork as ModelLogo, without React/glob. */
 export function NativeModelLogo(props: { modelID?: string | null; providerID?: string | null; size?: number }) {
-  const source = computed(() => getModelBrandLogoCandidates(resolveModelBrand(props.modelID, props.providerID)).map(candidate => logos[candidate]).find(Boolean));
+  const source = computed(() => resolveCachedModelLogo(props.modelID, props.providerID));
   const tint = () => nativeToolPaletteTokens()?.foreground ?? token('foreground');
   return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} color={tint()} />}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', tintColor: tint() }} /></If>;
 }

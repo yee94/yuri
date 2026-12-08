@@ -35,10 +35,10 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     return { type, props: values, children };
   };
   const signal = (initial: unknown) => { let value = initial; return Object.assign(() => value, { set: (next: unknown) => { value = next; } }); };
-  const effects: Array<() => void> = [], cleanups: Array<() => void> = [], bindings = new Map<string, () => void>();
+  const effects: Array<() => void> = [], cleanups: Array<() => void> = [], bindings = new Map<string, { handler: () => void; options?: Record<string, unknown> }>();
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (read: () => unknown) => read, token: (name: string) => name, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work), keymap: { bind: (values: Record<string, () => void>) => { for (const [key, handler] of Object.entries(values)) bindings.set(key, handler); return () => { for (const key of Object.keys(values)) bindings.delete(key); }; } }, platform: { os: 'ios' }, List: 'List', View: 'View', Text: 'Text' },
-    'nsh/base': { Button: 'Button', Input: 'Input', Select: 'Select' }, './native-sheet': { NativeSheet: 'Sheet' },
+    nsh: { signal, computed: (read: () => unknown) => read, token: (name: string) => name, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work), keymap: { bind: (values: Record<string, () => void>, options?: Record<string, unknown>) => { for (const [key, handler] of Object.entries(values)) bindings.set(key, { handler, options }); return () => { for (const key of Object.keys(values)) bindings.delete(key); }; } }, platform: { os: 'ios', desktop: false }, List: 'List', View: 'View', Text: 'Text' },
+    'nsh/base': { Button: 'Button', Input: 'Input', Popover: 'Popover', Select: 'Select' }, './native-sheet': { NativeSheet: 'Sheet' },
     './sheet-search': { NativeSheetSearch: 'Input' },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
     './select-keyboard': { createSelectKeyboard },
@@ -46,10 +46,11 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     './projects-presentation': { worktreeFormLayout },
     './native-density': { nativeSheetSpacing },
     './glass-surface': { androidFloatingSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {}, androidFlatSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {} },
+    './desktop-theme': { DESKTOP_GLASS_POPOVER_FADE_STYLE: { opacity: 0 }, DESKTOP_GLASS_POPOVER_TRANSITION: { transitionProperty: 'opacity', transitionDuration: '120ms', transitionTimingFunction: 'ease-out' }, desktopGlassActiveFill: () => 'active', desktopGlassHoverFill: () => 'hover', desktopGlassInsetFill: () => 'inset', desktopGlassPopoverStyle: () => ({}), stripDesktopSurfaceClasses: (value?: string | null) => value ?? undefined },
   };
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-select.tsx');
   const source = ts.transpileModule(readFileSync(filename, 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
-  Object.assign(modules.nsh as object, { platform: { os }, safeArea: () => ({ bottom: 0 }), windowSize: () => ({ height: 844 }) });
+  Object.assign(modules.nsh as object, { platform: { os, desktop: os === 'macos' || os === 'windows' || os === 'linux' }, safeArea: () => ({ bottom: 0 }), windowSize: () => ({ height: 844 }) });
   const exports: { NativeSelect?: (props: NativeSelectProps) => Node } = {};
   vm.runInNewContext(source, { exports, jsx, If: 'If', require: (key: string) => { if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
   let tree: Node;
@@ -76,7 +77,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     if (node.type === 'List') return [node, ...(node.props.each as unknown[]).flatMap(item => nodes((node.children[0] as (read: () => unknown) => Node)(() => item)))];
     return [node, ...node.children.flatMap(nodes)];
   }
-  return { nodes: () => nodes(tree), find: (type: string) => nodes(tree).find(node => node.type === type)!, effects: () => effects.forEach(work => work()), key: (key: string) => bindings.get(key)?.(), dispose: () => cleanups.forEach(work => work()) };
+  return { nodes: () => nodes(tree), find: (type: string) => nodes(tree).find(node => node.type === type)!, effects: () => effects.forEach(work => work()), key: (key: string) => bindings.get(key)?.handler(), bindingOptions: (key: string) => bindings.get(key)?.options, dispose: () => cleanups.forEach(work => work()) };
 }
 
 describe('NativeSelect production callbacks without engine', () => {
@@ -108,7 +109,7 @@ describe('NativeSelect production callbacks without engine', () => {
     error = ''; expect(has('projects-worktree-no-branches')).toBe(true); expect(has('projects-worktree-no-matches')).toBe(false);
     branches = ['main', 'remotes/origin/release'];
     (page.find('Input').props.onChange as (event: { value: string }) => void)({ value: 'origin/relase' });
-    page.effects(); expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 0, animated: false, viewPosition: .5 });
+    page.effects(); expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 0, animated: false, viewPosition: 0 });
     const first = (page.find('List').props.each as Array<{ value: string }>)[0]; expect(first.value).toBe('remotes/origin/release');
     const option = page.nodes().find(node => node.props.role === 'option' && node.props.accessibilityLabel === 'origin/release')!;
     (option.props.onPress as () => void)(); expect(selectExisting).toHaveBeenCalledWith('remotes/origin/release');
@@ -190,5 +191,81 @@ describe('NativeSelect production callbacks without engine', () => {
     (page.find('Sheet').props.onOpen as () => void)(); page.effects();
     page.key('down'); page.key('enter'); expect(changed).toHaveBeenCalledExactlyOnceWith({ value: 'three' }); expect(open).toBe(false);
     page.dispose(); page.key('enter'); expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('scrolls only when arrow navigation leaves the visible viewport and aligns to the nearest edge', () => {
+    const items = Array.from({ length: 12 }, (_, index) => ({ value: `item-${index}`, title: `Item ${index}` }));
+    const changed = vi.fn();
+    const page = mount({ open: true, value: 'item-0', items, searchResults: (_q, rows) => ({ items: rows }), onChange: changed }, 100, 'macos');
+    const scrollToIndex = vi.fn();
+    const list = page.find('List');
+    expect(list.props.viewabilityConfig).toEqual({ itemVisibleThreshold: 0.99 });
+    (list.props.ref as (ref: unknown) => void)({ scrollToIndex });
+    (page.find('Popover').props.onOpen as () => void)();
+    page.effects();
+    expect(page.bindingOptions('up')).toMatchObject({ when: 'always', repeat: true, overFocused: true });
+    expect(page.bindingOptions('down')).toMatchObject({ when: 'always', repeat: true, overFocused: true });
+
+    const setVisible = (start: number, end: number) => {
+      (list.props.onViewableItemsChange as (info: { viewableItems: Array<{ key: string; index: number; isViewable: boolean }> }) => void)({
+        viewableItems: Array.from({ length: end - start + 1 }, (_, offset) => {
+          const index = start + offset;
+          return { key: `item-${index}`, index, isViewable: true };
+        }),
+      });
+    };
+
+    scrollToIndex.mockClear();
+    setVisible(0, 3);
+
+    // Moving within visible rows 0..3 must not scroll the list at all.
+    page.key('down'); // -> item-1
+    page.key('down'); // -> item-2
+    page.key('down'); // -> item-3
+    page.key('up');   // -> item-2
+    page.key('down'); // -> item-3
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    // Moving past the bottom edge aligns the target to the bottom (viewPosition: 1).
+    page.key('down'); // -> item-4
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 4, animated: false, viewPosition: 1 });
+
+    // Rapid repeat before onViewableItemsChange catches up keeps scrolling downward to bottom edge.
+    page.key('down'); // -> item-5
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 5, animated: false, viewPosition: 1 });
+
+    // Once native reports the new visible window 2..5, moving back up inside 2..5 does not scroll.
+    scrollToIndex.mockClear();
+    setVisible(2, 5);
+    page.key('up'); // -> item-4
+    page.key('up'); // -> item-3
+    page.key('up'); // -> item-2
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    // Moving past the top edge aligns the target to the top (viewPosition: 0).
+    page.key('up'); // -> item-1
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, animated: false, viewPosition: 0 });
+
+    // Wrapping from top to bottom aligns to bottom edge; wrapping from bottom to top aligns to top edge.
+    setVisible(0, 3);
+    scrollToIndex.mockClear();
+    page.key('up'); // -> item-0 (visible, no scroll)
+    expect(scrollToIndex).not.toHaveBeenCalled();
+    page.key('up'); // wraps -> item-11 (below viewport)
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 11, animated: false, viewPosition: 1 });
+
+    setVisible(8, 11);
+    scrollToIndex.mockClear();
+    page.key('down'); // wraps -> item-0 (above viewport)
+    expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 0, animated: false, viewPosition: 0 });
+
+    setVisible(0, 3);
+    scrollToIndex.mockClear();
+    page.key('down'); // -> item-1 (visible, no scroll)
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    page.key('enter');
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ value: 'item-1' });
+    page.dispose();
   });
 });

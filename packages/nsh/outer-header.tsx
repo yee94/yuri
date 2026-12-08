@@ -7,7 +7,7 @@ import type { IconName } from '../ui/src/components/icon/icons';
 import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { headerFadeGradient, headerFadeMask, outerHeaderActionSize, outerHeaderHeight } from './outer-header-core';
 import { nativeControlScale } from './native-density';
-import { desktopGlassPopoverStyle } from './desktop-theme';
+import { DESKTOP_GLASS_POPOVER_FADE_CLASS, DESKTOP_GLASS_POPOVER_TRANSITION, desktopGlassPopoverStyle } from './desktop-theme';
 
 /** One writer per page; feed `onScroll` from the page's scroll container. */
 export function createOuterHeaderCollapse() {
@@ -60,9 +60,9 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
     popupClass={platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : platform.desktop ? 'min-w-44 gap-1 p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
     popupStyle={{
       ...(platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(14) : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
-      transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out',
+      ...(platform.desktop ? DESKTOP_GLASS_POPOVER_TRANSITION : { transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }),
     }}
-    popupStartingClass="opacity-0 scale-95" popupEndingClass="opacity-0 scale-95"
+    popupStartingClass={platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'} popupEndingClass={platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'}
     onOpenChange={e => { initialIndex = 0; open.set(e.open && props.menu.active); }} onOpen={() => moveFocus(initialIndex, initialIndex === 0 ? 1 : -1)} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
     trigger={<View ref={n => { trigger = n; }} testID={props.menu.testID} role="button" accessibilityLabel={props.menu.label} accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['down', 'up']}
       onKeyDown={e => { if (!props.menu.active || open() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return; initialIndex = e.key === 'ArrowDown' ? 0 : props.menu.options.length - 1; open.set(true); }} class={triggerClass()} style={props.triggerStyle}>{props.renderTrigger(open(), motion())}</View>}>

@@ -11,6 +11,83 @@ import { query, type request } from './runtime';
 type Providers = { providers: Row[]; partial: boolean; complete: boolean };
 const catalogKey = (scope: string | undefined, directory: string, domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
 
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameJsonValue(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const recA = a as Record<string, unknown>, recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA), keysB = Object.keys(recB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i]!;
+    if (!Object.prototype.hasOwnProperty.call(recB, k) || !sameJsonValue(recA[k], recB[k])) return false;
+  }
+  return true;
+}
+
+function sameStringSet(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) if (!Object.prototype.hasOwnProperty.call(b, keysA[i]!)) return false;
+  return true;
+}
+
+function sameModalityMap(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return (!a && !b);
+  const ra = a as Row, rb = b as Row;
+  return ra.text === rb.text && ra.image === rb.image && ra.video === rb.video && ra.audio === rb.audio && ra.pdf === rb.pdf;
+}
+
+function sameProviderModel(a: Row, b: Row): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id || a.name !== b.name || a.displayName !== b.displayName || a.label !== b.label ||
+    a.status !== b.status || a.release_date !== b.release_date || a.hidden !== b.hidden
+  ) return false;
+  const limA = a.limit as Row | undefined, limB = b.limit as Row | undefined;
+  if (limA !== limB && (limA?.context !== limB?.context || limA?.output !== limB?.output)) return false;
+  const capA = a.capabilities as Row | undefined, capB = b.capabilities as Row | undefined;
+  if (capA !== capB) {
+    if (capA?.toolcall !== capB?.toolcall || capA?.reasoning !== capB?.reasoning) return false;
+    if (!sameModalityMap(capA?.input, capB?.input) || !sameModalityMap(capA?.output, capB?.output)) return false;
+  }
+  const varA = a.variants as Record<string, unknown> | undefined, varB = b.variants as Record<string, unknown> | undefined;
+  if (varA === varB) return true;
+  if (!varA || !varB || typeof varA !== 'object' || typeof varB !== 'object') return !varA && !varB;
+  return sameStringSet(varA, varB);
+}
+
+function sameProviderCatalog(a: readonly Row[], b: readonly Row[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const pA = a[i]!, pB = b[i]!;
+    if (pA === pB) continue;
+    if (pA.id !== pB.id || pA.name !== pB.name) return false;
+    const mA = pA.models as Record<string, unknown> | undefined, mB = pB.models as Record<string, unknown> | undefined;
+    if (mA === mB) continue;
+    if (!mA || !mB || typeof mA !== 'object' || typeof mB !== 'object') return false;
+    const keysA = Object.keys(mA), keysB = Object.keys(mB);
+    if (keysA.length !== keysB.length) return false;
+    for (let j = 0; j < keysA.length; j++) {
+      const k = keysA[j]!;
+      const valB = mB[k];
+      if (valB === undefined && !Object.prototype.hasOwnProperty.call(mB, k)) return false;
+      const valA = mA[k];
+      if (valA === valB) continue;
+      if (!valA || !valB || typeof valA !== 'object' || typeof valB !== 'object') return false;
+      if (!sameProviderModel(valA as Row, valB as Row)) return false;
+    }
+  }
+  return true;
+}
+
 /** Providers a scoped picker already confirmed for this directory; never reads the Host. */
 export const peekNewSessionProviders = (directory: string, scope: string | undefined): Row[] =>
   scope ? nativeCatalogCache.peek<Providers>(catalogKey(scope, directory, 'providers'))?.providers ?? [] : [];
@@ -80,26 +157,49 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
       catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', [...new Set(failures)].join('\n')); } }
     };
     try {
-      if (mode === 'agent') await apply<Row[]>('agents', async () => {
+      if (mode === 'agent') await apply<Row[]>('agents', async previous => {
         const value = await send(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`), envelope = record(value), response = unwrap(value);
         if (!Array.isArray(response) || envelope.ok === false || envelope.failed === true || envelope.partial === true || envelope.complete === false) throw new Error('new-session-invalid-agent-catalog');
         const next = list(response).filter(a => a.hidden !== true && text(a.name) && isPrimaryMode(typeof a.mode === 'string' ? a.mode : undefined)).map(projectDraftAgent);
+        if (previous && sameJsonValue(previous, next)) return previous;
         persistCatalogAgents(scope, directory, next); return next;
-      }, value => setState({ agents: value, agentsReady: true }));
+      }, value => {
+        const patch: Partial<ReturnType<typeof setState.peek>> = {};
+        if (!sameJsonValue(state.agents(), value)) patch.agents = value;
+        if (!state.agentsReady()) patch.agentsReady = true;
+        if (Object.keys(patch).length) setState(patch);
+      });
       else await Promise.all([
         apply<Providers>('providers', async previous => {
           const body = record(await send(`/api/config/catalog/providers?${query(directory)}`));
           if (body.schemaVersion !== 1 || body.ok === false || body.failed === true || !Array.isArray(body.providers)) throw new Error('new-session-invalid-model-catalog');
           const partial = body.partial === true || body.complete === false, retainComplete = partial && previous?.complete && populated(previous.providers);
-          const next: Providers = { providers: retainComplete ? previous.providers : list(body.providers), partial, complete: !partial || retainComplete === true };
+          const rawProviders = retainComplete ? previous.providers : list(body.providers);
+          const unchanged = !!previous && previous.partial === partial && previous.complete === (!partial || retainComplete === true) && sameProviderCatalog(previous.providers, rawProviders);
+          if (unchanged) return previous;
+          const next: Providers = { providers: rawProviders, partial, complete: !partial || retainComplete === true };
           if (!partial) persistCatalogProviders(scope, directory, next.providers);
           return next;
-        }, value => setState({ providers: value.providers, partial: value.partial, providersReady: value.complete || populated(value.providers) })),
-        apply<Row>('preferences', async () => {
+        }, value => {
+          const nextReady = value.complete || populated(value.providers);
+          const patch: Partial<ReturnType<typeof setState.peek>> = {};
+          if (!sameProviderCatalog(state.providers(), value.providers)) patch.providers = value.providers;
+          if (state.partial() !== value.partial) patch.partial = value.partial;
+          if (state.providersReady() !== nextReady) patch.providersReady = nextReady;
+          if (Object.keys(patch).length) setState(patch);
+        }),
+        apply<Row>('preferences', async previous => {
           const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));
           if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
-          const picked = pickPreferences(value); persistCatalogPreferences(scope, picked); return picked;
-        }, value => setState({ preferences: value, preferencesReady: true })),
+          const picked = pickPreferences(value);
+          if (previous && sameJsonValue(previous, picked)) return previous;
+          persistCatalogPreferences(scope, picked); return picked;
+        }, value => {
+          const patch: Partial<ReturnType<typeof setState.peek>> = {};
+          if (!sameJsonValue(state.preferences(), value)) patch.preferences = value;
+          if (!state.preferencesReady()) patch.preferencesReady = true;
+          if (Object.keys(patch).length) setState(patch);
+        }),
       ]);
     } finally {
       // Never leave `busy` or `refreshing` stuck when a background transition retires `current()` mid-flight.

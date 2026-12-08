@@ -30,9 +30,27 @@ import { Icon } from './Icon';
 
 const artwork: Record<string, typeof openai> = { anthropic, 'bailian-coding-plan': bailian, cursor, deepseek, evroc, 'github-copilot': copilot, gocode, google, 'kimi-for-coding': kimi, lmstudio, magpie, meta, 'minimax-coding-plan': minimax, 'minimax-cn-coding-plan': minimaxCN, 'nano-gpt': nano, ollama, openai, opencode, openrouter, qoder, trae, 'wafer.ai': wafer, workbuddy, xai, 'zai-coding-plan': zai, 'zhipuai-coding-plan': zhipu };
 const available = new Set(Object.keys(artwork));
+const maxProviderLogoCache = 128;
+const providerLogoCache = new Map<string, typeof openai | undefined>();
+
+function resolveCachedProviderLogo(providerID: string): typeof openai | undefined {
+  if (providerLogoCache.has(providerID)) return providerLogoCache.get(providerID);
+  const candidates = getProviderLogoCandidates(providerID, available);
+  let matched: typeof openai | undefined;
+  for (let i = 0; i < candidates.length; i++) {
+    const found = artwork[candidates[i]!];
+    if (found) { matched = found; break; }
+  }
+  if (providerLogoCache.size >= maxProviderLogoCache) {
+    const oldest = providerLogoCache.keys().next().value;
+    if (oldest !== undefined) providerLogoCache.delete(oldest);
+  }
+  providerLogoCache.set(providerID, matched);
+  return matched;
+}
 
 export function NativeProviderLogo(props: { providerID: string; size?: number }) {
-  const source = computed(() => getProviderLogoCandidates(props.providerID, available).map(id => artwork[id]).find(Boolean));
+  const source = computed(() => resolveCachedProviderLogo(props.providerID));
   const failed = signal<typeof openai | null>(null);
-  return <View testID={`provider-logo-${props.providerID}`} style={{ width: props.size ?? 14, height: props.size ?? 14 }}><If when={source() && failed() !== source()} else={<Icon name="stack" size={props.size ?? 14} />}><Image src={source()!} accessible={false} onError={() => failed.set(source()!)} style={{ width: props.size ?? 14, height: props.size ?? 14, objectFit: 'contain', tintColor: token('foreground') }} /></If></View>;
+  return <If when={source() && failed() !== source()} else={<View testID={`provider-logo-${props.providerID}`} style={{ width: props.size ?? 14, height: props.size ?? 14 }}><Icon name="stack" size={props.size ?? 14} /></View>}><Image testID={`provider-logo-${props.providerID}`} src={source()!} fadeDuration={0} accessible={false} onError={() => failed.set(source()!)} style={{ width: props.size ?? 14, height: props.size ?? 14, objectFit: 'contain', tintColor: token('foreground') }} /></If>;
 }
