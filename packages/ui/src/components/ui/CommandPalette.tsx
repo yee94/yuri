@@ -33,7 +33,8 @@ import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/short
 import { canUseElectronDesktopIPC, invokeDesktop, isDesktopShell, isVSCodeRuntime, isWebRuntime } from '@/lib/desktop';
 import { SETTINGS_PAGE_METADATA, type SettingsRuntimeContext } from '@/lib/settings/metadata';
 import { scoreByFuzzyQuery } from '@/lib/search/fuzzySearch';
-import { rankCommandPaletteResults } from '@/lib/search/commandPaletteRank';
+import { rankCommandPaletteResults, type CommandPaletteFocusContext } from '@/lib/search/commandPaletteRank';
+import { readSessionWorktreeMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { Button } from '@/components/ui/button';
 import { isMacOS, truncatePathMiddle } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n';
@@ -543,19 +544,69 @@ export const CommandPalette = React.memo(function CommandPalette({ presentation 
       projects, availableWorktreesByProject, resolveGlobalSessionDirectory(session),
     ));
   }, [visibleTitleSessions, contentHits, activeSessions, projects, availableWorktreesByProject]);
+  const worktreeBranchByDirectory = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const worktrees of availableWorktreesByProject.values()) {
+      for (const wt of worktrees) {
+        const key = normalizePath(wt.path);
+        const branch = wt.branch?.trim();
+        if (key && branch && !map.has(key)) map.set(key, branch);
+      }
+    }
+    return map;
+  }, [availableWorktreesByProject]);
+
+  const focusContext = React.useMemo<CommandPaletteFocusContext | null>(() => {
+    const focusDir = normalizePath(currentSessionDirectory || fileSearchDirectory || currentDirectory || activeProject?.path || '') || null;
+    const focusSession = currentSessionId ? activeSessions.find((s) => s.id === currentSessionId) : undefined;
+    const focusWt = (currentSessionId ? worktreeMetadata.get(currentSessionId) : undefined) ?? readSessionWorktreeMetadata(focusSession);
+    const focusProject =
+      (focusWt?.projectDirectory ? resolveProjectForSessionDirectory(projects, availableWorktreesByProject, focusWt.projectDirectory) : null)
+      ?? (focusDir ? resolveProjectForSessionDirectory(projects, availableWorktreesByProject, focusDir) : null)
+      ?? activeProject
+      ?? null;
+    const projectId = focusProject?.id ?? (focusSession?.projectID ? `oc:${focusSession.projectID}` : null);
+    const branch = focusWt?.branch || (focusDir ? worktreeBranchByDirectory.get(focusDir) : undefined) || null;
+    if (!focusDir && !projectId && !focusProject?.path && !branch) return null;
+    return {
+      directory: focusDir,
+      projectId,
+      projectPath: focusProject?.path ?? null,
+      branch,
+    };
+  }, [currentSessionDirectory, fileSearchDirectory, currentDirectory, activeProject, currentSessionId, activeSessions, worktreeMetadata, projects, availableWorktreesByProject, worktreeBranchByDirectory]);
+
   const rankedResults = React.useMemo(() => rankCommandPaletteResults([
-    ...conversationResults.map((item) => ({
-      group: 'sessions' as const, item,
-      id: item.hit ? `message:${item.session.id}:${item.hit.messageID}` : `session:${item.session.id}`,
-      title: item.hit?.title || item.session.title || t('commandPalette.session.untitled'), detail: item.hit?.snippet,
-      time: item.hit?.createdAt ?? item.session.time?.updated ?? item.session.time?.created,
-    })),
+    ...conversationResults.map((item) => {
+      const dir = normalizePath(item.hit?.directory || resolveGlobalSessionDirectory(item.session) || '') || undefined;
+      const wtMeta = worktreeMetadata.get(item.session.id) ?? readSessionWorktreeMetadata(item.session);
+      const proj = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, wtMeta?.projectDirectory || dir || '');
+      const projectId = proj?.id ?? (item.session.projectID ? `oc:${item.session.projectID}` : undefined);
+      const branch = wtMeta?.branch || (dir ? worktreeBranchByDirectory.get(dir) : undefined);
+      return {
+        group: 'sessions' as const, item,
+        id: item.hit ? `message:${item.session.id}:${item.hit.messageID}` : `session:${item.session.id}`,
+        title: item.hit?.title || item.session.title || t('commandPalette.session.untitled'), detail: item.hit?.snippet,
+        time: Math.max(item.hit?.createdAt ?? 0, item.session.time?.updated ?? item.session.time?.created ?? 0) || undefined,
+        directory: dir,
+        projectId,
+        branch,
+      };
+    }),
     ...scoredCommands.map(({ item }) => ({ group: 'commands' as const, item, id: item.id, title: item.title, detail: item.searchText })),
     ...pluginCommands.map((item) => ({ group: 'plugins' as const, item, id: `gui-plugin:${item.key}`, title: item.title, detail: item.description })),
     ...scoredSettings.map(({ item }) => ({ group: 'settings' as const, item, id: item.id, title: item.title, detail: item.searchText })),
-    ...scoredFiles.map(({ item }) => ({ group: 'files' as const, item, id: `file:${item.path}`, title: item.name, detail: item.path })),
-    ...scoredProjects.map(({ item }) => ({ group: 'projects' as const, item, id: `project:${item.id}`, title: item.displayName, detail: item.path })),
-  ], liveTrimmed), [conversationResults, scoredCommands, pluginCommands, scoredSettings, scoredFiles, scoredProjects, liveTrimmed, t]);
+    ...scoredFiles.map(({ item }) => ({
+      group: 'files' as const, item, id: `file:${item.path}`, title: item.name, detail: item.path,
+      directory: fileSearchDirectory ?? undefined,
+      projectId: focusContext?.projectId ?? undefined,
+    })),
+    ...scoredProjects.map(({ item }) => ({
+      group: 'projects' as const, item, id: `project:${item.id}`, title: item.displayName, detail: item.path,
+      directory: item.path,
+      projectId: item.id,
+    })),
+  ], liveTrimmed, focusContext), [conversationResults, scoredCommands, pluginCommands, scoredSettings, scoredFiles, scoredProjects, liveTrimmed, focusContext, worktreeMetadata, projects, availableWorktreesByProject, worktreeBranchByDirectory, fileSearchDirectory, t]);
   const groupLabels: Record<SearchGroup, string> = {
     sessions: t('layout.mainTab.chat'), files: t('layout.mainTab.files'), projects: t('sessions.sidebar.projectsTitle'),
     commands: t('settings.page.commands.title'), settings: t('settings.view.home.title'), plugins: t('guiPlugins.commands'),

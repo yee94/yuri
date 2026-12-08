@@ -787,8 +787,9 @@ test.each(['page', 'dialog'] as const)('%s mixes individual results and filters 
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(rows()).toContain('file:/project/login');
     expect(rows()[0]).toBe('file:/project/login');
-    expect(rows().indexOf('gui-plugin:login')).toBeLessThan(rows().indexOf('session:partial'));
-    expect(rows().indexOf('session:partial')).toBeLessThan(rows().indexOf('message:body:body-hit'));
+    // Focused workspace session ranks above unscoped plugin command, which still interleaves above body-only hits.
+    expect(rows().indexOf('session:partial')).toBeLessThan(rows().indexOf('gui-plugin:login'));
+    expect(rows().indexOf('gui-plugin:login')).toBeLessThan(rows().indexOf('message:body:body-hit'));
     const sessionHeadingStyle = getComputedStyle(surface.querySelector('.yuri-global-search-session-heading')!);
     expect(sessionHeadingStyle.display).toBe('flex');
     if (presentation === 'dialog') {
