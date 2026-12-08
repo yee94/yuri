@@ -49,7 +49,7 @@ $IconDirective
 
 Page directory
 Page instfiles
-UninstPage confirm
+UninstPage uninstConfirm
 UninstPage instfiles
 
 Section "Install"
