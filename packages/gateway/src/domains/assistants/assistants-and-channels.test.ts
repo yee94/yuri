@@ -180,6 +180,46 @@ describe('assistant routes', () => {
     await Effect.runPromise(Fiber.interrupt(fiber));
   });
 
+  it('publishes yuri:assistants-changed when contact read advances and stays quiet on idempotent re-read', async () => {
+    const { call, createAssistant, bus, services, runtime } = await boot();
+    const id = await createAssistant();
+    const response = await call('POST', `/api/yuri/assistants/${id}/messages`, { messageID: 'm-read-1', text: 'ping' });
+    expect(response.status).toBe(202);
+    await services.assistants.whenSettled(id);
+
+    const before = (await call('GET', '/api/yuri/assistants/snapshot')).body.assistants[0];
+    expect(before.unreadCount).toBeGreaterThan(0);
+
+    const changedEvents: CanonicalEvent[] = [];
+    const fiber = runtime.runFork(
+      bus.subscribe().pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            if (event.type === 'yuri:assistants-changed') changedEvents.push(event);
+          }),
+        ),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const firstRead = await call('POST', `/api/yuri/assistants/${id}/contact/read`, before.readTip);
+    expect(firstRead.status).toBe(200);
+    expect(firstRead.body.changed).toBe(true);
+    expect(firstRead.body.unreadCount).toBe(0);
+    await vi.waitFor(() => expect(changedEvents).toHaveLength(1));
+    expect(changedEvents[0]!.properties).toEqual({
+      revision: firstRead.body.revision,
+      occurredAt: expect.any(Number),
+    });
+
+    const repeatRead = await call('POST', `/api/yuri/assistants/${id}/contact/read`, before.readTip);
+    expect(repeatRead.status).toBe(200);
+    expect(repeatRead.body.changed).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(changedEvents).toHaveLength(1);
+    await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
   it('answers deprecated topic routes with 410', async () => {
     const { call } = await boot();
     expect((await call('GET', '/api/yuri/assistants/topics')).status).toBe(410);

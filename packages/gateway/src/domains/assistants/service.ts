@@ -210,6 +210,10 @@ export function makeAssistantsService(
   // Message bodies are never written to the gateway event log; clients pull them over HTTP.
   const publish = (properties: Record<string, unknown>) =>
     Effect.runPromise(bus.publish({ type: 'yuri:assistant-message', properties, persist: false })).then(() => undefined);
+  const publishChanged = (rev: number) =>
+    void Effect.runFork(
+      bus.publish({ type: 'yuri:assistants-changed', properties: { revision: rev, occurredAt: clock() }, persist: false }),
+    );
 
   const output = (row: AssistantRow) => {
     const id = row.assistant_id;
@@ -290,7 +294,7 @@ export function makeAssistantsService(
     const workspacePath = input.workspacePath == null ? null : resolveWorkspace(requireText(input.workspacePath, 'workspacePath', 4096));
     const id = newId('assistant');
     const at = clock();
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       const count = db.prepare('SELECT COUNT(*) AS count FROM assistant_v2 WHERE tombstone_at IS NULL').get<{ count: number }>();
       if (Number(count?.count ?? 0) >= MAX_ASSISTANTS) throw httpError(400, 'assistant_limit');
       db.prepare(
@@ -311,9 +315,10 @@ export function makeAssistantsService(
         at,
         optionalText(input.avatarSeed, 'avatarSeed'),
       );
-      bump();
+      return bump();
     });
     fs.mkdirSync(managedWorkspace(id), { recursive: true });
+    publishChanged(rev);
     return output(active(id));
   };
 
@@ -351,7 +356,7 @@ export function makeAssistantsService(
       if (typeof input.pinned !== 'boolean') throw invalid('pinned must be a boolean', 'pinned');
       next.pinned_at = input.pinned ? clock() : null;
     }
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       if (input.pinned === true) {
         db.prepare(
           'UPDATE assistant_v2 SET pinned_at=NULL, revision=revision+1, updated_at=? WHERE pinned_at IS NOT NULL AND assistant_id!=?',
@@ -365,8 +370,9 @@ export function makeAssistantsService(
         )
         .run(...keys.map((key) => next[key]), clock(), assistantID, row.revision);
       if (!result.changes) throw httpError(409, 'revision_conflict');
-      bump();
+      return bump();
     });
+    publishChanged(rev);
     return output(active(assistantID));
   };
 
@@ -387,7 +393,7 @@ export function makeAssistantsService(
 
   const removeAssistant = (assistantID: string, expectedRevision: unknown) => {
     const at = clock();
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       const result = db
         .prepare(
           `UPDATE assistant_v2 SET tombstone_at=?, revision=revision+1, updated_at=?
@@ -408,9 +414,10 @@ export function makeAssistantsService(
       ]) {
         db.prepare(`DELETE FROM ${table} WHERE assistant_id=?`).run(assistantID);
       }
-      bump();
+      return bump();
     });
     abortTurns(assistantID);
+    publishChanged(rev);
     return { assistantID, tombstoneAt: at };
   };
 
@@ -555,7 +562,7 @@ export function makeAssistantsService(
     }
     if (!current()) return;
     const written = bubbles.map((text, index) => ({ messageID: newId('msg'), text, index }));
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       for (const bubble of written) {
         insertMessage({
           messageID: bubble.messageID,
@@ -567,8 +574,9 @@ export function makeAssistantsService(
           parts: [{ type: 'text', text: bubble.text }],
         });
       }
-      if (written.length) bump();
+      return written.length ? bump() : null;
     });
+    if (rev !== null) publishChanged(rev);
     for (const bubble of written) {
       await publish({ assistantID, turnID, messageID: bubble.messageID, role: 'assistant', phase: status, ...(errorCode ? { errorCode } : {}) });
     }
@@ -620,19 +628,20 @@ export function makeAssistantsService(
 
     const parts = requireAttachments(assistantID, rawParts);
     let replayed = false;
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       const existing = findMessage(messageID);
       if (existing) {
         if (existing.assistantID !== assistantID || existing.role !== 'user' || JSON.stringify(existing.parts) !== JSON.stringify(parts)) {
           throw httpError(409, 'idempotency_conflict');
         }
         replayed = true;
-        return;
+        return null;
       }
       insertMessage({ messageID, assistantID, role: 'user', turnID: messageID, parts });
-      bump();
+      return bump();
     });
     if (!replayed) {
+      if (rev !== null) publishChanged(rev);
       await publish({ assistantID, turnID: messageID, messageID, role: 'user', phase: 'admitted' });
       enqueueTurn(assistantID, messageID, parts);
     }
@@ -686,14 +695,15 @@ export function makeAssistantsService(
   const resetContact = (assistantID: string) => {
     active(assistantID);
     abortTurns(assistantID);
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       deleteTranscript(assistantID);
       db.prepare(
         `INSERT INTO assistant_contact_generation(assistant_id,generation) VALUES (?,1)
          ON CONFLICT(assistant_id) DO UPDATE SET generation=generation+1`,
       ).run(assistantID);
-      bump();
+      return bump();
     });
+    publishChanged(rev);
     return { assistantID, reset: true, historyCleared: true, generation: generationOf(assistantID) };
   };
 
@@ -703,7 +713,7 @@ export function makeAssistantsService(
     if (!Number.isInteger(ordinal) || typeof messageID !== 'string') throw invalid('generation, ordinal and messageID are required');
     if (generation !== generationOf(assistantID)) throw httpError(409, 'contact_generation_conflict');
     let changed = false;
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       const exists = db
         .prepare('SELECT 1 FROM assistant_contact_message WHERE assistant_id=? AND ordinal=? AND message_id=?')
         .get(assistantID, ordinal, messageID);
@@ -719,8 +729,9 @@ export function makeAssistantsService(
                OR assistant_contact_read_state.last_read_ordinal<excluded.last_read_ordinal`,
           )
           .run(assistantID, ordinal, messageID, generation, clock()).changes > 0;
-      if (changed) bump();
+      return changed ? bump() : null;
     });
+    if (rev !== null) publishChanged(rev);
     const view = output(active(assistantID));
     return {
       assistantID,
@@ -740,7 +751,7 @@ export function makeAssistantsService(
     const card = { ...fields, type: 'card', cardType };
     if (JSON.stringify(card).length > 32_000) throw invalid('card is too large', 'card');
     const messageID = optionalText(input.messageID, 'messageID') ?? newId('card');
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       if (findMessage(messageID)) throw httpError(409, 'idempotency_conflict');
       insertMessage({
         messageID,
@@ -754,8 +765,9 @@ export function makeAssistantsService(
           'INSERT OR REPLACE INTO assistant_contact_watch(assistant_id,session_id,directory,status,updated_at) VALUES (?,?,?,?,?)',
         ).run(assistantID, String(input.sessionID), typeof input.directory === 'string' ? input.directory : null, 'busy', clock());
       }
-      bump();
+      return bump();
     });
+    publishChanged(rev);
     await publish({ assistantID, messageID, phase: 'complete' });
     return { messageID, admitted: true, card };
   };
@@ -779,14 +791,14 @@ export function makeAssistantsService(
       toAssistantID: recipient.assistant_id,
     };
     let replayed = false;
-    db.transaction(() => {
+    const rev = db.transaction(() => {
       const existing = findMessage(messageID);
       if (existing) {
         if (existing.assistantID !== recipient.assistant_id || existing.role !== 'peer' || JSON.stringify(existing.parts) !== JSON.stringify(parts)) {
           throw httpError(409, 'idempotency_conflict');
         }
         replayed = true;
-        return;
+        return null;
       }
       insertMessage({
         messageID,
@@ -797,9 +809,10 @@ export function makeAssistantsService(
         fromAssistantID: sender.assistant_id,
         fromAssistantName: sender.name,
       });
-      bump();
+      return bump();
     });
     if (replayed) return { ...result, replayed };
+    if (rev !== null) publishChanged(rev);
     await publish({ assistantID: recipient.assistant_id, messageID, role: 'peer', phase: 'admitted' });
     enqueueTurn(recipient.assistant_id, messageID, parts);
     return result;
