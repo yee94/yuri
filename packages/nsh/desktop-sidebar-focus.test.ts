@@ -1,0 +1,455 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
+  isRowFullyVisibleInViewport,
+  resolveDesktopSidebarFocusPlan,
+  resolveRemoteSidebarFocusPlan,
+  scrollDesktopSidebarListRowIntoView,
+  scrollDesktopSidebarScrollRowIntoView,
+} from './desktop-sidebar-focus';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+
+describe('isRowFullyVisibleInViewport', () => {
+  it('matches Electron scrollFocusedSessionRow viewport containment rules', () => {
+    const viewport = { top: 100, height: 300 };
+    expect(isRowFullyVisibleInViewport(viewport, { top: 100, height: 30 })).toBe(true);
+    expect(isRowFullyVisibleInViewport(viewport, { top: 240, height: 30 })).toBe(true);
+    expect(isRowFullyVisibleInViewport(viewport, { top: 370, height: 30 })).toBe(true);
+    // Clipped top / bottom or completely outside
+    expect(isRowFullyVisibleInViewport(viewport, { top: 90, height: 30 })).toBe(false);
+    expect(isRowFullyVisibleInViewport(viewport, { top: 380, height: 30 })).toBe(false);
+    expect(isRowFullyVisibleInViewport(viewport, { top: 20, height: 30 })).toBe(false);
+    expect(isRowFullyVisibleInViewport(viewport, { top: 450, height: 30 })).toBe(false);
+    expect(isRowFullyVisibleInViewport({ top: 100, height: 0 }, { top: 100, height: 30 })).toBe(false);
+  });
+});
+
+describe('resolveDesktopSidebarFocusPlan', () => {
+  const projectGroups = [
+    {
+      project: { id: 'p1' },
+      allSessions: Array.from({ length: 8 }, (_, idx) => ({ id: `s${idx + 1}` })),
+    },
+    {
+      project: { id: 'p2' },
+      allSessions: [{ id: 's_other' }],
+    },
+  ];
+
+  it('targets the live non-exiting row index in Projects view', () => {
+    const plan = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's2',
+      draftProjectId: null,
+      allowAncestorExpand: true,
+      entries: [
+        { key: 'proj:p1' },
+        { key: 'ses:s1', exiting: true },
+        { key: 'ses:s2' },
+      ],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(),
+      projectVisibleLimits: {},
+    });
+    expect(plan).toEqual({ kind: 'scroll-main', key: 'ses:s2', index: 2 });
+  });
+
+  it('requests a one-shot ancestor expand when the focused session belongs to a collapsed project', () => {
+    const plan = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's2',
+      draftProjectId: null,
+      allowAncestorExpand: true,
+      entries: [{ key: 'proj:p1' }, { key: 'proj:p2' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(['p1']),
+      projectVisibleLimits: {},
+    });
+    expect(plan).toEqual({ kind: 'expand-project', projectId: 'p1', requiredVisibleCount: 5 });
+
+    // Respects subsequent manual collapse once ancestor expand was already consumed
+    const blocked = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's2',
+      draftProjectId: null,
+      allowAncestorExpand: false,
+      entries: [{ key: 'proj:p1' }, { key: 'proj:p2' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(['p1']),
+      projectVisibleLimits: {},
+    });
+    expect(blocked).toEqual({ kind: 'none' });
+  });
+
+  it('raises the project visible limit past the default 5-row boundary when focusing an older session', () => {
+    const plan = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's7',
+      draftProjectId: null,
+      allowAncestorExpand: true,
+      entries: [
+        { key: 'proj:p1' },
+        { key: 'ses:s1' },
+        { key: 'ses:s2' },
+        { key: 'ses:s3' },
+        { key: 'ses:s4' },
+        { key: 'ses:s5' },
+        { key: 'more:p1' },
+      ],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(),
+      projectVisibleLimits: {},
+    });
+    expect(plan).toEqual({ kind: 'expand-project', projectId: 'p1', requiredVisibleCount: 7 });
+  });
+
+  it('honors explicit pinned scope without expanding collapsed projects, and falls back to pinned when no project row exists', () => {
+    const pinnedExplicit = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's1',
+      draftProjectId: null,
+      preferredScope: 'pinned',
+      allowAncestorExpand: true,
+      entries: [{ key: 'hdr:pinned' }, { key: 'pin:s1' }, { key: 'proj:p1' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(['p1']),
+      projectVisibleLimits: {},
+    });
+    expect(pinnedExplicit).toEqual({ kind: 'scroll-main', key: 'pin:s1', index: 1 });
+
+    const pinnedFallback = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's_orphan',
+      draftProjectId: null,
+      allowAncestorExpand: true,
+      entries: [{ key: 'hdr:pinned' }, { key: 'pin:s_orphan' }, { key: 'proj:p1' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(),
+      projectVisibleLimits: {},
+    });
+    expect(pinnedFallback).toEqual({ kind: 'scroll-main', key: 'pin:s_orphan', index: 1 });
+  });
+
+  it('resolves Tasks view rows (active task, pinned task, or open settled shelf) without opening a closed settled shelf', () => {
+    expect(
+      resolveDesktopSidebarFocusPlan({
+        view: 'tasks',
+        activeSessionId: 's2',
+        draftProjectId: null,
+        allowAncestorExpand: true,
+        entries: [{ key: 'pin:s1' }, { key: 'task:s2' }],
+        settledShelfOpen: false,
+        settledEntries: [],
+        projectGroups,
+        collapsedProjects: new Set(),
+        projectVisibleLimits: {},
+      }),
+    ).toEqual({ kind: 'scroll-main', key: 'task:s2', index: 1 });
+
+    expect(
+      resolveDesktopSidebarFocusPlan({
+        view: 'tasks',
+        activeSessionId: 's1',
+        draftProjectId: null,
+        allowAncestorExpand: true,
+        entries: [{ key: 'pin:s1' }, { key: 'task:s2' }],
+        settledShelfOpen: false,
+        settledEntries: [],
+        projectGroups,
+        collapsedProjects: new Set(),
+        projectVisibleLimits: {},
+      }),
+    ).toEqual({ kind: 'scroll-main', key: 'pin:s1', index: 0 });
+
+    // Closed settled shelf stays closed
+    expect(
+      resolveDesktopSidebarFocusPlan({
+        view: 'tasks',
+        activeSessionId: 's_done',
+        draftProjectId: null,
+        allowAncestorExpand: true,
+        entries: [{ key: 'task:s2' }],
+        settledShelfOpen: false,
+        settledEntries: [{ key: 'settled:s_done' }],
+        projectGroups,
+        collapsedProjects: new Set(),
+        projectVisibleLimits: {},
+      }),
+    ).toEqual({ kind: 'none' });
+
+    // Already-open settled shelf scrolls its own list
+    expect(
+      resolveDesktopSidebarFocusPlan({
+        view: 'tasks',
+        activeSessionId: 's_done',
+        draftProjectId: null,
+        allowAncestorExpand: true,
+        entries: [{ key: 'task:s2' }],
+        settledShelfOpen: true,
+        settledEntries: [{ key: 'settled:s_other' }, { key: 'settled:s_done' }],
+        projectGroups,
+        collapsedProjects: new Set(),
+        projectVisibleLimits: {},
+      }),
+    ).toEqual({ kind: 'scroll-settled', key: 'settled:s_done', index: 1 });
+  });
+
+  it('reveals a draft project header in Projects view without expanding it, and ignores it in Tasks view', () => {
+    expect(
+      resolveDesktopSidebarFocusPlan({
+        view: 'projects',
+        activeSessionId: null,
+        draftProjectId: 'p2',
+        allowAncestorExpand: true,
+        entries: [{ key: 'proj:p1' }, { key: 'proj:p2' }],
+        settledShelfOpen: false,
+        settledEntries: [],
+        projectGroups,
+        collapsedProjects: new Set(['p2']),
+        projectVisibleLimits: {},
+      }),
+    ).toEqual({ kind: 'scroll-main', key: 'proj:p2', index: 1 });
+
+    expect(
+      resolveDesktopSidebarFocusPlan({
+        view: 'tasks',
+        activeSessionId: null,
+        draftProjectId: 'p2',
+        allowAncestorExpand: true,
+        entries: [{ key: 'task:s1' }],
+        settledShelfOpen: false,
+        settledEntries: [],
+        projectGroups,
+        collapsedProjects: new Set(['p2']),
+        projectVisibleLimits: {},
+      }),
+    ).toEqual({ kind: 'none' });
+  });
+});
+
+describe('resolveRemoteSidebarFocusPlan', () => {
+  it('reveals collapsed remote section/project and raises visible limit before scrolling', () => {
+    expect(
+      resolveRemoteSidebarFocusPlan({
+        view: 'projects',
+        sectionOpen: false,
+        allowAncestorExpand: true,
+        activeSessionKey: 'remote-ses:rp1:/repo\0rs6',
+        activeProjectKey: 'rp1',
+        sessionIndexInProject: 5,
+        projectCollapsed: true,
+        currentVisibleLimit: 5,
+        hasTaskRow: false,
+      }),
+    ).toEqual({
+      kind: 'reveal-ancestors',
+      openSection: true,
+      expandProjectKey: 'rp1',
+      requiredVisibleCount: 6,
+    });
+
+    expect(
+      resolveRemoteSidebarFocusPlan({
+        view: 'projects',
+        sectionOpen: true,
+        allowAncestorExpand: true,
+        activeSessionKey: 'remote-ses:rp1:/repo\0rs6',
+        activeProjectKey: 'rp1',
+        sessionIndexInProject: 5,
+        projectCollapsed: false,
+        currentVisibleLimit: 6,
+        hasTaskRow: false,
+      }),
+    ).toEqual({ kind: 'scroll', rowKey: 'remote-ses:rp1:/repo\0rs6' });
+  });
+
+  it('reveals remote tasks when section is collapsed and scrolls when open', () => {
+    expect(
+      resolveRemoteSidebarFocusPlan({
+        view: 'tasks',
+        sectionOpen: false,
+        allowAncestorExpand: true,
+        activeSessionKey: 'remote-task:h1:rs1',
+        activeProjectKey: null,
+        sessionIndexInProject: -1,
+        projectCollapsed: false,
+        currentVisibleLimit: 5,
+        hasTaskRow: true,
+      }),
+    ).toEqual({
+      kind: 'reveal-ancestors',
+      openSection: true,
+      expandProjectKey: null,
+      requiredVisibleCount: null,
+    });
+
+    expect(
+      resolveRemoteSidebarFocusPlan({
+        view: 'tasks',
+        sectionOpen: true,
+        allowAncestorExpand: false,
+        activeSessionKey: 'remote-task:h1:rs1',
+        activeProjectKey: null,
+        sessionIndexInProject: -1,
+        projectCollapsed: false,
+        currentVisibleLimit: 5,
+        hasTaskRow: true,
+      }),
+    ).toEqual({ kind: 'scroll', rowKey: 'remote-task:h1:rs1' });
+  });
+});
+
+describe('scrollDesktopSidebarListRowIntoView', () => {
+  const box = (y: number, height: number) => ({
+    bounds: { origin: { x: 0, y: 0 }, size: { width: 240, height } },
+    pagePosition: { x: 0, y },
+  });
+
+  it('preserves scroll position when the focused row is already fully visible', async () => {
+    const scrollToIndex = vi.fn();
+    const moved = await scrollDesktopSidebarListRowIntoView({
+      list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
+      key: 'ses:s2',
+      getRowNode: () => ({ measure: vi.fn().mockResolvedValue(box(180, 32)) }),
+      resolveIndex: () => 2,
+      animated: true,
+      isCurrent: () => true,
+    });
+
+    expect(moved).toBe(false);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it('smooth-scrolls a clipped or offscreen row to one-third down the viewport and respects reduceMotion', async () => {
+    const scrollToIndex = vi.fn();
+    const movedClipped = await scrollDesktopSidebarListRowIntoView({
+      list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
+      key: 'ses:s8',
+      getRowNode: () => ({ measure: vi.fn().mockResolvedValue(box(385, 32)) }),
+      resolveIndex: () => 8,
+      animated: true,
+      isCurrent: () => true,
+    });
+
+    expect(movedClipped).toBe(true);
+    expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 8,
+      viewPosition: FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
+      animated: true,
+    });
+
+    scrollToIndex.mockClear();
+    // Unmounted virtualized row (offscreen) jumps immediately via scrollToIndex
+    const movedVirtual = await scrollDesktopSidebarListRowIntoView({
+      list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
+      key: 'ses:s40',
+      getRowNode: () => null,
+      resolveIndex: () => 40,
+      animated: false,
+      isCurrent: () => true,
+    });
+    expect(movedVirtual).toBe(true);
+    expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 40,
+      viewPosition: 1 / 3,
+      animated: false,
+    });
+  });
+
+  it('aborts cleanly if superseded during async layout measurement', async () => {
+    let current = true;
+    const scrollToIndex = vi.fn();
+    const moved = await scrollDesktopSidebarListRowIntoView({
+      list: {
+        measure: vi.fn().mockImplementation(async () => {
+          current = false;
+          return box(100, 300);
+        }),
+        scrollToIndex,
+      },
+      key: 'ses:s10',
+      getRowNode: () => null,
+      resolveIndex: () => 10,
+      animated: true,
+      isCurrent: () => current,
+    });
+
+    expect(moved).toBe(false);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+});
+
+describe('scrollDesktopSidebarScrollRowIntoView', () => {
+  const box = (y: number, height: number) => ({
+    bounds: { origin: { x: 0, y: 0 }, size: { width: 240, height } },
+    pagePosition: { x: 0, y },
+  });
+
+  it('preserves scroll offset when visible and places clipped rows at one-third viewport height', async () => {
+    const scrollTo = vi.fn();
+    const visible = await scrollDesktopSidebarScrollRowIntoView({
+      scroll: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollTo },
+      row: { measure: vi.fn().mockResolvedValue(box(200, 30)) },
+      getScrollOffset: () => 50,
+      getScrollMax: () => 700,
+      animated: true,
+      isCurrent: () => true,
+    });
+    expect(visible).toBe(false);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    const clipped = await scrollDesktopSidebarScrollRowIntoView({
+      scroll: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollTo },
+      row: { measure: vi.fn().mockResolvedValue(box(450, 30)) },
+      getScrollOffset: () => 200,
+      getScrollMax: () => 700,
+      animated: true,
+      isCurrent: () => true,
+    });
+    expect(clipped).toBe(true);
+    // viewport top 100, row top 450 => offsetFromTop 350; target = 300 * 1/3 = 100 => 200 + (350 - 100) = 450
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 450, animated: true });
+  });
+});
+
+describe('desktop sidebar focus wiring alignment', () => {
+  it('opens the sidebar when toggling sidebar view via Mod+E and bumps focus revision on session/project navigation', () => {
+    const appSource = readFileSync(path.join(root, 'desktop-application.tsx'), 'utf8');
+    const stateSource = readFileSync(path.join(root, 'desktop-state.ts'), 'utf8');
+    const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
+    const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
+
+    const toggleIdx = appSource.indexOf("bindConnected('toggle_sidebar_view'");
+    expect(toggleIdx).toBeGreaterThan(-1);
+    const toggleBlock = appSource.slice(toggleIdx, toggleIdx + 300);
+    expect(toggleBlock).toContain('sidebarOpen: true');
+    expect(toggleBlock).toContain("sidebarView: untracked(desktopState.sidebarView) === 'projects' ? 'tasks' : 'projects'");
+
+    expect(stateSource).toContain('sidebarFocusRevision: ++sidebarFocusSeq');
+    expect(stateSource).toContain('patch.sidebarFocusProjectId = project.id');
+
+    expect(sidebarSource).toContain("from './desktop-sidebar-focus'");
+    expect(sidebarSource).toContain('resolveDesktopSidebarFocusPlan(');
+    expect(sidebarSource).toContain('scrollDesktopSidebarListRowIntoView(');
+    expect(sidebarSource).toContain('focusRevision={() => desktopState.sidebarFocusRevision()}');
+
+    expect(remoteSource).toContain('resolveRemoteSidebarFocusPlan(');
+    expect(remoteSource).toContain('scrollDesktopSidebarScrollRowIntoView(');
+  });
+});

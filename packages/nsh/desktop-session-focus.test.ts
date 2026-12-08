@@ -309,6 +309,7 @@ describe('Desktop NSH session switch composer focus', () => {
       return [store, setStore] as const;
     };
 
+    let shellLogListener: ((req: { id: string; directory: string; command?: string }) => void) | null = null;
     const dockExports: Record<string, unknown> = {};
     vm.runInNewContext(
       `(function(exports, require, module, jsx, setTimeout, clearTimeout) {\n${compiledDock}\n})`,
@@ -388,7 +389,12 @@ describe('Desktop NSH session switch composer focus', () => {
             desktopToggleBottomTerminal: () => bottomTerminalOpen.set(!bottomTerminalOpen()),
             hasPendingDesktopShellLogRequest: () => false,
             schedulePersistDesktopLayout: () => {},
-            subscribeDesktopShellLogRequests: () => () => {},
+            subscribeDesktopShellLogRequests: (_winId: string, listener: (req: { id: string; directory: string; command?: string }) => void) => {
+              shellLogListener = listener;
+              return () => {
+                shellLogListener = null;
+              };
+            },
             useDesktopWindowState: () => ({ windowId: 'main' }),
           };
         }
@@ -559,6 +565,31 @@ describe('Desktop NSH session switch composer focus', () => {
     vi.advanceTimersByTime(32);
     expect(terminalFocusCalls.length).toBeGreaterThan(0);
 
+    // 6. Opening a running read-only shellLog tab takes terminal focus and supports Cmd+T (new-terminal-tab)
+    terminalFocusCalls.length = 0;
+    shortcuts.setDesktopTerminalFocused(false, 'main');
+    bottomTerminalExpanded.set(false);
+    shellLogListener?.({ id: 'sh_live_1', directory: '/repo-b', command: 'bun run test' });
+    rerunEffects();
+    attachRenderedTerminals();
+    expect(shortcuts.isDesktopTerminalFocused('main')).toBe(true);
+    vi.advanceTimersByTime(40);
+    expect(terminalFocusCalls.some(id => id.includes('shell-log-'))).toBe(true);
+
+    // Pressing Cmd+T while the running shellLog tab is active spawns a new PTY tab and preserves focus across blur
+    const tabsBeforeCmdT = ((dockTabsSignal?.() ?? []) as Array<{ id: string; kind: string }>).length;
+    terminalFocusCalls.length = 0;
+    shortcuts.emitDesktopShortcutCommand('new-terminal-tab', 'main');
+    tree.props?.onFocusOut && (tree.props.onFocusOut as () => void)();
+    expect(shortcuts.isDesktopTerminalFocused('main')).toBe(true);
+    rerunEffects();
+    attachRenderedTerminals();
+    vi.advanceTimersByTime(32);
+    const tabsAfterCmdT = (dockTabsSignal?.() ?? []) as Array<{ id: string; kind: string }>;
+    expect(tabsAfterCmdT.length).toBe(tabsBeforeCmdT + 1);
+    expect(tabsAfterCmdT.at(-1)?.kind).toBe('pty');
+    expect(terminalFocusCalls.some(id => id.includes(tabsAfterCmdT.at(-1)!.id))).toBe(true);
+
     for (const fn of cleanups) fn();
   });
 
@@ -567,6 +598,7 @@ describe('Desktop NSH session switch composer focus', () => {
     const newSessionSrc = readFileSync(path.join(root, 'desktop-new-session.tsx'), 'utf8');
     const titlebarSrc = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
     const appSrc = readFileSync(path.join(root, 'desktop-application.tsx'), 'utf8');
+    const miniChatSrc = readFileSync(path.join(root, 'desktop-mini-chat.tsx'), 'utf8');
 
     expect(chatSrc).toContain('desktopState.pendingComposerFocus()');
     expect(chatSrc).toContain('desktopClearPendingComposerFocus(pending.nonce)');
@@ -575,6 +607,8 @@ describe('Desktop NSH session switch composer focus', () => {
     expect(newSessionSrc).toContain('draftInputReady.set(Boolean(r))');
     expect(titlebarSrc).toContain('focusComposerAfterSwitcherClose');
     expect(titlebarSrc).toContain('desktopRequestComposerFocus()');
-    expect(appSrc).toContain('<LazyDesktopChat target={target} miniChat />');
+    expect(appSrc).toContain('openDesktopMiniChatWindow(');
+    expect(miniChatSrc).toContain('<LazyDesktopChat');
+    expect(miniChatSrc).toContain('miniChat');
   });
 });

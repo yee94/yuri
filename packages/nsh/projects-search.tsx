@@ -1,15 +1,16 @@
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, nativeComponent, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { hasFixedNavigationBack, NavPage } from './navigation-page';
-import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRank';
+import { rankCommandPaletteResults, type CommandPaletteFocusContext } from '../ui/src/lib/search/commandPaletteRank';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
 import { androidFlatSurface } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
-import { app } from './state';
+import { app, sessionIndexCheckouts } from './state';
 import { createPageOperations } from './page-operations';
 import { NativeProjectIcon } from './projects-icon';
 import { projectHomeControl } from './projects-presentation';
@@ -20,7 +21,7 @@ export type { ProjectSearchCommand } from './projects-search-core';
 type Domain = 'sessions' | 'messages' | 'files';
 const categories = ['all', 'sessions', 'files', 'projects', 'commands', 'settings'] as const;
 type SearchCategory = typeof categories[number];
-type SearchRow = { key: string; group: SearchGroup; title: string; detail?: string; time?: number; project?: Project; projectLabel?: string; speaker?: string; select: () => void };
+type SearchRow = { key: string; group: SearchGroup; title: string; detail?: string; time?: number; directory?: string; projectId?: string; branch?: string; project?: Project; projectLabel?: string; speaker?: string; select: () => void };
 const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center';
 const NativeProjectsSearch = nativeComponent<{ active: boolean; dark: boolean; hint: string; label: string }, { change: { value: string }; submit: object }>('yuri.projects.search', { props: ['active', 'dark', 'hint', 'label'], events: ['change', 'submit'] });
 const searchPattern = (q: string) => { const terms = q.trim().split(/\s+/).filter(Boolean).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null; };
@@ -76,17 +77,64 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const labels = computed(() => ({ all: t('commandPalette.filter.all'), commands: t('settings.page.commands.title'), settings: t('settings.view.home.title'), sessions: t('layout.mainTab.chat'), files: t('layout.mainTab.files'), projects: t('sessions.sidebar.projectsTitle') }));
   const projectPaths = computed(() => (props.projects ?? app.projects()).flatMap(project => getWorkspacePaths(project).map(path => ({ project, path }))).sort((a, b) => b.path.length - a.path.length));
   const ranked = computed(() => {
-    const v = groups(), items: SearchRow[] = [
+    const v = groups();
+    const projects = props.projects ?? app.projects();
+    const projectById = new Map(projects.map(p => [p.id, p]));
+    const checkouts = typeof sessionIndexCheckouts === 'function' ? sessionIndexCheckouts() : undefined;
+    const localSessions = typeof app.sessions === 'function' ? app.sessions() : [];
+    const sessionHintsById = new Map<string, { projectID?: string; branch?: string; worktreeProjectId?: string; worktreeProjectDirectory?: string }>();
+    const dirHints = new Map<string, { projectID?: string; worktreeProjectId?: string; worktreeProjectDirectory?: string }>();
+    const rememberHint = (id: string, dir: string, hint: { projectID?: string; branch?: string; worktreeProjectId?: string; worktreeProjectDirectory?: string }) => {
+      if (id && !sessionHintsById.has(id)) sessionHintsById.set(id, hint);
+      const norm = normalizePath(dir) ?? '';
+      if (!norm) return;
+      const prev = dirHints.get(norm);
+      const projectID = prev?.projectID || hint.projectID;
+      const worktreeProjectId = prev?.worktreeProjectId || hint.worktreeProjectId;
+      const worktreeProjectDirectory = prev?.worktreeProjectDirectory || hint.worktreeProjectDirectory;
+      if (projectID || worktreeProjectId || worktreeProjectDirectory) dirHints.set(norm, { projectID, worktreeProjectId, worktreeProjectDirectory });
+    };
+    for (const s of localSessions) {
+      const wt = readSessionWorktreeMetadata(s);
+      rememberHint(s.id, s.directory, { projectID: s.projectID, branch: wt?.branch, worktreeProjectId: wt?.projectId, worktreeProjectDirectory: wt?.projectDirectory });
+    }
+    for (const s of controller.sessions()) {
+      rememberHint(s.id, s.directory, { projectID: s.projectID, branch: s.branch, worktreeProjectId: s.worktreeProjectId, worktreeProjectDirectory: s.worktreeProjectDirectory });
+    }
+    const matchProjectByDir = (dir: string | undefined) => {
+      const p = normalizePath(dir) ?? '';
+      if (!p) return undefined;
+      return projectPaths().find(e => p === e.path || p.startsWith(e.path.endsWith('/') ? e.path : `${e.path}/`))?.project;
+    };
+    const resolveMeta = (dir: string, session?: SearchSession) => {
+      const norm = normalizePath(dir) ?? '';
+      const known = session ? sessionHintsById.get(session.id) : undefined;
+      const dirHint = norm ? dirHints.get(norm) : undefined;
+      const wtProjId = session?.worktreeProjectId || known?.worktreeProjectId || dirHint?.worktreeProjectId;
+      const wtProjDir = session?.worktreeProjectDirectory || known?.worktreeProjectDirectory || dirHint?.worktreeProjectDirectory;
+      const openCodeProjId = session?.projectID || known?.projectID || dirHint?.projectID;
+      const project = (wtProjId ? projectById.get(wtProjId) : undefined) ?? (openCodeProjId ? projectById.get(openCodeProjId) : undefined) ?? matchProjectByDir(wtProjDir) ?? matchProjectByDir(norm);
+      const projectId = project?.id ?? (openCodeProjId ? `oc:${openCodeProjId}` : undefined);
+      const branch = session?.branch || known?.branch || (norm ? checkouts?.get(norm)?.branch ?? undefined : undefined);
+      return { norm, project, projectId, branch };
+    };
+    const focusDir = normalizePath(props.focusDirectory?.trim()) ?? '';
+    const focusMeta = focusDir ? resolveMeta(focusDir) : null;
+    const focusContext: CommandPaletteFocusContext | null = focusDir
+      ? { directory: focusDir, projectId: focusMeta?.projectId ?? null, projectPath: focusMeta?.project?.path ?? null, branch: focusMeta?.branch ?? null }
+      : null;
+
+    const items: SearchRow[] = [
       ...v.sessions.map(({ session, hit }): SearchRow => {
-        const dir = hit?.directory || session.directory, p = normalizePath(dir) ?? '', project = projectPaths().find(e => p === e.path || p.startsWith(e.path.endsWith('/') ? e.path : `${e.path}/`))?.project, time = Math.max(hit?.createdAt ?? 0, session.updated ?? 0);
-        return { group: 'sessions', key: hit ? `message:${session.id}:${hit.messageID}` : `session:${session.id}`, title: hit?.title || session.title || t('commandPalette.session.untitled'), time: time > 0 ? time : undefined, project, projectLabel: project?.name || nameOf(project?.path || dir), detail: hit?.snippet.replace(/\s+/g, ' '), speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined, select: () => props.onOpenChat({ kind: 'session', id: session.id, title: hit?.title || session.title, directory: dir }, hit ? { messageID: hit.messageID } : undefined) };
+        const dir = hit?.directory || session.directory, meta = resolveMeta(dir, session), time = Math.max(hit?.createdAt ?? 0, session.updated ?? 0);
+        return { group: 'sessions', key: hit ? `message:${session.id}:${hit.messageID}` : `session:${session.id}`, title: hit?.title || session.title || t('commandPalette.session.untitled'), time: time > 0 ? time : undefined, directory: meta.norm || dir, projectId: meta.projectId, branch: meta.branch, project: meta.project, projectLabel: meta.project?.name || nameOf(meta.project?.path || dir), detail: hit?.snippet.replace(/\s+/g, ' '), speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined, select: () => props.onOpenChat({ kind: 'session', id: session.id, title: hit?.title || session.title, directory: dir }, hit ? { messageID: hit.messageID } : undefined) };
       }),
       ...remoteResults().map(({ target, draft }): SearchRow => ({ group: 'sessions', key: JSON.stringify([target.hubId, target.hostId, target.instanceId, target.directory, target.sessionId]), title: target.title || t('commandPalette.session.untitled'), time: target.updated && target.updated > 0 ? target.updated : undefined, projectLabel: `${draft.project.name} · ${draft.hostLabel}`, select: () => props.onOpenChat({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: draft.remote, remoteProject: draft }) })),
       ...[...v.commands, ...v.settings].map((cmd): SearchRow => ({ group: cmd.group, key: `command:${cmd.id}`, title: cmd.title, detail: `${cmd.title} ${cmd.keywords ?? ''}`, select: cmd.onSelect })),
-      ...v.files.map((f): SearchRow => ({ group: 'files', key: `file:${f.directory}:${f.path}`, title: nameOf(f.path), detail: f.path, select: () => props.onOpenFile(f.directory, f.path) })),
-      ...v.projects.map((p): SearchRow => ({ group: 'projects', key: `project:${p.id}`, title: p.name || nameOf(p.path), detail: p.path, select: () => props.onOpenProject?.(p) })),
+      ...v.files.map((f): SearchRow => ({ group: 'files', key: `file:${f.directory}:${f.path}`, title: nameOf(f.path), detail: f.path, directory: f.directory, projectId: focusContext?.projectId ?? undefined, select: () => props.onOpenFile(f.directory, f.path) })),
+      ...v.projects.map((p): SearchRow => ({ group: 'projects', key: `project:${p.id}`, title: p.name || nameOf(p.path), detail: p.path, directory: p.path, projectId: p.id, select: () => props.onOpenProject?.(p) })),
     ];
-    const rows = rankCommandPaletteResults(items, input()), counts = { all: rows.length, sessions: 0, commands: 0, settings: 0, projects: 0, files: 0 };
+    const rows = rankCommandPaletteResults(items, input(), focusContext), counts = { all: rows.length, sessions: 0, commands: 0, settings: 0, projects: 0, files: 0 };
     for (const r of rows) counts[r.group]++;
     return { rows, counts };
   });

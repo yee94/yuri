@@ -271,7 +271,9 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       './settings-projects-workspace-core': { listWorkspaceDirectory: vi.fn(), sameWorkspacePaths: () => true },
       './state': { app: {}, epoch: () => 1 },
       './projects-order-touch': { createProjectsSessionDrag: vi.fn(), sessionDragHandlers: () => ({}) },
-      './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], cueFor: () => null, consumeCue: () => false, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: 'SessionListAnimatedRow' },
+      './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: 'SessionListAnimatedRow' },
+      './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
+      './text-motion': { NativeShimmerText: 'NativeShimmerText' },
       './kit': {
         createDebouncedCallback: (fn: () => void) => ({ run: fn, cancel: () => {} }),
         createRuntimeEvent: () => {},

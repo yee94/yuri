@@ -67,6 +67,38 @@ describe('strict search authorities', () => {
     ];
     expect(searchSessionsFrom({ data }).map(item => item.id)).toEqual(['ok', 'contact']);
   });
+  it('preserves projectID and worktree branch/project metadata from session search responses', () => {
+    const parsed = searchSessionsFrom({
+      data: [{
+        id: 's-wt',
+        title: '按事项合并提交',
+        location: { directory: '/code/yuri-nsh' },
+        projectID: 'oc-proj-yuri',
+        time: { updated: 1000 },
+        metadata: {
+          yuri: {
+            worktree: {
+              projectId: 'proj-yuri',
+              projectDirectory: '/code/yuri',
+              worktreeRoot: '/code/yuri-nsh',
+              path: '/code/yuri-nsh',
+              branch: 'yuri/nsh',
+            },
+          },
+        },
+      }],
+    });
+    expect(parsed).toEqual([{
+      id: 's-wt',
+      title: '按事项合并提交',
+      directory: '/code/yuri-nsh',
+      updated: 1000,
+      projectID: 'oc-proj-yuri',
+      branch: 'yuri/nsh',
+      worktreeProjectId: 'proj-yuri',
+      worktreeProjectDirectory: '/code/yuri',
+    }]);
+  });
   it('deduplicates file identities inside one Focus without widening their scope', () => {
     expect(searchFilesFrom({ data: ['src/a.ts', { path: 'src/a.ts' }, { path: 'b.ts' }] }, '/focus')).toEqual([{ path: 'src/a.ts', directory: '/focus' }, { path: 'b.ts', directory: '/focus' }]);
     expect(searchFilesFrom({ files: [{ path: '/focus/src/c.ts', relativePath: 'src/c.ts' }, { path: '/focus/src/c.ts', relativePath: 'src/c.ts' }] }, '/focus')).toEqual([{ path: 'src/c.ts', directory: '/focus' }]);

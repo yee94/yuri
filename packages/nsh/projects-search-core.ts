@@ -1,9 +1,19 @@
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
+import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nameOf, record, text, unwrap, type Project } from './model';
 
 export type ProjectSearchCommand = { id: string; title: string; keywords?: string; group: 'commands' | 'settings'; onSelect: () => void };
-export type SearchSession = { id: string; title: string; directory: string; updated: number };
+export type SearchSession = {
+  id: string;
+  title: string;
+  directory: string;
+  updated: number;
+  projectID?: string;
+  branch?: string;
+  worktreeProjectId?: string;
+  worktreeProjectDirectory?: string;
+};
 export type SearchMessage = { sessionID: string; messageID: string; title: string; directory: string; snippet: string; role: 'user' | 'assistant'; createdAt: number };
 export type SearchFile = { path: string; directory: string };
 export type SearchGroup = 'sessions' | 'commands' | 'settings' | 'projects' | 'files';
@@ -14,9 +24,21 @@ export function searchSessionsFrom(payload: unknown): SearchSession[] {
   if (!Array.isArray(data)) throw new Error('Invalid session search response');
   return data.flatMap(raw => {
     const row = record(raw), id = text(row.id), directory = text(record(row.location).directory) || text(row.directory);
-    if (!isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata: record(row.metadata) })) return [];
+    const metadata = record(row.metadata);
+    if (!isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata })) return [];
     if (!id || !directory) throw new Error('Invalid session search identity');
-    return [{ id, directory, title: text(row.title), updated: Number(record(row.time).updated) || Number(record(row.time).created) || 0 }];
+    const projectID = text(row.projectID).trim() || undefined;
+    const worktree = readSessionWorktreeMetadata({ metadata });
+    return [{
+      id,
+      directory,
+      title: text(row.title),
+      updated: Number(record(row.time).updated) || Number(record(row.time).created) || 0,
+      ...(projectID ? { projectID } : {}),
+      ...(worktree?.branch ? { branch: worktree.branch } : {}),
+      ...(worktree?.projectId ? { worktreeProjectId: worktree.projectId } : {}),
+      ...(worktree?.projectDirectory ? { worktreeProjectDirectory: worktree.projectDirectory } : {}),
+    }];
   });
 }
 export function searchMessagesFrom(payload: unknown): SearchMessage[] {

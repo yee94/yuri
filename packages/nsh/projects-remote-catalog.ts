@@ -4,7 +4,7 @@ import { parseHostCatalog, type HostCatalog, type RemoteHost, type RemoteProject
 import { readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { DesktopSettings } from '../ui/src/lib/desktop';
-import { nameOf, record, text, type RemoteProjectDraftTarget } from './model';
+import { nameOf, record, text, type RemoteProjectDraftTarget, type Row } from './model';
 import { createReadSWR } from './read-swr';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
@@ -12,7 +12,7 @@ type Target = RemoteRuntimeTarget & Readonly<{ scopeGeneration?: string }>;
 export type { RemoteProjectDraftTarget };
 export type RemoteProjectSessionTarget = Target & Readonly<{ projectId: string; remoteProjectId: string; projectDirectory: string; projectPaths: readonly string[]; sessionId: string; directory: string; title: string; updated?: number }>;
 export type RemoteProjectEntry = { project: RemoteProject; host?: RemoteHost; target?: Target; online: boolean; key: string };
-type RemoteSession = { id: string; title: string; directory: string; updated: number; activity: number; created: number; workspaceId: string | null; archived: boolean; archivedAt: number; hasChildren?: boolean };
+type RemoteSession = { id: string; title: string; directory: string; updated: number; activity: number; created: number; workspaceId: string | null; archived: boolean; archivedAt: number; hasChildren?: boolean; branch?: string; model?: { providerID: string; id: string; variant?: string }; metadata?: Row };
 type DirectoryPage = { rows: RemoteSession[]; cursor: string | null };
 type RemoteWorktree = { projectDirectory: string; directory: string; path: string; branch: string };
 type Bucket = DirectoryPage & { pages: number; failed: boolean };
@@ -62,7 +62,17 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
     if (!path || text(r.parentID).trim() !== parentId || (Number(time.archived) > 0) !== archived || title === 'smartfetch-secondary' || /^\[(Scheduled|Assistant|yuri-llm)\]/.test(title) || text(record(yuri.worker).parentSessionID).trim()
       || (record(yuri.assigned).from !== 'contact' && [record(yuri.assistant).assistantID, record(yuri.scheduledTask).taskID, record(yuri.smallModel).purpose, record(yuri.llm).purpose].some(f => text(f).trim()))) return [];
     const updated = Number(time.updated) || Number(time.created) || 0;
-    return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt: Number(time.archived) || 0, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined }];
+    const rawModel = record(r.model);
+    const modelProviderID = text(rawModel.providerID).trim();
+    const modelID = (text(rawModel.id) || text(rawModel.modelID)).trim();
+    const modelVariant = text(rawModel.variant).trim();
+    const model = modelProviderID && modelID
+      ? { providerID: modelProviderID, id: modelID, ...(modelVariant ? { variant: modelVariant } : {}) }
+      : undefined;
+    const rawBranch = (text(record(yuri.worktree).branch) || text(yuri.branch) || text(record(r.metadata).branch)).trim();
+    const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch : undefined;
+    const rawMetadata = r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata) ? (r.metadata as Row) : undefined;
+    return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt: Number(time.archived) || 0, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined, ...(branch ? { branch } : {}), ...(model ? { model } : {}), ...(rawMetadata ? { metadata: rawMetadata } : {}) }];
   });
   return { rows, cursor: text(record(value.cursor).next) || null };
 }

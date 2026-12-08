@@ -10,12 +10,19 @@ import { record, sessionActivityAt, text, type Session } from './model';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
 
-function extractPartitionFunction(): (input: {
-  sessions: readonly Session[];
-  pinnedSessionIds: ReadonlySet<string>;
-  runningSessionIds: ReadonlySet<string>;
-  pendingRequestSessionIds: ReadonlySet<string>;
-}) => { pinned: Session[]; active: Session[]; settled: Session[] } {
+function extractPartitionHelpers(): {
+  partitionDesktopTaskSessions: (input: {
+    sessions: readonly Session[];
+    pinnedSessionIds: ReadonlySet<string>;
+    runningSessionIds: ReadonlySet<string>;
+    pendingRequestSessionIds: ReadonlySet<string>;
+  }) => { pinned: Session[]; active: Session[]; settled: Session[] };
+  selectVisibleProjectSessions: <T extends { id: string }>(
+    sessions: readonly T[],
+    visibleLimit: number,
+    alwaysVisibleIds: ReadonlySet<string>,
+  ) => T[];
+} {
   const start = sidebarSource.indexOf('export function partitionDesktopTaskSessions');
   const end = sidebarSource.indexOf('\nfunction desktopProjectIconColor', start);
   if (start < 0 || end < 0) throw new Error('partitionDesktopTaskSessions not found');
@@ -25,10 +32,10 @@ function extractPartitionFunction(): (input: {
   }).outputText;
   const mod = { exports: {} as Record<string, unknown> };
   vm.runInNewContext(compiled, { exports: mod.exports, module: mod, sessionActivityAt });
-  return mod.exports.partitionDesktopTaskSessions as ReturnType<typeof extractPartitionFunction>;
+  return mod.exports as ReturnType<typeof extractPartitionHelpers>;
 }
 
-const partitionDesktopTaskSessions = extractPartitionFunction();
+const { partitionDesktopTaskSessions, selectVisibleProjectSessions } = extractPartitionHelpers();
 
 describe('desktop sidebar task partitioning and worktree ownership', () => {
   it('orders active tasks by pending requests then activityUpdatedAt, keeps live tasks active even when settledAt is set, and moves archived/settled tasks to settled shelf', () => {
@@ -390,6 +397,196 @@ describe('desktop sidebar hover action alpha fade mask', () => {
     expect(sidebarSource).not.toContain('compositeOverSidebar');
     expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 3, 8)');
     expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 3, 10)');
-    expect(sidebarSource).toContain('...hoverActionMask(hovered(), 2, 6)');
+    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 2, 6)');
+  });
+});
+
+describe('desktop sidebar session unread dot alignment with Electron', () => {
+  it('uses Electron blue sessionUnread (8x8) for local and remote task/session rows instead of red assistant unreadBadge', () => {
+    const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
+
+    // Local task card & project session rows use p().sessionUnread (8x8 blue dot)
+    const taskDotIdx = sidebarSource.indexOf('testID={`desktop-task-unread-dot-${sessionId()}`}');
+    expect(taskDotIdx).toBeGreaterThan(-1);
+    const taskDotBlock = sidebarSource.slice(taskDotIdx, taskDotIdx + 260);
+    expect(taskDotBlock).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
+    expect(taskDotBlock).not.toContain('unreadBadge');
+
+    const sessionDotIdx = sidebarSource.indexOf('testID={`desktop-session-unread-dot-${sessionId()}`}');
+    expect(sessionDotIdx).toBeGreaterThan(-1);
+    const sessionDotBlock = sidebarSource.slice(sessionDotIdx, sessionDotIdx + 260);
+    expect(sessionDotBlock).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
+    expect(sessionDotBlock).not.toContain('unreadBadge');
+
+    // Only the assistant footer counter pill should still reference p().unreadBadge in desktop-sidebar.tsx
+    expect(sidebarSource.match(/p\(\)\.unreadBadge/g)).toHaveLength(1);
+
+    // Remote project session row & remote task card use p().sessionUnread (8x8 blue dot) and never p().unreadBadge
+    expect(remoteSource).not.toContain('unreadBadge');
+    const remoteSessionDotIdx = remoteSource.indexOf('testID={`desktop-remote-session-unread-dot-${row().id}`}');
+    expect(remoteSessionDotIdx).toBeGreaterThan(-1);
+    const remoteSessionDotEnd = remoteSource.indexOf('/>', remoteSessionDotIdx);
+    const remoteSessionDotBlock = remoteSource.slice(remoteSessionDotIdx, remoteSessionDotEnd);
+    expect(remoteSessionDotBlock).toContain('width: 8');
+    expect(remoteSessionDotBlock).toContain('height: 8');
+    expect(remoteSessionDotBlock).toContain('borderRadius: 4');
+    expect(remoteSessionDotBlock).toContain('backgroundColor: p().sessionUnread');
+
+    const remoteTaskDotIdx = remoteSource.indexOf('testID={`desktop-remote-task-unread-dot-${task().session.id}`}');
+    expect(remoteTaskDotIdx).toBeGreaterThan(-1);
+    const remoteTaskDotEnd = remoteSource.indexOf('/>', remoteTaskDotIdx);
+    const remoteTaskDotBlock = remoteSource.slice(remoteTaskDotIdx, remoteTaskDotEnd);
+    expect(remoteTaskDotBlock).toContain('width: 8');
+    expect(remoteTaskDotBlock).toContain('height: 8');
+    expect(remoteTaskDotBlock).toContain('borderRadius: 4');
+    expect(remoteTaskDotBlock).toContain('backgroundColor: p().sessionUnread');
+    // Remote task unread dot sits before task().projectLabel in line 1, matching Electron RemoteProjectRows
+    const remoteProjectLabelIdx = remoteSource.indexOf('{task().projectLabel}', remoteTaskDotIdx);
+    expect(remoteProjectLabelIdx).toBeGreaterThan(remoteTaskDotIdx);
+  });
+});
+
+function extractSessionDoubleClickDetector(): () => {
+  record: (input: {
+    sessionId: string;
+    clickCount?: number;
+    x?: number;
+    y?: number;
+    hasModifiers?: boolean;
+    now?: number;
+  }) => boolean;
+  reset: () => void;
+} {
+  const start = sidebarSource.indexOf('export const DESKTOP_SESSION_DOUBLE_CLICK_MS =');
+  const end = sidebarSource.indexOf('\n/** Partitions sessions into pinned', start);
+  if (start < 0 || end < 0) throw new Error('Desktop session double-click detector not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports.createDesktopSessionDoubleClickDetector as ReturnType<
+    typeof extractSessionDoubleClickDetector
+  >;
+}
+
+const createDesktopSessionDoubleClickDetector = extractSessionDoubleClickDetector();
+
+describe('desktop sidebar double-click to open Mini Chat window', () => {
+  it('triggers on native clickCount=2, ignores keyboard/modifier/triple clicks, and rejects shifted rows', () => {
+    const detector = createDesktopSessionDoubleClickDetector();
+
+    // Native single click followed by native double click on the same session
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 1000 })).toBe(false);
+    expect(detector.record({ sessionId: 's1', clickCount: 2, x: 41, y: 121, now: 1180 })).toBe(true);
+    // Triple click does not immediately re-trigger
+    expect(detector.record({ sessionId: 's1', clickCount: 3, x: 41, y: 121, now: 1300 })).toBe(false);
+    // Fourth click (second pair) triggers again
+    expect(detector.record({ sessionId: 's1', clickCount: 4, x: 41, y: 121, now: 1420 })).toBe(true);
+
+    // Keyboard or assistive activation (clickCount=0) never triggers double-click
+    expect(detector.record({ sessionId: 's1', clickCount: 0, x: 0, y: 0, now: 2000 })).toBe(false);
+    expect(detector.record({ sessionId: 's1', clickCount: 0, x: 0, y: 0, now: 2050 })).toBe(false);
+
+    // Modified clicks never trigger double-click and clear prior click
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 3000 })).toBe(false);
+    expect(detector.record({ sessionId: 's1', clickCount: 2, x: 40, y: 120, hasModifiers: true, now: 3100 })).toBe(false);
+
+    // List shift between click 1 (s1) and click 2 (s2) must not open s2 in Mini Chat
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 4000 })).toBe(false);
+    expect(detector.record({ sessionId: 's2', clickCount: 2, x: 40, y: 120, now: 4120 })).toBe(false);
+  });
+
+  it('supports bounded time and distance fallback when runtime reports clickCount=1', () => {
+    const detector = createDesktopSessionDoubleClickDetector();
+
+    // Two clicks on same session within 400ms and <= 8px
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 1000 })).toBe(false);
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 54, y: 83, now: 1250 })).toBe(true);
+    // Immediate third click starts fresh
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 54, y: 83, now: 1320 })).toBe(false);
+
+    // Too far apart (> 8px)
+    detector.reset();
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 2000 })).toBe(false);
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 70, y: 80, now: 2150 })).toBe(false);
+
+    // Too slow (> 400ms)
+    detector.reset();
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 3000 })).toBe(false);
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 3500 })).toBe(false);
+
+    // Different session
+    detector.reset();
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 4000 })).toBe(false);
+    expect(detector.record({ sessionId: 's2', clickCount: 1, x: 50, y: 80, now: 4100 })).toBe(false);
+
+    // Explicit reset cancels pending first click
+    detector.reset();
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 5000 })).toBe(false);
+    detector.reset();
+    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 5100 })).toBe(false);
+  });
+});
+
+describe('desktop sidebar project tree always-visible fold boundary', () => {
+  it('keeps in-progress, pending-request, and active sessions visible past the Show-more limit without duplicating rows', () => {
+    const sessions = Array.from({ length: 8 }, (_, idx) => ({ id: `s${idx + 1}` }));
+    const alwaysVisible = new Set(['s2', 's6', 's8']);
+
+    const visible = selectVisibleProjectSessions(sessions, 5, alwaysVisible);
+    expect(visible.map(s => s.id)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's8']);
+
+    // When all sessions beyond the limit are always-visible, remaining count drops to 0.
+    const allShown = selectVisibleProjectSessions(sessions.slice(0, 6), 5, new Set(['s6']));
+    expect(allShown.map(s => s.id)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6']);
+
+    // Expanding the limit reveals everything in canonical order with no duplicates.
+    const expanded = selectVisibleProjectSessions(sessions, 15, alwaysVisible);
+    expect(expanded.map(s => s.id)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']);
+
+    // Zero or negative limit still surfaces always-visible entries in order.
+    const zeroLimit = selectVisibleProjectSessions(sessions, 0, new Set(['s6', 's8']));
+    expect(zeroLimit.map(s => s.id)).toEqual(['s6', 's8']);
+  });
+
+  it('wires selectVisibleProjectSessions into sidebarItems with running, pending-request, and active session ids', () => {
+    expect(sidebarSource).toContain('alwaysVisibleProjectSessionIds');
+    expect(sidebarSource).toContain('for (const id of runningSessionIds()) set.add(id);');
+    expect(sidebarSource).toContain('for (const id of pendingRequestSessionIds()) set.add(id);');
+    expect(sidebarSource).toContain('selectVisibleProjectSessions(sessions, limits[project.id] ?? 5, alwaysVisible!)');
+  });
+});
+
+describe('smart-title generation shimmer parity across NSH desktop, mobile, and remote surfaces', () => {
+  it('uses shared createSessionTitleGeneratingSignal and NativeShimmerText with high-contrast highlight on settled rows and remote/mobile surfaces', () => {
+    const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
+    const titlebarSource = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
+    const taskCardSource = readFileSync(path.join(root, 'projects-task-card.tsx'), 'utf8');
+    const projectsSource = readFileSync(path.join(root, 'projects.tsx'), 'utf8');
+    const remoteListSource = readFileSync(path.join(root, 'projects-remote-list.tsx'), 'utf8');
+
+    // Desktop sidebar reuses shared helper and settled rows highlight with sidebarInk (not muted titleColor).
+    expect(sidebarSource).toContain("from './session-title-generation'");
+    const settledIdx = sidebarSource.indexOf('testID={`desktop-settled-session-${sessionId()}`}');
+    expect(settledIdx).toBeGreaterThan(-1);
+    const settledBlock = sidebarSource.slice(settledIdx, settledIdx + 1000);
+    expect(settledBlock).toContain('shimmerBaseColor={p().sidebarMutedForeground}');
+    expect(settledBlock).toContain('highlightColor={p().sidebarInk}');
+
+    // Desktop titlebar & remote sidebar reuse shared helper and NativeShimmerText.
+    expect(titlebarSource).toContain("from './session-title-generation'");
+    expect(remoteSource).toContain("from './session-title-generation'");
+    expect(remoteSource).toContain('<NativeShimmerText');
+
+    // Mobile task card, local projects, and remote projects all wire title shimmer.
+    expect(taskCardSource).toContain('titleGenerating?: boolean');
+    expect(taskCardSource).toContain('<NativeShimmerText');
+    expect(projectsSource).toContain("from './session-title-generation'");
+    expect(projectsSource).toContain('<NativeShimmerText');
+    expect(projectsSource).toContain('titleGenerating={titleGenerating()}');
+    expect(remoteListSource).toContain("from './session-title-generation'");
+    expect(remoteListSource).toContain('<NativeShimmerText');
   });
 });

@@ -219,6 +219,8 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     sidebarView: inherited?.sidebarView ?? ('projects' as DesktopSidebarView),
     sidebarSearchOpen: false,
     sidebarSearchQuery: '',
+    sidebarFocusRevision: 0,
+    sidebarFocusProjectId: null as string | null,
     collapsedProjects: new Set<string>(),
     pinnedSessionIds: new Set<string>(),
     settledShelfOpen: false,
@@ -1216,6 +1218,8 @@ export function desktopOpenSession(
     newSessionDraftOpen: false,
     activeChat: target,
     draftSourceSessionId: null,
+    sidebarFocusRevision: ++sidebarFocusSeq,
+    sidebarFocusProjectId: null,
     ...(target.kind === 'session' && !target.remote && target.directory ? { lastSessionDirectory: target.directory } : {}),
     pendingFocusMessage: focusID
       ? {
@@ -1265,12 +1269,17 @@ export function desktopOpenNewSession(
     },
     sessionSwitcherOpen: false,
     commandPaletteOpen: false,
+    sidebarFocusProjectId: null,
     ...(initialPrompt !== undefined ? { draftInitialPrompt: initialPrompt } : {}),
   };
   if (project !== undefined) {
     patch.draftProject = project;
     patch.draftSourceSessionId = null;
-    if (project) patch.activeProjectId = project.id;
+    if (project) {
+      patch.activeProjectId = project.id;
+      patch.sidebarFocusRevision = ++sidebarFocusSeq;
+      patch.sidebarFocusProjectId = project.id;
+    }
     if (directory !== undefined) {
       patch.draftDirectory = directory;
       patch.draftDirectoryExplicit = Boolean(directory);
