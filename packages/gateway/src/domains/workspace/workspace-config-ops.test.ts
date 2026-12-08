@@ -454,6 +454,61 @@ describe('config', () => {
     expect(resolveCustomProviderURL('https://api.example.com/custom#', pkg)?.requestURL).toBe('https://api.example.com/custom/chat/completions');
     expect(resolveCustomProviderURL('ftp://api.example.com', pkg)).toBeNull();
   });
+
+  it('falls back to the global provider catalog with partial=true when a cold directory returns empty providers', async () => {
+    const { createConfigService } = await import('../config/service.ts');
+    const coldRouter = new GatewayRouter();
+    const seenPaths: string[] = [];
+    let warmDirectory = false;
+    const configService = createConfigService({
+      config: {
+        dataDir,
+        settingsPath: path.join(dataDir, 'settings.json'),
+        runtime: 'test',
+        opencodeWorkspaceDir: runtimeDir,
+      } as never,
+      settings: services.settings,
+      homeDir: home,
+      opencodeConfigDir: path.join(home, '.config', 'opencode'),
+      runtimeRequest: async (reqPath) => {
+        seenPaths.push(reqPath);
+        const scoped = reqPath.includes('location%5Bdirectory%5D=');
+        if (scoped && !warmDirectory) return Response.json({ data: [] });
+        if (reqPath.startsWith('/api/provider')) {
+          return Response.json({ data: [{ id: 'anthropic', name: 'Anthropic' }] });
+        }
+        if (reqPath.startsWith('/api/model')) {
+          return Response.json({ data: [{ id: 'claude-sonnet', providerID: 'anthropic', name: 'Claude Sonnet' }] });
+        }
+        return Response.json({ data: [] });
+      },
+    });
+    configService.register(coldRouter);
+
+    const coldRes = await Effect.runPromise(
+      coldRouter.handle(new Request(`http://gateway.test/api/config/catalog/providers?directory=${encodeURIComponent(project)}`)),
+    );
+    expect(coldRes.status).toBe(200);
+    expect(await coldRes.json()).toEqual({
+      schemaVersion: 1,
+      partial: true,
+      providers: [{ id: 'anthropic', name: 'Anthropic', models: { 'claude-sonnet': { id: 'claude-sonnet', providerID: 'anthropic', name: 'Claude Sonnet' } } }],
+    });
+    expect(seenPaths).toContain('/api/provider');
+    expect(seenPaths).toContain('/api/model');
+
+    seenPaths.length = 0;
+    warmDirectory = true;
+    const warmRes = await Effect.runPromise(
+      coldRouter.handle(new Request(`http://gateway.test/api/config/catalog/providers?directory=${encodeURIComponent(project)}`)),
+    );
+    expect(warmRes.status).toBe(200);
+    expect(await warmRes.json()).toEqual({
+      schemaVersion: 1,
+      providers: [{ id: 'anthropic', name: 'Anthropic', models: { 'claude-sonnet': { id: 'claude-sonnet', providerID: 'anthropic', name: 'Claude Sonnet' } } }],
+    });
+    expect(seenPaths).not.toContain('/api/provider');
+  });
 });
 
 describe('remote hosts', () => {

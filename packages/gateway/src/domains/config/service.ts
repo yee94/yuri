@@ -334,16 +334,31 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.get('/api/config/catalog/providers', route(async (ctx) => {
       const directory = await projectDirectory(ctx);
       const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : '';
-      const [providers, models] = (await Promise.all([runtime(`/api/provider${query}`), runtime(`/api/model${query}`)])) as Array<{ data?: unknown }>;
-      if (!Array.isArray(providers?.data) || !Array.isArray(models?.data)) throw fail(502, 'catalog_unavailable', 'Provider catalog is unavailable');
-      const modelList = models.data.filter(isRecord);
-      return json({
-        schemaVersion: 1,
-        providers: providers.data.filter(isRecord).map(({ request: _request, settings: _settings, headers: _headers, ...provider }) => ({
+      const loadCatalog = async (q: string) => {
+        const [providers, models] = (await Promise.all([runtime(`/api/provider${q}`), runtime(`/api/model${q}`)])) as Array<{ data?: unknown }>;
+        if (!Array.isArray(providers?.data) || !Array.isArray(models?.data)) throw fail(502, 'catalog_unavailable', 'Provider catalog is unavailable');
+        const modelList = models.data.filter(isRecord);
+        return providers.data.filter(isRecord).map(({ request: _request, settings: _settings, headers: _headers, ...provider }) => ({
           ...provider,
           models: Object.fromEntries(modelList.filter((model) => model.providerID === provider.id)
             .map(({ request: _r, settings: _s, headers: _h, ...model }) => [model.id, model])),
-        })),
+        }));
+      };
+      let providers = await loadCatalog(query);
+      let partial = false;
+      // Cold directories in OpenCode v2 may return an empty provider list briefly while warming;
+      // fall back to the global catalog and flag `partial: true` so clients render models immediately and refresh once warm.
+      if (directory && providers.length === 0) {
+        const fallback = await loadCatalog('').catch(() => []);
+        if (fallback.length > 0) {
+          providers = fallback;
+          partial = true;
+        }
+      }
+      return json({
+        schemaVersion: 1,
+        providers,
+        ...(partial ? { partial: true } : {}),
       });
     }));
     router.put('/api/config/providers/model', route(async (ctx) => {

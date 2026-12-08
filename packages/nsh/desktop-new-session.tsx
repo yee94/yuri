@@ -1170,11 +1170,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         if (!isCurrent()) return;
         await nextCatalog.load('agent');
         if (!isCurrent()) return;
-        const sel = untracked(draft.selection);
+        const needsModelRetry =
+          parseDesktopProviderCatalog(nextCatalog.providers()).length === 0 ||
+          nextCatalog.partial();
+        const needsAgentRetry = nextCatalog.agents().length === 0;
         if (
-          !untracked(draft.userManuallyPickedModel) &&
-          !sel.model &&
-          parseDesktopProviderCatalog(nextCatalog.providers()).length === 0 &&
+          (needsModelRetry || needsAgentRetry) &&
           retryAttempt < RETRY_DELAYS_MS.length
         ) {
           selectionRetryTimer.schedule(() => {
