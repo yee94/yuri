@@ -8,14 +8,14 @@ import { useIsomorphicLayoutEffect } from '@reactuses/core';
  * on chat containers after the 150ms settle — preserving `position: fixed` and
  * `position: sticky` containing blocks inside the transcript and composer.
  */
-export const SESSION_SWITCH_DURATION_MS = 150;
+export const SESSION_SWITCH_DURATION_MS = 180;
 export const SESSION_SWITCH_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
-export const SESSION_SWITCH_OFFSET_PX = 6;
+export const SESSION_SWITCH_OFFSET_PX = 10;
 
 export const SESSION_HYDRATING_DURATION_MS = 120;
 
-export const SESSION_HEADER_TITLE_DURATION_MS = 140;
-export const SESSION_HEADER_TITLE_OFFSET_PX = 3;
+export const SESSION_HEADER_TITLE_DURATION_MS = 160;
+export const SESSION_HEADER_TITLE_OFFSET_PX = 5;
 
 type SessionTransitionVariant = 'content' | 'hydrating' | 'header-title';
 
