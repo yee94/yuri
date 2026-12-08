@@ -195,8 +195,6 @@ jobs:
     name: Build static Linux musl binaries (${{ matrix.target }})
     needs: [validate, test]
     runs-on: ${{ matrix.runner }}
-    container:
-      image: rust:1-alpine
     strategy:
       fail-fast: true
       matrix:
@@ -220,12 +218,6 @@ jobs:
 
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
-      - name: Install Alpine musl build toolchain
-        shell: sh
-        run: |
-          set -eu
-          apk add --no-cache musl-dev pkgconfig perl make gcc tar gzip coreutils
-
       - name: Build static musl binaries and package archive
         env:
           VERSION: ${{ needs.validate.outputs.version }}
@@ -234,16 +226,13 @@ jobs:
         shell: sh
         run: |
           set -eu
-          HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
-          cargo build --release \
-            --manifest-path packages/relay-native/Cargo.toml \
-            -p yuri-relay-server \
-            --target "${HOST_TRIPLE}" \
-            --bins
-
-          bin_dir="packages/relay-native/target/${HOST_TRIPLE}/release"
+          # Run the Alpine build in Docker while GitHub Actions run on Ubuntu.
+          docker build --target builder --tag yuri-relay-musl-builder packages/relay-native
+          container_id="$(docker create yuri-relay-musl-builder /bin/sh)"
+          trap 'docker rm "$container_id" >/dev/null' EXIT
+          bin_dir="${RUNNER_TEMP}/relay-musl-bin"
+          mkdir -p "$bin_dir"
+          docker cp "${container_id}:/out/bin/." "$bin_dir"
           "${bin_dir}/yuri-relay" --version
           "${bin_dir}/yuri-push-relay" --version
 
