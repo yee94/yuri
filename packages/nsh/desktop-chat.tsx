@@ -72,7 +72,7 @@ import {
   nativeMarkdownLink,
 } from './attachment-presentation';
 import { createSessionMediaGallery } from './native-media-gallery';
-import { NativeReadOnlyPromptBanner } from './chat-chrome-surfaces';
+import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { BlockingRequests } from './blocking';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { createNativeChatStatusPopovers } from './chat-tasks';
@@ -3520,6 +3520,49 @@ export function DesktopChat(props: DesktopChatProps) {
     );
   }
 
+  const showReadOnlySubagentBanner = () => session && !assistantSurface() && readOnlyPrompt();
+  const readOnlyExecution = computed(() => {
+    const messages = chat.messages();
+    const resolved = resolveContextPanelSessionExecution(messages.map(info => ({ info })));
+    const sessionRow = sessionMetaQuery.isReady() ? meta.sessionRow() : undefined;
+    const sessionModel = sessionRow ? record(sessionRow.model) : undefined;
+    const agentName = resolved.agentName || (sessionRow ? text(sessionRow.agent) || undefined : undefined);
+    const providerId =
+      resolved.providerId ||
+      (sessionRow ? text(sessionModel?.providerID) || text(sessionRow.providerID) || undefined : undefined);
+    const modelId =
+      resolved.modelId ||
+      (sessionRow ? text(sessionModel?.id) || text(sessionModel?.modelID) || text(sessionRow.modelID) || undefined : undefined);
+    let variant: string | undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (!m) continue;
+      if (modelId && m.modelID && m.modelID !== modelId) continue;
+      const v = text(m.variant) || text(record(m.contextRaw).variant);
+      if (v) {
+        variant = v;
+        break;
+      }
+    }
+    if (
+      !variant &&
+      sessionRow &&
+      (!modelId || modelId === (text(sessionModel?.id) || text(sessionModel?.modelID) || text(sessionRow.modelID)))
+    ) {
+      variant = text(sessionModel?.variant) || text(sessionRow.variant) || undefined;
+    }
+    return { agentName, providerId, modelId, variant };
+  });
+  const readOnlyAgentLabel = () => {
+    const name = readOnlyExecution().agentName;
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : '';
+  };
+  const readOnlyModelLabel = () => {
+    const exec = readOnlyExecution();
+    return turnModelName({ modelID: exec.modelId, providerID: exec.providerId });
+  };
+  const compactReadOnlySettings = () => ui.viewportWidth() > 0 && ui.viewportWidth() < 420;
+
   return (
     <View
       testID="desktop-chat-view"
@@ -4339,14 +4382,6 @@ export function DesktopChat(props: DesktopChatProps) {
       </View>
 
       {/* Bottom Desktop Composer Column (floats over full-height List so send-flight bubbles launch unclipped) */}
-      <If when={contextPanel() && readOnlyPrompt()}>
-        <NativeReadOnlyPromptBanner
-          messages={chat.messages()}
-          modelName={turnModelName}
-          onHeight={onComposerContainerLayout}
-        />
-      </If>
-      <If when={!(contextPanel() && readOnlyPrompt())}>
       <View
         onLayout={e => onComposerContainerLayout(e.bounds.size.height)}
         style={{
@@ -4377,7 +4412,9 @@ export function DesktopChat(props: DesktopChatProps) {
               pointerEvents: 'none',
               backgroundImage: (() => {
                 const total = Math.max(48, ui.composerHeight()) + 16;
-                const bg = desktopStageOpaqueColor();
+                const bg = contextPanel()
+                  ? (p().dark ? p().card : p().workspaceSurface)
+                  : desktopStageOpaqueColor();
                 const at = (o: number) => `${Math.min(100, (o / total) * 100).toFixed(2)}%`;
                 if (platform.os === 'macos') {
                   if (!p().dark) {
@@ -4410,9 +4447,11 @@ export function DesktopChat(props: DesktopChatProps) {
             />
           </If>
 
-          <NativeQueueEditRecovery chat={chat} onEdited={focusComposerNow} />
+          <If when={!showReadOnlySubagentBanner()}>
+            <NativeQueueEditRecovery chat={chat} onEdited={focusComposerNow} />
+          </If>
 
-          <If when={!assistantSurface()}>
+          <If when={!assistantSurface() && !showReadOnlySubagentBanner()}>
             <DesktopComposerPopups controller={composer} />
           </If>
 
@@ -4449,6 +4488,10 @@ export function DesktopChat(props: DesktopChatProps) {
                     />
                   </View>
                 </If>
+                <If
+                  when={showReadOnlySubagentBanner()}
+                  else={() => (
+                    <>
                 <If when={session && !readOnlyPrompt() && !contextPanel()}>
                   <DesktopComposerStatus
                     target={props.target}
@@ -4827,6 +4870,177 @@ export function DesktopChat(props: DesktopChatProps) {
                   </If>
                 </View>
                 </View>
+                    </>
+                  )}
+                >
+                  <View
+                    testID="read-only-prompt-banner"
+                    style={{
+                      position: 'relative',
+                      width: '100%',
+                      ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
+                      paddingHorizontal: 16,
+                      paddingTop: 14,
+                      paddingBottom: 10,
+                      gap: 10,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        minHeight: 26,
+                        paddingHorizontal: 2,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                        <Icon name="lock" size={14} color={p().mutedForeground} />
+                        <Text
+                          style={{
+                            fontSize: 14,
+                            lineHeight: 20,
+                            color: p().mutedForeground,
+                            flexShrink: 1,
+                            minWidth: 0,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {t('chat.container.readOnlySubagentPromptBanner')}
+                        </Text>
+                      </View>
+                      <If when={!props.miniChat}>
+                        <Button
+                          testID="read-only-prompt-open-settings"
+                          accessibilityLabel={t('settings.yuri.visual.field.allowPromptingSubagentSessions')}
+                          style={{
+                            height: 26,
+                            ...(compactReadOnlySettings() ? { width: 26, justifyContent: 'center' } : { paddingHorizontal: 9 }),
+                            borderRadius: 8,
+                            borderWidth: 0,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            flexShrink: 0,
+                            backgroundColor: 'transparent',
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={{ backgroundColor: p().hover }}
+                          activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                          onPress={() => desktopOpenSettings({ page: 'chat', target: 'chat.subagent-read-only-banner' })}
+                        >
+                          <Icon name="settings-3" size={13} color={p().mutedForeground} />
+                          <If when={!compactReadOnlySettings()}>
+                            <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground, numberOfLines: 1 }}>
+                              {t('gitView.pr.actions.openSettings')}
+                            </Text>
+                          </If>
+                        </Button>
+                      </If>
+                    </View>
+                    <If when={!!readOnlyAgentLabel() || !!readOnlyModelLabel() || chat.busy()}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          paddingTop: 2,
+                          minHeight: 28,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
+                          <If when={!!readOnlyAgentLabel()}>
+                            <View
+                              accessible
+                              accessibilityLabel={`${t('chat.leaderKey.action.agent')}: ${readOnlyAgentLabel()}`}
+                              style={{
+                                height: 28,
+                                paddingHorizontal: 2,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 7,
+                                minWidth: 0,
+                                flexShrink: 1,
+                              }}
+                            >
+                              <NativeAgentAvatar name={readOnlyExecution().agentName} size={18} />
+                              <Text
+                                style={{
+                                  fontSize: 13,
+                                  fontWeight: '500',
+                                  color: p().foreground,
+                                  minWidth: 0,
+                                  flexShrink: 1,
+                                  numberOfLines: 1,
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                {readOnlyAgentLabel()}
+                              </Text>
+                            </View>
+                          </If>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
+                          <If when={!!readOnlyModelLabel()}>
+                            <View
+                              accessible
+                              accessibilityLabel={`${t('chat.leaderKey.action.model')}: ${readOnlyModelLabel()}`}
+                              style={{
+                                height: 28,
+                                paddingHorizontal: 4,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 6,
+                                minWidth: 0,
+                                flexShrink: 1,
+                              }}
+                            >
+                              <NativeModelLogo
+                                providerID={readOnlyExecution().providerId}
+                                modelID={readOnlyExecution().modelId}
+                                size={16}
+                              />
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0, flexShrink: 1 }}>
+                                <Text
+                                  style={{
+                                    fontSize: 13,
+                                    fontWeight: '500',
+                                    color: p().foreground,
+                                    maxWidth: 220,
+                                    minWidth: 0,
+                                    flexShrink: 1,
+                                    numberOfLines: 1,
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                >
+                                  {readOnlyModelLabel()}
+                                </Text>
+                                <If when={!!compactVariantLabel(readOnlyExecution().variant)}>
+                                  <Text
+                                    style={{
+                                      fontSize: 13,
+                                      fontWeight: '400',
+                                      color: p().mutedForeground,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {compactVariantLabel(readOnlyExecution().variant)}
+                                  </Text>
+                                </If>
+                              </View>
+                            </View>
+                          </If>
+                          <If when={chat.busy()}>
+                            <DesktopComposerStopButton size={28} />
+                          </If>
+                        </View>
+                      </View>
+                    </If>
+                  </View>
+                </If>
               </View>
             )}
           >
@@ -5027,7 +5241,6 @@ export function DesktopChat(props: DesktopChatProps) {
           </If>
         </View>
       </View>
-      </If>
 
       {/* Centered Attachment / File Preview Modal when in Assistant Contact Mode */}
       <DesktopModalOverlay

@@ -640,7 +640,20 @@ export function Chat(props: ChatPageProps) {
         <If when={statusCurrent() && (scroll.chromeState().dock === 0 || scroll.chromeState().dock === 1) && voice.speechFollow.visible()}><View class="absolute" style={{ right: safeArea().right + 16, bottom: scroll.composerHeight() + 8, zIndex: 1, pointerEvents: 'box-none' }}><NativeSpeechFollowButton speech={voice.messageSpeech} resume={voice.speechFollow.resume} /></View></If>
 
         {/* Composer dock (read-only / assistant / session) */}
-        <If when={readOnlyPrompt()}><NativeReadOnlyPromptBanner messages={chat.messages()} modelName={turnModelName} onHeight={v => scroll.composerHeight.set(v)} /></If>
+        <If when={readOnlyPrompt()}>
+          <NativeReadOnlyPromptBanner
+            messages={chat.messages()}
+            modelName={turnModelName}
+            busy={chat.busy()}
+            onStop={voice.stopReply}
+            onOpenSettings={() => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'chat', target: 'chat.subagent-read-only-banner' } }); }}
+            accessories={<>
+              <history.Indicator />
+              <If when={!remote}><NativeChatBackgroundWork sessionID={props.target.id} directory={props.target.directory} messages={chat.visibleMessages} active={liveChat()} expanded historyReady={chat.messagesResolved()} onOpenChat={t => { if (liveChat()) openChildChat(t); }} /></If>
+            </>}
+            onHeight={v => scroll.composerHeight.set(v)}
+          />
+        </If>
         <If when={!session}>
           <View testID="bot-composer" class="absolute inset-x-0 bottom-0 gap-2 pt-2" style={{ paddingLeft: safeArea().left + 12, paddingRight: safeArea().right + 12, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 8px)' : 'calc(env(safe-area-inset-bottom) + 8px)', opacity: answerOwnsKeyboard() ? 0 : voice.holdToTalk.held() ? .02 : 1, pointerEvents: answerOwnsKeyboard() ? 'none' : 'box-none' }} accessibilityElementsHidden={answerOwnsKeyboard()} onLayout={e => { if (e.bounds.size.height > 0) scroll.composerHeight.set(e.bounds.size.height); }}>
             <NativeChatQueue chat={chat} />
