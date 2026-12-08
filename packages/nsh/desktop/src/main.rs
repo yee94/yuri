@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod bridge;
+mod composer_inline_chip_icons;
+mod composer_inline_chips;
 #[cfg(feature = "dev")]
 mod dev_proxy;
 mod gui_plugin_server;
@@ -12,6 +14,7 @@ mod resources;
 mod ssh;
 mod store;
 mod stream;
+mod text_field_alignment;
 mod voice;
 mod volcengine_voice;
 
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
         std::sync::Arc::clone(&ssh_manager),
     );
     modifiers::install(&host);
+    text_field_alignment::install();
 
     let dev_server = parse_arg("--dev-server").or_else(|| {
         std::env::var("YURI_NSH_DEV_SERVER")
@@ -137,6 +141,7 @@ fn main() -> ExitCode {
         host,
         ..Default::default()
     };
+    composer_inline_chips::register(&options.components);
 
     #[cfg(feature = "dev")]
     if let Some(ws_url) = dev_server {

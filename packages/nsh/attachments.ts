@@ -1,4 +1,8 @@
 import { record, type Attachment, type ChatTarget, type CompiledFile, type ContactAttachment, type ContactAttachmentDescriptor } from './model';
+import { wrapSystemReminder } from '../ui/src/lib/systemReminder';
+
+export const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
+const IMAGE_FILENAME_PATTERN = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i;
 
 export type AttachmentOwner = Readonly<{ hostID: string; target: Pick<ChatTarget, 'kind' | 'id'>; contactGeneration?: number }>;
 const mimePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
@@ -50,6 +54,72 @@ export const sessionFiles = (files: readonly CompiledFile[]): Array<{ uri: strin
   if (file.kind === 'contact' || typeof file.uri !== 'string' || !file.uri || /^local-attachment:/i.test(file.uri) || (/^data:/i.test(file.uri) && !inlineDataURI(file.uri))) throw new Error('invalid_session_attachment');
   return { uri: file.uri, ...(file.name === undefined ? {} : { name: file.name }) };
 });
+
+/** Mirrors `packages/ui/src/lib/prompt-attachment-upload.ts` (`pathFromPromptAttachmentFileUrl`). */
+export function filePathFromUri(uri: string): string {
+  const trimmed = uri.trim();
+  if (!trimmed.toLowerCase().startsWith('file://')) return trimmed;
+  let rest = trimmed.slice('file://'.length);
+  if (rest.toLowerCase().startsWith('localhost/')) rest = rest.slice('localhost'.length);
+  const decoded = rest
+    .split('/')
+    .map(segment => {
+      if (/^[A-Za-z]:$/.test(segment)) return segment;
+      try { return decodeURIComponent(segment); } catch { return segment; }
+    })
+    .join('/');
+  return /^\/[A-Za-z]:/.test(decoded) ? decoded.slice(1) : decoded;
+}
+
+/** Mirrors `packages/ui/src/lib/opencode/client.ts` (`isImagePromptFile`). */
+export function isImagePromptAttachment(file: { mime?: string; name?: string; uri?: string }): boolean {
+  if (typeof file.mime === 'string' && file.mime.trim().toLowerCase().startsWith('image/')) return true;
+  if (typeof file.name === 'string' && IMAGE_FILENAME_PATTERN.test(file.name.trim())) return true;
+  if (typeof file.uri === 'string' && IMAGE_FILENAME_PATTERN.test(filePathFromUri(file.uri).split(/[?#]/, 1)[0] ?? '')) return true;
+  return false;
+}
+
+/** Oversized images (> 20 MiB) or invalid reported byte sizes fall back to path references, matching Electron. */
+export function isOversizedImageAttachment(file: { mime?: string; name?: string; uri?: string; size?: number }): boolean {
+  if (!isImagePromptAttachment(file)) return false;
+  if (file.size === undefined) return false;
+  return !Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_INLINE_IMAGE_BYTES;
+}
+
+/** Exact `<system-reminder>` format used by `packages/ui/src/lib/opencode/client.ts` (`promptFilePart`). */
+export function promptAttachmentReferenceReminder(file: { uri: string; name?: string }): string {
+  return wrapSystemReminder(
+    `Attachment ${JSON.stringify(file.name || 'file')}: ${JSON.stringify(filePathFromUri(file.uri))}\nRead or process this file with tools as needed; its contents are not included in the message.`.replace(/</g, '\\u003c'),
+  );
+}
+
+/**
+ * Splits validated session prompt files into inline `body.files` entries and
+ * `<system-reminder>` path references (e.g. for images exceeding 20 MiB).
+ */
+export function partitionSessionPromptFiles(files: readonly CompiledFile[]): {
+  files: Array<{ uri: string; name?: string }>;
+  reminders: string[];
+} {
+  const inline: Array<{ uri: string; name?: string }> = [];
+  const reminders: string[] = [];
+  const validated = sessionFiles(files);
+  for (let i = 0; i < files.length; i++) {
+    const raw = files[i]!;
+    const entry = validated[i]!;
+    if (raw.kind !== 'contact' && raw.referenceOnly) {
+      reminders.push(promptAttachmentReferenceReminder(entry));
+    } else {
+      inline.push(entry);
+    }
+  }
+  return { files: inline, reminders };
+}
+
+export function appendPromptAttachmentReminders(text: string, reminders: readonly string[]): string {
+  if (!reminders.length) return text;
+  return text ? `${text}\n${reminders.join('\n')}` : reminders.join('\n');
+}
 export const validateSessionDraftFiles = (files: readonly CompiledFile[]) => { sessionFiles(files.filter(f => f.kind === 'contact' || !localAttachmentURI(f.uri))); };
 export const sameAttachmentValue = (a: Attachment, b: Attachment): boolean =>
   a.kind === 'contact' || b.kind === 'contact'

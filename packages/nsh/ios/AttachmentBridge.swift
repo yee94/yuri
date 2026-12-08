@@ -93,9 +93,45 @@ private struct NativeAttachment: Sendable {
         let (url, expected, args) = try stagedAttachment(input)
         guard let name = args["name"] as? String, (name as NSString).lastPathComponent == name, !name.contains("\\"),
               let mime = args["mime"] as? String, mime.range(of: #"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+\z"#, options: .regularExpression) != nil else { throw AttachmentUploadFailure.invalid }
-        let file = try await Task.detached(priority: .userInitiated) { try Self.read(url, name: name, mime: mime) }.value
+        let file = try await Task.detached(priority: .userInitiated) {
+            Self.transcodeHeicIfNeeded(try Self.read(url, name: name, mime: mime))
+        }.value
         try Task.checkCancellation()
         return try await upload(expected, args["remoteTarget"], file.data, file.name, file.mime)
+    }
+
+    nonisolated private static func transcodeHeicIfNeeded(_ file: NativeAttachment) -> NativeAttachment {
+        let lowerMime = file.mime.lowercased()
+        let lowerName = file.name.lowercased()
+        guard lowerMime == "image/heic" || lowerMime == "image/heif" || lowerName.hasSuffix(".heic") || lowerName.hasSuffix(".heif") else {
+            return file
+        }
+        guard let source = CGImageSourceCreateWithData(file.data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return file
+        }
+        let bytes = NSMutableData()
+        guard let writer = CGImageDestinationCreateWithData(bytes as CFMutableData, "public.jpeg" as CFString, 1, nil) else {
+            return file
+        }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        var options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        if let orientation = properties?[kCGImagePropertyOrientation] {
+            options[kCGImagePropertyOrientation] = orientation
+        }
+        CGImageDestinationAddImage(writer, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(writer), bytes.length > 0, bytes.length <= 25 * 1024 * 1024 else {
+            return file
+        }
+        let jpegName: String
+        if lowerName.hasSuffix(".heic") || lowerName.hasSuffix(".heif") {
+            jpegName = String(file.name.dropLast(5)) + ".jpg"
+        } else if (file.name as NSString).pathExtension.isEmpty {
+            jpegName = file.name + ".jpg"
+        } else {
+            jpegName = file.name
+        }
+        return NativeAttachment(data: bytes as Data, name: jpegName, mime: "image/jpeg")
     }
 
     func previewStaged(_ input: Any?) async throws -> Any {

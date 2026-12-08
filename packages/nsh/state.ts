@@ -14,7 +14,7 @@ import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, 
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
-import { contactSendParts, localAttachmentURI, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
+import { appendPromptAttachmentReminders, contactSendParts, filePathFromUri, isImagePromptAttachment, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
 import { inboxDraft } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
@@ -1834,17 +1834,56 @@ export function createChat(target: ChatTarget, dependencies: {
 
   async function uploadStagedFiles(submission: Submission, lane: OperationLane, curr: () => boolean, canDispatch: () => boolean, retainedCurrent: () => boolean, onUpdate: (next: Submission) => void): Promise<Submission | null> {
     const prepared = submission.compiled?.files ?? submission.files;
-    if (!isSession || !prepared.some(isLocalFile)) return submission;
+    const needsHostImageStat = (file: CompiledFile) =>
+      file.kind !== 'contact'
+      && !file.referenceOnly
+      && !file.sourceUri
+      && !localAttachmentURI(file.uri)
+      && file.uri.toLowerCase().startsWith('file://')
+      && isImagePromptAttachment(file);
+    if (!isSession || (!prepared.some(isLocalFile) && !prepared.some(needsHostImageStat))) return submission;
     const files = [...prepared];
+    let updated = false;
     for (const [index, file] of prepared.entries()) {
-      if (!isLocalFile(file)) continue;
-      if (!canDispatch() || (!pub.active() && !retainedCurrent())) throw new Error('host_operation_stale');
-      const original = submission.files.find(i => i.kind !== 'contact' && i.uri === file.uri);
-      if (!original || original.kind === 'contact') throw new Error('invalid_session_attachment');
-      const uploaded = record(await native('runtime.uploadStagedAttachment', { uri: file.uri, name: original.name, mime: original.mime, expectedHost: lane.scope, ...(remote ? { remoteTarget: remote } : {}) }));
-      if (!curr()) return null;
-      if (typeof uploaded.uri !== 'string' || !/^file:[/]{3}[^/]/.test(uploaded.uri)) throw new Error('invalid_session_attachment');
-      files[index] = { uri: uploaded.uri, name: file.name ?? original.name };
+      if (file.kind === 'contact') continue;
+      if (localAttachmentURI(file.uri)) {
+        if (!canDispatch() || (!pub.active() && !retainedCurrent())) throw new Error('host_operation_stale');
+        const original = submission.files.find(i => i.kind !== 'contact' && i.uri === file.uri);
+        if (!original || original.kind === 'contact') throw new Error('invalid_session_attachment');
+        const uploaded = record(await native('runtime.uploadStagedAttachment', { uri: file.uri, name: original.name, mime: original.mime, expectedHost: lane.scope, ...(remote ? { remoteTarget: remote } : {}) }));
+        if (!curr()) return null;
+        if (typeof uploaded.uri !== 'string' || !/^file:[/]{3}[^/]/.test(uploaded.uri)) throw new Error('invalid_session_attachment');
+        const uploadedName = typeof uploaded.name === 'string' && uploaded.name ? uploaded.name : (file.name ?? original.name);
+        const uploadedMime = typeof uploaded.mime === 'string' && uploaded.mime ? uploaded.mime : original.mime;
+        const uploadedSize = typeof uploaded.size === 'number' ? uploaded.size : undefined;
+        const referenceOnly = isOversizedImageAttachment({ uri: uploaded.uri, name: uploadedName, mime: uploadedMime, size: uploadedSize });
+        files[index] = {
+          uri: uploaded.uri,
+          name: uploadedName,
+          sourceUri: file.uri,
+          ...(referenceOnly ? { referenceOnly: true } : {}),
+        };
+        updated = true;
+        submission = { ...submission, compiled: { ...(submission.compiled ?? { text: submission.text }), files: [...files] } };
+        onUpdate(submission);
+        await persistPending(submission);
+        continue;
+      }
+      if (needsHostImageStat(file)) {
+        if (!canDispatch() || (!pub.active() && !retainedCurrent())) throw new Error('host_operation_stale');
+        try {
+          const stat = record(unwrap(await lane.request(`/api/fs/stat?path=${encodeURIComponent(filePathFromUri(file.uri))}`)));
+          if (!curr()) return null;
+          if (typeof stat.size === 'number' && isOversizedImageAttachment({ uri: file.uri, name: file.name, size: stat.size })) {
+            files[index] = { ...file, referenceOnly: true };
+            updated = true;
+          }
+        } catch {
+          // Best-effort stat: legacy hosts or unit mocks without /api/fs/stat keep inline image behavior.
+        }
+      }
+    }
+    if (updated) {
       submission = { ...submission, compiled: { ...(submission.compiled ?? { text: submission.text }), files: [...files] } };
       onUpdate(submission);
       await persistPending(submission);
@@ -1975,10 +2014,16 @@ export function createChat(target: ChatTarget, dependencies: {
       const compiled = submission.compiled, preparedText = compiled?.text ?? submission.text, sendFiles = compiled?.files ?? submission.files;
       const citationFiles = submission.files.map(f => {
         if (!isLocalFile(f)) return f;
-        const uploaded = sendFiles.find(i => i.kind !== 'contact' && i.name === f.name && !localAttachmentURI(i.uri));
+        const uploaded = sendFiles.find(i => i.kind !== 'contact' && !localAttachmentURI(i.uri) && (('sourceUri' in i && i.sourceUri === f.uri) || i.name === f.name));
         return uploaded && uploaded.kind !== 'contact' ? { ...f, uri: uploaded.uri } : f;
       });
-      const sendText = isSession ? messageWithComposerQuotes(submission.quotes ?? [], deliverAttachmentCitations(preparedText, citationFiles)) : preparedText;
+      const promptFiles = isSession ? partitionSessionPromptFiles(sendFiles) : { files: [], reminders: [] };
+      const sendText = isSession
+        ? appendPromptAttachmentReminders(
+            messageWithComposerQuotes(submission.quotes ?? [], deliverAttachmentCitations(preparedText, citationFiles)),
+            promptFiles.reminders,
+          )
+        : preparedText;
       const writeAhead = async () => {
         if (!await compactAction.waitForAdmission(() => reconcileCompaction(lane))) throw new Error('Compaction admission is unknown; input was not dispatched');
         if (!curr()) throw new Error('Connection changed');
@@ -1999,7 +2044,8 @@ export function createChat(target: ChatTarget, dependencies: {
       };
       let acceptedQueueItem: Row | undefined;
       if (nativeGoal) {
-        const planned = planGoalSubmission({ text: `/goal${submission.command!.text ? ` ${submission.command!.text}` : ''}`, armed: false, ...(goalPanel ? {} : { delivery: submission.delivery, files: sessionFiles(sendFiles), agents: compiled?.agents, skills: compiled?.skills }) });
+        const goalText = appendPromptAttachmentReminders(submission.command!.text, promptFiles.reminders);
+        const planned = planGoalSubmission({ text: `/goal${goalText ? ` ${goalText}` : ''}`, armed: false, ...(goalPanel ? {} : { delivery: submission.delivery, ...(promptFiles.files.length ? { files: promptFiles.files } : {}), agents: compiled?.agents, skills: compiled?.skills }) });
         // Panel controls already carry the canonical native command argument, not slash syntax.
         const goalCommand = goalPanel ? { name: 'goal' as const, text: submission.command!.text } : planned.kind === 'command' ? planned.command : null;
         if (!goalCommand) throw new Error(t('chat.goal.toast.actionFailed'));
@@ -2008,7 +2054,10 @@ export function createChat(target: ChatTarget, dependencies: {
         if (await goalCore.command(goalCommand, capturedArm?.armed === true, { throwOnFailure: true, refreshAfter: goalObservers ? 'background' : false, ...(capturedArm ? { armSnapshot: capturedArm } : {}) }) !== 'acknowledged') throw new Error('Connection changed');
       } else {
         await writeAhead();
-        if (submission.command) await request(scoped('command'), 'POST', { name: text(registeredCommand?.name), text: deliverAttachmentCitations(submission.command.text, citationFiles), delivery: submission.delivery, ...(sendFiles.length ? { files: sessionFiles(sendFiles) } : {}) });
+        if (submission.command) {
+          const commandText = appendPromptAttachmentReminders(deliverAttachmentCitations(submission.command.text, citationFiles), promptFiles.reminders);
+          await request(scoped('command'), 'POST', { name: text(registeredCommand?.name), text: commandText, delivery: submission.delivery, ...(promptFiles.files.length ? { files: promptFiles.files } : {}) });
+        }
         else if (submission.inputMode === 'shell') await request(scoped('shell'), 'POST', { command: submission.text });
         else if (isAssistant) {
           const parts = contactSendParts(sendFiles, { hostID: durable.scope.host, target });
@@ -2016,7 +2065,7 @@ export function createChat(target: ChatTarget, dependencies: {
           const res = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: contactLanguage() }));
           if (res.admitted !== true || res.messageID !== submission.id) throw new Error('Invalid assistant admission');
         } else {
-          const files = sessionFiles(sendFiles);
+          const files = promptFiles.files;
           if (newInput || retryPending && !submission.uncertain) { try { options.onPromptDispatch?.({ id: submission.id, text: sendText, files, draftRevision: draftAtStart, delivery: submission.delivery }); } catch { /* Presentation cannot prevent a durably prepared send. */ } }
           const item = inboxFrom([unwrap(await request(scoped('prompt'), 'POST', { id: submission.id, text: sendText, delivery: submission.delivery, ...(files.length ? { files } : {}), ...(compiled?.agents?.length ? { agents: compiled.agents } : {}), ...(compiled?.skills?.length ? { skills: compiled.skills } : {}), ...(compiled?.metadata ? { metadata: compiled.metadata } : {}) }))])[0];
           if (item?.id !== submission.id || item.sessionID !== target.id) throw new Error('Invalid prompt admission');

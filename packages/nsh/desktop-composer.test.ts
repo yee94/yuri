@@ -1017,4 +1017,18 @@ describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () =>
     expect(newSessionSource).not.toContain("captureKeys={['tab', 'shift+tab', 'mod+enter']}");
     expect(newSessionSource).toContain('keymap.bind(');
   });
+
+  it('stacks the busy follow-up send button above the stop button instead of side-by-side in desktop-chat', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const chatSource = readFileSync(path.join(dir, 'desktop-chat.tsx'), 'utf8');
+
+    expect(chatSource).not.toContain('secondary={canSendNow() || chat.sending()}');
+    expect(chatSource).toContain('testID="desktop-composer-floating-send"');
+    expect(chatSource).toMatch(
+      /testID="desktop-composer-floating-send"[\s\S]*?position:\s*'absolute'[\s\S]*?right:\s*16[\s\S]*?bottom:\s*42[\s\S]*?zIndex:\s*30/,
+    );
+    expect(chatSource).toMatch(
+      /testID="desktop-composer-card"[\s\S]*?position:\s*'relative'/,
+    );
+  });
 });

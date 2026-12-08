@@ -122,16 +122,24 @@ test('executes the production Android plan without an Android runtime', () => {
 test('wires the decoration bridge to both composers and both native hosts', () => {
   for (const [file, inputID, references] of [
     ['chat-page.tsx', 'composer', 'chat.references()'],
-    ['new-session-page.tsx', 'new-session-composer', 'preview() ? [] : owner.durable.references()'],
+    ['new-session-page.tsx', 'new-session-composer', 'state.preview() ? [] : owner.durable.references()'],
   ]) {
     const source = readFileSync(path.join(root, file), 'utf8');
     expect(source).toMatch(new RegExp(`<NativeSessionComposer\\s+inputID="${inputID}"`));
     expect(source).toContain(`references={${references}}`);
   }
   expect(readFileSync(path.join(root, 'session-composer.tsx'), 'utf8')).toContain('<NativeComposerInlineChips ownerID={editorID} inputID={props.inputID}');
+  expect(readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8')).toContain('ownerID="desktop-composer-editor"');
+  expect(readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8')).toContain('inputID="desktop-composer-input"');
+  expect(readFileSync(path.join(root, 'desktop-new-session.tsx'), 'utf8')).toContain('ownerID="desktop-new-session-editor"');
+  expect(readFileSync(path.join(root, 'desktop-new-session.tsx'), 'utf8')).toContain('inputID="desktop-new-session-input"');
+  expect(readFileSync(path.join(root, 'task-editor-prompt.tsx'), 'utf8')).toContain('ownerID="features-task-prompt-editor"');
+  expect(readFileSync(path.join(root, 'task-editor-prompt.tsx'), 'utf8')).toContain('inputID="features-task-prompt"');
   expect(readFileSync(path.join(root, 'ios/main.swift'), 'utf8')).toContain('NativeComposerInlineChips.install(on: surface)');
   expect(readFileSync(path.join(root, 'android/src/com/yee94/yuri/nsh/NativeHandlers.java'), 'utf8')).toContain('new ComposerInlineChipBridge(activity, leases, view)');
   expect(readFileSync(path.join(root, 'android/src/com/yee94/yuri/nsh/ComposerInlineChipBridge.java'), 'utf8')).toContain('view.registerComponent("yuri.composer.inlineChips"');
+  expect(readFileSync(path.join(root, 'desktop/src/main.rs'), 'utf8')).toContain('composer_inline_chips::register(&options.components)');
+  expect(readFileSync(path.join(root, 'desktop/src/composer_inline_chips.rs'), 'utf8')).toContain('pub const COMPONENT_NAME: &str = "yuri.composer.inlineChips"');
 });
 
 test('mounts once but keeps Registration.config live across refs, edits, inactive and active', async () => {
@@ -215,4 +223,24 @@ test('mounts once but keeps Registration.config live across refs, edits, inactiv
   });
   // The wrapper mounts once; every stage above read the same element's config.
   expect(tree.props.config).toBeTypeOf('function');
+  expect((tree.props.foreground as () => string)()).toBe('#112233');
+
+  // Explicit desktop foreground normalizes and attachment citations without \u2003 slot project cleanly.
+  const desktopTree = exports.NativeComposerInlineChips!({
+    ownerID: 'desktop-composer-editor',
+    inputID: 'desktop-composer-input',
+    textLength: 21,
+    text: 'Check [image-1.png] !',
+    attachments: [{ name: 'image-1.png', uri: 'file:///tmp/image-1.png', mime: 'image/png', image: true }],
+    references: [],
+    foreground: 'rgb(222, 222, 222)',
+    active: true,
+  });
+  expect((desktopTree.props.foreground as () => string)()).toBe('#dedede');
+  expect((desktopTree.props.config as () => ReturnType<typeof buildInlineChipConfig>)()).toEqual({
+    ownerID: 'desktop-composer-editor',
+    inputID: 'desktop-composer-input',
+    textLength: 21,
+    chips: [{ start: 6, end: 19, kind: 'attachment', icon: 'file-image', color: '#112233' }],
+  });
 });

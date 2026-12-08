@@ -532,20 +532,135 @@ fn sanitize_attachment_filename(raw: &str, mime: &str) -> String {
     cleaned
 }
 
+fn is_heic_image(mime: &str, name: &str) -> bool {
+    let lower_mime = mime.trim().to_ascii_lowercase();
+    if lower_mime == "image/heic" || lower_mime == "image/heif" {
+        return true;
+    }
+    let lower_name = name.trim().to_ascii_lowercase();
+    lower_name.ends_with(".heic") || lower_name.ends_with(".heif")
+}
+
+fn heic_filename_to_jpeg(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".heic") || lower.ends_with(".heif") {
+        let stem_len = name.len() - 5;
+        format!("{}.jpg", &name[..stem_len])
+    } else if std::path::Path::new(name).extension().is_none() {
+        format!("{name}.jpg")
+    } else {
+        name.to_owned()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn transcode_heic_to_jpeg_if_needed(
+    source_path: &std::path::Path,
+    bytes: Vec<u8>,
+    name: String,
+    mime: String,
+) -> (Vec<u8>, String, String) {
+    if !is_heic_image(&mime, &name) {
+        return (bytes, name, mime);
+    }
+    let tmp_jpg = std::env::temp_dir().join(format!("yuri-heic-upload-{}.jpg", random_uuid()));
+    let status = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-s", "formatOptions", "90"])
+        .arg(source_path)
+        .arg("--out")
+        .arg(&tmp_jpg)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let converted = match status {
+        Ok(s) if s.success() => std::fs::read(&tmp_jpg).ok(),
+        _ => None,
+    };
+    let _ = std::fs::remove_file(&tmp_jpg);
+    if let Some(jpeg) = converted
+        && !jpeg.is_empty()
+        && jpeg.len() <= RESOURCE_BINARY_LIMIT
+    {
+        return (jpeg, heic_filename_to_jpeg(&name), "image/jpeg".to_owned());
+    }
+    (bytes, name, mime)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn transcode_heic_to_jpeg_if_needed(
+    _source_path: &std::path::Path,
+    bytes: Vec<u8>,
+    name: String,
+    mime: String,
+) -> (Vec<u8>, String, String) {
+    (bytes, name, mime)
+}
+
 fn cleanup_staged_temp(entry: &StagedAttachment) {
     if let Some(ref dir) = entry.temp_dir {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
 
+fn sniff_image_mime_from_header(header: &[u8]) -> Option<&'static str> {
+    if header.len() >= 8 && &header[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("image/png");
+    }
+    if header.len() >= 3 && header[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some("image/jpeg");
+    }
+    if header.len() >= 6 && (&header[..6] == b"GIF87a" || &header[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if header.len() >= 2 && &header[..2] == b"BM" {
+        return Some("image/bmp");
+    }
+    if header.len() >= 4 && (&header[..4] == b"II*\0" || &header[..4] == b"MM\0*") {
+        return Some("image/tiff");
+    }
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        match &header[8..12] {
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" => return Some("image/heic"),
+            b"mif1" | b"msf1" => return Some("image/heif"),
+            b"avif" | b"avis" => return Some("image/avif"),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn sniff_file_mime(path: &std::path::Path) -> String {
+    let guessed = guess_mime(path);
+    if guessed != "application/octet-stream" {
+        return guessed.to_owned();
+    }
+    if let Ok(mut file) = std::fs::File::open(path) {
+        use std::io::Read;
+        let mut header = [0u8; 16];
+        if let Ok(n) = file.read(&mut header)
+            && let Some(mime) = sniff_image_mime_from_header(&header[..n])
+        {
+            return mime.to_owned();
+        }
+    }
+    guessed.to_owned()
+}
+
 fn stage_local_file(state: &mut BridgeState, entry: StagedAttachment) -> Value {
-    let name = entry
+    let raw_name = entry
         .path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("file")
-        .to_owned();
+        .unwrap_or("file");
     let mime = entry.mime.clone();
+    let name = if entry.path.extension().is_none() && mime_extension(&mime).is_some() {
+        sanitize_attachment_filename(raw_name, &mime)
+    } else {
+        raw_name.to_owned()
+    };
     let uri = format!("local-attachment:{}", random_uuid());
     state.staged_attachments.insert(uri.clone(), entry);
     json!({ "uri": uri, "name": name, "mime": mime })
@@ -631,7 +746,7 @@ fn collect_pasted_attachments(args: &Value) -> Result<Vec<StagedAttachment>, &'s
                 cleanup_all(&staged);
                 return Err("attachment_too_large");
             }
-            let mime = guess_mime(&path).to_owned();
+            let mime = sniff_file_mime(&path);
             staged.push(StagedAttachment {
                 path,
                 mime,
@@ -1925,16 +2040,42 @@ pub fn register(
                         }
                     };
                     let read_path = entry.path.clone();
-                    let bytes = match tokio::task::spawn_blocking(move || {
+                    let raw_name = args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            entry
+                                .path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("attachment")
+                                .to_owned()
+                        });
+                    let raw_mime = args
+                        .get("mime")
+                        .and_then(Value::as_str)
+                        .filter(|s| is_valid_mime(s))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            if is_valid_mime(&entry.mime) {
+                                entry.mime.clone()
+                            } else {
+                                guess_mime(&entry.path).to_owned()
+                            }
+                        });
+                    let (bytes, name, mime) = match tokio::task::spawn_blocking(move || {
                         let meta = std::fs::metadata(&read_path).map_err(|_| "attachment_read_failed")?;
                         if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
                             return Err("attachment_too_large");
                         }
-                        std::fs::read(&read_path).map_err(|_| "attachment_read_failed")
+                        let raw_bytes = std::fs::read(&read_path).map_err(|_| "attachment_read_failed")?;
+                        Ok(transcode_heic_to_jpeg_if_needed(&read_path, raw_bytes, raw_name, raw_mime))
                     })
                     .await
                     {
-                        Ok(Ok(b)) => b,
+                        Ok(Ok(tuple)) => tuple,
                         Ok(Err(e)) => {
                             call.reject(e);
                             return;
@@ -1949,31 +2090,6 @@ pub fn register(
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(random_uuid);
-                    let name = args
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            entry
-                                .path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("attachment")
-                                .to_owned()
-                        });
-                    let mime = args
-                        .get("mime")
-                        .and_then(Value::as_str)
-                        .filter(|s| is_valid_mime(s))
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            if is_valid_mime(&entry.mime) {
-                                entry.mime.clone()
-                            } else {
-                                guess_mime(&entry.path).to_owned()
-                            }
-                        });
                     if bytes.is_empty() || bytes.len() > RESOURCE_BINARY_LIMIT {
                         call.reject("attachment_too_large");
                         return;
@@ -2025,6 +2141,7 @@ pub fn register(
                                     "uri": file_uri,
                                     "name": name,
                                     "mime": mime,
+                                    "size": size,
                                 })),
                                 Err(e) => call.reject(e),
                             }
@@ -4092,5 +4209,64 @@ pub fn register(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        collect_pasted_attachments, heic_filename_to_jpeg, is_heic_image, sanitize_attachment_filename,
+        sniff_image_mime_from_header,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn detects_and_renames_heic_attachments_for_jpeg_upload() {
+        assert!(is_heic_image("image/heic", "photo.bin"));
+        assert!(is_heic_image("IMAGE/HEIF", "photo"));
+        assert!(is_heic_image("application/octet-stream", "IMG_001.HEIC"));
+        assert!(!is_heic_image("image/png", "shot.png"));
+
+        assert_eq!(heic_filename_to_jpeg("IMG_001.HEIC"), "IMG_001.jpg");
+        assert_eq!(heic_filename_to_jpeg("live.heif"), "live.jpg");
+        assert_eq!(heic_filename_to_jpeg("photo"), "photo.jpg");
+        assert_eq!(heic_filename_to_jpeg("shot.png"), "shot.png");
+    }
+
+    #[test]
+    fn sniffs_image_mime_for_extensionless_pasted_file_uri() {
+        assert_eq!(
+            sniff_image_mime_from_header(b"\x89PNG\r\n\x1a\n0000"),
+            Some("image/png")
+        );
+        assert_eq!(
+            sniff_image_mime_from_header(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            sniff_image_mime_from_header(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("image/webp")
+        );
+        assert_eq!(sniff_image_mime_from_header(b"plain text"), None);
+
+        let dir = std::env::temp_dir().join(format!("yuri-paste-sniff-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join("clipboard_blob_01");
+        std::fs::write(&file_path, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").expect("write png");
+        let file_url = url::Url::from_file_path(&file_path).expect("file url").to_string();
+
+        let staged = collect_pasted_attachments(&json!({
+            "files": [],
+            "uris": [file_url],
+        }))
+        .expect("collect pasted");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].mime, "image/png");
+        assert_eq!(
+            sanitize_attachment_filename("clipboard_blob_01", &staged[0].mime),
+            "clipboard_blob_01.png"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

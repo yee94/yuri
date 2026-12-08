@@ -47,8 +47,49 @@ nsh-platform-macos = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSEvent"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSOperation", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "NSAccessibilityProtocols",
+    "NSApplication",
+    "NSAttributedString",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSEvent",
+    "NSFont",
+    "NSGraphics",
+    "NSImage",
+    "NSImageCell",
+    "NSImageView",
+    "NSLayoutManager",
+    "NSParagraphStyle",
+    "NSResponder",
+    "NSScrollView",
+    "NSText",
+    "NSTextContainer",
+    "NSTextField",
+    "NSTextStorage",
+    "NSTextView",
+    "NSView",
+    "NSWindow",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "NSArray",
+    "NSAttributedString",
+    "NSData",
+    "NSDictionary",
+    "NSGeometry",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSOperation",
+    "NSRange",
+    "NSString",
+    "NSValue",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg", "net", "webview", "media"] }

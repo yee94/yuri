@@ -420,6 +420,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         value.put("uri", RuntimeBridgeAttachments.fileURL(localPath));
         value.put("name", name);
         value.put("mime", mime);
+        value.put("size", data.length);
         return value;
     }
 

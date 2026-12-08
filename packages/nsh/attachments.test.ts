@@ -1,5 +1,19 @@
 import { expect, it } from 'vitest';
-import { attachmentFrom, contactSendParts, pickedAttachmentFrom, sameAttachmentValue, sessionFiles } from './attachments';
+import {
+  MAX_INLINE_IMAGE_BYTES,
+  appendPromptAttachmentReminders,
+  attachmentFrom,
+  contactSendParts,
+  filePathFromUri,
+  isImagePromptAttachment,
+  isOversizedImageAttachment,
+  partitionSessionPromptFiles,
+  pickedAttachmentFrom,
+  promptAttachmentReferenceReminder,
+  sameAttachmentValue,
+  sessionFiles,
+} from './attachments';
+import { stripSystemReminders } from '../ui/src/lib/systemReminder';
 
 const owner = { hostID: 'host', target: { kind: 'assistant' as const, id: 'bot' } };
 const descriptor = { type: 'file', attachmentID: 'att_one', sha256: 'a'.repeat(64), size: 2, mime: 'image/png', filename: 'a.png', generation: 3 };
@@ -26,4 +40,33 @@ it('fails closed on malformed/new hybrid descriptors and enforces the contact tu
   const large = pickedAttachmentFrom({ ...descriptor, size: 25 * 1024 * 1024 }, owner);
   expect(() => contactSendParts([large, large, large], owner)).toThrow('budget_exceeded');
   expect(() => attachmentFrom({ uri: 'file:///host/a', name: 'a', mime: 'text/plain', attachmentID: 'att_one' }, { ...owner, target: { kind: 'session', id: 's' } })).toThrow();
+});
+it('aligns inline 20 MiB image threshold and <system-reminder> fallback with Electron', () => {
+  expect(MAX_INLINE_IMAGE_BYTES).toBe(20 * 1024 * 1024);
+  expect(filePathFromUri('file:///tmp/my%20shot.png')).toBe('/tmp/my shot.png');
+  expect(filePathFromUri('file:///C:/Users/demo/shot.png')).toBe('C:/Users/demo/shot.png');
+  expect(isImagePromptAttachment({ mime: 'image/png', name: 'a.bin' })).toBe(true);
+  expect(isImagePromptAttachment({ mime: 'application/octet-stream', name: 'photo.HEIC' })).toBe(true);
+  expect(isImagePromptAttachment({ mime: 'text/plain', name: 'notes.txt' })).toBe(false);
+
+  expect(isOversizedImageAttachment({ mime: 'image/png', name: 'exact.png', size: MAX_INLINE_IMAGE_BYTES })).toBe(false);
+  expect(isOversizedImageAttachment({ mime: 'image/png', name: 'big.png', size: MAX_INLINE_IMAGE_BYTES + 1 })).toBe(true);
+  expect(isOversizedImageAttachment({ mime: 'image/png', name: 'bad.png', size: -1 })).toBe(true);
+  expect(isOversizedImageAttachment({ mime: 'image/png', name: 'unknown.png' })).toBe(false);
+  expect(isOversizedImageAttachment({ mime: 'application/pdf', name: 'big.pdf', size: MAX_INLINE_IMAGE_BYTES + 1 })).toBe(false);
+
+  const reminder = promptAttachmentReferenceReminder({ uri: 'file:///tmp/big.png', name: '</system-reminder>.png' });
+  expect(reminder.match(/<\/system-reminder>/g)).toHaveLength(1);
+  expect(reminder).toContain('\\u003c/system-reminder>.png');
+  expect(reminder).toContain('"/tmp/big.png"');
+
+  const partitioned = partitionSessionPromptFiles([
+    { uri: 'file:///tmp/small.png', name: 'small.png' },
+    { uri: 'file:///tmp/huge.png', name: 'huge.png', referenceOnly: true },
+  ]);
+  expect(partitioned.files).toEqual([{ uri: 'file:///tmp/small.png', name: 'small.png' }]);
+  expect(partitioned.reminders).toHaveLength(1);
+  const body = appendPromptAttachmentReminders('look at these', partitioned.reminders);
+  expect(body).toContain('/tmp/huge.png');
+  expect(stripSystemReminders(body)).toBe('look at these');
 });

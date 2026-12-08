@@ -52,8 +52,15 @@ function compiledFrom(value: unknown, owner: AttachmentOwner): CompiledSubmissio
     compiled.files = (input.files as unknown[]).map(entry => {
       const r = record(entry);
       if (r.kind === 'contact') return attachmentFrom(r, owner);
+      assert(r.referenceOnly === undefined || typeof r.referenceOnly === 'boolean', 'Invalid saved compiled file reference flag');
+      assert(r.sourceUri === undefined || typeof r.sourceUri === 'string', 'Invalid saved compiled file source uri');
       attachmentFrom({ ...r, name: r.name ?? '', mime: 'application/octet-stream' }, owner);
-      return { uri: r.uri as string, ...(typeof r.name === 'string' ? { name: r.name } : {}) };
+      return {
+        uri: r.uri as string,
+        ...(typeof r.name === 'string' ? { name: r.name } : {}),
+        ...(r.referenceOnly === true ? { referenceOnly: true } : {}),
+        ...(typeof r.sourceUri === 'string' && r.sourceUri ? { sourceUri: r.sourceUri } : {}),
+      };
     });
   }
   if (input.agents !== undefined) {

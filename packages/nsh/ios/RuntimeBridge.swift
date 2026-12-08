@@ -1825,7 +1825,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         if hostPath.hasPrefix("/") { localPath = hostPath }
         else if hostPath.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil { localPath = "/" + hostPath.replacingOccurrences(of: "\\", with: "/") }
         else { throw NativeFailure.message("Host 返回了无效的附件绝对路径") }
-        return ["uri": URL(fileURLWithPath: localPath).absoluteString, "name": name, "mime": mime]
+        return ["uri": URL(fileURLWithPath: localPath).absoluteString, "name": name, "mime": mime, "size": data.count]
     }
     private static let deviceDedupeDefaultsKey = "com.yee94.yuri.nsh.deviceDedupeId"
     private static func mobileDedupeKey() -> String {

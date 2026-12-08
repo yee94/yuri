@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { PasteEvent } from 'nsh';
 
@@ -13,12 +16,15 @@ import {
   removeAttachmentCitation,
 } from './composer-attachments';
 import {
+  clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
   hasPastedFiles,
   hasTooLargePastedFiles,
+  planDesktopPaste,
   resolvePastedSelection,
   shouldReplaceAccompanyingPasteText,
+  splicePastedText,
   stagePastedAttachments,
 } from './desktop-paste';
 import type { Attachment } from './model';
@@ -78,8 +84,106 @@ describe('desktop-paste helpers', () => {
       }),
     ).toBe(true);
     expect(
+      shouldReplaceAccompanyingPasteText('"/tmp/raycast/screenshot.png"', { files: [file], uris: [] }),
+    ).toBe(true);
+    expect(
+      shouldReplaceAccompanyingPasteText("'/Users/demo/Desktop/Screen Shot 1.png'", { files: [file], uris: [] }),
+    ).toBe(true);
+    expect(
       shouldReplaceAccompanyingPasteText('Please inspect this screenshot', { files: [file], uris: [] }),
     ).toBe(false);
+  });
+
+  it('plans pasteBehavior=report actions matching Electron clipboard image precedence', () => {
+    const png = makeFakeFile('image.png', 'image/png', new Uint8Array([1, 2, 3]));
+    // Plain text paste inserts text verbatim (including plain path text without image bytes).
+    expect(planDesktopPaste(makePasteEvent({ text: '/tmp/notes.txt' }))).toEqual({
+      hasFiles: false,
+      hasTooLarge: false,
+      textToInsert: '/tmp/notes.txt',
+    });
+    // macOS file-url image paste with empty text never inserts a path.
+    expect(
+      planDesktopPaste(makePasteEvent({ text: '', uris: ['file:///var/folders/x/shot.png'] })),
+    ).toEqual({
+      hasFiles: true,
+      hasTooLarge: false,
+      textToInsert: '',
+    });
+    // Raycast / clipboard manager image + quoted or unquoted path omits the path text.
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          files: [png],
+          uris: ['file:///tmp/raycast/image.png'],
+          text: '"/tmp/raycast/image.png"',
+        }),
+      ),
+    ).toEqual({
+      hasFiles: true,
+      hasTooLarge: false,
+      textToInsert: '',
+    });
+    // Image + human prose retains prose.
+    expect(
+      planDesktopPaste(makePasteEvent({ files: [png], text: 'Please inspect this screenshot' })),
+    ).toEqual({
+      hasFiles: true,
+      hasTooLarge: false,
+      textToInsert: 'Please inspect this screenshot',
+    });
+    // Oversized image with accompanying path omits the path text.
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          text: '/tmp/huge.png',
+          tooLarge: [{ name: 'huge.png', type: 'image/png', size: DESKTOP_PASTE_MAX_BYTES + 1 }],
+        }),
+      ),
+    ).toEqual({
+      hasFiles: false,
+      hasTooLarge: true,
+      textToInsert: '',
+    });
+  });
+
+  it('splices accompanying prose and clamps selections safely', () => {
+    expect(splicePastedText('Hi ', 'Look at this', { start: 3, end: 3 })).toEqual({
+      text: 'Hi Look at this',
+      selection: { start: 15, end: 15 },
+    });
+    expect(splicePastedText('Hello world', 'Yuri', { start: 6, end: 11 })).toEqual({
+      text: 'Hello Yuri',
+      selection: { start: 10, end: 10 },
+    });
+    expect(clampPasteSelection('abc', { start: -2, end: 99 })).toEqual({ start: 0, end: 3 });
+    expect(clampPasteSelection('abc', undefined)).toBeUndefined();
+  });
+
+  it('deduplicates accompanying image URIs when clipboard already provides image bytes', async () => {
+    nativeMock.mockClear();
+    const scope = { hostID: 'host-1', lease: 'lease-1' };
+    const png = makeFakeFile('image.png', 'image/png', new Uint8Array([137, 80, 78, 71]));
+    const event = makePasteEvent({
+      files: [png],
+      uris: ['file:///tmp/raycast/screenshot.png', 'file:///tmp/raycast/image.png'],
+    });
+
+    await stagePastedAttachments(event, scope);
+    expect(nativeMock).toHaveBeenCalledWith('runtime.stagePastedAttachments', {
+      expectedHost: scope,
+      files: [{ name: 'image.png', mime: 'image/png', base64: 'iVBORw==' }],
+      uris: [],
+    });
+  });
+
+  it('wires pasteBehavior="report" on every desktop composer Input so AppKit never inserts raw file paths', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const chatSource = readFileSync(path.join(dir, 'desktop-chat.tsx'), 'utf8');
+    const newSessionSource = readFileSync(path.join(dir, 'desktop-new-session.tsx'), 'utf8');
+    // Both session and assistant composer Inputs in desktop-chat.tsx use pasteBehavior="report".
+    expect(chatSource.match(/pasteBehavior="report"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(newSessionSource.match(/pasteBehavior="report"/g)?.length).toBeGreaterThanOrEqual(1);
   });
 
   it('computes replacement selection even when no prior onSelectionChange occurred', () => {

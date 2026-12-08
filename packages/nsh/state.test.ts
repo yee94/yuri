@@ -1750,6 +1750,67 @@ describe('native chat authority and lifecycle', () => {
     expect(prompt?.[1]).toMatchObject({ remoteTarget, expectedHost: fixtureScope, body: { files: [{ uri: 'file:///remote/note.txt', name: file.name }] } });
     expect(requests().some(input => input.path.includes('/prompt?'))).toBe(false);
   });
+  it('keeps <= 20 MiB images in body.files and demotes > 20 MiB uploaded or host images to <system-reminder> references', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const chat = state.createChat(target);
+    await chat.draftReady;
+    const small = { uri: 'local-attachment:00000000-0000-4000-8000-000000000011', name: 'small.png', mime: 'image/png' };
+    const huge = { uri: 'local-attachment:00000000-0000-4000-8000-000000000012', name: 'huge.png', mime: 'image/png' };
+    const heic = { uri: 'local-attachment:00000000-0000-4000-8000-000000000013', name: 'live.heic', mime: 'image/heic' };
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') {
+        if (input.uri === small.uri) return { uri: 'file:///tmp/yuri/small.png', name: 'small.png', mime: 'image/png', size: 20 * 1024 * 1024 };
+        if (input.uri === huge.uri) return { uri: 'file:///tmp/yuri/huge.png', name: 'huge.png', mime: 'image/png', size: 20 * 1024 * 1024 + 1 };
+        if (input.uri === heic.uri) return { uri: 'file:///tmp/yuri/live.jpg', name: 'live.jpg', mime: 'image/jpeg', size: 120_000 };
+      }
+      return bridge(name, input);
+    });
+    const page = { scope: fixtureScope, current: () => true };
+    expect(chat.captureAttachment(page).adopt([small, huge, heic])).toBe(true);
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path.includes('/prompt?')) {
+        const sent = body as { id: string; text: string };
+        return { id: sent.id, sessionID: 's', type: 'user', payload: { text: sent.text } };
+      }
+      return normal(path, method, body);
+    };
+    expect(await chat.send(), chat.error()).toBe(true);
+    const post = requests().find(input => input.path.includes('/prompt?'));
+    expect(post.body.files).toEqual([
+      { uri: 'file:///tmp/yuri/small.png', name: 'small.png' },
+      { uri: 'file:///tmp/yuri/live.jpg', name: 'live.jpg' },
+    ]);
+    expect(post.body.text).toContain('[/tmp/yuri/small.png]');
+    expect(post.body.text).toContain('[/tmp/yuri/huge.png]');
+    expect(post.body.text).toContain('[/tmp/yuri/live.jpg]');
+    expect(post.body.text).toContain('<system-reminder>');
+    expect(post.body.text).toContain('Attachment "huge.png": "/tmp/yuri/huge.png"');
+    expect(post.body.text).not.toContain('Attachment "small.png"');
+  });
+  it('stats already-hosted file:// images and turns > 20 MiB host images into <system-reminder> references', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const chat = state.createChat(target);
+    await chat.draftReady;
+    chat.attachments.set([{ uri: 'file:///workspace/huge-host.png', name: 'huge-host.png', mime: 'image/png' }]);
+    chat.setDraftText('inspect');
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path.startsWith('/api/fs/stat?')) return { path: '/workspace/huge-host.png', size: 20 * 1024 * 1024 + 1 };
+      if (path.includes('/prompt?')) {
+        const sent = body as { id: string; text: string };
+        return { id: sent.id, sessionID: 's', type: 'user', payload: { text: sent.text } };
+      }
+      return normal(path, method, body);
+    };
+    expect(await chat.send(), chat.error()).toBe(true);
+    const post = requests().find(input => input.path.includes('/prompt?'));
+    expect(post.body.files).toBeUndefined();
+    expect(post.body.text).toContain('Attachment "huge-host.png": "/workspace/huge-host.png"');
+  });
   it('sends attachment-only prompts and clears only captured files on success', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();
     const first = { uri: 'attachment://first', name: 'one.png', mime: 'image/png' };
