@@ -2,6 +2,8 @@
 
 Rust 原生高性能 Yuri Private Relay（Layer 1 隧道中继 + APNs Push Relay），与现有 Node.js [`packages/relay-server`](../relay-server/README.md) 保持 **100% 协议、HTTP 路由、CLI 参数、环境变量与 SQLite schema 兼容**，支持 Yuri Host 与各端客户端零改动直连。
 
+从 Node.js Relay 迁移的完整步骤、灰度与回滚方式见 [`docs/relay-native-migration.md`](../../docs/relay-native-migration.md)。
+
 ## 核心特性
 
 - **统一 Sans-I/O Rust 内核（`crates/relay-core`）**：协议解析、P-256 ECDSA 验签、防重放、准入限流、Host/Client 配对路由与背压核算统一实现，同时编译至原生二进制与 `wasm32-unknown-unknown`。
