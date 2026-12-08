@@ -36,15 +36,30 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   const storage = createGuiPluginStorage({ scope, isCurrent, transact(expectedHost, operation) { const val = input.storagePrompt('yuri.gui.storage.v1', JSON.stringify({ expectedHost, operation })); if (val === null) throw new Error('GUI_STORAGE_UNAVAILABLE'); const parsed: unknown = JSON.parse(val); if (!record(parsed) || parsed.ok !== true) throw new Error('GUI_STORAGE_WRITE_FAILED'); return parsed.value; } });
 
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string) => { const n = doc.createElement(tag); if (cls) n.className = cls; return n; };
-  const toolbar = el('div', 'gui-toolbar'), actions = el('div', 'gui-actions'), content = el('div', 'gui-content'), source = el('pre', 'gui-source'), status = el('div', 'gui-status'), retry = el('button'), toggle = el('button', 'gui-mode-toggle');
+  const applyDocumentAppearance = (nextMode: 'light' | 'dark', nextLocale: string) => {
+    const docRoot = doc.documentElement;
+    docRoot.classList.toggle('dark', nextMode === 'dark');
+    docRoot.classList.toggle('light', nextMode === 'light');
+    docRoot.setAttribute('data-theme', nextMode);
+    docRoot.setAttribute('lang', nextLocale);
+    docRoot.style.colorScheme = nextMode;
+  };
+  applyDocumentAppearance(mode, locale);
+  const hasClose = Object.hasOwn(bootstrap.labels, 'close'), floating = !hasClose;
+  const toolbar = el('header', floating ? 'gui-toolbar gui-toolbar-floating' : 'gui-toolbar'), actions = el('div', 'gui-actions'), content = el('section', 'gui-content'), source = el('pre', 'gui-source'), status = el('div', 'gui-status'), retry = el('button', 'gui-retry'), toggle = el('button', 'gui-mode-toggle');
+  if (floating) toolbar.setAttribute('data-gui-preview-controls', '');
   status.setAttribute('role', 'status'); retry.textContent = labels.retry; source.hidden = retry.hidden = true;
-  const setModeAction = (showing: boolean) => { const label = showing ? labels.preview : labels.source; toggle.setAttribute('aria-label', label); toggle.title = label; toggle.innerHTML = toolbarIcon(showing ? iconSpriteData.eye : iconSpriteData['file-code']); };
+  const setModeAction = (showing: boolean) => { const label = showing ? labels.preview : labels.source; toggle.setAttribute('aria-label', label); toggle.title = label; toggle.innerHTML = toolbarIcon(floating ? (showing ? iconSpriteData['eye-off'] : iconSpriteData.eye) : (showing ? iconSpriteData.eye : iconSpriteData['file-code'])); };
   if (file) {
-    const title = el('span', 'gui-title'); toggle.type = 'button'; setModeAction(false); toolbar.append(title, actions, toggle, retry);
-    if (Object.hasOwn(bootstrap.labels, 'close')) {
+    toggle.type = 'button'; setModeAction(false);
+    if (hasClose) {
+      const title = el('span', 'gui-title');
       title.textContent = file.path.split(/[\\/]/).at(-1) ?? file.path;
       const closeBtn = el('button', 'gui-close'); closeBtn.type = 'button'; closeBtn.setAttribute('aria-label', text(bootstrap.labels.close));
-      closeBtn.innerHTML = toolbarIcon(iconSpriteData.close); closeBtn.onclick = () => { void channel.state('closed').catch(close); }; toolbar.append(closeBtn);
+      closeBtn.innerHTML = toolbarIcon(iconSpriteData.close); closeBtn.onclick = () => { void channel.state('closed').catch(close); };
+      toolbar.append(title, actions, toggle, retry, closeBtn);
+    } else {
+      toolbar.append(actions, toggle, retry);
     }
     root.append(toolbar, status, source, content);
   } else if (intent.kind === 'page') root.append(content);
@@ -60,12 +75,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     if ((nextMode !== 'light' && nextMode !== 'dark') || typeof nextLocale !== 'string' || !nextLocale || typeof nextThemeCSS !== 'string' || !nextThemeCSS) return;
     try {
       composition?.setAppearance({ locale: nextLocale, mode: nextMode }, nextThemeCSS);
-      const docRoot = input.window.document.documentElement;
-      docRoot.classList.toggle('dark', nextMode === 'dark');
-      docRoot.classList.toggle('light', nextMode === 'light');
-      docRoot.setAttribute('data-theme', nextMode);
-      docRoot.setAttribute('lang', nextLocale);
-      docRoot.style.colorScheme = nextMode;
+      applyDocumentAppearance(nextMode, nextLocale);
     } catch { /* Ignore stale appearance updates after close. */ }
   };
 
@@ -93,10 +103,21 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   } catch (error) { close(); throw error; }
 
   const surface = composition; retry.onclick = () => { factory?.readPreferences(); void surface.refresh(); };
-  if (file) toggle.onclick = () => {
+  const toggleInlineSource = () => {
     sourceMode = !sourceMode; const attempt = ++revision; surface.source(sourceMode); source.hidden = !sourceMode; content.hidden = sourceMode; setModeAction(sourceMode);
     if (!sourceMode) return;
-    source.textContent = ''; void factory?.files.readFile?.(file.path, { directory: file.directory }).then(v => { if (current && sourceMode && revision === attempt) source.textContent = v.content; }, () => { if (current && sourceMode && revision === attempt) source.textContent = labels.failed; });
+    source.textContent = ''; void factory?.files.readFile?.(file!.path, { directory: file!.directory }).then(v => { if (current && sourceMode && revision === attempt) source.textContent = v.content; }, () => { if (current && sourceMode && revision === attempt) source.textContent = labels.failed; });
+  };
+  if (file) toggle.onclick = () => {
+    if (!sourceMode && hasDesktopNshPort(input.window)) {
+      void input.port.postMessage({ name: 'device', expectedHost: scope, method: 'viewSource', input: {} }).then(reply => {
+        if (!current) return;
+        if (record(reply) && reply.ok === true && reply.value === true) return;
+        toggleInlineSource();
+      }, () => { if (current) toggleInlineSource(); });
+      return;
+    }
+    toggleInlineSource();
   };
   input.window.addEventListener('pagehide', close, { once: true }); input.window.addEventListener('yuri.gui.refresh', revalidated); input.window.addEventListener('message', onAppearanceMessage);
   try { const catalog = await surface.refresh(); if (intent.kind === 'catalog') { if (!catalog || !current) throw new Error('runtime_host_scope_stale'); await channel.catalog(catalog); close(); } } catch (error) { close(); throw error; }
@@ -114,6 +135,12 @@ function hasWebkitGuiPluginHandler(window: Window): { handler: Record<string, un
   const handler = webkit.messageHandlers.guiPluginPreview;
   if (typeof handler.postMessage !== 'function') return null;
   return { handler, postMessage: handler.postMessage as (...args: unknown[]) => unknown };
+}
+
+function hasDesktopNshPort(window: Window): boolean {
+  if (hasWebkitGuiPluginHandler(window)) return false;
+  const nshBridge: unknown = Reflect.get(window, 'nsh');
+  return record(nshBridge) && typeof nshBridge.postMessage === 'function';
 }
 
 /** Explicit property validation keeps the global registration narrow and typed. */

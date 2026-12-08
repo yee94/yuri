@@ -156,6 +156,7 @@ describe('actual offline GUI browser artifact', () => {
       intent: { directory: '/work', path: '/work/a.report.json', sessionId: 's' }, closeLabel: 'Close report',
     });
     const header = root.querySelector('header')!;
+    expect(header.classList.contains('gui-toolbar-floating')).toBe(false);
     expect(header.textContent).toContain('a.report.json');
     expect(Array.from(header.querySelectorAll('button'), button => button.textContent)).toContain('Plugin action');
     const toggle = header.querySelector<HTMLButtonElement>('button[aria-label="Synthetic source"]')!;
@@ -299,6 +300,34 @@ module.exports=G.Plugin.define({setup(ctx){
     expect(readFileSync(path.join(artifact, 'assets/surface.css'), 'utf8')).toContain('@font-face{font-family:"JetBrains Mono"');
     expect(readFileSync(path.join(artifact, 'assets/fonts/JetBrainsMono-Regular.ttf'))).toEqual(readFileSync(path.join(root, 'assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf')));
     expect(readFileSync(path.join(artifact, 'assets/file-types.svg'))).toEqual(readFileSync(path.join(root, '../ui/src/assets/icons/file-types/sprite.svg')));
+  });
+  it('floats preview actions in liquid glass with menu styling when close is omitted and delegates desktop source toggle', async () => {
+    const css = readFileSync(path.join(artifact, 'assets/surface.css'), 'utf8');
+    expect(css).toContain('.gui-toolbar.gui-toolbar-floating{position:absolute;top:12px;right:24px;z-index:30;min-height:0;padding:3px;gap:2px;border-radius:999px}');
+    expect(css).toContain('.gui-toolbar.gui-toolbar-floating::before{');
+    expect(css).toContain('backdrop-filter:var(--gui-glass-blur)');
+    expect(css).toContain('#gui-plugin-root>.gui-toolbar.gui-toolbar-floating>.gui-actions button:not([role="menuitem"])');
+    expect(css).toContain(':is([role="menu"],[data-slot="dropdown-menu-content"])');
+    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).toMatch(/\/assets\/surface-[0-9a-f]{10}\.css/);
+    Reflect.set(window, 'nsh', { postMessage() {} });
+    try {
+      const f = await launch(false);
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+      const header = f.root.querySelector('header')!;
+      expect(header.classList.contains('gui-toolbar-floating')).toBe(true);
+      expect(header.hasAttribute('data-gui-preview-controls')).toBe(true);
+      expect(header.querySelector('.gui-title')).toBeNull();
+      expect(Array.from(header.querySelectorAll('button'), button => button.textContent)).toContain('Plugin action');
+      const toggle = header.querySelector<HTMLButtonElement>('button[aria-label="Synthetic source"]')!;
+      toggle.click(); await settle();
+      expect(f.counts.deviceMethods).toContain('viewSource');
+      expect(f.counts.unmount).toBe(0);
+      expect(f.root.querySelector('section')?.hidden).toBe(false);
+      expect(f.root.querySelector('pre')?.hidden).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, 'nsh');
+    }
   });
   it('runs the emitted host with SDK/file/RPC/native storage and preserves source transitions', async () => {
     const f = await launch(false);

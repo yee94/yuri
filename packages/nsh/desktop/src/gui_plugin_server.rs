@@ -499,7 +499,7 @@ async fn handle_connection(
         }
     };
     let content_type = mime_for_path(&file_path);
-    let cache_control = if path_only.starts_with("/assets/") {
+    let cache_control = if path_only.starts_with("/assets/fonts/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-store"
