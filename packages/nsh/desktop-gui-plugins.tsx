@@ -22,25 +22,35 @@ import {
 } from './gui-plugin-native-context';
 import {
   readGuiPluginInventory,
-  type GuiApp,
+  type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
 import { type GuiPluginWireRequest } from './gui-plugin-transport';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { record } from './model';
 import { native } from './runtime';
-import { type RuntimeScope } from './runtime-scope';
+import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { app } from './state';
 import { createActive, createScopeLane, createStore, createTimeout } from './kit';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
+import { runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
 import { DesktopFilePreviewError, DesktopGuiPreviewLoading } from './desktop-illustrations';
+import {
+  createDesktopGuiWireCache,
+  decodeUtf8Base64,
+} from './desktop-gui-cache';
 import {
   createDesktopGuiPluginBridgeHandler,
   desktopCurrentDirectory,
+  desktopDismissToast,
   desktopOpenContextTab,
+  desktopOpenPluginPage,
   desktopOpenSession,
+  desktopShowToast,
   desktopState,
   resolveDesktopPluginIcon,
+  runWithDesktopWindowState,
+  useDesktopWindowState,
   type DesktopGuiPluginBridgeIntent,
   type DesktopGuiPluginPhase,
   type DesktopGuiWireResponse,
@@ -58,6 +68,7 @@ export {
 
 export type DesktopGuiPluginSurfaceIntent =
   | { kind: 'page'; pageKey: string; directory?: string }
+  | { kind: 'work-status'; directory: string; pluginIds?: readonly string[] }
   | {
       kind?: 'file';
       path: string;
@@ -114,14 +125,11 @@ export function buildDesktopGuiThemeCSS(mode: 'light' | 'dark'): string {
   }
   const fallbackTheme = getDefaultTheme(mode === 'dark');
   const vars = cssGenerator.generate(fallbackTheme, { applyBaseTextFloor: false });
-  const lines = Object.entries(vars)
-    .map(([key, val]) => `${key}: ${val};`)
-    .join('\n');
   const uiStack =
     'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   const monoStack =
     '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-  return `:root {\n${lines}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n}\nbody { font-family: var(--font-sans); }\n${scrollbarCSS}`;
+  return `:root {\n${vars}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n}\nbody { font-family: var(--font-sans); }\n${scrollbarCSS}`;
 }
 
 function desktopGuiThemeContext(localeOverride?: string): {
@@ -154,9 +162,9 @@ function forwardBridgeMessage(
   getWebView: () => WebViewRef | undefined,
 ) {
   if (!handler || !isAlive()) return;
+  const view = getWebView();
   void handler.handleEnvelope(data).then(reply => {
-    const view = getWebView();
-    if (!isAlive() || !reply || !view) return;
+    if (!isAlive() || !reply || !view || view !== getWebView()) return;
     view.postMessage(reply);
   });
 }
@@ -178,32 +186,21 @@ function unwrapGuiEnvelope(value: unknown): unknown {
 
 let surfaceCounter = 0;
 
-// ---- Singleton reactive desktop GUI plugin catalog state ----
-
-const [catalogState, setCatalogState] = createStore<{
-  pages: readonly GuiApp[];
-  enabledCount: number;
-  loading: boolean;
+const [guiServer, setGuiServer] = createStore<{
   serverInfo: DesktopGuiServerInfo | null;
 }>({
-  pages: [],
-  enabledCount: 0,
-  loading: false,
   serverInfo: null,
 });
 
-export const desktopGuiPluginPages = catalogState.pages;
-export const desktopGuiPluginsEnabledCount = catalogState.enabledCount;
-export const desktopGuiPluginsLoading = catalogState.loading;
-
-export const desktopGuiPluginsAvailable = computed(
-  () => catalogState.enabledCount() > 0 && catalogState.serverInfo()?.ready === true,
-);
+export const desktopGuiPluginPages = desktopState.guiPluginPages;
+export const desktopGuiPluginsEnabledCount = desktopState.guiPluginsEnabledCount;
+export const desktopGuiPluginsLoading = desktopState.guiPluginsLoading;
+export const desktopGuiPluginsAvailable = () => desktopGuiPluginsEnabledCount() > 0 && guiServer.serverInfo()?.ready === true;
 
 let serverInfoFlight: Promise<DesktopGuiServerInfo> | null = null;
 
 async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
-  const existing = untracked(catalogState.serverInfo);
+  const existing = untracked(guiServer.serverInfo);
   if (existing?.ready && existing.entryUrl && existing.origin) return existing;
   if (serverInfoFlight) return serverInfoFlight;
   serverInfoFlight = (async () => {
@@ -221,7 +218,7 @@ async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
               ready: false,
               reason: typeof raw.reason === 'string' ? raw.reason : 'gui_plugin_server_unavailable',
             };
-      if (info.ready) setCatalogState('serverInfo', info);
+      if (info.ready) setGuiServer('serverInfo', info);
       return info;
     } catch (err) {
       return {
@@ -235,7 +232,9 @@ async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
   return serverInfoFlight;
 }
 
-async function sendGuiWireRequest(
+const desktopGuiWireCache = createDesktopGuiWireCache();
+
+async function sendGuiWireRequestRaw(
   wire: GuiPluginWireRequest,
   scope: RuntimeScope,
 ): Promise<DesktopGuiWireResponse> {
@@ -257,6 +256,13 @@ async function sendGuiWireRequest(
       ? (raw.headers as Record<string, string>)
       : {};
   return { status, mime, base64, headers };
+}
+
+function sendGuiWireRequest(
+  wire: GuiPluginWireRequest,
+  scope: RuntimeScope,
+): Promise<DesktopGuiWireResponse> {
+  return desktopGuiWireCache.request(wire, scope, sendGuiWireRequestRaw);
 }
 
 async function handleDesktopGuiDevice(
@@ -320,7 +326,23 @@ async function handleDesktopGuiDevice(
     }
     return false;
   }
-  if (method === 'toast' || method === 'toast.show' || method === 'toast.dismiss') {
+  if (method === 'toast' || method === 'toast.show') {
+    const toastObj = record(input.toast);
+    const title = typeof toastObj.title === 'string' ? toastObj.title.trim() : '';
+    if (title) {
+      const variant = typeof toastObj.variant === 'string' ? toastObj.variant : '';
+      const kind =
+        variant === 'success'
+          ? 'success'
+          : variant === 'error' || variant === 'destructive'
+            ? 'error'
+            : 'info';
+      desktopShowToast(title, kind);
+    }
+    return true;
+  }
+  if (method === 'toast.dismiss') {
+    desktopDismissToast();
     return true;
   }
   throw new Error('GUI_PLUGIN_UNSUPPORTED');
@@ -329,6 +351,7 @@ async function handleDesktopGuiDevice(
 function normalizeSurfaceIntent(
   intent: DesktopGuiPluginSurfaceIntent,
 ): DesktopGuiPluginBridgeIntent {
+  if (intent.kind === 'work-status') return intent;
   if (intent.kind === 'page') {
     return {
       kind: 'page',
@@ -358,21 +381,30 @@ export function DesktopGuiPluginSurface(props: {
   onViewSource?: () => void;
   reloadTrigger?: () => number;
   testID?: string;
+  workStatus?: () => GuiWorkStatusWireInput;
 }) {
   const p = () => desktopPalette();
+  const isWorkStatus = props.intent.kind === 'work-status';
+  const windowState = useDesktopWindowState();
+  const hostRuntime = useHostRuntime();
+  const readScope = hostRuntime?.runtimeScope ?? app.runtimeScope;
   const [st, setSt] = createStore<{
     phase: DesktopGuiPluginPhase;
     serverInfo: DesktopGuiServerInfo | null;
     localReload: number;
+    height: number;
   }>({
     phase: 'loading',
-    serverInfo: untracked(catalogState.serverInfo),
+    serverInfo: untracked(guiServer.serverInfo),
     localReload: 0,
+    height: 0,
   });
   const alive = createActive(undefined, false);
   const surfaceId = `desktop_gui_${++surfaceCounter}`;
   let webViewRef: WebViewRef | undefined;
   let currentHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
+  let lastWorkStatus = '';
+  let lastWorkStatusAppearance: readonly unknown[] | undefined;
 
   const setPhase = (next: DesktopGuiPluginPhase) => {
     setSt('phase', next);
@@ -386,7 +418,7 @@ export function DesktopGuiPluginSurface(props: {
 
   // Ensure loopback server info is ready (no-op if already resolved)
   effect(() => {
-    const info = catalogState.serverInfo();
+    const info = guiServer.serverInfo();
     if (info?.ready) {
       untracked(() => setSt('serverInfo', info));
       return;
@@ -409,7 +441,7 @@ export function DesktopGuiPluginSurface(props: {
 
   // Rebuild bridge handler whenever connection scope, intent, or reload changes
   effect(() => {
-    const scope = app.runtimeScope();
+    const scope = readScope();
     const url = srcUrl();
     const bridgeIntent = normalizeSurfaceIntent(props.intent);
     untracked(() => {
@@ -417,36 +449,73 @@ export function DesktopGuiPluginSurface(props: {
       currentHandler = undefined;
       if (!scope || !url) return;
       setPhase('loading');
+      lastWorkStatus = '';
+      lastWorkStatusAppearance = undefined;
       currentHandler = createDesktopGuiPluginBridgeHandler({
         scope,
         owner: surfaceId,
         intent: bridgeIntent,
-        getThemeContext: () => desktopGuiThemeContext(),
+        isCurrent: () => alive() && sameRuntimeScope(scope, readScope()),
+        getThemeContext: () => {
+          const theme = desktopGuiThemeContext();
+          if (isWorkStatus) lastWorkStatusAppearance = [theme.mode, theme.locale, nativeAppearance.current()];
+          return theme;
+        },
         getLabels: desktopGuiLabels,
+        getInitialWorkStatus: props.workStatus && (() => {
+          const input = untracked(props.workStatus!);
+          lastWorkStatus = JSON.stringify(input);
+          return input;
+        }),
         sendRequest: sendGuiWireRequest,
         onState: next => {
           if (alive()) setPhase(next);
         },
-        onDevice: (method, input) => {
+        onResize: height => {
+          if (alive() && height !== untracked(st.height)) setSt('height', height);
+        },
+        onDevice: (method, input) => runWithDesktopWindowState(windowState, () => runWithHostRuntime(hostRuntime, () => {
           if (method === 'viewSource' && props.intent.kind === 'file' && props.onViewSource) {
             if (alive()) props.onViewSource();
             return Promise.resolve(true);
           }
+          if (method === 'openPage' && typeof input.pageKey === 'string' && desktopGuiPluginPages().some(page => page.key === input.pageKey)) {
+            desktopOpenPluginPage(input.pageKey);
+            return Promise.resolve(true);
+          }
           return handleDesktopGuiDevice(method, input);
-        },
+        })),
       });
     });
   });
 
+  if (isWorkStatus && props.workStatus) {
+    const workStatus = props.workStatus;
+    effect(() => {
+      if (st.phase() !== 'mounted' || !webViewRef) return;
+      const serialized = JSON.stringify(workStatus());
+      if (serialized === lastWorkStatus) return;
+      lastWorkStatus = serialized;
+      webViewRef.postMessage(`{"__yuriGuiWorkStatus":1,"input":${serialized}}`);
+    });
+  }
+
+  const workStatusHeight = () => st.phase() === 'mounted' ? st.height() : 0;
+
   // Live theme / appearance sync to mounted WebView without reloading plugin state
   effect(() => {
     const mode = colorScheme() === 'dark' ? 'dark' : 'light';
-    nativeAppearance.current();
+    const appearance = nativeAppearance.current();
     const loc = currentLocaleTag();
     const currentPhase = st.phase();
     if (currentPhase !== 'mounted' && currentPhase !== 'source') return;
     untracked(() => {
       if (!webViewRef) return;
+      if (isWorkStatus) {
+        const next = [mode, loc, appearance];
+        if (next.every((value, index) => value === lastWorkStatusAppearance?.[index])) return;
+        lastWorkStatusAppearance = next;
+      }
       webViewRef.postMessage(
         JSON.stringify({
           __yuriGuiAppearance: 1,
@@ -461,16 +530,30 @@ export function DesktopGuiPluginSurface(props: {
   return (
     <View
       testID={props.testID ?? 'desktop-gui-plugin-surface'}
-      style={{ flex: 1, position: 'relative', backgroundColor: p().background }}
+      style={isWorkStatus
+        ? {
+            height: workStatusHeight(),
+            width: '100%',
+            flexShrink: 0,
+            overflow: 'hidden',
+            ...(workStatusHeight() > 0
+              ? { position: 'relative' as const }
+              : { position: 'absolute' as const, opacity: 0, pointerEvents: 'none' as const }),
+            backgroundColor: 'transparent',
+          }
+        : { flex: 1, position: 'relative', backgroundColor: p().background }}
     >
-      <If when={!!srcUrl() && !!app.runtimeScope()}>
+      <If when={!!srcUrl() && !!readScope()}>
         <WebView
           ref={node => {
             webViewRef = node;
           }}
           src={srcUrl()}
           allowOrigin={st.serverInfo()?.origin}
-          style={{ flex: 1, width: '100%', height: '100%' }}
+          scrollable={isWorkStatus ? st.height() >= 600 : true}
+          style={isWorkStatus
+            ? { width: '100%', height: Math.max(1, st.height()), flexShrink: 0, backgroundColor: 'transparent' }
+            : { flex: 1, width: '100%', height: '100%' }}
           onMessage={event => forwardBridgeMessage(currentHandler, event.data, alive, () => webViewRef)}
           onError={() => {
             if (alive()) setPhase('error');
@@ -478,7 +561,7 @@ export function DesktopGuiPluginSurface(props: {
         />
       </If>
 
-      <If when={st.phase() === 'loading'}>
+      <If when={!isWorkStatus && st.phase() === 'loading'}>
         <DesktopGuiPreviewLoading
           testID="desktop-gui-plugin-loading"
           onViewSource={props.intent.kind === 'file' ? props.onViewSource : undefined}
@@ -486,7 +569,7 @@ export function DesktopGuiPluginSurface(props: {
         />
       </If>
 
-      <If when={st.phase() === 'error'}>
+      <If when={!isWorkStatus && st.phase() === 'error'}>
         <View
           testID="desktop-gui-plugin-error"
           style={{ ...OVERLAY_FILL_STYLE, backgroundColor: p().background }}
@@ -496,6 +579,8 @@ export function DesktopGuiPluginSurface(props: {
             retryTestID="desktop-gui-plugin-retry"
             retryLabel={t('contextPanel.preview.actions.retry')}
             onRetry={() => {
+              const scope = untracked(readScope);
+              if (scope) desktopGuiWireCache.invalidateFreshness(scope);
               setPhase('loading');
               setSt('localReload', v => v + 1);
             }}
@@ -512,6 +597,37 @@ export function DesktopGuiPluginSurface(props: {
   );
 }
 
+export function DesktopGuiWorkStatus(props: {
+  directory: string;
+  sessionId: string;
+  input: () => GuiWorkStatusWireInput;
+}) {
+  const ticket = computed(() => {
+    const scope = app.runtimeScope();
+    if (!scope || !sameRuntimeScope(scope, desktopState.guiWorkStatusScope())) return '';
+    const pluginIds = desktopState.guiWorkStatusPluginIds();
+    return JSON.stringify([scope.hostID, scope.lease, props.directory, props.sessionId, pluginIds]);
+  });
+  return (
+    <Each of={ticket() ? [ticket()] : []} key={key => key}>
+      {() => {
+        const pluginIds = untracked(desktopState.guiWorkStatusPluginIds);
+        return (
+          <DesktopGuiPluginSurface
+            intent={{
+              kind: 'work-status',
+              directory: props.directory,
+              ...(pluginIds.length ? { pluginIds } : {}),
+            }}
+            workStatus={props.input}
+            testID="desktop-gui-work-status"
+          />
+        );
+      }}
+    </Each>
+  );
+}
+
 type CatalogProbeTicket = {
   id: string;
   key: string;
@@ -522,6 +638,7 @@ type CatalogProbeTicket = {
 };
 
 function DesktopGuiPluginCatalogProbeHost() {
+  const { setState } = useDesktopWindowState();
   const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null }>({ ticket: null });
   const alive = createActive(undefined, false);
   const lane = createScopeLane({ requireLifecycleActive: false });
@@ -539,7 +656,7 @@ function DesktopGuiPluginCatalogProbeHost() {
   };
 
   const failProbe = () => {
-    setCatalogState('loading', false);
+    setState('guiPluginsLoading', false);
     stopProbe();
   };
 
@@ -551,9 +668,11 @@ function DesktopGuiPluginCatalogProbeHost() {
 
     if (!activeLane || !activeLane.scope) {
       untracked(() => {
+        const prevHostId = activeDiscoveryKey.split(':', 1)[0];
+        if (prevHostId) desktopGuiWireCache.purgeHost(prevHostId);
         activeDiscoveryKey = '';
         stopProbe();
-        setCatalogState({ pages: [], enabledCount: 0, loading: false });
+        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
       });
       return;
     }
@@ -565,51 +684,68 @@ function DesktopGuiPluginCatalogProbeHost() {
 
     untracked(() => {
       stopProbe();
-      setCatalogState({ pages: [], enabledCount: 0, loading: true });
+      setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
 
       const isCurrent = () => alive() && activeLane.current() && activeDiscoveryKey === key;
       void (async () => {
         try {
-          const raw = await activeLane.request('/api/plugin', 'GET');
+          const wireRes = await sendGuiWireRequest({ method: 'GET', route: '/api/plugin', headers: {} }, scope);
           if (!isCurrent()) return;
+          if (wireRes.status !== 200) {
+            failProbe();
+            return;
+          }
+          const raw: unknown = JSON.parse(decodeUtf8Base64(wireRes.base64));
           const inventory = readGuiPluginInventory(unwrapGuiEnvelope(raw));
           const activeGui = inventory.filter(
             item => item.features.gui && item.state.status === 'active',
           );
-          setCatalogState('enabledCount', activeGui.length);
+          setState('guiPluginsEnabledCount', activeGui.length);
           if (activeGui.length === 0) {
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
-            setCatalogState('loading', false);
+            setState('guiPluginsLoading', false);
             return;
           }
 
           const info = await ensureDesktopGuiServerInfo();
           if (!isCurrent()) return;
           if (!info.ready || !info.entryUrl || !info.origin) {
-            setCatalogState('loading', false);
+            setState('guiPluginsLoading', false);
             return;
           }
 
           const ticketId = `desktop_catalog_${++surfaceCounter}`;
           const directory = desktopCurrentDirectory(app.projects()) || undefined;
+          let catalogSettled = false;
           probeHandler = createDesktopGuiPluginBridgeHandler({
             scope,
             owner: ticketId,
             intent: { kind: 'catalog', directory },
+            isCurrent,
             getThemeContext: () => desktopGuiThemeContext(loc),
             getLabels: desktopGuiLabels,
             sendRequest: sendGuiWireRequest,
             onCatalog: catalog => {
               if (!isCurrent()) return;
-              setCatalogState({
-                pages: catalog.apps,
-                enabledCount: catalog.enabledPluginCount,
-                loading: false,
+              catalogSettled = true;
+              setState({
+                guiPluginPages: catalog.apps,
+                guiPluginsEnabledCount: catalog.enabledPluginCount,
+                guiPluginsLoading: false,
+                guiWorkStatusScope: catalog.hasWorkStatus ? scope : null,
+                guiWorkStatusPluginIds: catalog.workStatusPluginIds,
               });
-              stopProbe();
+              // Wait for the probe WebView to confirm receipt via state='closed', with a bounded fallback.
+              probeTimer.schedule(() => {
+                if (alive() && activeDiscoveryKey === key) stopProbe();
+              }, 1500);
             },
             onState: st => {
               if (!isCurrent()) return;
+              if (catalogSettled) {
+                if (st === 'closed') stopProbe();
+                return;
+              }
               if (st === 'error' || st === 'closed') failProbe();
             },
           });
@@ -674,6 +810,7 @@ function DesktopGuiPluginCatalogProbeHost() {
  * the Rust loopback server and never mounts any `<WebView>`.
  */
 export function DesktopGuiPluginCatalogProbe() {
+  const { setState } = useDesktopWindowState();
   const connKey = computed(() => {
     const conn = app.connection();
     return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
@@ -681,7 +818,7 @@ export function DesktopGuiPluginCatalogProbe() {
 
   effect(() => {
     if (!connKey()) {
-      untracked(() => setCatalogState({ pages: [], enabledCount: 0, loading: false }));
+      untracked(() => setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] }));
     }
   });
 

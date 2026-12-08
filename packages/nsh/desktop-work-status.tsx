@@ -5,6 +5,8 @@ import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { messageWork } from './chat-background-work';
 import { NativeAgentAvatar } from './chat-identity';
 import { createTasksProjection, summarizeTasks } from './chat-tasks-model';
+import { DesktopGuiWorkStatus } from './desktop-gui-plugins';
+import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
 import {
   desktopOpenRightSidebar,
@@ -30,7 +32,7 @@ import { app, sessionWork } from './state';
 const DESKTOP_WORK_STATUS_INLINE_WIDTH = 196;
 const DESKTOP_WORK_STATUS_SCROLLBAR_LANE = 14;
 
-type GitStatusInfo = { branch: string | null; changed: number; additions: number; deletions: number };
+type GitStatusInfo = { state: GuiWorkStatusWireInput['git']['state']; branch: string | null; changed: number; additions: number; deletions: number };
 type WorktreeInfo = { name: string; path: string };
 type ChildSessionRow = { id: string; title: string; directory: string };
 type WorkStatusSnapshot = {
@@ -39,7 +41,7 @@ type WorkStatusSnapshot = {
   children: readonly ChildSessionRow[];
 };
 
-const EMPTY_GIT: GitStatusInfo = { branch: null, changed: 0, additions: 0, deletions: 0 };
+const EMPTY_GIT: GitStatusInfo = { state: 'unknown', branch: null, changed: 0, additions: 0, deletions: 0 };
 const EMPTY_SNAPSHOT: WorkStatusSnapshot = { gitInfo: EMPTY_GIT, worktree: null, children: [] };
 
 function basename(path: string): string {
@@ -49,7 +51,7 @@ function basename(path: string): string {
 
 function parseGitInfo(value: unknown): GitStatusInfo {
   const g = record(value);
-  if (g.isGitRepository === false) return EMPTY_GIT;
+  if (g.isGitRepository === false) return { ...EMPTY_GIT, state: 'not-repository' };
   const files = Array.isArray(g.files) ? g.files : [];
   let additions = 0;
   let deletions = 0;
@@ -58,7 +60,7 @@ function parseGitInfo(value: unknown): GitStatusInfo {
     additions += typeof s.insertions === 'number' ? s.insertions : 0;
     deletions += typeof s.deletions === 'number' ? s.deletions : 0;
   }
-  return { branch: text(g.current) || null, changed: files.length, additions, deletions };
+  return { state: 'ready', branch: text(g.current) || null, changed: files.length, additions, deletions };
 }
 
 function parseWorktree(value: unknown, dir: string): WorktreeInfo | null {
@@ -100,12 +102,14 @@ export function DesktopWorkStatusPanel(props: {
   target: ChatTarget;
   messages: () => readonly Message[];
   busy: () => boolean;
+  active?: () => boolean;
 }) {
   const p = () => desktopPalette();
+  const active = () => props.active?.() ?? true;
   const fits = computed(() => desktopWorkStatusFits(windowSize().width));
   const isOverlay = computed(() => !fits());
   const visible = computed(() =>
-    fits() ? desktopState.workStatusPanelEnabled() : desktopState.workStatusOverlayOpen(),
+    active() && (fits() ? desktopState.workStatusPanelEnabled() : desktopState.workStatusOverlayOpen()),
   );
 
   const alive = createActive(undefined, false);
@@ -217,6 +221,27 @@ export function DesktopWorkStatusPanel(props: {
     const rootPath = project()?.path ?? props.target.directory;
     return normalizeDirectoryKey(wt.path) === normalizeDirectoryKey(rootPath) ? null : wt;
   });
+
+  const guiInput = (): GuiWorkStatusWireInput => {
+    const git = gitInfo();
+    const proj = project();
+    const tree = secondaryWorktree();
+    return {
+      sessionId: props.target.id,
+      directory: props.target.directory,
+      project: proj ? { id: proj.id, name: proj.name || basename(proj.path), directory: proj.path } : null,
+      worktree: tree ? { name: tree.name, directory: tree.path } : null,
+      git: {
+        state: git.state,
+        loading: git.state === 'unknown' && statusQuery.isFetching(),
+        branch: git.branch,
+        changedFiles: git.state === 'ready' ? git.changed : null,
+        additions: git.state === 'ready' ? git.additions : null,
+        deletions: git.state === 'ready' ? git.deletions : null,
+      },
+      placement: isOverlay() ? 'popover' : 'inline',
+    };
+  };
 
   const projectTodos = createTasksProjection();
   const todos = computed(() => projectTodos(props.messages()) ?? []);
@@ -489,6 +514,14 @@ export function DesktopWorkStatusPanel(props: {
                     </View>
                   </If>
                 </Button>
+              </If>
+
+              <If when={!props.target.remote && !!props.target.directory && lane.active() && !desktopState.bottomTerminalExpanded()}>
+                <DesktopGuiWorkStatus
+                  sessionId={props.target.id}
+                  directory={props.target.directory}
+                  input={guiInput}
+                />
               </If>
 
               <If when={todos().length > 0}>

@@ -4,7 +4,7 @@ import { createKeySet, createStore, type StoreUpdater } from './kit/store';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
-import { readGuiAppCatalog, type GuiApp } from './gui-plugin-preview';
+import { readGuiAppCatalog, type GuiApp, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import {
   validateGuiPluginWireRequest,
   type GuiPluginWireRequest,
@@ -259,6 +259,11 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
 
     // Exclusive view selections
     activePluginPageKey: null as string | null,
+    guiPluginPages: [] as readonly GuiApp[],
+    guiPluginsEnabledCount: 0,
+    guiPluginsLoading: false,
+    guiWorkStatusScope: null as RuntimeScope | null,
+    guiWorkStatusPluginIds: [] as readonly string[],
     usageInsightsTab: 'overview' as UsageInsightsSegment,
     selectedAssistantId: null as string | null,
     selectedScheduleTask: null as Row | null,
@@ -1347,6 +1352,7 @@ export function desktopOpenPluginPage(pageKey: string) {
   });
 }
 
+
 let diffNavigationSeq = 0;
 
 function diffBasename(filePath: string): string {
@@ -1833,6 +1839,11 @@ export function desktopResetForHostSwitch() {
     bottomTerminalOpen: false,
     bottomTerminalExpanded: false,
     activePluginPageKey: null,
+    guiPluginPages: [],
+    guiPluginsEnabledCount: 0,
+    guiPluginsLoading: false,
+    guiWorkStatusScope: null,
+    guiWorkStatusPluginIds: [],
     selectedAssistantId: null,
     selectedScheduleTask: null,
     editingScheduleTask: null,
@@ -1862,6 +1873,7 @@ export type DesktopGuiPluginPhase =
 
 export type DesktopGuiPluginBridgeIntent =
   | { kind: 'catalog'; directory?: string }
+  | { kind: 'work-status'; directory?: string; pluginIds?: readonly string[] }
   | { kind: 'page'; pageKey: string; directory?: string }
   | { kind: 'file'; path: string; directory: string; sessionId?: string };
 
@@ -1902,14 +1914,17 @@ export function createDesktopGuiPluginBridgeHandler(options: {
   scope: RuntimeScope;
   owner: string;
   intent: DesktopGuiPluginBridgeIntent;
+  isCurrent?(): boolean;
   getThemeContext(): { locale: string; mode: 'light' | 'dark'; themeCSS: string };
   getLabels(): { loading: string; failed: string; retry: string; source: string; preview: string };
+  getInitialWorkStatus?(): GuiWorkStatusWireInput;
   sendRequest(
     wire: GuiPluginWireRequest,
     scope: RuntimeScope,
   ): Promise<DesktopGuiWireResponse>;
   onState?(phase: DesktopGuiPluginPhase): void;
-  onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number }): void;
+  onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }): void;
+  onResize?(height: number): void;
   onDevice?(method: string, input: Record<string, unknown>): Promise<unknown>;
 }) {
   const capturedScope = runtimeScopeFrom(options.scope);
@@ -1917,6 +1932,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
   const scope: RuntimeScope = capturedScope;
   const cancelledIds = new Set<string>();
   let disposed = false;
+  const isCurrent = () => !disposed && (options.isCurrent?.() ?? true);
 
   function buildIntentPayload(): Record<string, unknown> {
     if (options.intent.kind === 'catalog') {
@@ -1926,6 +1942,15 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         kind: 'catalog',
         inventoryOnly: false,
         ...(options.intent.directory ? { directory: options.intent.directory } : {}),
+      };
+    }
+    if (options.intent.kind === 'work-status') {
+      return {
+        expectedHost: scope,
+        owner: options.owner,
+        kind: options.intent.kind,
+        ...(options.intent.directory ? { directory: options.intent.directory } : {}),
+        ...(options.intent.pluginIds?.length ? { pluginIds: [...options.intent.pluginIds] } : {}),
       };
     }
     if (options.intent.kind === 'page') {
@@ -1948,13 +1973,15 @@ export function createDesktopGuiPluginBridgeHandler(options: {
   }
 
   async function dispatchPayload(payload: Record<string, unknown>): Promise<unknown> {
-    if (disposed) throw new Error('runtime_host_scope_stale');
+    if (!isCurrent()) throw new Error('runtime_host_scope_stale');
     const name = typeof payload.name === 'string' ? payload.name : '';
 
     if (name === 'bootstrap') {
       const theme = options.getThemeContext();
       const runtimeKey = nativeGuiRuntimeKey(scope);
       const preferenceKey = guiPreferencesKey(runtimeKey);
+      const initialWorkStatus =
+        options.intent.kind === 'work-status' ? options.getInitialWorkStatus?.() : undefined;
       return {
         intent: buildIntentPayload(),
         labels: options.getLabels(),
@@ -1963,6 +1990,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         locale: theme.locale,
         mode: theme.mode,
         themeCSS: theme.themeCSS,
+        ...(initialWorkStatus ? { workStatus: initialWorkStatus } : {}),
         // Desktop WebView allows both local loopback proxies and arbitrary http/https external iframes.
         network: { ready: true },
       };
@@ -1993,7 +2021,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         throw new Error('GUI_PLUGIN_ABORTED');
       }
       const res = await options.sendRequest(wire, scope);
-      if (disposed || (reqId && cancelledIds.has(reqId))) {
+      if (!isCurrent() || (reqId && cancelledIds.has(reqId))) {
         throw new Error('GUI_PLUGIN_ABORTED');
       }
       return {
@@ -2020,11 +2048,39 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     }
 
     if (name === 'catalog') {
+      if (options.intent.kind !== 'catalog' || (payload.hasWorkStatus !== undefined && typeof payload.hasWorkStatus !== 'boolean')) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      }
+      let workStatusPluginIds: string[] = [];
+      if (payload.workStatusPluginIds !== undefined) {
+        if (!Array.isArray(payload.workStatusPluginIds) || payload.workStatusPluginIds.length > 64) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+        const seenIds = new Set<string>();
+        for (const item of payload.workStatusPluginIds) {
+          if (typeof item !== 'string' || !item || item.length > 1024 || seenIds.has(item)) {
+            throw new Error('GUI_PLUGIN_INVALID_INPUT');
+          }
+          seenIds.add(item);
+          workStatusPluginIds.push(item);
+        }
+      }
       const parsed = readGuiAppCatalog({
         apps: payload.apps,
         enabledPluginCount: payload.enabledPluginCount,
       });
-      options.onCatalog?.(parsed);
+      const hasWorkStatus = parsed.enabledPluginCount > 0 && payload.hasWorkStatus === true;
+      if (!hasWorkStatus) workStatusPluginIds = [];
+      options.onCatalog?.({ ...parsed, hasWorkStatus, workStatusPluginIds });
+      return true;
+    }
+
+    if (name === 'resize') {
+      const height = payload.height;
+      if (options.intent.kind !== 'work-status' || typeof height !== 'number' || !Number.isInteger(height) || height < 0 || height > 600) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      }
+      options.onResize?.(height);
       return true;
     }
 
@@ -2062,10 +2118,10 @@ export function createDesktopGuiPluginBridgeHandler(options: {
       const payload = record(envelope.payload);
       try {
         const value = await dispatchPayload(payload);
-        if (disposed) return null;
+        if (!isCurrent()) return null;
         return JSON.stringify({ __yuriGuiPort: 1, callId, ok: true, value });
       } catch (err) {
-        if (disposed) return null;
+        if (!isCurrent()) return null;
         const message = err instanceof Error ? err.message : String(err);
         return JSON.stringify({ __yuriGuiPort: 1, callId, ok: false, error: message });
       }

@@ -1,4 +1,4 @@
-import { createGuiPluginPreview, type GuiPluginPreviewJson, type GuiPluginPreviewHost, type GuiPluginDocumentIntent, type GuiPluginPreviewState } from './gui-plugin-preview';
+import { createGuiPluginPreview, type GuiPluginPreviewJson, type GuiPluginPreviewHost, type GuiPluginDocumentIntent, type GuiPluginPreviewState, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
 type GuiClient = { plugin: { list(input: undefined, options: { signal: AbortSignal }): Promise<unknown>; gui(input: { id: string }, options: { signal: AbortSignal }): Promise<unknown> } };
@@ -16,13 +16,15 @@ export function createGuiPluginBrowser(input: {
   /** Called once with the immutable admission scope, never at send time. */
   captureClient(expectedHost: RuntimeScope): GuiClient;
   intent: GuiPluginDocumentIntent; networkReady?: boolean; content: HTMLElement; actions: HTMLElement;
+  desktopCatalog?: boolean;
+  initialWorkStatus?: GuiWorkStatusWireInput;
   enabled(id: string): boolean; isCurrent(expectedHost: RuntimeScope): boolean; changed(state: GuiPluginPreviewState): void;
 }) {
   const expectedHost = runtimeScopeFrom(input.scope);
   if (!expectedHost) throw new Error('scope_required');
   if (!input.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
   const client = input.captureClient(expectedHost);
-  const isNarrow = () => !(typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768);
+  const isNarrow = () => input.intent.kind !== 'work-status' && !(typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768);
   input.host.setAppearance({ ...input.appearance, narrow: isNarrow() });
   const preview = createGuiPluginPreview({
     ...input, scope: expectedHost,

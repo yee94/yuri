@@ -1,4 +1,10 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { CSSVariableGenerator } from '../ui/src/lib/theme/cssGenerator';
+import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 
 const nshStub = vi.hoisted(() => {
   const makeSignal = <T>(initial: T) => {
@@ -105,6 +111,7 @@ vi.mock('./desktop-titlebar', () => ({
 }));
 
 import { nativeGuiPluginPort, nshWebViewStoragePrompt } from './gui-plugin-entry';
+import { createDesktopGuiWireCache, decodeUtf8Base64, encodeUtf8Base64 } from './desktop-gui-cache';
 import {
   createDesktopGuiPluginBridgeHandler,
   resolveDesktopPluginIcon,
@@ -142,6 +149,37 @@ function createFakeWindow(props: Record<string, unknown> = {}) {
 }
 
 describe('Desktop GUI plugin port and bridge', () => {
+  it('binds the work-status bootstrap and size reports to the captured Host lease', async () => {
+    const scope = { hostID: 'fixture', lease: 'first' };
+    let current = true;
+    const onResize = vi.fn();
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope, owner: 'work_status', intent: { kind: 'work-status', directory: '/work', pluginIds: ['runmark'] },
+      getThemeContext: () => ({ locale: 'en', mode: 'light', themeCSS: ':root {}' }),
+      getLabels: () => ({ loading: 'Loading', failed: 'Failed', retry: 'Retry', source: 'Source', preview: 'Preview' }),
+      getInitialWorkStatus: () => ({
+        sessionId: 'session-one', directory: '/work', placement: 'inline', project: null, worktree: null,
+        git: { state: 'unknown', loading: true, branch: null, changedFiles: null, additions: null, deletions: null },
+      }),
+      isCurrent: () => current,
+      sendRequest: vi.fn(),
+      onResize,
+    });
+    const send = async (payload: Record<string, unknown>) => {
+      const reply = await handler.handleEnvelope(JSON.stringify({ __yuriGuiPort: 1, callId: 1, payload }));
+      return reply === null ? null : JSON.parse(reply);
+    };
+    expect(await send({ name: 'bootstrap' })).toMatchObject({ ok: true, value: {
+      intent: { kind: 'work-status', expectedHost: scope, directory: '/work', pluginIds: ['runmark'] },
+      workStatus: { sessionId: 'session-one', directory: '/work' },
+    } });
+    expect(await send({ name: 'resize', expectedHost: scope, height: 35.5 })).toMatchObject({ ok: false });
+    expect(await send({ name: 'resize', expectedHost: scope, height: 36 })).toMatchObject({ ok: true });
+    current = false;
+    expect(await send({ name: 'resize', expectedHost: scope, height: 40 })).toBeNull();
+    expect(onResize.mock.calls).toEqual([[36]]);
+  });
+
   it('prefers webkit.messageHandlers.guiPluginPreview over window.nsh when present', async () => {
     const webkitPost = vi.fn(async (msg: unknown) => ({ via: 'webkit', msg }));
     const nshPost = vi.fn();
@@ -353,12 +391,16 @@ describe('Desktop GUI plugin port and bridge', () => {
         expectedHost: scope,
         apps: [{ key: pageKey, pluginId: 'agent-tracker', title: '需求跟进', icon: 'window-analytics' }],
         enabledPluginCount: 1,
+        hasWorkStatus: true,
+        workStatusPluginIds: ['agent-tracker'],
       }),
     ).toBe(true);
     expect(catalogs).toEqual([
       {
         apps: [{ key: pageKey, pluginId: 'agent-tracker', title: '需求跟进', icon: 'window-analytics' }],
         enabledPluginCount: 1,
+        hasWorkStatus: true,
+        workStatusPluginIds: ['agent-tracker'],
       },
     ]);
 
@@ -394,5 +436,112 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(resolveDesktopPluginIcon('globe')).toBe('global');
     expect(resolveDesktopPluginIcon('non-existent-icon')).toBe('apps-2-ai');
     expect(resolveDesktopPluginIcon(undefined)).toBe('apps-2-ai');
+  });
+
+  it('caches lease-scoped GUI inventory and bundles, deduplicates in-flight calls, and revalidates code via X-Yuri-Gui-Revision', async () => {
+    let clock = 1_000;
+    const cache = createDesktopGuiWireCache({ ttlMs: 30_000, now: () => clock });
+    const scopeA = { hostID: 'host-a', lease: 'lease-1' };
+    const scopeA2 = { hostID: 'host-a', lease: 'lease-2' };
+    const rev = 'a'.repeat(64);
+    const seenHeaders: Readonly<Record<string, string>>[] = [];
+
+    let resolveFirst!: (res: { status: number; mime: string; base64: string; headers?: Readonly<Record<string, string>> }) => void;
+    const send = vi.fn((wire: { method: string; route: string; headers: Readonly<Record<string, string>> }) => {
+      seenHeaders.push(wire.headers);
+      if (wire.route === '/api/plugin/gui?id=runmark' && seenHeaders.length === 1) {
+        return new Promise<{ status: number; mime: string; base64: string; headers?: Readonly<Record<string, string>> }>(r => {
+          resolveFirst = r;
+        });
+      }
+      if (wire.route === '/api/plugin/gui?id=runmark' && wire.headers['x-yuri-gui-revision'] === rev) {
+        return Promise.resolve({
+          status: 200,
+          mime: 'application/json',
+          headers: { 'x-yuri-gui-revision': rev, 'x-yuri-gui-code': 'cached' },
+          base64: encodeUtf8Base64(JSON.stringify({ code: '', revision: 'r1', options: { endpoint: 'https://fresh.invalid' } })),
+        });
+      }
+      if (wire.route === '/api/plugin?fail=1') {
+        return Promise.resolve({ status: 503, mime: 'text/plain', base64: encodeUtf8Base64('down') });
+      }
+      return Promise.resolve({
+        status: 200,
+        mime: 'application/json',
+        base64: encodeUtf8Base64(JSON.stringify({ ok: true })),
+      });
+    });
+
+    // Concurrent identical bundle GETs deduplicate to 1 upstream call.
+    const wire = { method: 'GET', route: '/api/plugin/gui?id=runmark', headers: {} };
+    const p1 = cache.request(wire, scopeA, send);
+    const p2 = cache.request(wire, scopeA, send);
+    resolveFirst({
+      status: 200,
+      mime: 'application/json',
+      headers: { 'x-yuri-gui-revision': rev, 'x-yuri-gui-code': 'full' },
+      base64: encodeUtf8Base64(JSON.stringify({ code: 'console.log("runmark")', revision: 'r1', options: { endpoint: 'https://old.invalid' } })),
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual(r2);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Subsequent call within TTL hits memory cache with 0 upstream calls.
+    const r3 = await cache.request(wire, scopeA, send);
+    expect(r3).toEqual(r1);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // After TTL expiry, sends X-Yuri-Gui-Revision and splices cached code with authoritative fresh options.
+    clock += 31_000;
+    const r4 = await cache.request(wire, scopeA, send);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(seenHeaders[1]?.['x-yuri-gui-revision']).toBe(rev);
+    expect(JSON.parse(decodeUtf8Base64(r4.base64))).toEqual({
+      code: 'console.log("runmark")',
+      revision: 'r1',
+      options: { endpoint: 'https://fresh.invalid' },
+    });
+
+    // Non-200 responses, POST RPC, and /api/fs/* are never cached.
+    const errRes = await cache.request({ method: 'GET', route: '/api/plugin?fail=1', headers: {} }, scopeA, send);
+    expect(errRes.status).toBe(503);
+    await cache.request({ method: 'GET', route: '/api/plugin?fail=1', headers: {} }, scopeA, send);
+    expect(send).toHaveBeenCalledTimes(4);
+
+    await cache.request({ method: 'POST', route: '/api/rpc/demo/read', headers: {}, body: '{}' }, scopeA, send);
+    await cache.request({ method: 'POST', route: '/api/rpc/demo/read', headers: {}, body: '{}' }, scopeA, send);
+    expect(send).toHaveBeenCalledTimes(6);
+
+    // Changing Host lease immediately purges the prior lease's cached entries.
+    const beforeSwitch = send.mock.calls.length;
+    await cache.request(wire, scopeA2, send);
+    expect(send).toHaveBeenCalledTimes(beforeSwitch + 1);
+    expect(seenHeaders.at(-1)?.['x-yuri-gui-revision']).toBeUndefined();
+  });
+
+  it('generates valid CSS custom properties in buildDesktopGuiThemeCSS fallback without character-indexed corruption', () => {
+    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'desktop-gui-plugins.tsx');
+    const source = readFileSync(file, 'utf8');
+    const start = source.indexOf('function desktopGuiScrollbarCSS');
+    const end = source.indexOf('function desktopGuiThemeContext');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const snippet = source.slice(start, end).replace('export function buildDesktopGuiThemeCSS', 'function buildDesktopGuiThemeCSS');
+    const js = ts.transpileModule(snippet, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText;
+    const build = new Function('cssGenerator', 'nativeAppearance', 'nativeFullThemeCSS', 'getDefaultTheme', `${js}; return buildDesktopGuiThemeCSS;`)(
+      new CSSVariableGenerator(),
+      { current: () => null },
+      () => '',
+      getDefaultTheme,
+    ) as (mode: 'light' | 'dark') => string;
+
+    for (const mode of ['dark', 'light'] as const) {
+      const css = build(mode);
+      expect(css).toContain('--muted-foreground:');
+      expect(css).toContain('--foreground:');
+      expect(css).toContain('--interactive-hover:');
+      expect(css).toContain('--background:');
+      expect(css).not.toMatch(/^\s*0:\s/m);
+    }
   });
 });

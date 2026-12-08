@@ -65,7 +65,15 @@ export function createGuiPluginChannel(input: { scope: RuntimeScope; port: GuiPl
   };
   return {
     sender, state: (phase: string) => postChecked({ name: 'state', expectedHost, phase }),
-    catalog: (value: unknown) => postChecked({ name: 'catalog', expectedHost, ...readGuiAppCatalog(value) }),
+    catalog: (value: unknown, hasWorkStatus?: boolean, workStatusPluginIds?: readonly string[]) =>
+      postChecked({
+        name: 'catalog',
+        expectedHost,
+        ...readGuiAppCatalog(value),
+        ...(hasWorkStatus === undefined ? {} : { hasWorkStatus }),
+        ...(hasWorkStatus && workStatusPluginIds?.length ? { workStatusPluginIds: [...workStatusPluginIds] } : {}),
+      }),
+    resize: (height: number) => postChecked({ name: 'resize', expectedHost, height }),
     close() { if (closed) return; for (const c of pending.values()) c.abort(); pending.clear(); for (const id of streams) void postCancel(id).catch(() => {}); streams.clear(); closed = true; },
   };
 }

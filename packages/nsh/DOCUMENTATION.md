@@ -429,6 +429,8 @@ GUI 设备/资源 adapters 位于独立 `gui-plugin-browser/`，经既有 entry 
 
 Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探测离屏读取全局 inventory 与禁用偏好，无网络租约。完整离屏探测取得租约，用同一 GUI 文档执行插件 setup 并收集真实 `yuri.page` 注册，30 秒超时或失败时撤销原 ticket 并拒绝请求。Page 以选定 key 调用现有 `mountPage`，挂载确认后呈现原生 modal，失败时复用现有错误与重试。页面关闭等待 UIKit completion，随后释放确切 ticket 和租约。省略 `directory` 的文档不启用工作区 scheme resolver。原生字段和验证记录见 [GUI 对齐计划](./GUI-WEBVIEW-PARITY-PLAN.md#w4-swift-pagecatalog-桥)。
 
+NSH 桌面每个窗口现有的 GUI 目录探测同时确认 `yuri.work-status` 注册并记录实际注册的 `pluginIds`，结果绑定到当前 Host 租约（单插件加载失败不阻断其余插件发现）。直连或中继连接所选 Host 的活跃会话在工作状态栏可见且底部终端未展开时，Changes 下方使用一个 WebView 仅加载并挂载已发现的 `yuri.work-status` 插件贡献，未注册该能力的插件不参与拉取与执行；同时通过按 Host 租约隔离的内存级 wire 缓存（30 秒新鲜 TTL + 请求去重 + 过期后 `X-Yuri-Gui-Revision` 复用代码，不落盘 `options`）及回环服务器 `/assets/*` 内存缓存与 `immutable` 缓存头消除重复网络、磁盘与解析开销。切到后台 LRU 会话、关闭栏、展开底部终端或 Host 租约失效会立即卸载该文档；插件 `toast.show/dismiss` 镜像到桌面原生 Toast。桥接复用工作栏已有的 Git、项目与 worktree 数据，去重后发送，消息正文和输入草稿不进入桥接。经 Hub 打开的跨机项目会话使用目标 Host 的独立路由，当前工作状态插件入口仅用于窗口自身连接的 Host。
+
 协议依据：
 
 - 会话目录：`packages/ui/src/lib/session-index-api.ts`。

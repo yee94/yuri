@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const artifact = mkdtempSync(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'gui-raw-sdk-artifact-'));
@@ -61,7 +62,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -75,16 +76,19 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
     started: {} as Record<string, boolean>, exported: {} as Record<string, string> };
   Reflect.set(globalThis, '__guiArtifact', counts);
   const catalog: unknown[] = [];
+  const heights: unknown[] = [];
   const result: unknown = await exports.startGuiPluginPreview({ window,
     port: { async postMessage(input: Record<string, unknown>) {
       if (input.name === 'bootstrap') return { runtimeKey: 'synthetic-device', preferenceKey, locale: 'en', mode: 'dark', themeCSS: ':root { --foreground: rgb(222,222,222); }',
         labels: { loading: 'Synthetic loading', failed: 'Synthetic error', retry: 'Synthetic retry', source: 'Synthetic source', preview: 'Synthetic preview',
           ...(documentMode?.closeLabel ? { close: documentMode.closeLabel } : {}) },
         ...(documentMode && Object.hasOwn(documentMode, 'network') ? { network: documentMode.network } : {}),
+        ...(documentMode?.workStatus ? { workStatus: documentMode.workStatus } : {}),
         intent: documentMode ? { expectedHost: scope, owner: 'synthetic-owner', ...documentMode.intent } : { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
       expect(input.expectedHost).toEqual(scope);
       if (input.name === 'state') { states.push(input.phase); return true; }
       if (input.name === 'catalog') { catalog.push(input); return true; }
+      if (input.name === 'resize') { heights.push(input.height); return true; }
       if (input.name === 'device') {
         if (typeof input.method !== 'string') throw Error('Invalid device method');
         counts.deviceMethods.push(input.method);
@@ -147,10 +151,114 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   if (!record(result) || typeof result.close !== 'function') throw Error('Missing production close');
   const stop = result.close; close = () => stop();
   await settle();
-  return { root, storage, calls, counts, states, catalog };
+  return { root, storage, calls, counts, states, catalog, heights };
 }
 
 describe('actual offline GUI browser artifact', () => {
+  const workStatusCode = `const G=require('@opencode/plugin/gui'), S=require('solid-js');
+module.exports.default=G.Plugin.define({setup(ctx){
+  for(const [id,order] of [['usage',20],['record',10]]) ctx.add(G.Registry.define('yuri.work-status'),{id,order,render(props){
+    const counts=globalThis.__guiArtifact, node=document.createElement('output'); counts.render++;
+    S.createEffect(()=>node.textContent=id+': '+props.directory+' '+props.git.branch);
+    S.onCleanup(()=>counts.unmount++); return node;
+  }});
+}});`;
+
+  it('reports desktop work-status capabilities without mounting a contribution or changing the mobile catalog', async () => {
+    const intent = { kind: 'catalog', inventoryOnly: false, directory: '/work' };
+    const response = { customCode: workStatusCode };
+    const mobile = await launch(false, false, undefined, undefined, response, { intent });
+    expect(mobile.catalog[0]).not.toHaveProperty('hasWorkStatus');
+    close?.(); mobile.root.remove();
+    vi.stubGlobal('nsh', { postMessage() {} });
+    try {
+      const desktop = await launch(false, false, undefined, undefined, response, { intent });
+      expect(desktop.catalog[0]).toMatchObject({ hasWorkStatus: true, workStatusPluginIds: ['synthetic-plugin'], apps: [] });
+      expect(desktop.counts.render).toBe(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('tolerates a single failing plugin during desktop catalog discovery and filters work-status bundle loading to discovered pluginIds', async () => {
+    vi.stubGlobal('nsh', { postMessage() {} });
+    try {
+      // Catalog with a failing plugin still discovers the healthy work-status plugin.
+      const wait = Promise.resolve();
+      const catalogRun = await launch(
+        false,
+        false,
+        { wait, waiting() {}, states: [] },
+        undefined,
+        { customCode: workStatusCode },
+        { intent: { kind: 'catalog', inventoryOnly: false, directory: '/work' } },
+      );
+      expect(catalogRun.catalog[0]).toMatchObject({
+        hasWorkStatus: true,
+        workStatusPluginIds: ['synthetic-plugin'],
+        enabledPluginCount: 2,
+      });
+      close?.(); catalogRun.root.remove();
+
+      // Work-status mount with pluginIds skips loading unrelated plugins (failed-plugin never fetched or evaluated).
+      const workStatus: GuiWorkStatusWireInput = {
+        sessionId: 'session-one', directory: '/work', project: null, worktree: null, placement: 'inline',
+        git: { state: 'ready', loading: false, branch: 'main', changedFiles: 0, additions: 0, deletions: 0 },
+      };
+      const filtered = await launch(
+        false,
+        false,
+        { wait, waiting() {}, states: [] },
+        undefined,
+        { customCode: workStatusCode },
+        { intent: { kind: 'work-status', directory: '/work', pluginIds: ['synthetic-plugin'] }, workStatus },
+      );
+      expect(filtered.calls.map(c => c.route)).toEqual(['/api/plugin', '/api/plugin/gui?id=synthetic-plugin']);
+      expect(filtered.counts.render).toBe(2);
+      expect(filtered.states).toEqual(['loading', 'mounted']);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('mounts one work-status document, retains contribution DOM and filters stale session updates', async () => {
+    let measure: (height: number) => void = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal('nsh', { postMessage() {} });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: { contentRect: { height: number } }[]) => void) {
+        measure = height => callback([{ contentRect: { height } }]);
+      }
+      observe() {}
+      disconnect = disconnect;
+    });
+    try {
+      const workStatus: GuiWorkStatusWireInput = {
+        sessionId: 'session-one', directory: '/work', project: null, worktree: null, placement: 'inline',
+        git: { state: 'ready', loading: false, branch: 'main', changedFiles: 0, additions: 0, deletions: 0 },
+      };
+      const f = await launch(false, false, undefined, undefined, { customCode: workStatusCode }, {
+        intent: { kind: 'work-status', directory: '/work' }, workStatus,
+      });
+      const nodes = Array.from(f.root.querySelectorAll('output'));
+      expect(nodes.map(node => node.textContent)).toEqual(['record: /work main', 'usage: /work main']);
+      expect(f.counts.render).toBe(2);
+      const send = (input: GuiWorkStatusWireInput) => window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiWorkStatus: 1, input } }));
+      send({ ...workStatus, sessionId: 'old-session', git: { ...workStatus.git, branch: 'old' } });
+      expect(nodes[0]?.textContent).toBe('record: /work main');
+      send({ ...workStatus, git: { ...workStatus.git, branch: 'next' } });
+      for (let i = 0; i < 50; i++) measure(41.25);
+      await settle();
+      expect(nodes[0]?.textContent).toBe('record: /work next');
+      expect(f.root.querySelector('output')).toBe(nodes[0]);
+      expect(f.counts.render).toBe(2);
+      expect(f.states).toEqual(['loading', 'mounted']);
+      expect(f.heights).toEqual([42]);
+      expect(f.calls).toHaveLength(2);
+      close?.();
+      expect(f.counts.unmount).toBe(2);
+      expect(disconnect).toHaveBeenCalledOnce();
+      measure(60);
+      expect(f.heights).toEqual([42]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('starts in preview and keeps file operations in the same header across source switching', async () => {
     const { root, states } = await launch(false, false, undefined, undefined, {}, {
       intent: { directory: '/work', path: '/work/a.report.json', sessionId: 's' }, closeLabel: 'Close report',

@@ -3,8 +3,16 @@ import { validateGuiPluginNativeContext, type GuiPluginNativeContext } from './g
 
 export type GuiPluginPreviewIntent = { kind?: 'file'; sessionId?: string; directory: string; path: string };
 type GuiAppsIntent = { kind: 'catalog'; inventoryOnly: boolean; directory?: string } | { kind: 'page'; key: string; directory?: string };
-export type GuiPluginDocumentIntent = GuiPluginPreviewIntent | GuiAppsIntent;
+export type GuiPluginDocumentIntent = GuiPluginPreviewIntent | GuiAppsIntent | { kind: 'work-status'; directory?: string; pluginIds?: readonly string[] };
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
+export type GuiWorkStatusWireInput = {
+  sessionId: string | null;
+  directory: string | null;
+  project: { id?: string; name: string; directory: string } | null;
+  worktree: { name: string; directory: string } | null;
+  git: { state: 'unknown' | 'not-repository' | 'ready'; loading: boolean; branch: string | null; changedFiles: number | null; additions: number | null; deletions: number | null };
+  placement: 'inline' | 'popover';
+};
 type GuiAppCatalog = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] };
 export type GuiAppsOwner = { list(signal: AbortSignal): Promise<GuiAppCatalog>; open(key: string): Promise<void>; close(): Promise<void> };
 export type GuiPluginPresentationResult = { closed: true; matched?: boolean };
@@ -13,10 +21,15 @@ export type GuiPluginPreviewJson = string | number | boolean | null | GuiPluginP
 export type GuiPluginPreviewBundle = { code: string; revision: string; options: Record<string, GuiPluginPreviewJson> };
 export type GuiPluginPreviewHost = {
   setSession(session: { id: string; directory: string } | undefined): void; setAppearance(input: { locale: string; mode: 'light' | 'dark'; narrow: boolean }): void;
-  subscribe(listener: () => void): () => void; getSnapshot(): { plugins: readonly { id: string; revision: string; status: 'active' | 'failed' }[]; sessionKey?: string; pages?: readonly GuiApp[] };
+  subscribe(listener: () => void): () => void; getSnapshot(): {
+    plugins: readonly { id: string; revision: string; status: 'active' | 'failed' }[]; sessionKey?: string; pages?: readonly GuiApp[];
+  };
   install(id: string, bundle: GuiPluginPreviewBundle): void; uninstall(id: string): void; registerFileView(path: string, base?: string): () => void;
   openLink(link: { href: string; base?: string; exact?: boolean }): boolean; filePanel(path: string, base?: string): { key: string; pluginId: string } | undefined;
-  mountPanel(key: string, element: HTMLElement, actions?: HTMLElement): () => void; setPage?(key: string): void; mountPage?(key: string, element: HTMLElement): () => void; fileExtensions?(): readonly string[]; dispose(): void;
+  mountPanel(key: string, element: HTMLElement, actions?: HTMLElement): () => void; setPage?(key: string): void; mountPage?(key: string, element: HTMLElement): () => void;
+  workStatus?: { subscribe(listener: () => void): () => void; getSnapshot(): readonly { key: string; pluginId: string; revision: string; generation: number; order: number }[] };
+  mountWorkStatus?(entry: unknown, element: HTMLElement, input: unknown): { update(next: unknown): void; dispose(): void };
+  fileExtensions?(): readonly string[]; dispose(): void;
 };
 type BridgeCall = (name: string, input: Record<string, unknown>) => Promise<unknown>;
 class InvalidInventory extends Error {}
@@ -73,11 +86,25 @@ export function validateGuiPluginPreviewIntent(value: GuiPluginPreviewIntent): G
 export function readGuiPluginDocumentIntent(value: unknown): GuiPluginDocumentIntent {
   ensure(record(value), 'GUI_PLUGIN_INVALID_INPUT');
   const v = value as Record<string, unknown>;
-  if (v.kind === 'catalog' || v.kind === 'page') {
+  if (v.kind === 'catalog' || v.kind === 'page' || v.kind === 'work-status') {
     const dir = v.directory; ensure(!Object.hasOwn(v, 'directory') || (validPath(dir) && new TextEncoder().encode(dir).length <= 8192), 'GUI_PLUGIN_INVALID_INPUT');
     const ws = typeof dir === 'string' ? { directory: dir } : {};
     if (v.kind === 'catalog' && onlyKeys(v, ['kind', 'inventoryOnly', 'directory']) && typeof v.inventoryOnly === 'boolean') return { kind: 'catalog', inventoryOnly: v.inventoryOnly, ...ws };
     if (v.kind === 'page' && onlyKeys(v, ['kind', 'key', 'directory']) && typeof v.key === 'string' && pagePluginId(v.key)) return { kind: 'page', key: v.key, ...ws };
+    if (v.kind === 'work-status' && onlyKeys(v, ['kind', 'directory', 'pluginIds'])) {
+      let pluginIds: readonly string[] | undefined;
+      if (Object.hasOwn(v, 'pluginIds')) {
+        ensure(Array.isArray(v.pluginIds) && v.pluginIds.length > 0 && v.pluginIds.length <= 64, 'GUI_PLUGIN_INVALID_INPUT');
+        const seen = new Set<string>();
+        const list = (v.pluginIds as unknown[]).map(id => {
+          ensure(safeStr(id, 1024) && !seen.has(id), 'GUI_PLUGIN_INVALID_INPUT');
+          seen.add(id as string);
+          return id as string;
+        });
+        pluginIds = Object.freeze(list);
+      }
+      return { kind: 'work-status', ...ws, ...(pluginIds ? { pluginIds } : {}) };
+    }
   } else if ((!Object.hasOwn(v, 'kind') || v.kind === 'file') && onlyKeys(v, ['kind', 'sessionId', 'directory', 'path']) && typeof v.directory === 'string' && typeof v.path === 'string' && (!Object.hasOwn(v, 'sessionId') || typeof v.sessionId === 'string')) {
     return validateGuiPluginPreviewIntent({ ...(v.kind === 'file' ? { kind: 'file' } : {}), ...(typeof v.sessionId === 'string' ? { sessionId: v.sessionId } : {}), directory: v.directory, path: v.path });
   }
@@ -87,24 +114,87 @@ export function readGuiPluginDocumentIntent(value: unknown): GuiPluginDocumentIn
 /** Mount-only orchestration over the injected SDK/Solid host. */
 export function createGuiPluginPreview(input: {
   host: GuiPluginPreviewHost; scope: RuntimeScope; intent: GuiPluginDocumentIntent; networkReady?: boolean; content: HTMLElement; actions: HTMLElement;
+  desktopCatalog?: boolean;
+  initialWorkStatus?: GuiWorkStatusWireInput;
   list(signal: AbortSignal, expectedHost: RuntimeScope): Promise<unknown>; bundle(id: string, signal: AbortSignal, expectedHost: RuntimeScope): Promise<GuiPluginPreviewBundle>;
   enabled(id: string): boolean; isCurrent(expectedHost: RuntimeScope): boolean; changed(state: GuiPluginPreviewState): void;
 }) {
   const intent = readGuiPluginDocumentIntent(input.intent), expectedHost = requireScope(input.scope, input.isCurrent), lifetime = new AbortController(), installed = new Set<string>();
   let attempt = 0, ended = false, source = false, refreshing = false, scheduled = false, failure: GuiPluginPreviewState['failure'], phase: GuiPluginPreviewState['phase'] = 'loading';
-  let flight: AbortController | undefined, releaseFile: (() => void) | undefined, unmount: (() => void) | undefined, mounted: string | undefined, pageMountReady = false, pagePresented = false, dispatched: string | undefined, pageKey = intent.kind === 'page' ? intent.key : undefined, stopObserve = () => {};
+  let flight: AbortController | undefined, releaseFile: (() => void) | undefined, unmount: (() => void) | undefined, mounted: string | undefined, pageMountReady = false, pagePresented = false, dispatched: string | undefined, pageKey = intent.kind === 'page' ? intent.key : undefined;
+  const stops: (() => void)[] = [];
+
+  // Work-status per-entry mount state (preserves DOM across data updates and reorders).
+  type WorkStatusMountRecord = { generation: number; input: GuiWorkStatusWireInput; node: HTMLElement; handle: { update(next: unknown): void; dispose(): void } };
+  const workStatusMounts = new Map<string, WorkStatusMountRecord>();
+  let currentWorkStatus: GuiWorkStatusWireInput | undefined = input.initialWorkStatus;
+  const clearWorkStatusMounts = () => {
+    for (const entry of workStatusMounts.values()) { try { entry.handle.dispose(); } catch { /* ignore */ } }
+    workStatusMounts.clear();
+  };
+
+  const reconcileWorkStatus = () => {
+    if (!input.host.workStatus || !input.host.mountWorkStatus) { clearWorkStatusMounts(); input.content.replaceChildren(); phase = refreshing ? 'loading' : 'unmatched'; return; }
+    const entries = input.host.workStatus.getSnapshot();
+    if (!currentWorkStatus || entries.length === 0) {
+      clearWorkStatusMounts();
+      input.content.replaceChildren();
+      phase = refreshing ? 'loading' : 'unmatched';
+      return;
+    }
+    const hostInput = currentWorkStatus;
+    const wanted = new Set(entries.map(e => e.key));
+    for (const [key, rec] of [...workStatusMounts.entries()]) {
+      if (!wanted.has(key)) {
+        workStatusMounts.delete(key);
+        try { rec.handle.dispose(); } catch { /* ignore */ }
+        rec.node.remove();
+      }
+    }
+    const orderedNodes: HTMLElement[] = [];
+    for (const entry of entries) {
+      const existing = workStatusMounts.get(entry.key);
+      if (existing && existing.generation === entry.generation && existing.input.sessionId === hostInput.sessionId && existing.input.directory === hostInput.directory) {
+        if (existing.input !== hostInput) {
+          existing.handle.update(hostInput);
+          existing.input = hostInput;
+        }
+        orderedNodes.push(existing.node);
+        continue;
+      }
+      if (existing) {
+        workStatusMounts.delete(entry.key);
+        try { existing.handle.dispose(); } catch { /* ignore */ }
+        existing.node.remove();
+      }
+      const node = input.content.ownerDocument.createElement('div');
+      node.className = 'gui-work-status-entry';
+      node.dataset.guiWorkStatus = entry.key;
+      const handle = input.host.mountWorkStatus(entry, node, hostInput);
+      workStatusMounts.set(entry.key, { generation: entry.generation, input: hostInput, node, handle });
+      orderedNodes.push(node);
+    }
+    for (let i = 0; i < orderedNodes.length; i++) {
+      const target = orderedNodes[i]!;
+      const at = input.content.children[i];
+      if (at !== target) input.content.insertBefore(target, at ?? null);
+    }
+    phase = 'mounted';
+  };
 
   const publish = () => input.changed(Object.freeze({ phase, refreshing, ...(failure ? { failure } : {}) })), clearFile = () => { const stop = releaseFile; releaseFile = undefined; stop?.(); };
-  const clearMount = () => { const stop = unmount; unmount = mounted = undefined; pageMountReady = false; try { stop?.(); } finally { input.content.replaceChildren(); input.actions.replaceChildren(); } };
+  const clearMount = () => { const stop = unmount; unmount = mounted = undefined; pageMountReady = false; clearWorkStatusMounts(); try { stop?.(); } finally { input.content.replaceChildren(); input.actions.replaceChildren(); } };
   const current = () => !ended && !lifetime.signal.aborted && input.isCurrent(expectedHost), schedule = () => { if (!scheduled && !ended) { scheduled = true; queueMicrotask(() => { scheduled = false; if (!ended) reconcile(); }); } };
-  const close = () => { if (ended) return; ended = true; attempt++; lifetime.abort(); flight?.abort(); stopObserve(); try { clearMount(); } finally { try { clearFile(); } finally { input.host.dispose(); installed.clear(); phase = 'closed'; refreshing = false; failure = undefined; publish(); } } };
+  const close = () => { if (ended) return; ended = true; attempt++; lifetime.abort(); flight?.abort(); while (stops.length) stops.pop()?.(); try { clearMount(); } finally { try { clearFile(); } finally { input.host.dispose(); installed.clear(); phase = 'closed'; refreshing = false; failure = undefined; publish(); } } };
   const mount = (idKey: string, fn: () => () => void) => (idKey === mounted ? false : (clearMount(), mounted = idKey, unmount = fn(), true));
   function reconcile() {
     if (!current()) { close(); return; }
     if (source || intent.kind === 'catalog') return;
     const snap = input.host.getSnapshot();
     try {
-      if (intent.kind === 'page') {
+      if (intent.kind === 'work-status') {
+        reconcileWorkStatus();
+      } else if (intent.kind === 'page') {
         ensure(input.networkReady && input.host.mountPage, 'GUI_PLUGIN_UNAVAILABLE');
         const page = snap.pages?.find(p => p.key === pageKey), plugin = page && snap.plugins.find(p => p.id === page.pluginId && p.status === 'active');
         if (page && plugin) {
@@ -123,8 +213,17 @@ export function createGuiPluginPreview(input: {
     } catch { clearMount(); failure = 'mount'; phase = 'error'; }
     publish();
   }
-  input.host.setSession(!('path' in intent) || intent.sessionId === undefined ? undefined : { id: intent.sessionId, directory: intent.directory });
-  if (intent.kind !== 'catalog') stopObserve = input.host.subscribe(schedule);
+  const initialSession = 'path' in intent && intent.sessionId !== undefined
+    ? { id: intent.sessionId, directory: intent.directory }
+    : input.initialWorkStatus?.sessionId && input.initialWorkStatus.directory
+      ? { id: input.initialWorkStatus.sessionId, directory: input.initialWorkStatus.directory }
+      : undefined;
+  input.host.setSession(initialSession);
+  if (intent.kind === 'work-status') {
+    if (input.host.workStatus) stops.push(input.host.workStatus.subscribe(schedule));
+  } else if (intent.kind !== 'catalog') {
+    stops.push(input.host.subscribe(schedule));
+  }
   async function refresh(): Promise<GuiAppCatalog | undefined> {
     if (!current()) { close(); return; }
     flight?.abort(); const controller = new AbortController(), revision = ++attempt; flight = controller;
@@ -133,8 +232,10 @@ export function createGuiPluginPreview(input: {
     try {
       ensure(intent.kind !== 'page' || input.networkReady, 'GUI_PLUGIN_UNAVAILABLE');
       const inventory = readGuiPluginInventory(await input.list(controller.signal, expectedHost)); if (!fresh()) return;
-      const eligible = inventory.filter(i => i.features.gui && (intent.kind === 'catalog' || i.state.status === 'active') && input.enabled(i.id));
-      if (intent.kind === 'catalog') { enabledPluginCount = eligible.length; if (intent.inventoryOnly) return readGuiAppCatalog({ apps: [], enabledPluginCount }); if (eligible.some(i => i.state.status === 'failed')) failure = 'plugin'; }
+      const workStatusFilter = intent.kind === 'work-status' && intent.pluginIds?.length ? new Set(intent.pluginIds) : null;
+      const eligible = inventory.filter(i => i.features.gui && (intent.kind === 'catalog' || i.state.status === 'active') && (!workStatusFilter || workStatusFilter.has(i.id)) && input.enabled(i.id));
+      enabledPluginCount = eligible.length;
+      if (intent.kind === 'catalog') { if (intent.inventoryOnly) return readGuiAppCatalog({ apps: [], enabledPluginCount }); if (eligible.some(i => i.state.status === 'failed')) failure = 'plugin'; }
       const active = eligible.filter(i => i.state.status === 'active'), wanted = new Set(active.map(i => i.id));
       for (const id of installed) if (!wanted.has(id)) { input.host.uninstall(id); installed.delete(id); }
       let index = 0;
@@ -142,12 +243,30 @@ export function createGuiPluginPreview(input: {
     } catch (error) { if (fresh()) failure = error instanceof InvalidInventory ? 'invalid-inventory' : 'inventory'; }
     finally { if (fresh()) { refreshing = false; flight = undefined; if (source) publish(); else reconcile(); } else if (!ended && !input.isCurrent(expectedHost)) close(); }
     if (intent.kind !== 'catalog' || !fresh()) return;
-    const snap = input.host.getSnapshot(); ensure(!failure && !snap.plugins.some(p => p.status === 'failed') && snap.pages, 'GUI_PLUGIN_UNAVAILABLE');
+    const snap = input.host.getSnapshot();
+    const failedPlugin = failure === 'bundle' || failure === 'plugin' || snap.plugins.some(p => p.status === 'failed');
+    ensure(failure !== 'inventory' && failure !== 'invalid-inventory' && snap.pages && (input.desktopCatalog || (!failure && !failedPlugin)), 'GUI_PLUGIN_UNAVAILABLE');
     const apps = snap.pages!.map(({ key, pluginId, title, icon }) => ({ key, pluginId, title, ...(icon === undefined ? {} : { icon }) })), fileExtensions = input.host.fileExtensions?.();
     return readGuiAppCatalog({ apps, enabledPluginCount, ...(fileExtensions?.length ? { fileExtensions } : {}) });
   }
   publish();
-  return { refresh, close, selectPage: (key: string) => (intent.kind === 'page' && pagePresented && current() && !!input.networkReady && !!input.host.getSnapshot().pages?.some(p => p.key === key) ? (pageKey = key, schedule(), true) : false), source(show: boolean) { if (!('path' in intent) || source === show) return; if (!current()) { close(); return; } source = show; if (show) { clearMount(); clearFile(); phase = 'source'; publish(); } else { dispatched = undefined; reconcile(); } } };
+  return {
+    refresh, close,
+    hasWorkStatus: () => (input.host.workStatus?.getSnapshot().length ?? 0) > 0,
+    workStatusPluginIds: () => {
+      const seen = new Set<string>();
+      for (const entry of input.host.workStatus?.getSnapshot() ?? []) seen.add(entry.pluginId);
+      return [...seen];
+    },
+    selectPage: (key: string) => (intent.kind === 'page' && pagePresented && current() && !!input.networkReady && !!input.host.getSnapshot().pages?.some(p => p.key === key) ? (pageKey = key, schedule(), true) : false),
+    setWorkStatusInput(next: GuiWorkStatusWireInput) {
+      if (intent.kind !== 'work-status' || !current()) return;
+      if (!currentWorkStatus || next.sessionId !== currentWorkStatus.sessionId || next.directory !== currentWorkStatus.directory) return;
+      currentWorkStatus = next;
+      reconcile();
+    },
+    source(show: boolean) { if (!('path' in intent) || source === show) return; if (!current()) { close(); return; } source = show; if (show) { clearMount(); clearFile(); phase = 'source'; publish(); } else { dispatched = undefined; reconcile(); } },
+  };
 }
 export async function presentGuiPluginPreview(call: BridgeCall, intent: GuiPluginPreviewIntent, scope: RuntimeScope, isCurrent: (expectedHost: RuntimeScope) => boolean, owner: string, context?: GuiPluginNativeContext, inlineOwner?: string): Promise<GuiPluginPresentationResult> {
   const expectedHost = requireScope(scope, isCurrent); assertOwner(owner);

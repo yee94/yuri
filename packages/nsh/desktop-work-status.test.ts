@@ -12,6 +12,9 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 function renderWorkStatus(options: {
   gitResponse: Record<string, unknown>;
   busy?: boolean;
+  active?: boolean;
+  bottomTerminalExpanded?: boolean;
+  remote?: boolean;
 }) {
   const cleanups: Array<() => void> = [];
   const effects: Array<() => void> = [];
@@ -33,6 +36,9 @@ function renderWorkStatus(options: {
   const requests: string[] = [];
   const gitStatusRevision = signal(0);
   const busy = signal(options.busy ?? false);
+  const active = signal(options.active ?? true);
+  const bottomTerminalExpanded = signal(options.bottomTerminalExpanded ?? false);
+  const messages = signal<readonly unknown[]>([]);
   let queryRefetches = 0;
   let queryData: unknown = null;
 
@@ -80,6 +86,7 @@ function renderWorkStatus(options: {
     }
     return {
       data,
+      isFetching: () => false,
       refetch: async () => {
         queryRefetches += 1;
         await run();
@@ -127,6 +134,7 @@ function renderWorkStatus(options: {
       createTasksProjection: () => () => [],
       summarizeTasks: () => ({ completed: 0, total: 0, left: 0 }),
     },
+    './desktop-gui-plugins': { DesktopGuiWorkStatus: 'DesktopGuiWorkStatus' },
     './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
     './desktop-state': {
       desktopOpenRightSidebar: () => {},
@@ -135,6 +143,7 @@ function renderWorkStatus(options: {
       desktopState: {
         workStatusPanelEnabled: () => true,
         workStatusOverlayOpen: signal(false),
+        bottomTerminalExpanded,
         gitStatusRevision,
       },
       desktopWorkStatusFits: () => true,
@@ -152,7 +161,10 @@ function renderWorkStatus(options: {
     './kit': {
       createActive: () => () => true,
       createQuery,
-      createScopeLane: () => ({ lane: () => null }),
+      createScopeLane: (opts?: { active?: () => boolean }) => ({
+        lane: () => null,
+        active: () => opts?.active?.() ?? true,
+      }),
       createStore,
       createTimeout: () => ({ schedule: () => {} }),
     },
@@ -231,9 +243,16 @@ function renderWorkStatus(options: {
     effects.length = 0;
     return expand(
       exports.DesktopWorkStatusPanel!({
-        target: { kind: 'session', id: 'ses_1', directory: '/workspace/yuri', title: 'Test' },
-        messages: () => [],
+        target: {
+          kind: 'session',
+          id: 'ses_1',
+          directory: '/workspace/yuri',
+          title: 'Test',
+          ...(options.remote ? { remote: { hostId: 'remote-1' } } : {}),
+        },
+        messages,
         busy,
+        active,
       }),
     );
   };
@@ -243,6 +262,9 @@ function renderWorkStatus(options: {
     renderTree,
     bumpGitRevision: () => gitStatusRevision.set(gitStatusRevision() + 1),
     setBusy: (next: boolean) => busy.set(next),
+    setActive: (next: boolean) => active.set(next),
+    setBottomTerminalExpanded: (next: boolean) => bottomTerminalExpanded.set(next),
+    setMessages: (next: readonly unknown[]) => messages.set(next),
     refetchCount: () => queryRefetches,
     lastSnapshot: () => queryData,
     dispose: () => cleanups.splice(0).reverse().forEach(work => work()),
@@ -314,6 +336,53 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
       expect(f.refetchCount()).toBe(1);
     } finally {
       f.dispose();
+    }
+  });
+
+  test('gates DesktopGuiWorkStatus on active, local target, and non-expanded terminal while keeping input invariant to message streaming', async () => {
+    const f = renderWorkStatus({
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+    });
+    try {
+      f.renderTree();
+      await settle();
+
+      const activeNodes = f.renderTree();
+      const guiNode = activeNodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      expect(guiNode).toBeDefined();
+      const readInput = guiNode!.props.input as () => unknown;
+      const beforeStream = JSON.stringify(readInput());
+
+      // Streaming 50 message bursts must not alter the work-status GUI wire payload.
+      for (let i = 1; i <= 50; i += 1) {
+        f.setMessages([{ id: `m_${i}`, role: 'assistant', parts: [{ type: 'text', text: `chunk ${i}` }] }]);
+      }
+      expect(JSON.stringify(readInput())).toBe(beforeStream);
+
+      // Expanding the bottom terminal unmounts DesktopGuiWorkStatus.
+      f.setBottomTerminalExpanded(true);
+      expect(f.renderTree().some(node => node.type === 'DesktopGuiWorkStatus')).toBe(false);
+      f.setBottomTerminalExpanded(false);
+      expect(f.renderTree().some(node => node.type === 'DesktopGuiWorkStatus')).toBe(true);
+
+      // Backgrounding the chat in the warm LRU pool unmounts the panel and DesktopGuiWorkStatus.
+      f.setActive(false);
+      expect(f.renderTree()).toEqual([]);
+    } finally {
+      f.dispose();
+    }
+
+    // Cross-machine Hub sessions must not mount local DesktopGuiWorkStatus.
+    const remoteFixture = renderWorkStatus({
+      remote: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+    });
+    try {
+      remoteFixture.renderTree();
+      await settle();
+      expect(remoteFixture.renderTree().some(node => node.type === 'DesktopGuiWorkStatus')).toBe(false);
+    } finally {
+      remoteFixture.dispose();
     }
   });
 });

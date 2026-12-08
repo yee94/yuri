@@ -3,7 +3,7 @@ import { createGuiPluginComposition } from './gui-plugin-composition';
 import { createGuiPluginChannel, type GuiPluginReplyPort } from './gui-plugin-channel';
 import { createGuiPluginStorage } from './gui-plugin-storage';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
-import { readGuiPluginDocumentIntent } from './gui-plugin-preview';
+import { readGuiPluginDocumentIntent, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { createGuiPluginDevice } from './gui-plugin-browser/device';
 import { installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
@@ -11,7 +11,7 @@ import { iconSpriteData } from '../ui/src/components/icon/sprite';
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const toolbarIcon = (artwork: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`;
 const text = (v: unknown): string => { if (typeof v !== 'string' || !v) throw new Error('GUI_INVALID_BOOTSTRAP'); return v; };
-const BOOTSTRAP_KEYS = ['intent', 'labels', 'runtimeKey', 'themeCSS', 'locale', 'preferenceKey', 'mode', 'network'], LABEL_KEYS = ['loading', 'failed', 'retry', 'source', 'preview', 'close'];
+const BOOTSTRAP_KEYS = ['intent', 'labels', 'runtimeKey', 'themeCSS', 'locale', 'preferenceKey', 'mode', 'network', 'workStatus'], LABEL_KEYS = ['loading', 'failed', 'retry', 'source', 'preview', 'close'];
 
 /** Emitted IIFE entry for the native document and synthetic bundle fixture. */
 export async function startGuiPluginPreview(input: { window: Window; port: GuiPluginReplyPort; storagePrompt(prompt: string, request: string): string | null }) {
@@ -21,6 +21,8 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   if (!scope || ((Object.hasOwn(bootstrap.intent, 'owner') || Object.hasOwn(rawIntent, 'kind')) && (typeof owner !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(owner)))) throw new Error('GUI_INVALID_BOOTSTRAP');
   const intent = readGuiPluginDocumentIntent(rawIntent), network = bootstrap.network;
   if (Object.hasOwn(bootstrap, 'network') && (!record(network) || Object.keys(network).some(k => k !== 'ready' && k !== 'mode') || !Object.hasOwn(network, 'ready') || typeof network.ready !== 'boolean' || (Object.hasOwn(network, 'mode') && (network.mode !== 'direct' || !network.ready)))) throw new Error('GUI_INVALID_BOOTSTRAP');
+  if (Object.hasOwn(bootstrap, 'workStatus') && (intent.kind !== 'work-status' || !record(bootstrap.workStatus))) throw new Error('GUI_INVALID_BOOTSTRAP');
+  const initialWorkStatus = intent.kind === 'work-status' && record(bootstrap.workStatus) ? (bootstrap.workStatus as unknown as GuiWorkStatusWireInput) : undefined;
   const networkReady = record(network) && network.ready === true, mode = bootstrap.mode;
   if (mode !== 'light' && mode !== 'dark') throw new Error('GUI_INVALID_BOOTSTRAP');
   const runtimeKey = text(bootstrap.runtimeKey), themeCSS = text(bootstrap.themeCSS), locale = text(bootstrap.locale), preferenceKey = text(bootstrap.preferenceKey);
@@ -28,9 +30,11 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
 
   const origin = `${input.window.location.protocol}//${input.window.location.host}`, doc = input.window.document, root = doc.getElementById('gui-plugin-root');
   if (!root || root.childNodes.length) throw new Error('GUI_INVALID_CONTAINER');
+  const isDesktopPort = hasDesktopNshPort(input.window);
+  if (intent.kind === 'work-status' && (!isDesktopPort || !initialWorkStatus)) throw new Error('GUI_INVALID_BOOTSTRAP');
   let current = true, sourceMode = false, revision = 0, factory: ReturnType<typeof captureGuiPluginFactory> | undefined, composition: ReturnType<typeof createGuiPluginComposition> | undefined;
   const isCurrent = (e: RuntimeScope) => current && e.hostID === scope.hostID && e.lease === scope.lease;
-  const channel = createGuiPluginChannel({ scope, port: input.port, isCurrent }), device = createGuiPluginDevice({ scope, window: input.window, port: input.port, isCurrent: () => current, prompt: input.storagePrompt });
+  const channel = createGuiPluginChannel({ scope, port: input.port, isCurrent }), device = createGuiPluginDevice({ scope, window: input.window, port: input.port, isCurrent: () => current, prompt: input.storagePrompt, asyncToastMirror: isDesktopPort });
   const file = 'path' in intent ? intent : undefined, path = file?.path ?? (intent.directory === undefined ? undefined : intent.directory.replace(/\/$/, '') + '/');
   const resources = installGuiPluginResourceURLs({ window: input.window, directory: intent.directory, path, networkReady, directNetwork: record(network) && network.mode === 'direct' });
   const storage = createGuiPluginStorage({ scope, isCurrent, transact(expectedHost, operation) { const val = input.storagePrompt('yuri.gui.storage.v1', JSON.stringify({ expectedHost, operation })); if (val === null) throw new Error('GUI_STORAGE_UNAVAILABLE'); const parsed: unknown = JSON.parse(val); if (!record(parsed) || parsed.ok !== true) throw new Error('GUI_STORAGE_WRITE_FAILED'); return parsed.value; } });
@@ -62,43 +66,120 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
       toolbar.append(actions, toggle, retry);
     }
     root.append(toolbar, status, source, content);
+  } else if (intent.kind === 'work-status') {
+    doc.documentElement.classList.add('gui-mode-work-status');
+    doc.body.classList.add('gui-mode-work-status');
+    root.classList.add('gui-mode-work-status');
+    if (initialWorkStatus?.placement) root.dataset.placement = initialWorkStatus.placement;
+    root.append(content);
   } else if (intent.kind === 'page') root.append(content);
 
-  const onAppearanceMessage = (event: MessageEvent) => {
-    if (!current) return;
+  let resizeObserver: ResizeObserver | undefined;
+  let lastReportedHeight = -1;
+  const measureWorkStatusHeight = (entry?: ResizeObserverEntry) => {
+    const boxSize = entry?.borderBoxSize;
+    const borderHeight = Array.isArray(boxSize) && boxSize[0] && typeof boxSize[0].blockSize === 'number' ? boxSize[0].blockSize : 0;
+    const contentHeight = entry?.contentRect ? entry.contentRect.height : 0;
+    const rectHeight = typeof content.getBoundingClientRect === 'function' ? content.getBoundingClientRect().height : 0;
+    return Math.max(borderHeight, contentHeight, rectHeight, content.scrollHeight || 0);
+  };
+  const reportWorkStatusHeight = (height: number) => {
+    if (!current || intent.kind !== 'work-status') return;
+    const nextH = Math.max(0, Math.min(600, Math.ceil(height)));
+    if (nextH === lastReportedHeight) return;
+    lastReportedHeight = nextH;
+    void channel.resize(nextH).catch(() => {});
+  };
+  const ResizeObserverClass = doc.defaultView?.ResizeObserver;
+  if (intent.kind === 'work-status' && ResizeObserverClass) {
+    resizeObserver = new ResizeObserverClass(entries => {
+      const entry = entries[0];
+      if (entry) reportWorkStatusHeight(measureWorkStatusHeight(entry));
+    });
+    resizeObserver.observe(content);
+  }
+
+  const onHostMessage = (event: MessageEvent) => {
+    if (!current || (event.source && event.source !== input.window)) return;
     let payload: unknown = event.data;
     if (typeof payload === 'string') {
       try { payload = JSON.parse(payload); } catch { return; }
     }
-    if (!record(payload) || payload.__yuriGuiAppearance !== 1) return;
-    const nextMode = payload.mode, nextLocale = payload.locale, nextThemeCSS = payload.themeCSS;
-    if ((nextMode !== 'light' && nextMode !== 'dark') || typeof nextLocale !== 'string' || !nextLocale || typeof nextThemeCSS !== 'string' || !nextThemeCSS) return;
-    try {
-      composition?.setAppearance({ locale: nextLocale, mode: nextMode }, nextThemeCSS);
-      applyDocumentAppearance(nextMode, nextLocale);
-    } catch { /* Ignore stale appearance updates after close. */ }
+    if (!record(payload)) return;
+    if (payload.__yuriGuiAppearance === 1) {
+      const nextMode = payload.mode, nextLocale = payload.locale, nextThemeCSS = payload.themeCSS;
+      if ((nextMode !== 'light' && nextMode !== 'dark') || typeof nextLocale !== 'string' || !nextLocale || typeof nextThemeCSS !== 'string' || !nextThemeCSS) return;
+      try {
+        composition?.setAppearance({ locale: nextLocale, mode: nextMode }, nextThemeCSS);
+        applyDocumentAppearance(nextMode, nextLocale);
+      } catch { /* Ignore stale appearance updates after close. */ }
+      return;
+    }
+    if (payload.__yuriGuiWorkStatus === 1 && intent.kind === 'work-status' && record(payload.input)) {
+      const nextInput = payload.input as unknown as GuiWorkStatusWireInput;
+      if (nextInput.placement === 'inline' || nextInput.placement === 'popover') {
+        root.dataset.placement = nextInput.placement;
+      }
+      try {
+        composition?.setWorkStatusInput(nextInput);
+      } catch { /* Ignore stale work-status update. */ }
+    }
   };
 
   function close() {
     if (!current) return;
     current = false; revision++;
+    resizeObserver?.disconnect();
+    resizeObserver = undefined;
     input.window.removeEventListener('pagehide', close);
     input.window.removeEventListener('yuri.gui.refresh', revalidated);
-    input.window.removeEventListener('message', onAppearanceMessage);
+    input.window.removeEventListener('message', onHostMessage);
     try { composition?.close(); } finally { resources.close(); device.close(); channel.close(); root?.replaceChildren(); }
   }
   function revalidated() { if (current) { factory?.readPreferences(); void composition?.refresh().catch(() => {}); } }
 
+  const openPageHandler = intent.kind === 'page'
+    ? (key: string) => composition?.selectPage(key) ?? false
+    : isDesktopPort && intent.kind === 'work-status'
+      ? (key: string) => {
+          if (!current) return false;
+          void input.port.postMessage({ name: 'device', expectedHost: scope, method: 'openPage', input: { pageKey: key } }).catch(() => {});
+          return true;
+        }
+      : undefined;
+  const focusFileHandler = isDesktopPort && intent.kind === 'work-status'
+    ? async (targetPath: string, directory: string) => {
+        if (!current) return;
+        await input.port.postMessage({ name: 'device', expectedHost: scope, method: 'openFile', input: { path: targetPath, directory } });
+      }
+    : undefined;
+
   try {
+    let lastWorkStatusPhase: string | undefined;
     composition = createGuiPluginComposition({
       scope, origin, sender: channel.sender, intent, networkReady, content, actions,
+      initialWorkStatus, desktopCatalog: isDesktopPort,
       changed(s) {
         if (intent.kind === 'catalog') return;
+        if (intent.kind === 'work-status') {
+          const phase = s.refreshing && s.phase === 'unmatched' ? 'loading' : s.phase;
+          if (lastWorkStatusPhase !== phase) {
+            lastWorkStatusPhase = phase;
+            void channel.state(phase).catch(close);
+          }
+          if (phase === 'mounted') {
+            queueMicrotask(() => {
+              const measured = measureWorkStatusHeight();
+              if (measured > 0) reportWorkStatusHeight(measured);
+            });
+          }
+          return;
+        }
         const failed = !!s.failure || s.phase === 'error' || s.phase === 'unmatched';
         status.textContent = s.phase !== 'loading' && failed ? labels.failed : ''; retry.hidden = !failed;
         void channel.state(s.refreshing && (s.phase === 'error' || s.phase === 'unmatched') ? 'loading' : s.phase).catch(close);
       },
-      capture: ({ expectedHost, fetch, signal }) => factory = captureGuiPluginFactory({ expectedHost, origin, runtimeKey, directory: intent.directory, fetch, signal, storage, appearance: { locale, mode }, themeCSS, preferenceKey, networkReady, ...(intent.kind === 'page' ? { openPage: key => composition?.selectPage(key) ?? false } : {}), ...device }),
+      capture: ({ expectedHost, fetch, signal }) => factory = captureGuiPluginFactory({ expectedHost, origin, runtimeKey, directory: intent.directory, fetch, signal, storage, appearance: { locale, mode }, themeCSS, preferenceKey, networkReady, ...(openPageHandler ? { openPage: openPageHandler } : {}), ...(focusFileHandler ? { focusFile: focusFileHandler } : {}), ...device }),
     });
   } catch (error) { close(); throw error; }
 
@@ -109,7 +190,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     source.textContent = ''; void factory?.files.readFile?.(file!.path, { directory: file!.directory }).then(v => { if (current && sourceMode && revision === attempt) source.textContent = v.content; }, () => { if (current && sourceMode && revision === attempt) source.textContent = labels.failed; });
   };
   if (file) toggle.onclick = () => {
-    if (!sourceMode && hasDesktopNshPort(input.window)) {
+    if (!sourceMode && isDesktopPort) {
       void input.port.postMessage({ name: 'device', expectedHost: scope, method: 'viewSource', input: {} }).then(reply => {
         if (!current) return;
         if (record(reply) && reply.ok === true && reply.value === true) return;
@@ -119,8 +200,18 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     }
     toggleInlineSource();
   };
-  input.window.addEventListener('pagehide', close, { once: true }); input.window.addEventListener('yuri.gui.refresh', revalidated); input.window.addEventListener('message', onAppearanceMessage);
-  try { const catalog = await surface.refresh(); if (intent.kind === 'catalog') { if (!catalog || !current) throw new Error('runtime_host_scope_stale'); await channel.catalog(catalog); close(); } } catch (error) { close(); throw error; }
+  input.window.addEventListener('pagehide', close, { once: true }); input.window.addEventListener('yuri.gui.refresh', revalidated); input.window.addEventListener('message', onHostMessage);
+  try {
+    const catalog = await surface.refresh();
+    if (intent.kind === 'catalog') {
+      if (!catalog || !current) throw new Error('runtime_host_scope_stale');
+      await channel.catalog(catalog, isDesktopPort ? surface.hasWorkStatus() : undefined, isDesktopPort ? surface.workStatusPluginIds() : undefined);
+      if (isDesktopPort && current) {
+        void input.port.postMessage({ name: 'state', expectedHost: scope, phase: 'closed' }).catch(() => {});
+      }
+      close();
+    }
+  } catch (error) { close(); throw error; }
   return {
     close,
     refresh: surface.refresh,

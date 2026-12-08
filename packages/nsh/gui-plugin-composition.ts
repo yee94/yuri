@@ -12,6 +12,8 @@ type CapturedBrowser = Pick<BrowserInput, 'host' | 'appearance' | 'enabled' | 'c
 export function createGuiPluginComposition(input: {
   scope: RuntimeScope; origin: string; sender: GuiPluginCapturedSender; intent: BrowserInput['intent'];
   networkReady?: boolean; content: HTMLElement; actions: HTMLElement; changed: BrowserInput['changed'];
+  desktopCatalog?: boolean;
+  initialWorkStatus?: BrowserInput['initialWorkStatus'];
   capture(input: { expectedHost: RuntimeScope; fetch: typeof fetch; signal: AbortSignal }): CapturedBrowser;
 }) {
   const expectedHost = runtimeScopeFrom(input.scope);
@@ -29,6 +31,7 @@ export function createGuiPluginComposition(input: {
     browser = createGuiPluginBrowser({
       host: deps.host, scope: expectedHost, appearance: deps.appearance, captureClient: deps.captureClient, enabled: deps.enabled,
       intent: input.intent, networkReady: input.networkReady, content: input.content, actions: input.actions,
+      initialWorkStatus: input.initialWorkStatus, desktopCatalog: input.desktopCatalog,
       isCurrent: scope => !lifetime.signal.aborted && input.sender.isCurrent(scope),
       changed: state => { if (state.phase === 'closed') release(); input.changed(state); },
     });
@@ -36,9 +39,10 @@ export function createGuiPluginComposition(input: {
   window.addEventListener('pagehide', release, { once: true });
   return {
     refresh: browser.refresh, selectPage: browser.selectPage, source: browser.source,
+    setWorkStatusInput: browser.setWorkStatusInput, hasWorkStatus: browser.hasWorkStatus, workStatusPluginIds: browser.workStatusPluginIds,
     setAppearance(appearance: CapturedBrowser['appearance'], themeCSS: string) {
       if (closed || !input.sender.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
-      const desktopWide = typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768;
+      const desktopWide = input.intent.kind === 'work-status' || (typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768);
       style.textContent = themeCSS;
       deps.host.setAppearance({ ...appearance, narrow: !desktopWide });
     },

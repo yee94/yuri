@@ -79,6 +79,12 @@ body{background:var(--background);color:var(--foreground);font-family:var(--font
 #gui-plugin-root>.gui-content[hidden],#gui-plugin-root>.gui-source[hidden],#gui-plugin-root>.gui-toolbar>button[hidden]{display:none!important}
 #gui-plugin-root>.gui-toolbar>button{flex:none;font:inherit;color:var(--foreground);background:var(--surface-muted);border:0;border-radius:var(--radius);padding:.5rem;min-height:36px;min-width:36px}
 #gui-plugin-root>.gui-status:empty{display:none}
+html.gui-mode-work-status,body.gui-mode-work-status{height:auto!important;min-height:0!important;overflow:hidden!important;background:transparent!important;font-size:13px;-webkit-font-smoothing:antialiased}
+#gui-plugin-root.gui-mode-work-status{height:auto!important;min-height:0!important;overflow:hidden!important;background:transparent!important;--radius-sm:6px}
+#gui-plugin-root.gui-mode-work-status[data-placement="popover"]{--interactive-hover:var(--gui-glass-hover)}
+#gui-plugin-root.gui-mode-work-status>.gui-content{flex:0 0 auto!important;height:auto!important;min-height:0!important;max-height:600px;overflow:auto;gap:2px;background:transparent!important}
+.gui-work-status-entry{min-width:0}
+.gui-work-status-entry:empty{display:none}
 `;
 // Use already-vendored, licensed font bytes; never fetch a font/CDN at build or
 // let WebKit silently reach the network. The source manifest owns provenance.

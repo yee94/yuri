@@ -16,6 +16,43 @@ use crate::store::DraftFileStore;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_STATIC_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Default)]
+struct StaticAssetCache {
+    entries: HashMap<PathBuf, Arc<Vec<u8>>>,
+    total_bytes: usize,
+}
+
+impl StaticAssetCache {
+    fn get(&self, path: &Path) -> Option<Arc<Vec<u8>>> {
+        self.entries.get(path).cloned()
+    }
+
+    fn insert(&mut self, path: PathBuf, bytes: Arc<Vec<u8>>) {
+        let len = bytes.len();
+        if len > MAX_STATIC_CACHE_BYTES {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&path) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+        }
+        if self.total_bytes.saturating_add(len) > MAX_STATIC_CACHE_BYTES {
+            self.entries.clear();
+            self.total_bytes = 0;
+        }
+        self.total_bytes += len;
+        self.entries.insert(path, bytes);
+    }
+}
+
+fn cache_control_for_asset(path_only: &str) -> &'static str {
+    if path_only.starts_with("/assets/") {
+        "private, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct GuiPluginServerInfo {
@@ -119,6 +156,7 @@ pub(crate) async fn ensure_started(
     }
 
     let storage_lock = Arc::new(Mutex::new(()));
+    let asset_cache = Arc::new(Mutex::new(StaticAssetCache::default()));
     let serve_state = Arc::clone(&state);
     rt.spawn(async move {
         loop {
@@ -128,8 +166,9 @@ pub(crate) async fn ensure_started(
             let st = Arc::clone(&serve_state);
             let dir = preview_dir.clone();
             let s_lock = Arc::clone(&storage_lock);
+            let a_cache = Arc::clone(&asset_cache);
             tokio::spawn(async move {
-                let _ = handle_connection(stream, port, dir, st, s_lock).await;
+                let _ = handle_connection(stream, port, dir, st, s_lock, a_cache).await;
             });
         }
     });
@@ -343,6 +382,7 @@ async fn handle_connection(
     preview_dir: PathBuf,
     state: Arc<Mutex<BridgeState>>,
     storage_lock: Arc<Mutex<()>>,
+    asset_cache: Arc<Mutex<StaticAssetCache>>,
 ) -> std::io::Result<()> {
     let req = match read_http_request(&mut stream).await {
         Ok(r) => r,
@@ -490,20 +530,44 @@ async fn handle_connection(
             .await;
     };
 
-    let read_path = file_path.clone();
-    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
-        Ok(Ok(b)) => b,
-        _ => {
-            return write_response(&mut stream, 404, "text/plain; charset=utf-8", &[], b"Not Found")
-                .await;
+    let is_immutable_asset = path_only.starts_with("/assets/");
+    let cached = if is_immutable_asset {
+        asset_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&file_path)
+    } else {
+        None
+    };
+    let bytes: Arc<Vec<u8>> = match cached {
+        Some(hit) => hit,
+        None => {
+            let read_path = file_path.clone();
+            let loaded = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await
+            {
+                Ok(Ok(b)) => Arc::new(b),
+                _ => {
+                    return write_response(
+                        &mut stream,
+                        404,
+                        "text/plain; charset=utf-8",
+                        &[],
+                        b"Not Found",
+                    )
+                    .await;
+                }
+            };
+            if is_immutable_asset {
+                asset_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(file_path.clone(), Arc::clone(&loaded));
+            }
+            loaded
         }
     };
     let content_type = mime_for_path(&file_path);
-    let cache_control = if path_only.starts_with("/assets/fonts/") {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-store"
-    };
+    let cache_control = cache_control_for_asset(path_only);
     if req.method == "HEAD" {
         return write_response(
             &mut stream,
@@ -519,7 +583,7 @@ async fn handle_connection(
         200,
         content_type,
         &[("Cache-Control", cache_control)],
-        &bytes,
+        bytes.as_slice(),
     )
     .await
 }
@@ -784,5 +848,43 @@ async fn proxy_loopback(
             write_response(stream, 502, "text/plain; charset=utf-8", &[], b"Loopback upstream error")
                 .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn immutable_cache_headers_cover_all_assets_but_not_index() {
+        assert_eq!(
+            cache_control_for_asset("/assets/entry.js"),
+            "private, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for_asset("/assets/surface-abc1234567.css"),
+            "private, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for_asset("/assets/fonts/JetBrainsMono-Regular.ttf"),
+            "private, max-age=31536000, immutable"
+        );
+        assert_eq!(cache_control_for_asset("/index.html"), "no-store");
+        assert_eq!(cache_control_for_asset("/"), "no-store");
+    }
+
+    #[test]
+    fn static_asset_cache_stores_and_bounds_entries() {
+        let mut cache = StaticAssetCache::default();
+        let path = PathBuf::from("/assets/entry.js");
+        cache.insert(path.clone(), Arc::new(vec![1, 2, 3, 4]));
+        assert_eq!(cache.get(&path).as_deref().map(Vec::as_slice), Some(&[1, 2, 3, 4][..]));
+        assert_eq!(cache.total_bytes, 4);
+
+        // Oversized entry is never cached.
+        let huge_path = PathBuf::from("/assets/huge.bin");
+        cache.insert(huge_path.clone(), Arc::new(vec![0; MAX_STATIC_CACHE_BYTES + 1]));
+        assert!(cache.get(&huge_path).is_none());
+        assert_eq!(cache.total_bytes, 4);
     }
 }

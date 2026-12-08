@@ -19,6 +19,7 @@ function checked(value: unknown): unknown {
 export function createGuiPluginDevice(input: {
   scope: RuntimeScope; window: Window; port: GuiPluginReplyPort; isCurrent(): boolean;
   prompt(name: string, value: string): string | null;
+  asyncToastMirror?: boolean;
 }) {
   let closed = false, toastOwners = 0;
   const check = () => { if (closed || !input.isCurrent()) throw failure('GUI_PLUGIN_ABORTED'); };
@@ -58,7 +59,18 @@ export function createGuiPluginDevice(input: {
       if (owner.aborted) return { dismiss() {} };
       const id = sync('toast.show', { owner: identity, toast: value });
       if (typeof id !== 'string') throw failure('GUI_PLUGIN_INVALID_OUTPUT');
-      const handle = { dismiss() { handles.delete(id); if (!closed && input.isCurrent()) sync('toast.dismiss', { id }); } };
+      if (input.asyncToastMirror) {
+        void input.port.postMessage({ name: 'device', expectedHost: input.scope, method: 'toast.show', input: { id, toast: value } }).catch(() => {});
+      }
+      const handle = { dismiss() {
+        handles.delete(id);
+        if (!closed && input.isCurrent()) {
+          sync('toast.dismiss', { id });
+          if (input.asyncToastMirror) {
+            void input.port.postMessage({ name: 'device', expectedHost: input.scope, method: 'toast.dismiss', input: { id } }).catch(() => {});
+          }
+        }
+      } };
       handles.set(id, handle); return handle;
     } };
   };
