@@ -88,6 +88,62 @@ describe('session index', () => {
     expect(entry().partial).toBe(true);
     expect(index.snapshot().sync.failedDirectories).toEqual([directory]);
   });
+
+  it('moves an indexed session on session.moved, clears stale worktree metadata, and fences stale source refreshes', async () => {
+    const sourceDir = tempDir();
+    const targetDir = tempDir();
+    const published: number[] = [];
+    const created = Date.now() - 10_000;
+    const staleUpdated = created + 1_000;
+    const moveAt = created + 5_000;
+    const staleSourceSession: Json = {
+      id: 'ses_move',
+      title: 'Liquid Glass',
+      location: { directory: sourceDir },
+      time: { created, updated: staleUpdated },
+      metadata: { yuri: { worktree: { path: sourceDir, branch: 'main' } } },
+    };
+    const index = createSessionIndex({
+      db: await memoryDb(),
+      upstream: upstreamOf((url) => {
+        if (url.pathname === '/api/session') {
+          const dir = url.searchParams.get('directory');
+          if (dir === sourceDir) return Response.json({ data: [staleSourceSession], cursor: {} });
+          return Response.json({ data: [], cursor: {} });
+        }
+        return Response.json({ data: { ...staleSourceSession, location: { directory: targetDir }, time: { created, updated: moveAt } } });
+      }),
+      publishTip: (rev) => published.push(rev),
+    });
+
+    expect(index.upsert(staleSourceSession)).toBe(true);
+    expect(index.findBySessionId('ses_move')?.directory).toBe(sourceDir);
+    expect(index.findBySessionId('ses_move')?.metadata?.yuri?.worktree).toEqual({ path: sourceDir, branch: 'main' });
+
+    await index.ingestEvent({
+      seq: 1,
+      id: 'evt_move',
+      type: 'session.moved',
+      timestamp: moveAt,
+      instanceId: 'shared',
+      directory: targetDir,
+      sessionId: 'ses_move',
+      properties: { sessionID: 'ses_move', location: { directory: targetDir }, projectID: 'proj_new' },
+    });
+
+    expect(published.length).toBeGreaterThan(0);
+    const moved = index.findBySessionId('ses_move');
+    expect(moved?.directory).toBe(targetDir);
+    expect(moved?.projectID).toBe('proj_new');
+    expect(moved?.metadata?.yuri?.worktree).toBeUndefined();
+
+    // A stale refresh of the old source directory must not resurrect the moved session in sourceDir.
+    index.enqueue([sourceDir]);
+    await index.whenIdle();
+    const afterStaleRefresh = index.snapshot().directories;
+    expect(afterStaleRefresh.find((d: Json) => d.directory === sourceDir)?.sessions ?? []).toEqual([]);
+    expect(afterStaleRefresh.find((d: Json) => d.directory === targetDir)?.sessions.map((s: Json) => s.id)).toEqual(['ses_move']);
+  });
 });
 
 describe('session index recovery', () => {
@@ -163,6 +219,7 @@ describe('content search', () => {
     expect(search.status()).toMatchObject({ phase: 'ready', messages: 1, initializationRequired: false });
     expect(search.search('pipeline')).toMatchObject([{ sessionID: 'ses_a', messageID: 'msg_1' }]);
     expect(search.search('网关')).toHaveLength(1);
+    expect(search.search('Gateway pipeline')).toMatchObject([{ sessionID: 'ses_a', messageID: 'msg_1' }]);
     expect(search.search('absent')).toHaveLength(0);
   });
 });

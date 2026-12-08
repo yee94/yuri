@@ -237,12 +237,20 @@ export function normalizeUpstreamOpenCodeEvent(
     nonEmpty(info?.sessionID) ??
     (type.startsWith('session.') ? nonEmpty(info?.id) ?? nonEmpty(data.id) : undefined);
 
+  // For `session.moved`, envelope `location.directory` is the old source directory,
+  // while `data.location.directory` is the authoritative new target directory.
   let directory =
-    normalizeDir(rawLocation?.directory) ??
-    normalizeDir(raw.directory) ??
-    normalizeDir(dataLocation?.directory) ??
-    normalizeDir(data.directory) ??
-    normalizeDir(info?.directory);
+    type === 'session.moved'
+      ? normalizeDir(dataLocation?.directory) ??
+        normalizeDir(data.directory) ??
+        normalizeDir(info?.directory) ??
+        normalizeDir(rawLocation?.directory) ??
+        normalizeDir(raw.directory)
+      : normalizeDir(rawLocation?.directory) ??
+        normalizeDir(raw.directory) ??
+        normalizeDir(dataLocation?.directory) ??
+        normalizeDir(data.directory) ??
+        normalizeDir(info?.directory);
 
   if (sessionId && sessionDirectories) {
     if (directory) {

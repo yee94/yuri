@@ -108,7 +108,7 @@ export function createOutboundProjector(options: OutboundOptions): (event: Canon
 }
 
 const SESSION_WORK_EVENTS = new Set([
-  'session.created', 'session.updated', 'session.status', 'session.idle', 'session.error',
+  'session.created', 'session.updated', 'session.moved', 'session.status', 'session.idle', 'session.error',
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted',
   'session.step.started', 'session.retry.scheduled', 'session.inbox.delivered',
   'shell.created', 'shell.exited', 'shell.deleted', 'location.shutdown', 'server.instance.disposed',
@@ -134,7 +134,11 @@ export function projectSessionWork(rawType: string, data: Bag, eventDirectory?: 
   const type = baseType(rawType);
   if (!SESSION_WORK_EVENTS.has(type) || isSyncReplica(data)) return null;
   const location = isObject(data.location) ? data.location : {};
-  const directory = [eventDirectory, location.directory, data.directory].find(
+  const directoryCandidates =
+    type === 'session.moved'
+      ? [location.directory, data.directory, eventDirectory]
+      : [eventDirectory, location.directory, data.directory];
+  const directory = directoryCandidates.find(
     (value): value is string => typeof value === 'string' && value !== '' && value !== 'global',
   );
   const info = isObject(data.info) ? data.info : null;
@@ -143,6 +147,12 @@ export function projectSessionWork(rawType: string, data: Bag, eventDirectory?: 
     const session = info ?? (isObject(data.session) ? data.session : data);
     properties = {
       info: { id: session.id ?? session.sessionID, parentID: session.parentID, title: session.title, directory: session.directory ?? directory },
+    };
+  } else if (type === 'session.moved') {
+    properties = {
+      sessionID: data.sessionID ?? data.sessionId ?? info?.sessionID ?? info?.id,
+      ...(directory ? { location: { directory } } : {}),
+      ...(typeof data.projectID === 'string' && data.projectID ? { projectID: data.projectID } : {}),
     };
   } else if (type === 'shell.created') {
     const metadata = isObject(info?.metadata) ? info.metadata : null;

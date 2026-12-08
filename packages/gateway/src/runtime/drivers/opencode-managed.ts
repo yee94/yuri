@@ -178,11 +178,23 @@ function extractSessionId(data: Record<string, unknown>): string | undefined {
 function extractDirectory(
   envelope: Record<string, unknown>,
   data: Record<string, unknown>,
+  eventType?: string,
 ): string | undefined {
   const envLocation = isRecord(envelope.location) ? envelope.location : undefined;
   const dataLocation = isRecord(data.location) ? data.location : undefined;
   const info = isRecord(data.info) ? data.info : undefined;
   const infoLocation = isRecord(info?.location) ? info.location : undefined;
+  if (eventType === 'session.moved') {
+    return (
+      normalizeDir(dataLocation?.directory) ??
+      normalizeDir(dataLocation?.path) ??
+      normalizeDir(data.directory) ??
+      normalizeDir(infoLocation?.directory) ??
+      normalizeDir(info?.directory) ??
+      normalizeDir(envLocation?.directory) ??
+      normalizeDir(envLocation?.path)
+    );
+  }
   return (
     normalizeDir(envLocation?.directory) ??
     normalizeDir(envLocation?.path) ??
@@ -350,7 +362,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
         ? parsed.properties
         : {};
     const sessionId = extractSessionId(data);
-    const explicitDir = extractDirectory(parsed, data);
+    const explicitDir = extractDirectory(parsed, data, type);
     if (sessionId && explicitDir) rememberSessionDir(sessionId, explicitDir);
     const directory = explicitDir ?? (sessionId ? sessionDirCache.get(sessionId) : undefined);
 

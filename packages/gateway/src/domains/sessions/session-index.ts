@@ -163,6 +163,25 @@ export const createSessionIndex = ({
   let tail: Promise<void> = Promise.resolve();
   let batchSize = 0;
   let stopped = false;
+  const movedSessions = new Map<string, { directory: string; at: number }>();
+  const moveFenceKey = (key: string, sessionID: string) => `${key}\0${sessionID}`;
+  const rememberMove = (key: string, sessionID: string, directory: string, at: number) => {
+    const k = moveFenceKey(key, sessionID);
+    const prev = movedSessions.get(k);
+    if (prev && prev.at > at) return false;
+    movedSessions.delete(k);
+    movedSessions.set(k, { directory, at });
+    if (movedSessions.size > 512) movedSessions.delete(movedSessions.keys().next().value!);
+    return true;
+  };
+  const isBlockedByMove = (key: string, sessionID: string, directory: string, updatedAt: number): boolean => {
+    const moved = movedSessions.get(moveFenceKey(key, sessionID));
+    if (!moved) return false;
+    if (moved.directory === directory) return false;
+    if (updatedAt <= moved.at) return true;
+    movedSessions.delete(moveFenceKey(key, sessionID));
+    return false;
+  };
 
   const publishChange = () => {
     revision += 1;
@@ -268,7 +287,7 @@ export const createSessionIndex = ({
     status_changed_at: previous.status_changed_at,
     has_children: Math.max(row.has_children, previous.has_children),
     model_json: row.model_json ?? previous.model_json,
-    worktree_json: row.worktree_json ?? previous.worktree_json,
+    worktree_json: row.worktree_json ?? (row.directory === previous.directory ? previous.worktree_json : null),
     workspace_id: row.workspace_id ?? previous.workspace_id,
     project_id: row.project_id ?? previous.project_id,
   } : row;
@@ -294,6 +313,7 @@ export const createSessionIndex = ({
     const row = toRow(session);
     if (!row) return false;
     const key = runtimeKey();
+    if (isBlockedByMove(key, row.session_id, row.directory, row.updated_at)) return false;
     return db.transaction(() => {
       ensureDirectory(key, row.directory);
       if (row.parent_id) {
@@ -511,7 +531,15 @@ export const createSessionIndex = ({
         last_full_synced_at = excluded.last_full_synced_at, last_accessed_at = excluded.last_accessed_at, partial = 0
     `).run(key, directory, hasMore ? 1 : 0, now(), now(), now());
     db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND directory = ?').run(key, directory);
-    for (const row of rows) insertRow(key, mergeRow(row, previous.get(row.session_id)));
+    for (const row of rows) {
+      if (isBlockedByMove(key, row.session_id, directory, row.updated_at)) continue;
+      const existing = previous.get(row.session_id) ?? findRow(row.session_id);
+      if (existing && existing.directory !== directory) {
+        if (existing.updated_at > row.updated_at) continue;
+        db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, row.session_id);
+      }
+      insertRow(key, mergeRow(row, existing));
+    }
   };
 
   /** One bounded 30-day pass; each page and its cursor commit together so failures resume. */
@@ -604,6 +632,36 @@ export const createSessionIndex = ({
       .run(title, at, runtimeKey(), sessionID, title).changes > 0;
   };
 
+  const move = (sessionID: string, rawDirectory: unknown, at: number, options?: { projectID?: unknown }): boolean => {
+    const targetDirectory = resolveDirectory(rawDirectory);
+    if (!targetDirectory) return false;
+    const key = runtimeKey();
+    const moveAt = timestamp(at) || now();
+    if (!rememberMove(key, sessionID, targetDirectory, moveAt)) return false;
+    return db.transaction(() => {
+      ensureDirectory(key, targetDirectory);
+      db.prepare('UPDATE OR REPLACE session_child SET directory = ? WHERE runtime_key = ? AND (session_id = ? OR parent_id = ?)')
+        .run(targetDirectory, key, sessionID, sessionID);
+      const previous = findRow(sessionID);
+      if (!previous) return false;
+      const nextProjectId = bounded(options?.projectID, 256) ?? previous.project_id;
+      const sameDirectory = previous.directory === targetDirectory;
+      if (sameDirectory && previous.project_id === nextProjectId) return false;
+      const next: SummaryRow = {
+        ...previous,
+        directory: targetDirectory,
+        updated_at: Math.max(previous.updated_at, moveAt),
+        activity_updated_at: Math.max(previous.activity_updated_at, moveAt),
+        worktree_json: sameDirectory ? previous.worktree_json : null,
+        project_id: nextProjectId,
+      };
+      db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
+      insertRow(key, next);
+      trim(key, targetDirectory);
+      return true;
+    });
+  };
+
   const updateStatus = (sessionID: string, rawStatus: unknown, at: number): boolean => {
     const status = rawStatus === 'running' ? 'busy' : typeof rawStatus === 'string' ? rawStatus : '';
     if (!['busy', 'retry', 'idle'].includes(status)) return false;
@@ -623,7 +681,16 @@ export const createSessionIndex = ({
     if (typeof sessionID !== 'string' || !sessionID) return;
     let changed = false;
     if (type === 'session.deleted') changed = remove(sessionID);
-    else if ((type === 'session.created' || type === 'session.updated') && info?.id) changed = upsert(await projectSession(info));
+    else if (type === 'session.moved') {
+      const targetDir = properties.location?.directory ?? properties.directory ?? info?.directory ?? event.directory;
+      if (findRow(sessionID)) {
+        changed = move(sessionID, targetDir, event.timestamp, { projectID: properties.projectID });
+      } else {
+        const resolved = resolveDirectory(targetDir);
+        if (resolved) rememberMove(runtimeKey(), sessionID, resolved, timestamp(event.timestamp) || now());
+        changed = await adopt(sessionID, event.timestamp).catch(() => false);
+      }
+    } else if ((type === 'session.created' || type === 'session.updated') && info?.id) changed = upsert(await projectSession(info));
     else if (type === 'session.renamed') changed = rename(sessionID, String(properties.title ?? ''), event.timestamp);
     else if (type === 'session.status') changed = updateStatus(sessionID, properties.status?.type ?? properties.status, event.timestamp);
     else if (type === 'session.execution.started') {
@@ -676,6 +743,7 @@ export const createSessionIndex = ({
     touchUserActivity,
     updateStatus,
     rename,
+    move,
     enqueue,
     adopt,
     ingestEvent,

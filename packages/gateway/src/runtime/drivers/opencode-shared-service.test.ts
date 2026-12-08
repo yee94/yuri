@@ -109,6 +109,19 @@ describe('OpenCodeSharedServiceDriver helpers', () => {
     expect(delta?.persist).toBe(false);
     expect(delta?.type).toBe('session.text.delta');
     expect(delta?.directory).toBe('/repo/a');
+
+    const moved = normalizeUpstreamOpenCodeEvent({
+      type: 'session.moved.1',
+      location: { directory: '/repo/a' },
+      data: { sessionID: 'ses_1', location: { directory: '/worktrees/feat' }, projectID: 'proj_1' },
+    }, cache);
+    expect(moved).toMatchObject({
+      type: 'session.moved',
+      sessionId: 'ses_1',
+      directory: '/worktrees/feat',
+      properties: { sessionID: 'ses_1', location: { directory: '/worktrees/feat' }, projectID: 'proj_1' },
+    });
+    expect(cache.get('ses_1')).toBe('/worktrees/feat');
   });
 });
 

@@ -53,6 +53,7 @@ export interface RuntimeProbeResult {
 export type CanonicalEventType =
   | 'session.created'
   | 'session.updated'
+  | 'session.moved'
   | 'session.deleted'
   | 'session.status'
   | 'message.updated'
