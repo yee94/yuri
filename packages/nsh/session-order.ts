@@ -197,3 +197,28 @@ export function buildSessionReorderMutation(input: {
   };
   return { order, activity, optimistic };
 }
+
+export type SessionReorderStep = Readonly<{
+  activeId: string;
+  overId: string;
+  visibleIds: readonly string[];
+}>;
+
+/**
+ * Resolves the adjacent neighbor target for moving `sessionId` up (`-1`) or down (`1`)
+ * within `visibleIds`. Returns `null` when absent or already at the scope boundary.
+ */
+export function resolveAdjacentSessionReorder(
+  visibleIds: readonly string[],
+  sessionId: string,
+  delta: -1 | 1,
+): SessionReorderStep | null {
+  if (!sessionId || visibleIds.length < 2) return null;
+  const from = visibleIds.indexOf(sessionId);
+  if (from < 0) return null;
+  const to = from + delta;
+  if (to < 0 || to >= visibleIds.length) return null;
+  const overId = visibleIds[to];
+  if (!overId || overId === sessionId) return null;
+  return { activeId: sessionId, overId, visibleIds };
+}

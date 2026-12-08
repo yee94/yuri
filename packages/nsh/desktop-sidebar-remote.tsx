@@ -19,6 +19,7 @@ import {
   DesktopBusyRing,
 } from './desktop-motion';
 import { desktopShowToast } from './desktop-state';
+import { subscribeDesktopShortcutCommand } from './desktop-shortcuts';
 import {
   resolveRemoteSidebarFocusPlan,
   scrollDesktopSidebarScrollRowIntoView,
@@ -68,11 +69,13 @@ import {
   buildSessionReorderMutation,
   orderScopedSessions,
   parseSessionOrderSnapshot,
+  resolveAdjacentSessionReorder,
   type SessionOrderSnapshot,
 } from './session-order';
 import { app, epoch } from './state';
 
 export type DesktopSidebarRemoteSectionProps = {
+  windowId?: string;
   viewMode: () => 'projects' | 'tasks';
   searchQuery: () => string;
   activeChat: () => ChatTarget | null;
@@ -665,9 +668,30 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
       remoteDragCancels.delete(cancel);
     };
   };
+  const remoteReorderHandlers = new Set<(delta: -1 | 1) => boolean>();
+  const registerRemoteReorder = (handler: (delta: -1 | 1) => boolean) => {
+    remoteReorderHandlers.add(handler);
+    return () => {
+      remoteReorderHandlers.delete(handler);
+    };
+  };
+  cleanup(
+    subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
+      if (cmd !== 'move-session-up' && cmd !== 'move-session-down') return;
+      if (targetWindowId && props.windowId && targetWindowId !== props.windowId) return;
+      if (!alive() || untracked(props.viewMode) !== 'projects' || !untracked(ui.sectionOpen) || untracked(remoteDragging)) return;
+      const chat = untracked(props.activeChat);
+      if (!chat || chat.kind !== 'session' || !chat.remote) return;
+      const delta: -1 | 1 = cmd === 'move-session-up' ? -1 : 1;
+      for (const handler of [...remoteReorderHandlers]) {
+        if (handler(delta)) break;
+      }
+    }),
+  );
   cleanup(() => {
     cancelAllRemoteDrags();
     remoteDragCancels.clear();
+    remoteReorderHandlers.clear();
     remoteFocusScrollSeq++;
     pendingRemoteFocusRowKey = null;
     remoteRowNodes.clear();
@@ -1104,7 +1128,11 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     const dragRowKeys = computed(() => visibleRows().map(r => `${r.directory}\0${r.id}`));
     const dragCurrent = () => alive() && hostLane.current() && rowProps.item().online && !collapsed() && ui.sectionOpen();
 
-    async function commitRemoteOrder(activeKey: string, overKey: string, visibleKeys: readonly string[]) {
+    let remoteOrderWriteSeq = 0;
+    let remoteOrderWriteQueue: Promise<void> = Promise.resolve();
+    let confirmedRemoteOrder: SessionOrderSnapshot | null | undefined = undefined;
+
+    function commitRemoteOrder(activeKey: string, overKey: string, visibleKeys: readonly string[]) {
       const op = hostLane.lane();
       const curEntry = entry();
       const remote = curEntry.target;
@@ -1116,7 +1144,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
       const visibleIds = visibleKeys.map(k => keyToId.get(k)).filter((id): id is string => !!id);
       if (!activeId || !overId) return;
       const scope = orderScopeKey();
-      const prevSnap = untracked(ui.orderOverrides)[curEntry.key] ?? catalog.projectState(curEntry.key).summary?.order ?? null;
+      const baseConfirmed = catalog.projectState(curEntry.key).summary?.order ?? null;
+      if (confirmedRemoteOrder === undefined) confirmedRemoteOrder = baseConfirmed;
+      const prevSnap = untracked(ui.orderOverrides)[curEntry.key] ?? baseConfirmed;
       const mutation = buildSessionReorderMutation({
         snapshot: prevSnap,
         scopeKey: scope,
@@ -1127,28 +1157,40 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
         overId,
       });
       if (!mutation) return;
+      const mySeq = ++remoteOrderWriteSeq;
       setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: mutation.optimistic }));
-      try {
-        const raw = await bindRemoteRequest(op.scope, remote)('/api/session-folders/order', 'POST', {
-          scopeKey: scope,
-          order: mutation.order,
-          activity: mutation.activity,
-          onlyIfAbsent: false,
+      remoteOrderWriteQueue = remoteOrderWriteQueue
+        .catch(() => {})
+        .then(async () => {
+          if (!op.current()) return;
+          try {
+            const raw = await bindRemoteRequest(op.scope, remote)('/api/session-folders/order', 'POST', {
+              scopeKey: scope,
+              order: mutation.order,
+              activity: mutation.activity,
+              onlyIfAbsent: false,
+            });
+            if (!op.current()) return;
+            const confirmed = parseSessionOrderSnapshot(raw);
+            confirmedRemoteOrder = confirmed;
+            if (mySeq === remoteOrderWriteSeq) {
+              setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: confirmed }));
+            }
+            invalidate();
+          } catch {
+            if (!op.current()) return;
+            if (mySeq === remoteOrderWriteSeq) {
+              const fallback = confirmedRemoteOrder ?? catalog.projectState(curEntry.key).summary?.order ?? null;
+              setUi('orderOverrides', prev => {
+                const next = { ...prev };
+                if (fallback) next[curEntry.key] = fallback;
+                else delete next[curEntry.key];
+                return next;
+              });
+            }
+            desktopShowToast(t('sessions.order.saveFailed'), 'error');
+          }
         });
-        if (!op.current()) return;
-        const confirmed = parseSessionOrderSnapshot(raw);
-        setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: confirmed }));
-        invalidate();
-      } catch {
-        if (!op.current()) return;
-        setUi('orderOverrides', prev => {
-          const next = { ...prev };
-          if (prevSnap) next[curEntry.key] = prevSnap;
-          else delete next[curEntry.key];
-          return next;
-        });
-        desktopShowToast(t('sessions.order.saveFailed'), 'error');
-      }
     }
 
     const drag = createProjectsSessionDrag({
@@ -1166,7 +1208,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
       },
       commit(activeKey, overKey, visibleKeys) {
         rowsMotion.suppressNext();
-        void commitRemoteOrder(activeKey, overKey, visibleKeys);
+        commitRemoteOrder(activeKey, overKey, visibleKeys);
       },
     });
     const draggedTitle = computed(() => {
@@ -1176,6 +1218,38 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
       return found?.title || t('sessions.switcher.draftTitle');
     });
     const unregisterDrag = registerRemoteDrag(drag.cancel);
+    const unregisterReorder = registerRemoteReorder(delta => {
+      if (!dragCurrent()) return false;
+      const curEntry = entry();
+      const chat = untracked(props.activeChat);
+      const rows = untracked(visibleRows);
+      const matched = rows.find(r => isRemoteSessionActive(chat, curEntry.target, r.id, r.directory));
+      if (!matched) return false;
+      const visibleKeys = rows.map(r => `${r.directory}\0${r.id}`);
+      const activeKey = `${matched.directory}\0${matched.id}`;
+      const step = resolveAdjacentSessionReorder(visibleKeys, activeKey, delta);
+      if (!step) return true;
+      commitRemoteOrder(step.activeId, step.overId, step.visibleIds);
+      const focusKey = `remote-ses:${untracked(projectId)}:${activeKey}`;
+      const scrollNode = remoteScrollNode;
+      const rowNode = remoteRowNodes.get(focusKey) ?? null;
+      if (scrollNode && rowNode) {
+        const mySeq = ++remoteFocusScrollSeq;
+        void scrollDesktopSidebarScrollRowIntoView({
+          scroll: scrollNode,
+          row: rowNode,
+          getScrollOffset: () => remoteScrollOffset,
+          getScrollMax: () => remoteScrollMax,
+          animated: !untracked(reduceMotion),
+          isCurrent: () =>
+            alive() &&
+            mySeq === remoteFocusScrollSeq &&
+            untracked(ui.sectionOpen) &&
+            !untracked(remoteDragging),
+        });
+      }
+      return true;
+    });
     effect(() => {
       const keys = dragRowKeys();
       const ok = dragCurrent();
@@ -1189,6 +1263,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     });
     cleanup(() => {
       unregisterDrag();
+      unregisterReorder();
       drag.dispose();
       geometry.clear();
     });

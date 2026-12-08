@@ -1839,6 +1839,16 @@ export function DesktopShortcutsHelpDialog() {
             combos: actionCombos('next_session'),
           },
           {
+            icon: 'arrow-up',
+            label: t('settings.yuri.keyboardShortcuts.action.move_session_up.label'),
+            combos: actionCombos('move_session_up'),
+          },
+          {
+            icon: 'arrow-down',
+            label: t('settings.yuri.keyboardShortcuts.action.move_session_down.label'),
+            combos: actionCombos('move_session_down'),
+          },
+          {
             icon: 'text',
             label: t('helpDialog.item.focusChatInput'),
             combos: actionCombos('focus_input'),

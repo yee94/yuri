@@ -1454,6 +1454,55 @@ function YuriDesktopShell(props: {
     });
   });
 
+  // Reorder the currently focused session with Cmd+Shift+Up/Down without rebinding all global shortcuts on session switch
+  const canMoveFocusedSession = computed(
+    () =>
+      Boolean(app.connection()) &&
+      desktopState.activeMainTab() === 'chat' &&
+      desktopState.activeChat()?.kind === 'session' &&
+      !desktopState.renamingSessionId() &&
+      !desktopHasOpenModal() &&
+      !desktopState.sessionSwitcherOpen() &&
+      !(desktopState.bottomTerminalOpen() && isDesktopTerminalFocused(props.windowId)),
+  );
+  effect(() => {
+    if (desktopShortcutCaptureActive() || !canMoveFocusedSession()) return;
+    const overrides = desktopShortcutOverrides();
+    const unbinds: Array<() => void> = [];
+    const isThisWindowFocused = () => {
+      if (!isDesktopAvailable) return true;
+      const focused = focusedWindow();
+      if (!focused) return props.isPrimaryWindow;
+      return focused.id === props.windowId;
+    };
+    const options: KeyBindingOptions = props.isPrimaryWindow
+      ? { when: 'always', overFocused: true }
+      : { when: 'always', overFocused: true, scope: 'window' };
+    const bindings = [
+      ['move_session_up', 'move-session-up'],
+      ['move_session_down', 'move-session-down'],
+    ] as const;
+    for (const [actionId, command] of bindings) {
+      for (const combo of getEffectiveDesktopShortcutCombos(actionId, overrides)) {
+        unbinds.push(
+          safeBindDesktopKeymap(
+            shortcutComboToNshKeystroke(combo),
+            () => {
+              if (!isThisWindowFocused()) return;
+              clearDesktopModHints();
+              if (!untracked(canMoveFocusedSession)) return;
+              emitDesktopShortcutCommand(command, props.windowId);
+            },
+            options,
+          ),
+        );
+      }
+    }
+    cleanup(() => {
+      for (const unbind of unbinds) unbind();
+    });
+  });
+
   effect(() => {
     if (!desktopLeaderKey.pending()) return;
     const bindLeader = (handler: () => void, draftOnly = false) => () => {

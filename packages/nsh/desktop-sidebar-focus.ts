@@ -3,6 +3,11 @@ import {
   FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
   getFocusedSessionRowScrollTop,
 } from '../ui/src/components/session/sidebar/scrollFocusedSessionRow';
+import {
+  PINNED_SESSION_ORDER_SCOPE,
+  resolveAdjacentSessionReorder,
+  TASK_SESSION_ORDER_SCOPE,
+} from './session-order';
 
 export { FOCUSED_SESSION_ROW_VIEWPORT_RATIO };
 
@@ -23,6 +28,122 @@ export type DesktopSidebarFocusPlan =
   | Readonly<{ kind: 'expand-project'; projectId: string; requiredVisibleCount: number }>
   | Readonly<{ kind: 'scroll-main'; key: string; index: number }>
   | Readonly<{ kind: 'scroll-settled'; key: string; index: number }>;
+
+export type DesktopSidebarReorderItem = Readonly<{
+  kind: string;
+  key: string;
+  sessionId?: string;
+  dragScope?: string;
+}>;
+
+export type DesktopSidebarSessionReorderTarget =
+  | Readonly<{
+      scopeKind: 'pinned';
+      rowKey: string;
+      visibleIds: readonly string[];
+      activeId: string;
+      overId: string;
+    }>
+  | Readonly<{
+      scopeKind: 'tasks';
+      rowKey: string;
+      visibleIds: readonly string[];
+      activeId: string;
+      overId: string;
+    }>
+  | Readonly<{
+      scopeKind: 'project';
+      projectId: string;
+      rowKey: string;
+      visibleIds: readonly string[];
+      activeId: string;
+      overId: string;
+    }>;
+
+/**
+ * Resolves the owning reorder scope and adjacent swap target for moving the focused
+ * session up (`-1`) or down (`1`) in the desktop sidebar. Matches `resolveDesktopSidebarFocusPlan`
+ * scope precedence and stops at the owning scope's boundary without falling through to another scope.
+ */
+export function resolveDesktopSidebarSessionReorderTarget(input: {
+  view: 'projects' | 'tasks';
+  activeSessionId: string | null;
+  preferredScope?: DesktopSidebarFocusScope | null;
+  items: readonly DesktopSidebarReorderItem[];
+  delta: -1 | 1;
+}): DesktopSidebarSessionReorderTarget | null {
+  const { view, activeSessionId, preferredScope, items, delta } = input;
+  if (!activeSessionId) return null;
+
+  const pinKey = `pin:${activeSessionId}`;
+  const hasPinnedRow = items.some(
+    item =>
+      (item.kind === 'project-session' || item.kind === 'task-card') &&
+      item.dragScope === PINNED_SESSION_ORDER_SCOPE &&
+      item.key === pinKey,
+  );
+
+  const buildPinnedTarget = (): DesktopSidebarSessionReorderTarget | null => {
+    const visibleIds = items
+      .filter(
+        item =>
+          (item.kind === 'project-session' || item.kind === 'task-card') &&
+          item.dragScope === PINNED_SESSION_ORDER_SCOPE &&
+          Boolean(item.sessionId),
+      )
+      .map(item => item.sessionId!);
+    const step = resolveAdjacentSessionReorder(visibleIds, activeSessionId, delta);
+    if (!step) return null;
+    return { scopeKind: 'pinned', rowKey: pinKey, ...step };
+  };
+
+  if (view === 'tasks') {
+    if (hasPinnedRow) return buildPinnedTarget();
+    const taskKey = `task:${activeSessionId}`;
+    const hasTaskRow = items.some(
+      item => item.kind === 'task-card' && item.dragScope === TASK_SESSION_ORDER_SCOPE && item.key === taskKey,
+    );
+    if (!hasTaskRow) return null;
+    const visibleIds = items
+      .filter(
+        item =>
+          item.kind === 'task-card' &&
+          item.dragScope === TASK_SESSION_ORDER_SCOPE &&
+          Boolean(item.sessionId),
+      )
+      .map(item => item.sessionId!);
+    const step = resolveAdjacentSessionReorder(visibleIds, activeSessionId, delta);
+    if (!step) return null;
+    return { scopeKind: 'tasks', rowKey: taskKey, ...step };
+  }
+
+  if (preferredScope === 'pinned' && hasPinnedRow) {
+    return buildPinnedTarget();
+  }
+
+  const sesKey = `ses:${activeSessionId}`;
+  const projectRow = items.find(
+    item => item.kind === 'project-session' && item.key === sesKey && item.dragScope?.startsWith('project:'),
+  );
+  if (projectRow?.dragScope) {
+    const scopeId = projectRow.dragScope;
+    const projectId = scopeId.slice('project:'.length);
+    const visibleIds = items
+      .filter(
+        item =>
+          item.kind === 'project-session' &&
+          item.dragScope === scopeId &&
+          Boolean(item.sessionId),
+      )
+      .map(item => item.sessionId!);
+    const step = resolveAdjacentSessionReorder(visibleIds, activeSessionId, delta);
+    if (!step) return null;
+    return { scopeKind: 'project', projectId, rowKey: sesKey, ...step };
+  }
+
+  if (hasPinnedRow) return buildPinnedTarget();
+  return null;
+}
 
 export type RemoteSidebarFocusPlan =
   | Readonly<{ kind: 'none' }>

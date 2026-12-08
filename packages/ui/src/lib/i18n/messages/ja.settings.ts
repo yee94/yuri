@@ -1360,6 +1360,8 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.action.close_context_panel_tab.label': 'コンテキストパネルのタブを閉じる',
   'settings.yuri.keyboardShortcuts.action.previous_session.label': '前の Session',
   'settings.yuri.keyboardShortcuts.action.next_session.label': '次の Session',
+  'settings.yuri.keyboardShortcuts.action.move_session_up.label': 'Session を上に移動',
+  'settings.yuri.keyboardShortcuts.action.move_session_down.label': 'Session を下に移動',
   'settings.yuri.keyboardShortcuts.action.new_chat.label': '新しい Session',
   'settings.yuri.keyboardShortcuts.action.new_chat_worktree.label': '新しい Worktree 下書き',
   'settings.yuri.keyboardShortcuts.action.new_mini_chat.label': '新しいミニチャットウィンドウ',

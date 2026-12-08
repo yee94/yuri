@@ -16,6 +16,7 @@ import {
   orderTaskSessions,
   parseSessionOrderSnapshot,
   PINNED_SESSION_ORDER_SCOPE,
+  resolveAdjacentSessionReorder,
   TASK_SESSION_ORDER_SCOPE,
 } from './session-order';
 import { createDesktopSidebarDrag } from './desktop-sidebar-drag';
@@ -209,6 +210,35 @@ describe('session-order (Electron parity)', () => {
       't2',
       'pending-old',
     ]);
+  });
+
+  it('resolves adjacent session reorder steps and stops cleanly at boundaries', () => {
+    expect(resolveAdjacentSessionReorder(['s1', 's2', 's3'], 's2', -1)).toEqual({
+      activeId: 's2',
+      overId: 's1',
+      visibleIds: ['s1', 's2', 's3'],
+    });
+    expect(resolveAdjacentSessionReorder(['s1', 's2', 's3'], 's2', 1)).toEqual({
+      activeId: 's2',
+      overId: 's3',
+      visibleIds: ['s1', 's2', 's3'],
+    });
+    expect(resolveAdjacentSessionReorder(['s1', 's2', 's3'], 's1', -1)).toBeNull();
+    expect(resolveAdjacentSessionReorder(['s1', 's2', 's3'], 's3', 1)).toBeNull();
+    expect(resolveAdjacentSessionReorder(['s1'], 's1', 1)).toBeNull();
+    expect(resolveAdjacentSessionReorder(['s1', 's2'], 'missing', -1)).toBeNull();
+
+    const step = resolveAdjacentSessionReorder(['s1', 's2', 's3'], 's3', -1)!;
+    const mutation = buildSessionReorderMutation({
+      snapshot: null,
+      scopeKey: '/repo',
+      visibleIds: step.visibleIds,
+      allScopeIds: ['s1', 's2', 's3', 's4'],
+      activityById: { s1: 300, s2: 200, s3: 100, s4: 50 },
+      activeId: step.activeId,
+      overId: step.overId,
+    });
+    expect(mutation?.order).toEqual(['s1', 's3', 's2', 's4']);
   });
 });
 

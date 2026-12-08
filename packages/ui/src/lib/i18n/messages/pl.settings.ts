@@ -1178,6 +1178,8 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.action.next_terminal_tab.label': 'Następna karta terminala',
   'settings.yuri.keyboardShortcuts.action.previous_session.label': 'Poprzednia sesja',
   'settings.yuri.keyboardShortcuts.action.next_session.label': 'Następna sesja',
+  'settings.yuri.keyboardShortcuts.action.move_session_up.label': 'Przesuń sesję w górę',
+  'settings.yuri.keyboardShortcuts.action.move_session_down.label': 'Przesuń sesję w dół',
   'settings.yuri.keyboardShortcuts.actions.overwrite': 'Nadpisz',
   'settings.yuri.keyboardShortcuts.actions.resetAll': 'Zresetuj wszystko',
   'settings.yuri.keyboardShortcuts.error.captureFirst': 'Najpierw przechwyć skrót.',

@@ -1327,6 +1327,8 @@ export const settingsDict = {
   "settings.yuri.keyboardShortcuts.action.close_context_panel_tab.label": "Cerrar pestaña del panel de contexto",
   "settings.yuri.keyboardShortcuts.action.previous_session.label": "Sesión anterior",
   "settings.yuri.keyboardShortcuts.action.next_session.label": "Sesión siguiente",
+  "settings.yuri.keyboardShortcuts.action.move_session_up.label": "Mover sesión hacia arriba",
+  "settings.yuri.keyboardShortcuts.action.move_session_down.label": "Mover sesión hacia abajo",
   "settings.yuri.keyboardShortcuts.action.new_chat.label": "Nueva sesión",
   "settings.yuri.keyboardShortcuts.action.new_chat_worktree.label": "Nuevo borrador de worktree",
   "settings.yuri.keyboardShortcuts.action.new_mini_chat.label": "Nueva ventana Mini Chat",

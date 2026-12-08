@@ -256,6 +256,18 @@ export const DESKTOP_SHORTCUT_ACTIONS: readonly DesktopShortcutAction[] = [
     customizable: true,
   },
   {
+    id: 'move_session_up',
+    defaultCombo: 'mod+shift+arrowup',
+    label: 'Move session up',
+    customizable: true,
+  },
+  {
+    id: 'move_session_down',
+    defaultCombo: 'mod+shift+arrowdown',
+    label: 'Move session down',
+    customizable: true,
+  },
+  {
     id: 'archive_session',
     defaultCombo: 'mod+shift+backspace',
     label: 'Archive session',

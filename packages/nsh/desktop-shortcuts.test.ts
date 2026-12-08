@@ -557,6 +557,12 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
       'mod+shift+[',
       'mod+arrowup',
     ]);
+    expect(registry.getEffectiveDesktopShortcutCombos('move_session_up', {})).toEqual([
+      'mod+shift+arrowup',
+    ]);
+    expect(registry.getEffectiveDesktopShortcutCombos('move_session_down', {})).toEqual([
+      'mod+shift+arrowdown',
+    ]);
     expect(registry.getEffectiveDesktopShortcutCombos('toggle_right_sidebar', {})).toEqual([
       'mod+alt+b',
       'mod+\\',
@@ -569,12 +575,22 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
 
     expect(registry.formatDesktopShortcutDisplay('mod+shift+m', true)).toBe('⌘ + ⇧ + M');
     expect(registry.formatDesktopShortcutDisplay('mod+shift+m', false)).toBe('Ctrl + ⇧ + M');
+    expect(registry.formatDesktopShortcutDisplay('mod+shift+arrowup', true)).toBe('⌘ + ⇧ + ↑');
+    expect(registry.formatDesktopShortcutDisplay('mod+shift+arrowdown', true)).toBe('⌘ + ⇧ + ↓');
     expect(registry.formatDesktopShortcutDisplay('ctrl+backtick', true)).toBe('⌃ + `');
     expect(registry.shortcutComboToNshKeystroke('ctrl+backtick')).toBe('ctrl+`');
     expect(registry.shortcutComboToNshKeystroke('mod+arrowup')).toBe('mod+up');
+    expect(registry.shortcutComboToNshKeystroke('mod+shift+arrowup')).toBe('mod+shift+up');
+    expect(registry.shortcutComboToNshKeystroke('mod+shift+arrowdown')).toBe('mod+shift+down');
     expect(registry.shortcutComboToNshKeystroke('mod+comma')).toBe('mod+,');
     expect(registry.shortcutComboToNshKeystroke('mod+period')).toBe('mod+.');
     expect(registry.shortcutComboToNshKeystroke('mod+=')).toBe('mod+plus');
+    expect(
+      registry.findDesktopShortcutConflicts({ id: 'move_session_up' }, 'mod+shift+arrowup', {}, true),
+    ).toEqual([]);
+    expect(
+      registry.findDesktopShortcutConflicts({ id: 'move_session_down' }, 'mod+shift+arrowdown', {}, true),
+    ).toEqual([]);
   });
 
   it('scopes conflict detection by context and strips conflicting peer bindings on apply', () => {

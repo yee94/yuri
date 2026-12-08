@@ -33,7 +33,9 @@ export type DesktopShortcutCommand =
   | 'new-terminal-tab'
   | 'close-terminal-tab'
   | 'previous-terminal-tab'
-  | 'next-terminal-tab';
+  | 'next-terminal-tab'
+  | 'move-session-up'
+  | 'move-session-down';
 
 type ShortcutListener = (cmd: DesktopShortcutCommand, targetWindowId?: string) => void;
 const commandListeners = new Set<ShortcutListener>();

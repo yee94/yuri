@@ -6,10 +6,12 @@ import {
   FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
   isRowFullyVisibleInViewport,
   resolveDesktopSidebarFocusPlan,
+  resolveDesktopSidebarSessionReorderTarget,
   resolveRemoteSidebarFocusPlan,
   scrollDesktopSidebarListRowIntoView,
   scrollDesktopSidebarScrollRowIntoView,
 } from './desktop-sidebar-focus';
+import { PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -451,5 +453,167 @@ describe('desktop sidebar focus wiring alignment', () => {
 
     expect(remoteSource).toContain('resolveRemoteSidebarFocusPlan(');
     expect(remoteSource).toContain('scrollDesktopSidebarScrollRowIntoView(');
+  });
+
+  it('wires Mod+Shift+Up/Down session reorder across app shortcuts, local sidebar, remote sidebar, and help dialog', () => {
+    const appSource = readFileSync(path.join(root, 'desktop-application.tsx'), 'utf8');
+    const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
+    const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
+    const paletteSource = readFileSync(path.join(root, 'desktop-command-palette.tsx'), 'utf8');
+
+    expect(appSource).toContain("['move_session_up', 'move-session-up']");
+    expect(appSource).toContain("['move_session_down', 'move-session-down']");
+    expect(appSource).toContain('canMoveFocusedSession');
+
+    expect(sidebarSource).toContain('resolveDesktopSidebarSessionReorderTarget(');
+    expect(sidebarSource).toContain("cmd !== 'move-session-up' && cmd !== 'move-session-down'");
+    expect(sidebarSource).toContain('windowId={desktopWindow.windowId}');
+
+    expect(remoteSource).toContain("cmd !== 'move-session-up' && cmd !== 'move-session-down'");
+    expect(remoteSource).toContain('resolveAdjacentSessionReorder(');
+
+    expect(paletteSource).toContain("actionCombos('move_session_up')");
+    expect(paletteSource).toContain("actionCombos('move_session_down')");
+  });
+});
+
+describe('resolveDesktopSidebarSessionReorderTarget', () => {
+  it('reorders within the owning project scope by default in projects view', () => {
+    const items = [
+      { kind: 'project-header', key: 'proj:p1' },
+      { kind: 'project-session', key: 'ses:s1', sessionId: 's1', dragScope: 'project:p1' },
+      { kind: 'project-session', key: 'ses:s2', sessionId: 's2', dragScope: 'project:p1' },
+      { kind: 'project-session', key: 'ses:s3', sessionId: 's3', dragScope: 'project:p1' },
+    ];
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'projects',
+        activeSessionId: 's2',
+        items,
+        delta: -1,
+      }),
+    ).toEqual({
+      scopeKind: 'project',
+      projectId: 'p1',
+      rowKey: 'ses:s2',
+      visibleIds: ['s1', 's2', 's3'],
+      activeId: 's2',
+      overId: 's1',
+    });
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'projects',
+        activeSessionId: 's3',
+        items,
+        delta: 1,
+      }),
+    ).toBeNull();
+  });
+
+  it('respects pinned preferredScope in projects view and stops at pinned boundary without falling through to project scope', () => {
+    const items = [
+      { kind: 'section-header', key: 'hdr:pinned' },
+      { kind: 'project-session', key: 'pin:s2', sessionId: 's2', dragScope: PINNED_SESSION_ORDER_SCOPE },
+      { kind: 'project-session', key: 'pin:s3', sessionId: 's3', dragScope: PINNED_SESSION_ORDER_SCOPE },
+      { kind: 'project-header', key: 'proj:p1' },
+      { kind: 'project-session', key: 'ses:s1', sessionId: 's1', dragScope: 'project:p1' },
+      { kind: 'project-session', key: 'ses:s2', sessionId: 's2', dragScope: 'project:p1' },
+      { kind: 'project-session', key: 'ses:s3', sessionId: 's3', dragScope: 'project:p1' },
+    ];
+
+    // Clicked pinned row -> moves down in pinned scope
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'projects',
+        activeSessionId: 's2',
+        preferredScope: 'pinned',
+        items,
+        delta: 1,
+      }),
+    ).toEqual({
+      scopeKind: 'pinned',
+      rowKey: 'pin:s2',
+      visibleIds: ['s2', 's3'],
+      activeId: 's2',
+      overId: 's3',
+    });
+
+    // At top boundary of pinned scope -> stops instead of falling through to project:p1
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'projects',
+        activeSessionId: 's2',
+        preferredScope: 'pinned',
+        items,
+        delta: -1,
+      }),
+    ).toBeNull();
+
+    // Clicked project row -> moves up in project scope
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'projects',
+        activeSessionId: 's2',
+        preferredScope: 'project',
+        items,
+        delta: -1,
+      }),
+    ).toEqual({
+      scopeKind: 'project',
+      projectId: 'p1',
+      rowKey: 'ses:s2',
+      visibleIds: ['s1', 's2', 's3'],
+      activeId: 's2',
+      overId: 's1',
+    });
+  });
+
+  it('reorders pinned and active task rows independently in tasks view and ignores settled sessions', () => {
+    const items = [
+      { kind: 'task-card', key: 'pin:p1', sessionId: 'p1', dragScope: PINNED_SESSION_ORDER_SCOPE },
+      { kind: 'task-card', key: 'pin:p2', sessionId: 'p2', dragScope: PINNED_SESSION_ORDER_SCOPE },
+      { kind: 'task-card', key: 'task:t1', sessionId: 't1', dragScope: TASK_SESSION_ORDER_SCOPE },
+      { kind: 'task-card', key: 'task:t2', sessionId: 't2', dragScope: TASK_SESSION_ORDER_SCOPE },
+    ];
+
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'tasks',
+        activeSessionId: 'p2',
+        items,
+        delta: -1,
+      }),
+    ).toEqual({
+      scopeKind: 'pinned',
+      rowKey: 'pin:p2',
+      visibleIds: ['p1', 'p2'],
+      activeId: 'p2',
+      overId: 'p1',
+    });
+
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'tasks',
+        activeSessionId: 't1',
+        items,
+        delta: 1,
+      }),
+    ).toEqual({
+      scopeKind: 'tasks',
+      rowKey: 'task:t1',
+      visibleIds: ['t1', 't2'],
+      activeId: 't1',
+      overId: 't2',
+    });
+
+    // Settled session is not in active task items
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'tasks',
+        activeSessionId: 'settled-1',
+        items,
+        delta: -1,
+      }),
+    ).toBeNull();
   });
 });

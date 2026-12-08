@@ -6,8 +6,6 @@ import { createSessionOwnershipIndex } from '../ui/src/components/session/sideba
 import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
 import { buildSessionWorkspaceMetadataPatch, getWorkspacePaths, readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import {
-  formatSessionCheckoutWorktree,
-  formatWorktreeFooterLabel,
   readSessionWorktreeMetadata,
   type SessionCheckout,
 } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
@@ -48,6 +46,7 @@ import {
   desktopOpenPluginPage,
   desktopOpenRightSidebar,
   desktopOpenSession,
+  desktopOpenAddDevice,
   desktopOpenSettings,
   desktopOpenShortcutsHelp,
   desktopShowToast,
@@ -76,6 +75,7 @@ import {
   desktopModHintsVisible,
   desktopSessionSlotNumber,
   desktopVisibleSessionSlots,
+  subscribeDesktopShortcutCommand,
 } from './desktop-shortcuts';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
@@ -121,6 +121,7 @@ import {
 import { createDesktopSidebarDrag } from './desktop-sidebar-drag';
 import {
   resolveDesktopSidebarFocusPlan,
+  resolveDesktopSidebarSessionReorderTarget,
   scrollDesktopSidebarListRowIntoView,
   type DesktopSidebarFocusScope,
 } from './desktop-sidebar-focus';
@@ -293,7 +294,7 @@ export function desktopRunElapsedRefreshMs(elapsedMs: number): number {
 
 /** Formats Line 3 branch footer matching Electron (branch name only, never appending `· folder`). */
 export function formatDesktopTaskBranchLabel(branch: string, projectLabel?: string): string {
-  const trimmed = branch.trim();
+  const trimmed = branch.trim().replace(/^refs\/heads\//, '').replace(/^heads\//, '').trim();
   if (!trimmed || trimmed === 'HEAD') return '';
   const label = projectLabel?.trim();
   if (label && trimmed === label) return '';
@@ -322,48 +323,40 @@ export function orderDesktopProjects(
 }
 
 /**
- * Formats the worktree subtitle for a session row in the Projects sidebar, matching Electron's
- * `SessionNodeItem`: linked worktrees render `<branch> · <worktreeName>`, while main repository
- * checkouts stay single-line.
+ * Formats the branch subtitle for a session row in the Projects sidebar, aligned with the
+ * Tasks sidebar: linked worktrees render only the branch name (never appending `· <worktree>`
+ * or falling back to the worktree directory name), while main repository checkouts stay
+ * single-line.
  */
 export function resolveDesktopProjectSessionWorktreeLabel(input: {
   session: Session;
   projectPath?: string | null;
+  projectLabel?: string | null;
   indexedCheckout?: SessionCheckout;
   liveBranch?: string | null;
 }): string {
-  const { session, projectPath, indexedCheckout, liveBranch } = input;
+  const { session, projectPath, projectLabel, indexedCheckout, liveBranch } = input;
+  const formatBranch = (value?: string | null) => formatDesktopTaskBranchLabel(value ?? '', projectLabel ?? undefined);
   if (indexedCheckout) {
-    return formatSessionCheckoutWorktree(indexedCheckout) ?? '';
+    return indexedCheckout.linked ? formatBranch(indexedCheckout.branch) : '';
   }
-  const effectiveLiveBranch = liveBranch && liveBranch !== 'HEAD' ? liveBranch : null;
+  const effectiveLiveBranch = formatBranch(liveBranch);
   const rawWt = readSessionWorktreeMetadata(session);
   const rawDirForWt = session.directory?.trim();
   const worktree =
     rawWt && (!rawDirForWt || !rawWt.path || normalizePath(rawDirForWt) === normalizePath(rawWt.path))
       ? rawWt
       : null;
-  const formatted = worktree
-    ? formatWorktreeFooterLabel(
-        {
-          path: worktree.path,
-          worktreeRoot: worktree.worktreeRoot,
-          branch: worktree.branch ?? '',
-          name: worktree.name ?? '',
-          label: worktree.branch || worktree.name || worktree.path,
-        },
-        { liveBranch: effectiveLiveBranch },
-      )
-    : null;
-  if (formatted) return formatted;
+  if (worktree) {
+    return effectiveLiveBranch || formatBranch(worktree.branch ?? readSessionBranch(session));
+  }
   const rawDir = session.directory?.trim();
   const rawRoot = projectPath?.trim();
   if (rawDir && rawRoot) {
     const dir = normalizePath(rawDir);
     const root = normalizePath(rawRoot);
     if (dir !== root) {
-      const branch = effectiveLiveBranch ?? readSessionBranch(session);
-      return formatWorktreeFooterLabel({ path: dir, branch: branch || '', label: '' }) ?? '';
+      return effectiveLiveBranch || formatBranch(readSessionBranch(session));
     }
   }
   return '';
@@ -973,7 +966,7 @@ function DesktopDeviceConnectionsButton() {
 
   function openAddDevice() {
     setSt('open', false);
-    desktopOpenSettings({ page: 'instances' });
+    desktopOpenAddDevice();
   }
 
   return (
@@ -1998,6 +1991,88 @@ export function DesktopSidebar(props: {
     rowStep: DESKTOP_SETTLED_ROW_STEP,
     exitMode: 'collapse',
   });
+
+  function moveFocusedSession(delta: -1 | 1) {
+    if (!alive() || untracked(sidebarDrag.dragging) || untracked(desktopState.renamingSessionId)) return;
+    const chat = untracked(desktopState.activeChat);
+    if (!chat || chat.kind !== 'session' || chat.remote) return;
+    const activeSessionId = chat.id;
+    const view = untracked(desktopState.sidebarView);
+    const focusRev = untracked(desktopState.sidebarFocusRevision);
+    const preferredScope: DesktopSidebarFocusScope | null =
+      preferredFocusScope &&
+      preferredFocusScope.sessionId === activeSessionId &&
+      preferredFocusScope.focusRevision === focusRev
+        ? preferredFocusScope.scope
+        : null;
+    const items = untracked(sidebarItems).map(item =>
+      item.kind === 'project-session' || item.kind === 'task-card'
+        ? { kind: item.kind, key: item.key, sessionId: item.session.id, dragScope: item.dragScope }
+        : { kind: item.kind, key: item.key },
+    );
+    const target = resolveDesktopSidebarSessionReorderTarget({
+      view,
+      activeSessionId,
+      preferredScope,
+      items,
+      delta,
+    });
+    if (!target) return;
+
+    if (target.scopeKind === 'pinned') {
+      commitSessionOrder(
+        PINNED_SESSION_ORDER_SCOPE,
+        untracked(pinnedSessions),
+        target.visibleIds,
+        target.activeId,
+        target.overId,
+      );
+    } else if (target.scopeKind === 'tasks') {
+      commitSessionOrder(
+        TASK_SESSION_ORDER_SCOPE,
+        untracked(activeTaskSessions),
+        target.visibleIds,
+        target.activeId,
+        target.overId,
+      );
+    } else {
+      const group = untracked(projectGroups).find(g => g.project.id === target.projectId);
+      if (!group) return;
+      commitSessionOrder(
+        projectOrderScopeKey(group.project),
+        group.allSessions,
+        target.visibleIds,
+        target.activeId,
+        target.overId,
+      );
+    }
+
+    const list = sidebarListNode;
+    if (list && untracked(desktopState.sidebarOpen)) {
+      const mySeq = ++focusScrollSeq;
+      void scrollDesktopSidebarListRowIntoView({
+        list,
+        key: target.rowKey,
+        getRowNode: k => sidebarRowNodes.get(k) ?? null,
+        resolveIndex: k =>
+          untracked(sidebarListMotion.entries).findIndex(e => !e.exiting && e.key === k),
+        animated: !untracked(reduceMotion),
+        isCurrent: () =>
+          alive() &&
+          mySeq === focusScrollSeq &&
+          untracked(desktopState.sidebarOpen) &&
+          !untracked(sidebarDrag.dragging),
+      });
+    }
+  }
+
+  cleanup(
+    subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
+      if (cmd !== 'move-session-up' && cmd !== 'move-session-down') return;
+      if (targetWindowId && targetWindowId !== desktopWindow.windowId) return;
+      moveFocusedSession(cmd === 'move-session-up' ? -1 : 1);
+    }),
+  );
 
   // Auto-reveal & scroll focused session or draft project into view on Cmd+E view switches
   // and external navigation (Command Palette, shortcuts, switcher), matching Electron sidebar.
@@ -3341,6 +3416,7 @@ export function DesktopSidebar(props: {
       return resolveDesktopProjectSessionWorktreeLabel({
         session,
         projectPath: project()?.path,
+        projectLabel: projectLabel(),
         indexedCheckout: dirKey ? sessionIndexCheckouts().get(dirKey) : undefined,
         liveBranch: dirKey ? dirBranches.read(dirKey) : undefined,
       });
@@ -4222,6 +4298,7 @@ export function DesktopSidebar(props: {
 
       {/* Hub remote machines & cross-machine projects/tasks (renders only when Hub catalog is supported) */}
       <DesktopSidebarRemoteSection
+        windowId={desktopWindow.windowId}
         viewMode={() => desktopState.sidebarView()}
         searchQuery={searchQuery}
         activeChat={() => desktopState.activeChat()}

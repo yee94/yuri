@@ -1327,6 +1327,8 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.action.close_context_panel_tab.label': '컨텍스트 패널 탭 닫기',
   'settings.yuri.keyboardShortcuts.action.previous_session.label': '이전 세션',
   'settings.yuri.keyboardShortcuts.action.next_session.label': '다음 세션',
+  'settings.yuri.keyboardShortcuts.action.move_session_up.label': '세션 위로 이동',
+  'settings.yuri.keyboardShortcuts.action.move_session_down.label': '세션 아래로 이동',
   'settings.yuri.keyboardShortcuts.action.new_chat.label': '새 세션',
   'settings.yuri.keyboardShortcuts.action.new_chat_worktree.label': '새 worktree 초안',
   'settings.yuri.keyboardShortcuts.action.new_mini_chat.label': '새 Mini Chat 창',

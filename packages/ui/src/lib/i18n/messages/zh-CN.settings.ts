@@ -1327,6 +1327,8 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.action.close_context_panel_tab.label': '关闭上下文面板标签',
   'settings.yuri.keyboardShortcuts.action.previous_session.label': '上一个会话',
   'settings.yuri.keyboardShortcuts.action.next_session.label': '下一个会话',
+  'settings.yuri.keyboardShortcuts.action.move_session_up.label': '上移当前会话',
+  'settings.yuri.keyboardShortcuts.action.move_session_down.label': '下移当前会话',
   'settings.yuri.keyboardShortcuts.action.new_chat.label': '新建会话',
   'settings.yuri.keyboardShortcuts.action.new_chat_worktree.label': '新建工作树草稿',
   'settings.yuri.keyboardShortcuts.action.new_mini_chat.label': '新建 Mini Chat 窗口',
